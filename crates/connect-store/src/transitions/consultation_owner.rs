@@ -214,3 +214,52 @@ impl Decision {
         }
     }
 }
+
+/// Stop only the synchronous admission under test, after the real Session
+/// decided and before its actual journal transaction is committed. No test
+/// can publish a result or inject a Session report through this seam.
+#[cfg(feature = "test-support")]
+mod reservation_fixture {
+    use super::*;
+    use std::cell::Cell;
+
+    type BeforeCommit = Box<dyn FnOnce(&str) -> bool>;
+    thread_local! {
+        static BEFORE_COMMIT: Cell<Option<BeforeCommit>> = const { Cell::new(None) };
+    }
+
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            BEFORE_COMMIT.take();
+        }
+    }
+
+    impl Store {
+        /// The callback receives the reservation ID. Returning true rolls
+        /// back this admission. The writer still has to prove absence.
+        pub fn admit_consultation_with_reservation_for_test(
+            &self,
+            credential: &str,
+            request: TransitionRequest,
+            before_commit: impl FnOnce(&str) -> bool + 'static,
+        ) -> Result<OperationRecord> {
+            if !matches!(request.intent, TransitionIntent::Consult { .. }) {
+                return Err(Error::forbidden());
+            }
+            assert!(BEFORE_COMMIT
+                .replace(Some(Box::new(before_commit)))
+                .is_none());
+            let _reset = Reset;
+            self.admit_transition(credential, request)
+        }
+    }
+
+    impl Decision {
+        pub(crate) fn roll_back_reservation_for_test(&self) -> bool {
+            matches!(self.moment, Moment::Admitted)
+                && matches!(self.turn.command, ConsultationCommand::Consult { .. })
+                && BEFORE_COMMIT.take().is_some_and(|f| f(&self.turn.record))
+        }
+    }
+}

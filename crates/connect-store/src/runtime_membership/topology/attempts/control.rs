@@ -1561,7 +1561,21 @@ impl Pending {
         if let Some(session) = &self.session {
             session.decide()?;
         }
-        if tx.commit().is_err() {
+        #[cfg(feature = "test-support")]
+        let committed = if self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.roll_back_reservation_for_test())
+        {
+            // Use SQLite rollback, preserving the writer boundary hooks.
+            // Only the ordinary failed-write observer can prove absence.
+            tx.rollback().and(Err(connect_durable::Error::Storage))
+        } else {
+            tx.commit()
+        };
+        #[cfg(not(feature = "test-support"))]
+        let committed = tx.commit();
+        if committed.is_err() {
             drop((controls, returning));
             if let Some(session) = &self.session {
                 session.failed(present(store, &self.fact));

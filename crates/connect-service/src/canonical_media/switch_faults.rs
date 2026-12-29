@@ -21,6 +21,8 @@ pub enum SwitchFault {
 #[derive(Default)]
 pub struct SwitchFaults {
     next: Mutex<Option<SwitchFault>>,
+    consultations: Mutex<Option<tokio::sync::mpsc::Sender<(String, &'static str)>>>,
+
     unsaved: AtomicBool,
     /// How many outcomes are still saved before the others are held.
     let_through: AtomicUsize,
@@ -71,6 +73,20 @@ impl CutHold {
     }
 }
 impl SwitchFaults {
+    /// Subscribe before issuing a command. A slow observer can miss a
+    /// decision, but it must never hold up delivery of the actual effect.
+    pub fn watch_consultations(&self) -> tokio::sync::mpsc::Receiver<(String, &'static str)> {
+        let (sender, receiver) = tokio::sync::mpsc::channel(64);
+        *self.consultations.lock().unwrap() = Some(sender);
+        receiver
+    }
+
+    pub(crate) fn consultation_decided(&self, original: &str, row: &'static str) {
+        if let Some(sender) = self.consultations.lock().unwrap().as_ref() {
+            let _ = sender.try_send((original.to_owned(), row));
+        }
+    }
+
     pub fn arm(&self, fault: SwitchFault) {
         assert!(self.next.lock().unwrap().replace(fault).is_none());
     }

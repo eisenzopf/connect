@@ -45,6 +45,10 @@ CASES = {
         "two_ordinary_callers_consult_return_and_hand_off_without_leaking_private_audio",
         "private_switch_faults::a_refused_switch_ends_as_failed_and_the_next_request_works",
         "private_switch_faults::an_unproven_switch_is_never_given_a_result_and_the_call_can_still_end",
+        "private_switch_faults::a_refused_reservation_releases_the_original",
+        "private_switch_faults::an_abandoned_reservation_is_proved_absent_on_rollback",
+        "private_switch_faults::an_abandoned_reservation_is_settled_when_the_commit_arrives",
+        "private_switch_faults::a_hold_that_cannot_be_lifted_ends_the_session",
     ],
     "behaviour_consult_after_handoff": [
         "ask_return_ask_and_hand_over_after_a_consulted_handoff",

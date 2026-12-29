@@ -24,6 +24,11 @@ CALLERS = {
     "crates/connect-service/src/canonical_consultation.rs",
     "crates/connect-service/src/canonical_consultation_return.rs",
     "crates/connect-service/src/canonical_consultation/live.rs",
+    "crates/connect-service/src/canonical_consultation/ending.rs",
+    "crates/connect-service/src/canonical_media/switch_faults.rs",
+    "crates/connect-server/tests/behaviour/private_support.rs",
+    "crates/connect-store/src/transitions/consultation_owner.rs",
+    "crates/connect-store/src/runtime_membership/topology/attempts/control.rs",
     "crates/connect-session-runtime/src/session/consultation.rs",
 }
 OBSERVED = {"ORCH-CONSULT/cancel-preparing", "ORCH-CONSULT/consult.refused",

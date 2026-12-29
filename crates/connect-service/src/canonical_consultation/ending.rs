@@ -30,6 +30,10 @@ impl Runtime {
     /// Shut the private device off, give the call back, record it or end the
     /// Session, as the chart row says. Only starts the work.
     pub(super) fn run_consultation_row(self: &Arc<Self>, decided: &Decided<'_>) {
+        #[cfg(feature = "test-support")]
+        self.media
+            .switch_faults
+            .consultation_decided(decided.original.as_str(), decided.row);
         let Decided {
             slot,
             effects,

@@ -516,6 +516,7 @@ async fn an_unproven_switch_is_never_given_a_result_and_the_call_can_still_end()
         on_air(&call, voices.clone(), async {
             let s = &mut scene;
             s.public(PUBLIC, "before").await;
+            let mut events = s.faults.watch_consultations();
             let (leg, waiting) = if step == "consult" {
                 s.faults.arm(fault);
                 (s.ask(&call, step).await, "uncertain")
@@ -525,11 +526,13 @@ async fn an_unproven_switch_is_never_given_a_result_and_the_call_can_still_end()
                 s.desk.ask_back(&call, &leg, step).await;
                 (leg, "restoring")
             };
-            let until = Instant::now() + SOON;
-            while !s.faults.happened() {
-                assert!(Instant::now() < until, "{step} {fault:?}");
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
+            let row = if step == "consult" {
+                "ORCH-CONSULT/consult.unknown"
+            } else {
+                "ORCH-RETURN/unknown"
+            };
+            decided(&mut events, &leg.record, row, SOON).await;
+            assert!(s.faults.happened(), "{step} {fault:?}");
             s.stays_open(&call, step).await;
             assert_eq!(live(&call, &leg.record), Some(waiting));
             s.desk.cancel(&call, step).await;
@@ -933,5 +936,164 @@ async fn a_private_talk_is_private_and_heard_while_the_database_is_in_use() {
         s.private(&leg, PRIVATE, "once recorded").await;
     })
     .await;
+    scene.close(call).await;
+}
+
+/// Match this Session's actual decision. The same invitation can have
+/// multiple intermediate decisions before the one we are waiting for.
+async fn decided(
+    events: &mut tokio::sync::mpsc::Receiver<(String, &'static str)>,
+    record: &str,
+    expected: &str,
+    within: Duration,
+) {
+    tokio::time::timeout(within, async {
+        while let Some((original, row)) = events.recv().await {
+            if original == record && row == expected {
+                return;
+            }
+        }
+        panic!("decision source closed before {expected}");
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no {expected} for {record}"));
+}
+
+/// The installed writer has staged a real consultation and obtained the
+/// Session's decision. Let its journal commit, or roll back the transaction.
+/// The server's own prepare timer may beat that answer.
+async fn reservation(late: bool, rollback: bool, expected: &str) {
+    let (call, mut scene) = Scene::new().await;
+    let mut events = scene.faults.watch_consultations();
+    let name = "reservation";
+    let command = scene.desk.request(&call, name).await;
+    let request = command.with_expiry(chrono::Utc::now().timestamp() + 5);
+    let store = call.f.server.store.clone();
+    let key = scene.desk.key.clone();
+    let (staged, receiver) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let admission = tokio::task::spawn_blocking(move || {
+        store.admit_consultation_with_reservation_for_test(&key, request, move |record| {
+            // Never panic while holding the actual writer. A dropped test
+            // or timeout must roll back the pending transaction.
+            staged.send(record.to_owned()).is_err()
+                || wait.recv_timeout(Duration::from_secs(20)).unwrap_or(true)
+        })
+    });
+    let record = tokio::time::timeout(SOON, receiver).await.unwrap().unwrap();
+    assert_eq!(live(&call, &record), Some("reserving"));
+    if late {
+        decided(
+            &mut events,
+            &record,
+            "ORCH-CONSULT/prepare-deadline-reserving",
+            Duration::from_secs(12),
+        )
+        .await;
+        assert_eq!(live(&call, &record), Some("abandoned"));
+    }
+    release.send(rollback).unwrap();
+    let answer = admission.await.unwrap();
+    decided(&mut events, &record, expected, SOON).await;
+    assert_eq!(live(&call, &record), None);
+    if rollback {
+        assert_eq!(answer.err().unwrap().code, "storage-unavailable");
+        // No phantom operation or invitation. A fresh admission of the
+        // same logical command must produce a different record.
+        let next = scene.desk.ask(&call, name).await;
+        assert_ne!(next.record, record);
+        assert_eq!(live(&call, &next.record), Some("preparing"));
+        scene.desk.cancel(&call, name).await;
+        scene.desk.ended(&call, name, "cancelled").await;
+    } else {
+        assert_eq!(answer.unwrap().record_id, record);
+        let ended = scene.desk.ended(&call, name, "failed").await;
+        assert_eq!(ended["record_id"], record);
+    }
+    on_air(
+        &call,
+        scene.voices(),
+        scene.public(PUBLIC, "original audience"),
+    )
+    .await;
+    silent(&scene.at_consulted, &[PUBLIC, CALLER], "no private leg");
+    scene.close(call).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_reservation_releases_the_original() {
+    reservation(false, true, "ORCH-CONSULT/reservation-refused").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_abandoned_reservation_is_proved_absent_on_rollback() {
+    reservation(true, true, "ORCH-CONSULT/reservation-absent").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_abandoned_reservation_is_settled_when_the_commit_arrives() {
+    reservation(true, false, "ORCH-CONSULT/late-reservation").await;
+}
+
+/// The consulted device is gone and isolation succeeded, but the caller's
+/// media transition never releases in time to restore the original audience.
+/// Only the real restore deadline may fence and end the Session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hold_that_cannot_be_lifted_ends_the_session() {
+    let (mut call, mut scene) = Scene::new().await;
+    let mut events = scene.faults.watch_consultations();
+    on_air(&call, scene.voices(), async {
+        let leg = scene.consult(&call, "consult").await;
+        scene
+            .private(&leg, PRIVATE, "private before departure")
+            .await;
+        let renewal = call
+            .f
+            .server
+            .service
+            .hold_media_transition_for_test(replace_support::SESSION, REMOTE)
+            .unwrap();
+        revoke(&call, &scene.desk.config.credential).await;
+        decided(
+            &mut events,
+            &leg.record,
+            "ORCH-CONSULT/candidate-isolated",
+            Duration::from_secs(13),
+        )
+        .await;
+        scene.agent.store(AGAIN, Ordering::Release);
+        decided(
+            &mut events,
+            &leg.record,
+            "ORCH-CONSULT/hold-end-failed",
+            Duration::from_secs(20),
+        )
+        .await;
+        silent(
+            &scene.at_caller,
+            &[PRIVATE, CONSULTED, AGAIN],
+            "never restored",
+        );
+        drop(renewal);
+    })
+    .await;
+    let ended = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let frame = call.old.receive().await.unwrap();
+            if frame.kind() == "session.ended" {
+                break frame.original().clone();
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(ended["sid"], replace_support::SESSION);
+    assert_eq!(ended["payload"]["reason"], "consultation-end-failed");
+    let current = replace_support::session_now(&call).await;
+    assert_eq!(current.state, "ended");
+    assert_eq!(
+        current.ended_reason.as_deref(),
+        Some("consultation-end-failed")
+    );
     scene.close(call).await;
 }

@@ -362,7 +362,7 @@ impl Desk {
         let offered = self.offer(call, candidate, operation, connection).await;
         self.join(call, candidate, offered).await
     }
-    async fn request(&self, call: &Call, operation: &str) -> TransitionCommand {
+    pub(crate) async fn request(&self, call: &Call, operation: &str) -> TransitionCommand {
         TransitionCommand {
             operation_id: operation.into(),
             conversation_id: call.cid.clone(),
