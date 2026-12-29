@@ -14032,7 +14032,15 @@
     "crates/connect-server/src/canonical_webrtc.rs#worker",
     "crates/connect-server/src/canonical_webrtc/replacement.rs#start",
     "crates/connect-server/src/canonical_webrtc/replacement.rs#run",
-    "crates/connect-server/src/canonical_webrtc/tests.rs#signaling_host_refuses_unimplemented_trickle_and_unbounded_or_ambiguous_profiles"
+    "crates/connect-server/src/canonical_webrtc/tests.rs#signaling_host_refuses_unimplemented_trickle_and_unbounded_or_ambiguous_profiles",
+    "crates/connect-service/src/canonical_media/owner_telephone/line.rs#Line::receive_tones",
+    "crates/connect-service/src/session_runtime/publications/telephone.rs#SessionRuntime::committed_telephone",
+    "crates/connect-service/src/canonical_sip_signal.rs#Runtime::installed_signal_leg",
+    "crates/connect-service/src/canonical_sip_signal.rs#Installed::subscribe",
+    "crates/connect-service/src/canonical_received_dtmf.rs#Runtime::enqueue_received_dtmf",
+    "crates/connect-store/src/transitions/received_dtmf.rs#Store::prepare_received_dtmf_waiting",
+    "crates/connect-store/src/transitions/received_dtmf.rs#Store::try_start_received_dtmf_write_waiting",
+    "crates/connect-store/src/transitions/received_dtmf.rs#Store::try_record_received_dtmf_outcome_waiting"
   ],
   "TS": [
     "sdk/typescript/src/node_sdk.ts#NodeClient.constructor.create",

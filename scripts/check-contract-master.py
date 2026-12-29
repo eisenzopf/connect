@@ -645,6 +645,7 @@ def graph():
                          ('contracts/private-consultation.md','Read an earlier private transcript'):180,
                          ('contracts/private-consultation.md','When the remote leaves'):216,
                          ('contracts/private-consultation.md','How long the private audio lasts'):230,
+                         ('contracts/private-consultation.md','Answer a consultation'):273,
                          ('contracts/connect-operations.md','Ringing time of outgoing calls'):343,
                          ('contracts/connect-operations.md','Reservations of an unknown operation'):363,
                          ('contracts/connect-transitions.md','Consulting after a handoff'):361,

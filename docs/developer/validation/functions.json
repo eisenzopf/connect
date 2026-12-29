@@ -7284,6 +7284,19 @@
    ]
   }
  },
+ "crates/connect-service/src/canonical_media/owner_telephone/line.rs": {
+  "sha256": "a287be2af4e5a5ea12d0fc7391b1a33c9ffab6af71ba7f40840534583d20a07f",
+  "sites": {
+   "204": [
+    [
+     204,
+     239,
+     "Line::receive_tones"
+    ],
+    []
+   ]
+  }
+ },
  "crates/connect-service/src/canonical_media/owner_turn.rs": {
   "sha256": "cd179ab14d1a27c5197b095039b2215a16d1101607cc107ab1c9df83db798a53",
   "sites": {
@@ -8369,6 +8382,14 @@
  "crates/connect-service/src/canonical_received_dtmf.rs": {
   "sha256": "e0867da01afe7d3ce5cfe9c481dfa3e11a0fd10e56ec56bd51c153003bc68e18",
   "sites": {
+   "64": [
+    [
+     64,
+     113,
+     "Runtime::enqueue_received_dtmf"
+    ],
+    []
+   ],
    "114": [
     [
      114,
@@ -9047,6 +9068,27 @@
      898,
      1041,
      "crate::canonical_runtime::Runtime::run_admitted_member_command"
+    ],
+    []
+   ]
+  }
+ },
+ "crates/connect-service/src/canonical_sip_signal.rs": {
+  "sha256": "584552b002d7421598369cfd6eff1a0cff6fa05b88ee6c8bc9078a23241b5a39",
+  "sites": {
+   "31": [
+    [
+     31,
+     43,
+     "Installed::subscribe"
+    ],
+    []
+   ],
+   "76": [
+    [
+     76,
+     94,
+     "Runtime::installed_signal_leg"
     ],
     []
    ]
@@ -11961,6 +12003,19 @@
      80,
      160,
      "activated"
+    ],
+    []
+   ]
+  }
+ },
+ "crates/connect-service/src/session_runtime/publications/telephone.rs": {
+  "sha256": "6735fb853c8c41b3dfb7bfb329942d6d12cf768c7c1ab8a061c980fc61b7c276",
+  "sites": {
+   "7": [
+    [
+     7,
+     32,
+     "SessionRuntime::committed_telephone"
     ],
     []
    ]
@@ -18341,6 +18396,14 @@
     ],
     []
    ],
+   "455": [
+    [
+     455,
+     631,
+     "Index::recover"
+    ],
+    []
+   ],
    "464": [
     [
      455,
@@ -20126,6 +20189,30 @@
      417,
      429,
      "Store::prepare_received_dtmf"
+    ],
+    []
+   ],
+   "431": [
+    [
+     431,
+     617,
+     "Store::prepare_received_dtmf_waiting"
+    ],
+    []
+   ],
+   "660": [
+    [
+     660,
+     687,
+     "Store::try_start_received_dtmf_write_waiting"
+    ],
+    []
+   ],
+   "700": [
+    [
+     700,
+     710,
+     "Store::try_record_received_dtmf_outcome_waiting"
     ],
     []
    ]

@@ -499,7 +499,7 @@ def build(numbers):
             if graph.items[rule]['kind']=='YAML v3':
                 edge(code,rule,'Current selectors','UCTP scope')
     tone = names['UCTP/dtmf.received']
-    require(tone == 'WIRE-040' and rows['UCTP/dtmf.received']['flows'] == ['signal'],
+    require(tone == 'WIRE-040' and rows['UCTP/dtmf.received']['flows'] == 'signal',
             'Observed tones must follow the signal receipt and delivery rules')
     for clause in ('U6-REQ-0114','U6-REQ-0115'):
         edge(tone, names[clause], 'Tone provenance', 'Observed signal')
