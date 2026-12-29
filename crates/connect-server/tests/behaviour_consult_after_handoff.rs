@@ -560,6 +560,31 @@ async fn key_tones_at(client: &mut CanonicalClient) -> String {
     digits
 }
 
+/// The key tones that arrived here up to now, for somebody who stays in the
+/// call. A read that is given up closes the device's connection
+/// (`CanonicalClient::receive`), and the Session then ends a private talk
+/// whose colleague is gone. So this asks a question of its own and reads up
+/// to the answer.
+async fn key_tones_so_far(client: &mut CanonicalClient, cid: &str, side: &Side) -> String {
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let scope = replace_support::scope(cid, Some(&side.connection), None);
+    let question = json!({"operation_id": "tone-5"});
+    let question = client
+        .send_value("operation.get", question, scope)
+        .await
+        .unwrap();
+    let mut digits = String::new();
+    loop {
+        let frame = client.receive().await.unwrap();
+        if frame.scope(rvoip_uctp::v2::Scope::Reply) == Some(question.as_str()) {
+            return digits;
+        }
+        if frame.kind() == "dtmf.received" {
+            digits += frame.original()["payload"]["digits"].as_str().unwrap();
+        }
+    }
+}
+
 /// Key tones go where the sender's voice goes: to everybody in the public call
 /// after the private talk that led to the handoff, and to the colleague alone
 /// while a later private talk lasts.
@@ -662,7 +687,8 @@ async fn key_tones_follow_the_call_after_a_consulted_handoff() {
         assert!(!on_hold.contains(&private.connection), "{on_hold}");
     }
     assert!(tone!("7", call.old, &first).is_err());
-    assert_eq!(key_tones_at(&mut third.client).await, "4", "agent 3");
+    let at_guest = key_tones_so_far(&mut third.client, &call.cid, &guest).await;
+    assert_eq!(at_guest, "4", "agent 3");
 
     // Back in the public call.
     tokio::select! {
