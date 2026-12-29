@@ -19,7 +19,7 @@ HISTORICAL = "5fa68266322ef1f5354a64931abf92769f3629e192a5d3edec6dcf7049b9ae1c"
 LINUX = "e00052ee33303bd00429de31b952dffd0961589230056167660f86b6fb4282ed"
 # Fingerprint the separate, independently reviewed supplemental receipt.
 # A successful --review is a candidate only. Pinning requires a code review.
-SUPPLEMENT = None
+SUPPLEMENT = "507b1162160771300cfb66ba9eea29df42530675e16a347a797f8da2c33a44ee"
 CALLERS = {
     "crates/connect-service/src/canonical_consultation.rs",
     "crates/connect-service/src/canonical_consultation_return.rs",

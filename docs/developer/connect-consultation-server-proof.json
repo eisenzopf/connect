@@ -1,5 +1,5 @@
 {
-  "description": "The server emitted each decision in an identified test. The 14 original rows were recorded on cloud x86 on December 25, 2026. The five additional rows were observed on Linux aarch64 at the revision below. These bindings establish execution only. Guard, effect and release qualification require separate review. Verify the exported capture with scripts/check-consultation-proof.py --log-dir DIR.",
+  "description": "The server emitted each decision in an identified test. The 14 original rows were recorded on cloud x86 on December 25, 2026. The five additional rows were observed on Linux aarch64 at the revision below. Another twelve rows were verified in the 24-case Linux ARM64 supplement at 96c774367. These bindings establish execution only. Guard, effect and release qualification require separate review. Verify the exported capture with scripts/check-consultation-proof.py --log-dir DIR.",
   "rows": {
     "ORCH-CONSULT/anyone-gone-preparing": [
       "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate.rs#production_private_sip_candidate_owns_fresh_muted_call_and_original_cleanup_eddsa"
@@ -516,6 +516,684 @@
       "crates/connect-server/tests/behaviour_consultation_answer.rs": "a43dace6f70d5ba10a4dd3d7f1b93377d47c93e642a64a5beaf0fee74e12ee9a",
       "crates/connect-server/tests/behaviour_consultation_leaving.rs": "3ff96fffc1b30902c15bb7eb376b8b8e50442107d24b47dc61b8443d79b203b6",
       "crates/connect-server/tests/behaviour_private_consultation.rs": "dba57d9a625ada10d6f84806e358ab9bc3976ca67d0e9b9cf25d99e115050b26"
+    }
+  },
+  "supplement": {
+    "linux": {
+      "binaries": {
+        "behaviour_consult_after_handoff": "caef2a8addc104ce91d891ef056f603057eef06285b29365fff6187ba3730bc1",
+        "behaviour_consultation_answer": "cf446122ebf4e2a338117beaeebb4e5199ac8ebb97a538efd4671b8f16193754",
+        "behaviour_consultation_leaving": "69ed60c324448c32c75275fa52006b05dcec18fa75d471c782efe00dece02f23",
+        "behaviour_private_consultation": "be8e69864bfe9f0377aedeff21e22f92634af3fc0a3ce02515766be94f56f271"
+      },
+      "commit": "96c774367d200867e4c2e81f62916d1617d84ef3",
+      "inputs": {
+        "Cargo.lock": "8be672c7bc498bb55deea1ddd7e5a029c3ffce0a37ef9a70cb8acaccaf47cc12",
+        "docs/developer/connect-contract-master.html": "4d3c9def4d81c7e20933959f43e1ebae74bb105a80889ba96f12a6f6b532c3e5",
+        "orchestration/connect.yaml": "29ed37c804a88e1e92d699223b6500e08c28fd02865ac6e235fb7cd032dc7083"
+      },
+      "platform": "Linux-6.8.0-117-generic-aarch64-with-glibc2.39",
+      "report_sha256": "590ca7abd9b232b4d9ebb9cfaa8491a31a1a0ac39fd7edd2f39f530ecd8f1126",
+      "runs": [
+        {
+          "decision_lines": {
+            "ORCH-CONSULT/cancel-preparing": [
+              11
+            ],
+            "ORCH-CONSULT/consult.reserved": [
+              10
+            ],
+            "ORCH-CONSULT/session.consult-durable": [
+              9
+            ]
+          },
+          "selector": "a_cancelled_consultation_takes_nobody",
+          "sha256": "be9ae3031e5da626bae1859727f5f19185749a6584815ca296424e89c82b909a",
+          "source": "crates/connect-server/tests/behaviour_consultation_answer.rs#a_cancelled_consultation_takes_nobody",
+          "suite": "behaviour_consultation_answer"
+        },
+        {
+          "decision_lines": {
+            "ORCH-CONSULT/cancel-preparing": [
+              11
+            ],
+            "ORCH-CONSULT/consult.reserved": [
+              10
+            ],
+            "ORCH-CONSULT/session.consult-durable": [
+              9
+            ]
+          },
+          "selector": "a_consultation_cancelled_after_the_claim_switches_nobody",
+          "sha256": "5519f12edc2d8043cc649554d65ce168a6eb7b4ce74cbe8aef704f523d4a7216",
+          "source": "crates/connect-server/tests/behaviour_consultation_answer.rs#a_consultation_cancelled_after_the_claim_switches_nobody",
+          "suite": "behaviour_consultation_answer"
+        },
+        {
+          "decision_lines": {
+            "ORCH-CONSULT/anyone-gone-preparing": [
+              11
+            ],
+            "ORCH-CONSULT/consult.reserved": [
+              10
+            ],
+            "ORCH-CONSULT/session.consult-durable": [
+              9
+            ]
+          },
+          "selector": "a_revoked_agent_invites_nobody",
+          "sha256": "e26245f8e65bb87c5b06ea57fabc606db0046ac13b7fd74b45f3a83c064fa93e",
+          "source": "crates/connect-server/tests/behaviour_consultation_answer.rs#a_revoked_agent_invites_nobody",
+          "suite": "behaviour_consultation_answer"
+        },
+        {
+          "decision_lines": {
+            "ORCH-CONSULT/consult.refused": [
+              11
+            ],
+            "ORCH-CONSULT/consult.reserved": [
+              10
+            ],
+            "ORCH-CONSULT/session.consult-durable": [
+              9
+            ]
+          },
+          "selector": "an_agent_revoked_after_the_claim_switches_nobody",
+          "sha256": "072bc7a4223ed0b57e53c60f684fb4cb9c5f38ba836e304fe5592404198b79a1",
+          "source": "crates/connect-server/tests/behaviour_consultation_answer.rs#an_agent_revoked_after_the_claim_switches_nobody",
+          "suite": "behaviour_consultation_answer"
+        },
+        {
+          "decision_lines": {
+            "ORCH-CONSULT/consult.refused": [
+              11
+            ],
+            "ORCH-CONSULT/consult.reserved": [
+              10
+            ],
+            "ORCH-CONSULT/session.consult-durable": [
+              9
+            ]
+          },
+          "selector": "a_person_revoked_after_the_claim_is_not_switched_in",
+          "sha256": "013590612e63794cc64fa579ba48338409d79f54b824413ffa0e0ff3a7deed9e",
+          "source": "crates/connect-server/tests/behaviour_consultation_answer.rs#a_person_revoked_after_the_claim_is_not_switched_in",
+          "suite": "behaviour_consultation_answer"
+        },
+        {
+          "decision_lines": {
+            "ORCH-CONSULT/consult.reserved": [
+              10
+            ],
+            "ORCH-CONSULT/prepare-deadline-preparing": [
+              11
+            ],
+            "ORCH-CONSULT/session.consult-durable": [
+              9
+            ]
+          },
+          "selector": "nobody_joins_after_the_deadline",
+          "sha256": "d29200e170d087f576e7e3b3308e3afa8ac3a14155e40f9ff4ee8fbeb310149f",
+          "source": "crates/connect-server/tests/behaviour_consultation_answer.rs#nobody_joins_after_the_deadline",
+          "suite": "behaviour_consultation_answer"
+        },
+        {
+          "decision_lines": {
+            "ORCH-CONSULT/consult.reserved": [
+              10
+            ],
+            "ORCH-CONSULT/session.consult-durable": [
+              9
+            ],
+            "ORCH-CONSULT/withdrawn-preparing": [
+              11
+            ]
+          },
+          "selector": "somebody_who_was_removed_and_added_again_is_not_the_one_who_was_asked",
+          "sha256": "d12a6e5533c9664abc56736b60bfab84a7f8426fe6956ed1c1fa4f762b2dafa8",
+          "source": "crates/connect-server/tests/behaviour_consultation_answer.rs#somebody_who_was_removed_and_added_again_is_not_the_one_who_was_asked",
+          "suite": "behaviour_consultation_answer"
+        },
+        {
+          "decision_lines": {
+            "ORCH-CONSULT/consult.prepared": [
+              12
+            ],
+            "ORCH-CONSULT/consult.refused": [
+              16
+            ],
+            "ORCH-CONSULT/consult.reserved": [
+              10
+            ],
+            "ORCH-CONSULT/session.consult-durable": [
+              9
+            ]
+          },
+          "selector": "a_revocation_is_not_held_up_by_a_waiting_consultation",
+          "sha256": "504d5db31bfda5039974657be1004de5dff7f5e6b00a624afedeaca9c1a0094c",
+          "source": "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_revocation_is_not_held_up_by_a_waiting_consultation",
+          "suite": "behaviour_consultation_leaving"
+        },
+        {
+          "decision_lines": {
+            "ORCH-CONSULT/consult.prepared": [
+              12
+            ],
+            "ORCH-CONSULT/consult.refused": [
+              15
+            ],
+            "ORCH-CONSULT/consult.reserved": [
+              10
+            ],
+            "ORCH-CONSULT/session.consult-durable": [
+              9
+            ]
+          },
+          "selector": "a_waiting_consultation_that_is_cancelled_gives_the_call_back",
+          "sha256": "0dace4685765feba2857834ff15dfa985b517cf612b8d1748b45653700235c56",
+          "source": "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_waiting_consultation_that_is_cancelled_gives_the_call_back",
+          "suite": "behaviour_consultation_leaving"
+        },
+        {
+          "decision_lines": {
+            "ORCH-CONSULT/consult.prepared": [
+              12
+            ],
+            "ORCH-CONSULT/consult.refused": [
+              15
+            ],
+            "ORCH-CONSULT/consult.reserved": [
+              10
+            ],
+            "ORCH-CONSULT/session.consult-durable": [
+              9
+            ]
+          },
+          "selector": "a_consultation_that_waited_too_long_ends_as_not_in_time",
+          "sha256": "442ccf15448a5181732428ac18296218572e8f162c810643c84daf002ba873b2",
+          "source": "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_consultation_that_waited_too_long_ends_as_not_in_time",
+          "suite": "behaviour_consultation_leaving"
+        },
+        {
+          "decision_lines": {
+            "ORCH-CONSULT/applied-parties-present": [
+              13
+            ],
+            "ORCH-CONSULT/candidate-isolated": [
+              16
+            ],
+            "ORCH-CONSULT/consult.prepared": [
+              12
+            ],
+            "ORCH-CONSULT/consult.reserved": [
+              10
+            ],
+            "ORCH-CONSULT/hold-ended": [
+              17
+            ],
+            "ORCH-CONSULT/party-gone": [
+              14
+            ],
+            "ORCH-CONSULT/remote-fenced-closing": [
+              15
+            ],
+            "ORCH-CONSULT/session.consult-durable": [
+              9
+            ]
+          },
+          "selector": "a_caller_revoked_during_the_shut_off_gets_nothing_back",
+          "sha256": "fd0b2aa26e590d70fa4ee0db9a77f3aa0bd8cfffdf510954e347dbadb6776d81",
+          "source": "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_caller_revoked_during_the_shut_off_gets_nothing_back",
+          "suite": "behaviour_consultation_leaving"
+        },
+        {
+          "decision_lines": {
+            "ORCH-CONSULT/applied-parties-present": [
+              13
+            ],
+            "ORCH-CONSULT/candidate-isolated": [
+              15
+            ],
+            "ORCH-CONSULT/consult.prepared": [
+              12
+            ],
+            "ORCH-CONSULT/consult.reserved": [
+              10
+            ],
+            "ORCH-CONSULT/hold-ended": [
+              17
+            ],
+            "ORCH-CONSULT/party-gone": [
+              14
+            ],
+            "ORCH-CONSULT/remote-fenced-closing": [
+              16
+            ],
+            "ORCH-CONSULT/session.consult-durable": [
+              9
+            ]
+          },
+          "selector": "a_caller_revoked_as_the_call_comes_back_hears_no_more",
+          "sha256": "391c568fd61d8280804b265f87533fb025c5b8edd37a5b25a8e9e7c5253b5874",
+          "source": "crates/connect-server/tests/behaviour_consultation_leaving.rs#a_caller_revoked_as_the_call_comes_back_hears_no_more",
+          "suite": "behaviour_consultation_leaving"
+        },
+        {
+          "decision_lines": {
+            "ORCH-CONSULT/applied-parties-present": [
+              13
+            ],
+            "ORCH-CONSULT/consult.prepared": [
+              12
+            ],
+            "ORCH-CONSULT/consult.reserved": [
+              10
+            ],
+            "ORCH-CONSULT/isolation-failed": [
+              16
+            ],
+            "ORCH-CONSULT/party-gone": [
+              14
+            ],
+            "ORCH-CONSULT/session.consult-durable": [
+              9
+            ]
+          },
+          "selector": "the_session_ends_when_the_shut_off_is_never_confirmed",
+          "sha256": "ce449292555cf258ad94d668f3efdc52243ee131ee28cca7a443d51e1c03887a",
+          "source": "crates/connect-server/tests/behaviour_consultation_leaving.rs#the_session_ends_when_the_shut_off_is_never_confirmed",
+          "suite": "behaviour_consultation_leaving"
+        },
+        {
+          "decision_lines": {
+            "ORCH-CONSULT/applied-parties-present": [
+              13,
+              24
+            ],
+            "ORCH-CONSULT/consult.prepared": [
+              12,
+              23
+            ],
+            "ORCH-CONSULT/consult.reserved": [
+              10,
+              21
+            ],
+            "ORCH-CONSULT/handoff-published": [
+              26
+            ],
+            "ORCH-CONSULT/session.consult-durable": [
+              9,
+              20
+            ],
+            "ORCH-HANDOFF/begin-linked-heard": [
+              25
+            ],
+            "ORCH-RETURN/begin": [
+              14
+            ],
+            "ORCH-RETURN/restored-with-agent": [
+              18
+            ]
+          },
+          "selector": "two_ordinary_callers_consult_return_and_hand_off_without_leaking_private_audio",
+          "sha256": "afcec22d46aada16bc3d4bf48e8c45819f80c336918686881ae25449941e05d0",
+          "source": "crates/connect-server/tests/behaviour_private_consultation.rs#two_ordinary_callers_consult_return_and_hand_off_without_leaking_private_audio",
+          "suite": "behaviour_private_consultation"
+        },
+        {
+          "decision_lines": {
+            "ORCH-CONSULT/applied-parties-present": [
+              20
+            ],
+            "ORCH-CONSULT/consult.prepared": [
+              12,
+              19
+            ],
+            "ORCH-CONSULT/consult.refused": [
+              14
+            ],
+            "ORCH-CONSULT/consult.reserved": [
+              10,
+              17
+            ],
+            "ORCH-CONSULT/handoff-published": [
+              32
+            ],
+            "ORCH-CONSULT/handoff-unpublished-parties-present": [
+              30
+            ],
+            "ORCH-CONSULT/session.consult-durable": [
+              9,
+              16
+            ],
+            "ORCH-HANDOFF/begin-linked-heard": [
+              29,
+              31
+            ],
+            "ORCH-RETURN/begin": [
+              21
+            ],
+            "ORCH-RETURN/refused-parties-present": [
+              26
+            ]
+          },
+          "selector": "private_switch_faults::a_refused_switch_ends_as_failed_and_the_next_request_works",
+          "sha256": "fb6aa0ac61874ad0773be7ac29f5942ae7088b914b553bef4932703e46f6fac4",
+          "source": "crates/connect-server/tests/behaviour/private_switch_faults.rs#a_refused_switch_ends_as_failed_and_the_next_request_works",
+          "suite": "behaviour_private_consultation"
+        },
+        {
+          "decision_lines": {
+            "ORCH-CONSULT/applied-parties-present": [
+              32,
+              46
+            ],
+            "ORCH-CONSULT/consult.prepared": [
+              12,
+              22,
+              31,
+              45
+            ],
+            "ORCH-CONSULT/consult.reserved": [
+              10,
+              20,
+              29,
+              43
+            ],
+            "ORCH-CONSULT/consult.unknown": [
+              17,
+              26
+            ],
+            "ORCH-CONSULT/session.consult-durable": [
+              9,
+              19,
+              28,
+              42
+            ],
+            "ORCH-RETURN/begin": [
+              33,
+              47
+            ],
+            "ORCH-RETURN/unknown": [
+              40,
+              54
+            ]
+          },
+          "selector": "private_switch_faults::an_unproven_switch_is_never_given_a_result_and_the_call_can_still_end",
+          "sha256": "20012487e40febafeffc35f7a155d7c628f397d6f578027eda212c55bcb56bd7",
+          "source": "crates/connect-server/tests/behaviour/private_switch_faults.rs#an_unproven_switch_is_never_given_a_result_and_the_call_can_still_end",
+          "suite": "behaviour_private_consultation"
+        },
+        {
+          "decision_lines": {
+            "ORCH-CONSULT/cancel-preparing": [
+              13
+            ],
+            "ORCH-CONSULT/consult.reserved": [
+              12
+            ],
+            "ORCH-CONSULT/reservation-refused": [
+              10
+            ],
+            "ORCH-CONSULT/session.consult-durable": [
+              9,
+              11
+            ]
+          },
+          "selector": "private_switch_faults::a_refused_reservation_releases_the_original",
+          "sha256": "c7d4adebcdfd7f2a457bc16c1a9f96f625429cc6c9ae28c7c40d9f109ad4e5d1",
+          "source": "crates/connect-server/tests/behaviour/private_switch_faults.rs#a_refused_reservation_releases_the_original",
+          "suite": "behaviour_private_consultation"
+        },
+        {
+          "decision_lines": {
+            "ORCH-CONSULT/cancel-preparing": [
+              15
+            ],
+            "ORCH-CONSULT/consult.reserved": [
+              14
+            ],
+            "ORCH-CONSULT/prepare-deadline-reserving": [
+              10
+            ],
+            "ORCH-CONSULT/reservation-absent": [
+              11
+            ],
+            "ORCH-CONSULT/session.consult-durable": [
+              9,
+              13
+            ]
+          },
+          "selector": "private_switch_faults::an_abandoned_reservation_is_proved_absent_on_rollback",
+          "sha256": "27dd992181e8d565f13ba04216436f626cff108d20df06c672e10b816b2c9729",
+          "source": "crates/connect-server/tests/behaviour/private_switch_faults.rs#an_abandoned_reservation_is_proved_absent_on_rollback",
+          "suite": "behaviour_private_consultation"
+        },
+        {
+          "decision_lines": {
+            "ORCH-CONSULT/late-reservation": [
+              11
+            ],
+            "ORCH-CONSULT/prepare-deadline-reserving": [
+              10
+            ],
+            "ORCH-CONSULT/session.consult-durable": [
+              9
+            ]
+          },
+          "selector": "private_switch_faults::an_abandoned_reservation_is_settled_when_the_commit_arrives",
+          "sha256": "016b5728bd1acf600bb3c4f20e45931b1e9b01e103a70895cf88c0ffd5be9a0a",
+          "source": "crates/connect-server/tests/behaviour/private_switch_faults.rs#an_abandoned_reservation_is_settled_when_the_commit_arrives",
+          "suite": "behaviour_private_consultation"
+        },
+        {
+          "decision_lines": {
+            "ORCH-CONSULT/applied-parties-present": [
+              13
+            ],
+            "ORCH-CONSULT/candidate-isolated": [
+              15
+            ],
+            "ORCH-CONSULT/consult.prepared": [
+              12
+            ],
+            "ORCH-CONSULT/consult.reserved": [
+              10
+            ],
+            "ORCH-CONSULT/hold-end-failed": [
+              19
+            ],
+            "ORCH-CONSULT/party-gone": [
+              14
+            ],
+            "ORCH-CONSULT/session.consult-durable": [
+              9
+            ]
+          },
+          "selector": "private_switch_faults::a_hold_that_cannot_be_lifted_ends_the_session",
+          "sha256": "2e3213757516e1165b4a64b2c94e3acf521f06bb6d7c1526215dbeaf48a72e87",
+          "source": "crates/connect-server/tests/behaviour/private_switch_faults.rs#a_hold_that_cannot_be_lifted_ends_the_session",
+          "suite": "behaviour_private_consultation"
+        },
+        {
+          "decision_lines": {
+            "ORCH-CONSULT/applied-parties-present": [
+              13
+            ],
+            "ORCH-CONSULT/candidate-isolated": [
+              16
+            ],
+            "ORCH-CONSULT/consult.prepared": [
+              12
+            ],
+            "ORCH-CONSULT/consult.reserved": [
+              10
+            ],
+            "ORCH-CONSULT/handoff-unpublished-party-gone": [
+              15
+            ],
+            "ORCH-CONSULT/hold-ended": [
+              17
+            ],
+            "ORCH-CONSULT/session.consult-durable": [
+              9
+            ],
+            "ORCH-HANDOFF/begin-linked-heard": [
+              14
+            ]
+          },
+          "selector": "private_switch_faults::an_unpublished_handoff_loses_its_consulted_device",
+          "sha256": "534535ab0e2de5dd6f8575768f6c6420aea53ec4f6c9844286df117b0bf80de1",
+          "source": "crates/connect-server/tests/behaviour/private_switch_faults.rs#an_unpublished_handoff_loses_its_consulted_device",
+          "suite": "behaviour_private_consultation"
+        },
+        {
+          "decision_lines": {
+            "ORCH-CONSULT/applied-parties-present": [
+              13
+            ],
+            "ORCH-CONSULT/candidate-isolated": [
+              16
+            ],
+            "ORCH-CONSULT/consult.prepared": [
+              12
+            ],
+            "ORCH-CONSULT/consult.reserved": [
+              10
+            ],
+            "ORCH-CONSULT/hold-ended": [
+              17
+            ],
+            "ORCH-CONSULT/session.consult-durable": [
+              9
+            ],
+            "ORCH-RETURN/begin": [
+              14
+            ],
+            "ORCH-RETURN/refused-party-gone": [
+              15
+            ]
+          },
+          "selector": "private_switch_faults::an_unsubmitted_return_loses_its_consulted_device",
+          "sha256": "5f58341e5318af2e0873bbaaab3a2bb594e0344668ffd77ec8efe92aeff97b35",
+          "source": "crates/connect-server/tests/behaviour/private_switch_faults.rs#an_unsubmitted_return_loses_its_consulted_device",
+          "suite": "behaviour_private_consultation"
+        },
+        {
+          "decision_lines": {
+            "ORCH-CONSULT/applied-parties-present": [
+              13,
+              21,
+              35
+            ],
+            "ORCH-CONSULT/consult.prepared": [
+              12,
+              20,
+              34
+            ],
+            "ORCH-CONSULT/consult.reserved": [
+              10,
+              17,
+              32
+            ],
+            "ORCH-CONSULT/handoff-published": [
+              15,
+              40
+            ],
+            "ORCH-CONSULT/session.consult-durable": [
+              9,
+              16,
+              31
+            ],
+            "ORCH-HANDOFF/begin-linked-heard": [
+              14,
+              39
+            ],
+            "ORCH-RETURN/begin": [
+              25
+            ],
+            "ORCH-RETURN/restored-with-agent": [
+              29
+            ]
+          },
+          "selector": "ask_return_ask_and_hand_over_after_a_consulted_handoff",
+          "sha256": "2e01598417d72526f29ec0791223eb74da64aa623b9814499017d4e021de189c",
+          "source": "crates/connect-server/tests/behaviour_consult_after_handoff.rs#ask_return_ask_and_hand_over_after_a_consulted_handoff",
+          "suite": "behaviour_consult_after_handoff"
+        },
+        {
+          "decision_lines": {
+            "ORCH-CONSULT/consult.refused": [
+              12
+            ],
+            "ORCH-CONSULT/consult.reserved": [
+              10
+            ],
+            "ORCH-CONSULT/session.consult-durable": [
+              9
+            ]
+          },
+          "selector": "a_consultation_that_cannot_start_ends_as_failed_with_a_reason",
+          "sha256": "dfed53c697b0b36cd624004d9892be57eb822d44df518af510f695afa23676e0",
+          "source": "crates/connect-server/tests/behaviour_consult_after_handoff.rs#a_consultation_that_cannot_start_ends_as_failed_with_a_reason",
+          "suite": "behaviour_consult_after_handoff"
+        }
+      ],
+      "sources": {
+        "crates/connect-server/tests/behaviour/private_support.rs": "c25ad8904091934071d5b8fe2c54cf2791b8e3205530a892d80875e9d258639e",
+        "crates/connect-server/tests/behaviour/private_switch_faults.rs": "d6b40ee0c555cf444924add0eefab18a3fa47f3247182b5b3d82141e0cfb576f",
+        "crates/connect-server/tests/behaviour_consult_after_handoff.rs": "042a8431fcd1a82e1773709efb9648e75d8be5e08743ce04ebf06e7765acab48",
+        "crates/connect-server/tests/behaviour_consultation_answer.rs": "a43dace6f70d5ba10a4dd3d7f1b93377d47c93e642a64a5beaf0fee74e12ee9a",
+        "crates/connect-server/tests/behaviour_consultation_leaving.rs": "3ff96fffc1b30902c15bb7eb376b8b8e50442107d24b47dc61b8443d79b203b6",
+        "crates/connect-server/tests/behaviour_private_consultation.rs": "dba57d9a625ada10d6f84806e358ab9bc3976ca67d0e9b9cf25d99e115050b26",
+        "crates/connect-service/src/canonical_consultation.rs": "d15ad8bbf92e89e8628dbc86fdf8d94821ed70b892f09df852032cbad7cbe5d0",
+        "crates/connect-service/src/canonical_consultation/ending.rs": "a2657f3da2ff40cbe0021e4af86957b4080bcb8ff77cc7866f3c4e38cb0402db",
+        "crates/connect-service/src/canonical_consultation/live.rs": "d78fa74f1b602606f5516d57f4b88b2341457f60e2a943626b63a021af96f409",
+        "crates/connect-service/src/canonical_consultation_return.rs": "4057a3d94871dea047d1179889d0c3fb526f27b02066174b3935aa9a22d0fe50",
+        "crates/connect-service/src/canonical_media/switch_faults.rs": "2cd3a1cf636546205ee52cf612b0b7f6ce4c8da6ef4bf6f11b8c60130c4f2c3a",
+        "crates/connect-session-runtime/src/session/consultation.rs": "57632584e0484d2de3d5b78301ed4fde9f03c2b2fffa3d246d56322e701ad0bb",
+        "crates/connect-store/src/runtime_membership/topology/attempts/control.rs": "c9f291b346d9176275e2d8572c7019b956b1ee9660de73c8eb49701d0460e9de",
+        "crates/connect-store/src/transitions/consultation_owner.rs": "fa6823f170b874b88ad04f38ccf1e4a83e13dd095ff49684eb089b748bb9340c"
+      }
+    },
+    "rows": {
+      "ORCH-CONSULT/consult.unknown": [
+        "crates/connect-server/tests/behaviour/private_switch_faults.rs#an_unproven_switch_is_never_given_a_result_and_the_call_can_still_end"
+      ],
+      "ORCH-CONSULT/handoff-unpublished-parties-present": [
+        "crates/connect-server/tests/behaviour/private_switch_faults.rs#a_refused_switch_ends_as_failed_and_the_next_request_works"
+      ],
+      "ORCH-CONSULT/handoff-unpublished-party-gone": [
+        "crates/connect-server/tests/behaviour/private_switch_faults.rs#an_unpublished_handoff_loses_its_consulted_device"
+      ],
+      "ORCH-CONSULT/hold-end-failed": [
+        "crates/connect-server/tests/behaviour/private_switch_faults.rs#a_hold_that_cannot_be_lifted_ends_the_session"
+      ],
+      "ORCH-CONSULT/late-reservation": [
+        "crates/connect-server/tests/behaviour/private_switch_faults.rs#an_abandoned_reservation_is_settled_when_the_commit_arrives"
+      ],
+      "ORCH-CONSULT/prepare-deadline-reserving": [
+        "crates/connect-server/tests/behaviour/private_switch_faults.rs#an_abandoned_reservation_is_proved_absent_on_rollback",
+        "crates/connect-server/tests/behaviour/private_switch_faults.rs#an_abandoned_reservation_is_settled_when_the_commit_arrives"
+      ],
+      "ORCH-CONSULT/reservation-absent": [
+        "crates/connect-server/tests/behaviour/private_switch_faults.rs#an_abandoned_reservation_is_proved_absent_on_rollback"
+      ],
+      "ORCH-CONSULT/reservation-refused": [
+        "crates/connect-server/tests/behaviour/private_switch_faults.rs#a_refused_reservation_releases_the_original"
+      ],
+      "ORCH-CONSULT/withdrawn-preparing": [
+        "crates/connect-server/tests/behaviour_consultation_answer.rs#somebody_who_was_removed_and_added_again_is_not_the_one_who_was_asked"
+      ],
+      "ORCH-RETURN/refused-parties-present": [
+        "crates/connect-server/tests/behaviour/private_switch_faults.rs#a_refused_switch_ends_as_failed_and_the_next_request_works"
+      ],
+      "ORCH-RETURN/refused-party-gone": [
+        "crates/connect-server/tests/behaviour/private_switch_faults.rs#an_unsubmitted_return_loses_its_consulted_device"
+      ],
+      "ORCH-RETURN/unknown": [
+        "crates/connect-server/tests/behaviour/private_switch_faults.rs#an_unproven_switch_is_never_given_a_result_and_the_call_can_still_end"
+      ]
     }
   }
 }

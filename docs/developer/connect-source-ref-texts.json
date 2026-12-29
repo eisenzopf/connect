@@ -2486,7 +2486,7 @@
    "Use [private custody](connect-operations.md#runtime-ownership-and-journal-checkpoints)": 1
   },
   "crates/connect-client/src/canonical.rs": {
-   "async fn open_inner(mut config: CanonicalClientConfig) -> Result<Self> {": 1,
+   "async fn open_inner(": 1,
    "async fn write(&mut self, value: Value, signed: bool) -> Result<()> {": 1,
    "client.write(response, true).await?;": 1,
    "let (code, message) = match code {": 2,
@@ -4656,7 +4656,7 @@
  },
  "docs/developer/connect-sdk-routes.json": {
   "crates/connect-client/src/canonical.rs": {
-   "async fn write_observed(": 19
+   "async fn write_observed(": 28
   },
   "crates/connect-client/src/canonical/calls.rs": {
    "pub async fn close_conversation(": 1,
@@ -4665,7 +4665,8 @@
   },
   "crates/connect-client/src/canonical/exchange.rs": {
    "pub(crate) async fn begin_exchange_until(": 28,
-   "pub(crate) fn accept_exchange_frame_at(": 6
+   "pub(crate) fn accept_exchange_frame_at(": 6,
+   "self.write_observed(value, true, sent, until),": 9
   },
   "crates/connect-client/src/sdk.rs": {
    "async fn request(": 26,
@@ -6913,7 +6914,6 @@
    "pub async fn issue_user_delegation(": 1
   },
   "crates/connect-client/src/canonical.rs": {
-   ".await\n.map_err(|_| ClientError::Timeout)?\n}": 3,
    "fn remote_error(code: u64) -> ClientError {": 1,
    "pub async fn keepalive(&mut self) -> Result<String> {": 1,
    "pub async fn receive(&mut self) -> Result<Envelope> {": 18,
@@ -6922,6 +6922,7 @@
    "pub async fn request(&mut self, payload: Payload, scope: CommandScope) -> Result<ReplyBatch> {": 3,
    "pub fn ack(&self) -> Result<&payloads::Ack> {": 1,
    "pub fn step_up_request(&self) -> Option<&payloads::IdentityStepUpRequest> {": 1,
+   "tokio::time::timeout_at(until, Self::open_inner(config, &mut opening_endpoint))": 3,
    "}\n}\nimpl CanonicalClient {": 4
   },
   "crates/connect-client/src/canonical/calls.rs": {

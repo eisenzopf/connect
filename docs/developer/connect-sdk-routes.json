@@ -34,7 +34,7 @@
       {
         "layer": "client",
         "fn": "CanonicalClient::write_observed",
-        "ref": "crates/connect-client/src/canonical.rs:402",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
@@ -172,7 +172,7 @@
       {
         "layer": "client",
         "fn": "CanonicalClient::write_observed",
-        "ref": "crates/connect-client/src/canonical.rs:402",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
@@ -313,7 +313,7 @@
       {
         "layer": "client",
         "fn": "CanonicalClient::write_observed",
-        "ref": "crates/connect-client/src/canonical.rs:402",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
@@ -439,7 +439,7 @@
       {
         "layer": "client",
         "fn": "CanonicalClient::write_observed",
-        "ref": "crates/connect-client/src/canonical.rs:402",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
@@ -601,7 +601,7 @@
       {
         "layer": "client",
         "fn": "CanonicalClient::write_observed",
-        "ref": "crates/connect-client/src/canonical.rs:402",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
@@ -763,7 +763,7 @@
       {
         "layer": "client",
         "fn": "CanonicalClient::write_observed",
-        "ref": "crates/connect-client/src/canonical.rs:402",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
@@ -949,7 +949,7 @@
       {
         "layer": "client",
         "fn": "CanonicalClient::write_observed",
-        "ref": "crates/connect-client/src/canonical.rs:402",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and serialize the canonical envelope for the transport."
       },
       {
@@ -1529,7 +1529,7 @@
       {
         "layer": "client",
         "fn": "CanonicalClient::write_observed",
-        "ref": "crates/connect-client/src/canonical.rs:402",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and serialize the canonical envelope for the transport."
       },
       {
@@ -2055,7 +2055,7 @@
       {
         "layer": "client",
         "fn": "CanonicalClient::write_observed",
-        "ref": "crates/connect-client/src/canonical.rs:402",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and serialize the canonical envelope for the transport."
       },
       {
@@ -2581,7 +2581,7 @@
       {
         "layer": "client",
         "fn": "CanonicalClient::write_observed",
-        "ref": "crates/connect-client/src/canonical.rs:402",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and serialize the canonical envelope for the transport."
       },
       {
@@ -3060,7 +3060,11 @@
         "layer": "client",
         "fn": "CanonicalClient::begin_exchange_until",
         "ref": "crates/connect-client/src/canonical/exchange.rs:142",
-        "note": "Write a signed UCTP request with a fresh transport ID."
+        "note": "Sign and submit this correlated request through write_observed. A submitted frame stays owned until its response or transport deadline.",
+        "branch_refs": [
+          "crates/connect-client/src/canonical/exchange.rs:156",
+          "crates/connect-client/src/canonical.rs:418"
+        ]
       },
       {
         "layer": "service",
@@ -3273,7 +3277,11 @@
         "layer": "client",
         "fn": "CanonicalClient::begin_exchange_until",
         "ref": "crates/connect-client/src/canonical/exchange.rs:142",
-        "note": "Write a signed UCTP request with a fresh transport ID."
+        "note": "Sign and submit this correlated request through write_observed. A submitted frame stays owned until its response or transport deadline.",
+        "branch_refs": [
+          "crates/connect-client/src/canonical/exchange.rs:156",
+          "crates/connect-client/src/canonical.rs:418"
+        ]
       },
       {
         "layer": "service",
@@ -3482,7 +3490,11 @@
         "layer": "client",
         "fn": "CanonicalClient::begin_exchange_until",
         "ref": "crates/connect-client/src/canonical/exchange.rs:142",
-        "note": "Write a signed UCTP request with a fresh transport ID."
+        "note": "Sign and submit this correlated request through write_observed. A submitted frame stays owned until its response or transport deadline.",
+        "branch_refs": [
+          "crates/connect-client/src/canonical/exchange.rs:156",
+          "crates/connect-client/src/canonical.rs:418"
+        ]
       },
       {
         "layer": "service",
@@ -3708,7 +3720,7 @@
       {
         "layer": "client",
         "fn": "CanonicalClient::write_observed",
-        "ref": "crates/connect-client/src/canonical.rs:402",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and serialize the canonical envelope for the transport."
       },
       {
@@ -4266,7 +4278,7 @@
       {
         "layer": "client",
         "fn": "CanonicalClient::write_observed",
-        "ref": "crates/connect-client/src/canonical.rs:402",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and serialize the canonical envelope for the transport."
       },
       {
@@ -4797,7 +4809,11 @@
         "layer": "client",
         "fn": "CanonicalClient::begin_exchange_until",
         "ref": "crates/connect-client/src/canonical/exchange.rs:142",
-        "note": "Write a signed UCTP request with a fresh transport ID."
+        "note": "Sign and submit this correlated request through write_observed. A submitted frame stays owned until its response or transport deadline.",
+        "branch_refs": [
+          "crates/connect-client/src/canonical/exchange.rs:156",
+          "crates/connect-client/src/canonical.rs:418"
+        ]
       },
       {
         "layer": "service",
@@ -4983,7 +4999,11 @@
         "layer": "client",
         "fn": "CanonicalClient::begin_exchange_until",
         "ref": "crates/connect-client/src/canonical/exchange.rs:142",
-        "note": "Write a signed UCTP request with a fresh transport ID."
+        "note": "Sign and submit this correlated request through write_observed. A submitted frame stays owned until its response or transport deadline.",
+        "branch_refs": [
+          "crates/connect-client/src/canonical/exchange.rs:156",
+          "crates/connect-client/src/canonical.rs:418"
+        ]
       },
       {
         "layer": "service",
@@ -5187,7 +5207,11 @@
         "layer": "client",
         "fn": "CanonicalClient::begin_exchange_until",
         "ref": "crates/connect-client/src/canonical/exchange.rs:142",
-        "note": "Write a signed UCTP request with a fresh transport ID."
+        "note": "Sign and submit this correlated request through write_observed. A submitted frame stays owned until its response or transport deadline.",
+        "branch_refs": [
+          "crates/connect-client/src/canonical/exchange.rs:156",
+          "crates/connect-client/src/canonical.rs:418"
+        ]
       },
       {
         "layer": "service",
@@ -5270,7 +5294,7 @@
       {
         "layer": "service",
         "fn": "NativeMove::dispatch_cut",
-        "ref": "crates/connect-service/src/canonical_media/owner_execution.rs:378",
+        "ref": "crates/connect-service/src/canonical_media/owner_execution.rs:373",
         "note": "Run the signed device completion job for the issued plan. A telephone retains its own settlement ticket."
       },
       {
@@ -5296,19 +5320,19 @@
           "crates/connect-service/src/canonical_media/owner_execution.rs:250",
           "crates/connect-service/src/canonical_media/owner_execution.rs:265",
           "crates/connect-service/src/canonical_media/owner_execution.rs:297",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:313",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:426",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:308",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:421",
           "crates/connect-service/src/canonical_media/owner_video/release.rs:312"
         ]
       },
       {
         "layer": "service",
         "fn": "Replacer::publish_installed",
-        "ref": "crates/connect-service/src/session_runtime/replace/operations.rs:540",
+        "ref": "crates/connect-service/src/session_runtime/replace/operations.rs:544",
         "note": "Seal the matching cut only while custody is current. Native and WebRTC installation supplies a publication pin. Telephone settlement enters through publish_while_current without a pin.",
         "branch_refs": [
           "crates/connect-service/src/session_runtime/replace/telephone/call/worker.rs:105",
-          "crates/connect-service/src/session_runtime/replace/operations.rs:529"
+          "crates/connect-service/src/session_runtime/replace/operations.rs:533"
         ]
       },
       {
@@ -5415,7 +5439,11 @@
         "layer": "client",
         "fn": "CanonicalClient::begin_exchange_until",
         "ref": "crates/connect-client/src/canonical/exchange.rs:142",
-        "note": "Write a signed UCTP request with a fresh transport ID."
+        "note": "Sign and submit this correlated request through write_observed. A submitted frame stays owned until its response or transport deadline.",
+        "branch_refs": [
+          "crates/connect-client/src/canonical/exchange.rs:156",
+          "crates/connect-client/src/canonical.rs:418"
+        ]
       },
       {
         "layer": "service",
@@ -5625,7 +5653,11 @@
         "layer": "client",
         "fn": "CanonicalClient::begin_exchange_until",
         "ref": "crates/connect-client/src/canonical/exchange.rs:142",
-        "note": "Write a signed UCTP request with a fresh transport ID."
+        "note": "Sign and submit this correlated request through write_observed. A submitted frame stays owned until its response or transport deadline.",
+        "branch_refs": [
+          "crates/connect-client/src/canonical/exchange.rs:156",
+          "crates/connect-client/src/canonical.rs:418"
+        ]
       },
       {
         "layer": "service",
@@ -5849,7 +5881,11 @@
         "layer": "client",
         "fn": "CanonicalClient::begin_exchange_until",
         "ref": "crates/connect-client/src/canonical/exchange.rs:142",
-        "note": "Write a signed UCTP request with a fresh transport ID."
+        "note": "Sign and submit this correlated request through write_observed. A submitted frame stays owned until its response or transport deadline.",
+        "branch_refs": [
+          "crates/connect-client/src/canonical/exchange.rs:156",
+          "crates/connect-client/src/canonical.rs:418"
+        ]
       },
       {
         "layer": "service",
@@ -6078,7 +6114,7 @@
       {
         "layer": "client",
         "fn": "CanonicalClient::write_observed",
-        "ref": "crates/connect-client/src/canonical.rs:402",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
@@ -6224,7 +6260,7 @@
       {
         "layer": "client",
         "fn": "CanonicalClient::write_observed",
-        "ref": "crates/connect-client/src/canonical.rs:402",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
@@ -6451,7 +6487,7 @@
       {
         "layer": "client",
         "fn": "CanonicalClient::write_observed",
-        "ref": "crates/connect-client/src/canonical.rs:402",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
@@ -6606,7 +6642,7 @@
       {
         "layer": "client",
         "fn": "CanonicalClient::write_observed",
-        "ref": "crates/connect-client/src/canonical.rs:402",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
@@ -6811,7 +6847,7 @@
       {
         "layer": "client",
         "fn": "CanonicalClient::write_observed",
-        "ref": "crates/connect-client/src/canonical.rs:402",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
@@ -7157,7 +7193,7 @@
       {
         "layer": "client",
         "fn": "CanonicalClient::write_observed",
-        "ref": "crates/connect-client/src/canonical.rs:402",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
@@ -7375,7 +7411,7 @@
       {
         "layer": "client",
         "fn": "CanonicalClient::write_observed",
-        "ref": "crates/connect-client/src/canonical.rs:402",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
