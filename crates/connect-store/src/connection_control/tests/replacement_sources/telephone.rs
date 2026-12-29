@@ -101,8 +101,10 @@ fn setup_policy(
     String,
     String,
 ) {
-    let (mut f, _, _, mut command, sources) = fixture_with_sources();
-    f.install_signal_writer();
+    // This Store fixture establishes a standalone route first. Signal fixtures
+    // mount the writer after publication. Mounting it here starts the recovery
+    // fence and correctly refuses standalone replacement admission.
+    let (f, _, _, mut command, sources) = fixture_with_sources();
     let (endpoint_id, route_admin) = destination(&f);
     command.intent = TransitionIntent::Replace {
         endpoint_id: Some(endpoint_id.clone()),
