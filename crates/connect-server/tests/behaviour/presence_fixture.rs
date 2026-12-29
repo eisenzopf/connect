@@ -5,7 +5,8 @@
 //! (reused read-only from `support/canonical_listener_fixture.rs`). A device
 //! joins a Session with `connection.offer` and real PCMU datagrams, and leaves
 //! with `connection.end`. Observation is through public SDK reads (canonical
-//! HTTP snapshot and operation status) and events a device receives. Setup uses
+//! HTTP snapshot and operation status), authorized journal events and the
+//! installed runtime’s confirmed flow and reconnect projections. Setup uses
 //! operator provisioning only (endpoints, signing keys, credentials, grace
 //! policy); no test reads or writes a table.
 #![allow(dead_code, clippy::unwrap_used)]
@@ -166,6 +167,12 @@ pub fn peer_device(f: &Fixture, index: usize) -> CanonicalClientConfig {
 /// Create the Conversation and an accepted voice Session. The peer accepts
 /// over HTTP, so no device of either party is connected afterwards.
 pub async fn accepted_call(f: &Fixture, peer_token: &str) -> Call {
+    let call = invited_call(f).await;
+    accept(f, &call, peer_token).await;
+    call
+}
+
+async fn invited_call(f: &Fixture) -> Call {
     let mut source = http_source(f).await;
     let mut input =
         connect_client::conversations::CreateRequest::persistent(vec![f.peer.identity_id.clone()]);
@@ -203,6 +210,10 @@ pub async fn accepted_call(f: &Fixture, peer_token: &str) -> Call {
         })
         .await
         .unwrap();
+    call
+}
+
+async fn accept(f: &Fixture, call: &Call, peer_token: &str) {
     let mut peer = CanonicalHttpClient::open(http_as(f, peer_token))
         .await
         .unwrap();
@@ -218,7 +229,26 @@ pub async fn accepted_call(f: &Fixture, peer_token: &str) -> Call {
     })
     .await
     .unwrap();
-    call
+}
+
+/// The real receipt wake also covers a second device, which produces no join hint.
+async fn confirmed_flows(f: &Fixture, call: &Call, expected: &[&str]) {
+    let (view, flows, started) = tokio::time::timeout(
+        Duration::from_secs(8),
+        f.server
+            .service
+            .session_activation_for_test(&call.cid, SID, expected.len()),
+    )
+    .await
+    .expect("confirmed public flows")
+    .expect("installed Session");
+    assert_eq!(view.id, SID);
+    assert_eq!(view.conversation_id, call.cid);
+    assert_eq!(
+        flows.iter().map(|v| v.connid.as_str()).collect::<Vec<_>>(),
+        expected
+    );
+    assert_eq!(started.is_some(), view.state == "active");
 }
 
 /// An ordinary HTTP credential for the peer identity (no device).

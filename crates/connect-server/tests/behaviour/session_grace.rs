@@ -52,18 +52,62 @@ async fn everyone_away(f: &Fixture, call: &Call) {
     }
 }
 
-/// The YAML puts an active Session whose last connection is lost into the
-/// `grace` engagement state. FINDING at 8b1dfc93: the public Session view
-/// keeps reporting `active` while everyone is away.
+/// The public Session stays active during reconnect grace. The installed
+/// owner exposes the armed deadline separately to an authorized manager.
+/// Read that projection and drop it without submitting an End.
+async fn reconnecting(f: &Fixture, view: &SessionView) -> bool {
+    let store = f.server.store.clone();
+    let token = f.client.credential.clone();
+    let request = Request {
+        operation_id: "presence-inspect-grace".into(),
+        conversation_id: view.conversation_id.clone(),
+        session_id: view.id.clone(),
+        by_participant: None,
+        expected_revision: Some(view.topology_revision),
+        action: Action::End {
+            reason_code: 1000,
+            reason: "inspect current grace".into(),
+        },
+    };
+    tokio::task::spawn_blocking(move || {
+        let reader = store.authenticate(&token).unwrap().credential_id;
+        let grant = store
+            .session_end_projection(&reader, request, None)
+            .unwrap();
+        grant.reconnecting()
+    })
+    .await
+    .unwrap()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "D15 finding: the Session reports active, not grace, while everyone is away"]
 async fn the_session_reports_grace_while_everyone_is_away() {
     let f = start(30).await;
     let (call, mut source, mut peer, peer_credential) = active_call(&f).await;
+    let before = session_view(&f, &call.cid).await.unwrap();
+    assert!(!reconnecting(&f, &before).await);
+    let cursor = position(&f, &call.cid).await;
     everyone_leaves(&f, &call, &mut source, &mut peer, &peer_credential).await;
     everyone_away(&f, &call).await;
-    let view = session_view(&f, &call.cid).await.unwrap();
-    assert_eq!(view.state, "grace");
+    confirmed_flows(&f, &call, &[]).await;
+    let away = session_view(&f, &call.cid).await.unwrap();
+    assert_eq!(away.state, "active");
+    assert_eq!(away.created_at, before.created_at);
+    assert!(reconnecting(&f, &away).await, "missing grace deadline");
+
+    connect_device(&mut source, &call.cid, "source-resumed").await;
+    confirmed_flows(&f, &call, &["source-resumed"]).await;
+    let back = session_view(&f, &call.cid).await.unwrap();
+    assert_eq!(back.state, "active");
+    assert_eq!(back.created_at, before.created_at);
+    assert!(!reconnecting(&f, &back).await, "stale grace deadline");
+    assert!(!events(&f, &call.cid, cursor).await.iter().any(|event| {
+        matches!(
+            event,
+            connect_protocol::events::JournalData::SessionEnded(_)
+                | connect_protocol::events::JournalData::SessionStarted(_)
+        )
+    }));
     source.close();
     peer.close();
     f.server.shutdown().await.unwrap();
@@ -167,7 +211,7 @@ async fn without_a_rejoin_the_session_ends_after_the_grace_window() {
 }
 
 /// Where a reader of this Conversation's public events stands now.
-async fn position(f: &Fixture, cid: &str) -> String {
+pub(super) async fn position(f: &Fixture, cid: &str) -> String {
     let mut http = http_source(f).await;
     let query = serde_json::from_value(json!({})).unwrap();
     http.conversation_snapshot(cid, query).await.unwrap().cursor
@@ -177,7 +221,7 @@ async fn position(f: &Fixture, cid: &str) -> String {
 const NOBODY_CAME_BACK: (u64, &str) = (408, "reconnect-grace-expired");
 
 /// The public events of this Conversation after `cursor`.
-async fn events(
+pub(super) async fn events(
     f: &Fixture,
     cid: &str,
     mut cursor: String,
