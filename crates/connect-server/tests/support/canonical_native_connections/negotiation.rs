@@ -193,6 +193,39 @@ async fn production_native_initial_codec_selection_uses_offered_fallback_within_
             assert_eq!(effects, 0, "{case} must fail before an effect");
             authority_refusals.push(json!({"case":case,"request_id":id,"request_payload":offered,"refusal":refusal.original(),"effects":effects}));
         }
+        // Somebody who may not offer as this participant learns nothing
+        // about the offer itself: the wrong transport is not told to them.
+        let mut offered = target_offer.clone();
+        offered["by_participant"] = json!(peer);
+        offered["substrate"] = json!("webtransport");
+        let id = target
+            .send_value(
+                "connection.offer",
+                offered,
+                CommandScope {
+                    conversation_id: Some(cid.clone()),
+                    session_id: Some("native-session".into()),
+                    connection_id: Some("fallback-neither".into()),
+                    operation_id: Some("fallback-neither".into()),
+                    expected_revision: Some(0),
+                },
+            )
+            .await
+            .unwrap();
+        let refusal = target.receive_control().await.unwrap();
+        assert_eq!(refusal.original()["in_reply_to"], id);
+        assert_eq!(refusal.kind(), "error", "{:?}", refusal.original());
+        assert_eq!(refusal.original()["payload"]["code"], 403);
+        assert_eq!(refusal.original()["payload"]["category"], "auth");
+        let barrier = target.keepalive().await.unwrap();
+        loop {
+            let frame = target.receive_control().await.unwrap();
+            assert_eq!(frame.kind(), "ack", "{:?}", frame.original());
+            if frame.original()["in_reply_to"] == barrier {
+                break;
+            }
+            assert_eq!(frame.original()["in_reply_to"], id);
+        }
         let (mut source_side, mut target_side) = (source, target);
         codecs::decoded_audio(&source_side, &mut target_side, sh, 0, th, 0, 40000).await;
         codecs::decoded_audio(&target_side, &mut source_side, th, 0, sh, 0, 40200).await;
