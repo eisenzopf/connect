@@ -29,7 +29,7 @@ import { BrowserMediaPeer, } from "./browser_media.js";
 import { BrowserMediaCapture, } from "./browser_media_capture.js";
 import { BrowserMediaRenderer } from "./browser_media_renderer.js";
 import { problemKind, problemUncertain } from "./canonical_validation.js";
-import { ConnectError } from "./errors.js";
+import { ConnectError, unsettledReadRefusal } from "./errors.js";
 import { canonicalJson, parseCanonicalJson, jsonObject, } from "./uctp_json.js";
 import { identifier } from "./uctp_wire.js";
 export class BrowserSdkError extends CanonicalError {
@@ -697,13 +697,24 @@ class State {
         const budget = new Budget(options), peer = this.peer, epoch = this.owner.status.physicalEpoch;
         let page, cursor, revision, bytes = 0;
         const facts = [], pages = new Set();
+        // A snapshot refused because a change is still being saved is asked
+        // again at most this often in all. The server waits for the save
+        // inside each read, so no timer runs here.
+        let unsettled = 3;
         for (let i = 0; i < 256; i++) {
             let batch;
-            try {
-                batch = await this.owner.recoverConversation({ conversationId: cid, page, limit: 63 }, budget.options());
-            }
-            catch (e) {
-                throw translated(e, "read-only");
+            for (;;) {
+                try {
+                    batch = await this.owner.recoverConversation({ conversationId: cid, page, limit: 63 }, budget.options());
+                    break;
+                }
+                catch (e) {
+                    if (unsettled > 0 && unsettledReadRefusal(e)) {
+                        unsettled--;
+                        continue;
+                    }
+                    throw translated(e, "read-only");
+                }
             }
             this.observe(peer, epoch);
             if (batch.kind !== "snapshot" || batch.frames.length !== 1)

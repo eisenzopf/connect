@@ -571,3 +571,14 @@ test('every Session snapshot field has a type counterexample in the browser and 
   });
  }
 });
+for(const refusals of [2,9])test(`a snapshot refused ${refusals} times while a change is being saved is asked again at most three times`,()=>scenario(async({client,f,setSnapshotHook})=>{
+ let left=refusals;
+ setSnapshotHook(async frame=>{if(left===0)return false;left--;await f.socket().emit('error',{code:503,category:'state',reason:'session_unavailable'},frame.id,frame);return true;});
+ const read=()=>client.conversations.byId(id('room')).refresh(opts),asked=()=>f.sent.filter(v=>v.type==='conversation.get').length;
+ if(refusals===2){await read();assert.equal(asked(),3);}
+ else{await assert.rejects(read,e=>e instanceof BrowserSdkError&&e.certainty==='read-only');assert.equal(asked(),4);}
+}));
+test('a snapshot refused for another reason is not asked again',()=>scenario(async({client,f,setSnapshotHook})=>{
+ setSnapshotHook(async frame=>{await f.socket().emit('error',{code:503,category:'storage',reason:'storage_unavailable'},frame.id,frame);return true;});
+ await assert.rejects(()=>client.conversations.byId(id('room')).refresh(opts));assert.equal(f.sent.filter(v=>v.type==='conversation.get').length,1);
+}));
