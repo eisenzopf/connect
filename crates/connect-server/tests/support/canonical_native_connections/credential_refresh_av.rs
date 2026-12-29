@@ -595,6 +595,34 @@ async fn exercise(f: &Fixture, remove_subscription: bool) {
         store.authenticate(&config.credential).is_ok(),
         "only exact successor credential was revoked"
     );
+    // The rights half on the wire: the device's connection rested on the
+    // successor alone. The old credential was never withdrawn and still reads
+    // the conversation over HTTP, yet the connection it once carried is gone
+    // with the successor.
+    let mut old_config = canonical_http_config(f);
+    old_config.credential = config.credential.clone();
+    let mut old_http = connect_client::canonical::CanonicalHttpClient::open(old_config)
+        .await
+        .expect("the old credential still opens a wire session");
+    let page = old_http
+        .conversation_snapshot(
+            &conversation,
+            rvoip_uctp::v2::payloads::ConversationGet {
+                page: None,
+                limit: None,
+            },
+        )
+        .await
+        .expect("the old credential still reads the conversation");
+    let after = page
+        .items
+        .iter()
+        .find(|item| item["kind"] == "connection" && item["data"]["connection_id"] == CHANGING);
+    eprintln!("the changing connection after its successor was revoked: {after:?}");
+    assert!(
+        after.is_none_or(|item| item["data"]["state"] != "ready"),
+        "the connection outlived its successor credential: {after:?}"
+    );
     let marker = Marker {
         audio: 0xa8,
         phase: 3,
