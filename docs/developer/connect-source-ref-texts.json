@@ -607,7 +607,7 @@
   },
   "crates/connect-service/src/canonical_media/owner_revocation.rs": {
    "async fn target_loss(": 1,
-   "pub(crate) fn watch_authority(self: &Arc<Self>) {": 1
+   "pub(crate) fn watch_authority(self: &Arc<Self>, handle: &tokio::runtime::Handle) {": 1
   },
   "crates/connect-service/src/canonical_media/owner_setup.rs": {
    "pub(crate) fn bind_setup(&self, accepted: &AcceptedRef) -> Result<()> {": 1,
@@ -738,7 +738,6 @@
   "crates/connect-service/src/canonical_sessions.rs": {
    "// A dropped HTTP or peer waiter must not abandon a fenced owner.": 1,
    "async fn settled_session_decisions_require_current_http_target_access() {": 1,
-   "let checked = request.clone();\nlet proof = tokio::task::spawn_blocking(move || {\nlet peer = authority": 1,
    "let mut request = Request {": 1,
    "let proof = tokio::task::spawn_blocking(move || {\nlet peer = authority\n.as_ref()": 1,
    "pub(crate) async fn run_member_command(": 1,
@@ -748,6 +747,7 @@
    "pub(crate) fn run_admitted_member_command(": 1,
    "runtime.stop.cancel();\n}\n}": 1,
    "self.run_admitted_member_command(proof, request, signed, pending, current, None)": 1,
+   "}\nlet peer = authority\n.as_ref()": 1,
    "}\n};\nlet aggregate = route.is_some();": 1
   },
   "crates/connect-service/src/canonical_subscriptions.rs": {
@@ -1124,7 +1124,7 @@
    "Event::SessionCancel,": 1
   },
   "crates/connect-session-runtime/src/membership/lifecycle/ending.rs": {
-   "match grace(engagement, Event::SessionEnd, &inputs) {": 1
+   "match grace_with_row(engagement, Event::SessionEnd, &inputs) {": 1
   },
   "crates/connect-session-runtime/src/membership/lifecycle/invitations.rs": {
    "match self.reserve_invitation(current, Some(0), targets, fits)? {": 1
@@ -2942,7 +2942,7 @@
   },
   "crates/connect-service/src/canonical_media/owner_revocation.rs": {
    "async fn target_loss(": 4,
-   "pub(crate) fn watch_authority(self: &Arc<Self>) {": 4
+   "pub(crate) fn watch_authority(self: &Arc<Self>, handle: &tokio::runtime::Handle) {": 4
   },
   "crates/connect-service/src/canonical_media/owner_setup.rs": {
    "fn setup_transport(endpoint: &EndpointTransport) -> Option<ReplacementTransport> {": 1,
@@ -3118,7 +3118,6 @@
    "// A dropped HTTP or peer waiter must not abandon a fenced owner.": 1,
    "if let Some(record) = runtime.close_operation(identity, operation, claim)? {": 1,
    "let Some(record) = runtime.session_operation(identity, operation) else {": 1,
-   "let checked = request.clone();\nlet proof = tokio::task::spawn_blocking(move || {\nlet peer = authority": 1,
    "let proof = tokio::task::spawn_blocking(move || {\nlet peer = authority\n.as_ref()": 1,
    "let route = runtime.codec_book.route(identity, operation)?;": 1,
    "pub(crate) async fn run_member_command(": 2,
@@ -3128,7 +3127,8 @@
    "pub(crate) async fn session_until(": 4,
    "pub(crate) fn run_admitted_member_command(": 1,
    "runtime.stop.cancel();\n}\n}": 1,
-   "self.run_admitted_member_command(proof, request, signed, pending, current, None)": 1
+   "self.run_admitted_member_command(proof, request, signed, pending, current, None)": 1,
+   "}\nlet peer = authority\n.as_ref()": 1
   },
   "crates/connect-service/src/canonical_subscriptions.rs": {
    "pub(crate) async fn subscribe(": 2
@@ -3558,7 +3558,7 @@
    "pub fn set_role(": 1
   },
   "crates/connect-session-runtime/src/membership/lifecycle/ending.rs": {
-   "match grace(engagement, Event::SessionEnd, &inputs) {": 1
+   "match grace_with_row(engagement, Event::SessionEnd, &inputs) {": 1
   },
   "crates/connect-session-runtime/src/membership/lifecycle/invitations.rs": {
    "Refusal::Ended": 1,
@@ -5108,7 +5108,7 @@
    "pub(crate) fn execute_with_task(": 6,
    "receipt::submit(": 1,
    "runtime.stage_consultation_accept(first, tick(self.clock), draft)?": 1,
-   "self.execute_with_task(admission, request, None, current, publish)": 1,
+   "self.execute_with_task(admission, request, None, false, current, publish)": 1,
    "views.commit_live(proposal, seq, &confirmed, slot)?;": 6
   },
   "crates/connect-service/src/session_runtime/membership_journal/close_journal/driver.rs": {
@@ -5160,7 +5160,7 @@
    "pub(super) async fn join_end(": 1,
    "pub(super) fn publish(": 6,
    "s.confirm_staged_end(stamp, &turn, correlated, same),": 1,
-   "s.reserve_staged_end(stamp, &admission.actor, request.expected_revision);": 1,
+   "s.reserve_staged_end(stamp, &admission.actor, request.expected_revision)": 1,
    "{\nend_attempt::settle_bound(journal, fact, stamp, departures)?;\nreturn Ok(Cost::default());": 1
   },
   "crates/connect-service/src/session_runtime/membership_journal/projection.rs": {
