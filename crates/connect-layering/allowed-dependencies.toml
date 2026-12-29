@@ -124,7 +124,7 @@ dev = ["connect-store"]
 
 [crate.connect-server]
 normal = ["connect-client", "connect-connector-api", "connect-connectors", "connect-mcp", "connect-protocol", "connect-service", "connect-store"]
-dev = ["connect-client", "connect-connector-http", "connect-native-video", "connect-service", "connect-store", "rusqlite"]
+dev = ["connect-client", "connect-connector-http", "connect-fuzz", "connect-native-video", "connect-service", "connect-store", "rusqlite"]
 [crate.connect-server.why]
 "normal:connect-store" = "exception: the server opens the Store at startup and in CLI commands; goes when connect-durable replaces it."
 "normal:connect-client" = "The CLI and the Vapi bridge act as UCTP clients of the server."
@@ -132,6 +132,11 @@ dev = ["connect-client", "connect-connector-http", "connect-native-video", "conn
 "dev:connect-native-video" = "Integration tests drive the native-video example end to end."
 
 # ---- tests and examples ----------------------------------------------------
+
+[crate.connect-fuzz]
+# Seeded case generator, replay file, chart-derived admission oracle, checks
+# and shrinker for the fuzz drivers. Pure: no server, Store or SQLite. It
+# reads orchestration/connect.yaml itself, so it needs no workspace crate.
 
 [crate.connect-installation-conformance]
 dev = ["connect-client", "connect-orchestration", "connect-protocol", "connect-server", "connect-store", "rusqlite"]

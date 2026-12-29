@@ -1,0 +1,295 @@
+{
+ "format": 1,
+ "seed": 1,
+ "extras": 0,
+ "data": true,
+ "steps": [
+  {
+   "actor": 0,
+   "transport": "signed",
+   "kind": "@data",
+   "payload": {},
+   "revision": "none",
+   "operation": "op-d"
+  },
+  {
+   "actor": 0,
+   "transport": "signed",
+   "kind": "@connect",
+   "payload": null,
+   "revision": "none",
+   "connection": "a0-c0",
+   "operation": "op-1"
+  },
+  {
+   "actor": 1,
+   "transport": "signed",
+   "kind": "@connect",
+   "payload": null,
+   "revision": "none",
+   "connection": "a1-c0",
+   "operation": "op-2"
+  },
+  {
+   "actor": 0,
+   "transport": "signed",
+   "kind": "stream.subscribe",
+   "payload": {
+    "subscriptions": [
+     {
+      "strm_id": "a1-c0-voice"
+     }
+    ]
+   },
+   "revision": "current",
+   "connection": "a0-c0",
+   "operation": "op-3"
+  },
+  {
+   "actor": 1,
+   "transport": "signed",
+   "kind": "stream.subscribe",
+   "payload": {
+    "subscriptions": [
+     {
+      "strm_id": "a0-c0-voice"
+     }
+    ]
+   },
+   "revision": "current",
+   "connection": "a1-c0",
+   "operation": "op-4"
+  },
+  {
+   "actor": 0,
+   "transport": "signed",
+   "kind": "@talk",
+   "payload": {
+    "ms": 2500,
+    "speakers": [
+     0,
+     1
+    ]
+   },
+   "revision": "none"
+  },
+  {
+   "actor": 0,
+   "transport": "signed",
+   "kind": "stream.subscribe",
+   "payload": {
+    "subscriptions": [
+     {
+      "strm_id": "a1-c0-data"
+     }
+    ]
+   },
+   "revision": "current",
+   "connection": "a0-c0",
+   "operation": "op-5"
+  },
+  {
+   "actor": 1,
+   "transport": "signed",
+   "kind": "stream.subscribe",
+   "payload": {
+    "subscriptions": [
+     {
+      "strm_id": "a0-c0-data"
+     }
+    ]
+   },
+   "revision": "current",
+   "connection": "a1-c0",
+   "operation": "op-6"
+  },
+  {
+   "actor": 0,
+   "transport": "signed",
+   "kind": "message.send",
+   "payload": {
+    "msg_id": "m-1",
+    "label": "a0-c0-data",
+    "to": [
+     "$p1"
+    ],
+    "content_type": "application/json",
+    "body": "{\"n\":1}",
+    "reliability": {
+     "mode": "reliable_ordered"
+    }
+   },
+   "revision": "none",
+   "connection": "a0-c0",
+   "operation": "op-m1"
+  },
+  {
+   "actor": 1,
+   "transport": "signed",
+   "kind": "@inbox",
+   "payload": {
+    "await": [
+     "m-1"
+    ],
+    "ms": 4000
+   },
+   "revision": "none"
+  },
+  {
+   "actor": 1,
+   "transport": "signed",
+   "kind": "message.send",
+   "payload": {
+    "msg_id": "m-2",
+    "label": "a1-c0-data",
+    "to": [
+     "$p0"
+    ],
+    "content_type": "application/json",
+    "body": "{\"n\":2}",
+    "reliability": {
+     "mode": "reliable_ordered"
+    }
+   },
+   "revision": "none",
+   "connection": "a1-c0",
+   "operation": "op-m2"
+  },
+  {
+   "actor": 0,
+   "transport": "signed",
+   "kind": "@inbox",
+   "payload": {
+    "await": [
+     "m-2"
+    ],
+    "ms": 4000
+   },
+   "revision": "none"
+  },
+  {
+   "actor": 0,
+   "transport": "signed",
+   "kind": "@talk",
+   "payload": {
+    "ms": 700,
+    "speakers": [
+     0
+    ]
+   },
+   "revision": "none"
+  },
+  {
+   "actor": 0,
+   "transport": "signed",
+   "kind": "@talk",
+   "payload": {
+    "ms": 700,
+    "speakers": [
+     1
+    ]
+   },
+   "revision": "none"
+  },
+  {
+   "actor": 0,
+   "transport": "http",
+   "kind": "@move",
+   "payload": {
+    "retained_connid": "a1-c0",
+    "as": "a0-c1"
+   },
+   "revision": "current",
+   "connection": "a0-c0",
+   "operation": "op-mv"
+  },
+  {
+   "actor": 0,
+   "transport": "signed",
+   "kind": "@talk",
+   "payload": {
+    "ms": 700,
+    "speakers": [
+     0
+    ]
+   },
+   "revision": "none"
+  },
+  {
+   "actor": 0,
+   "transport": "signed",
+   "kind": "@talk",
+   "payload": {
+    "ms": 700,
+    "speakers": [
+     1
+    ]
+   },
+   "revision": "none"
+  },
+  {
+   "actor": 0,
+   "transport": "signed",
+   "kind": "message.send",
+   "payload": {
+    "msg_id": "m-3",
+    "label": "a0-c1-data",
+    "to": [
+     "$p1"
+    ],
+    "content_type": "application/json",
+    "body": "{\"n\":3}",
+    "reliability": {
+     "mode": "reliable_ordered"
+    }
+   },
+   "revision": "none",
+   "connection": "a0-c1",
+   "operation": "op-m3"
+  },
+  {
+   "actor": 1,
+   "transport": "signed",
+   "kind": "@inbox",
+   "payload": {
+    "await": [
+     "m-3"
+    ],
+    "ms": 4000
+   },
+   "revision": "none"
+  },
+  {
+   "actor": 1,
+   "transport": "signed",
+   "kind": "message.send",
+   "payload": {
+    "msg_id": "m-4",
+    "label": "a1-c0-data",
+    "to": [
+     "$p0"
+    ],
+    "content_type": "application/json",
+    "body": "{\"n\":4}",
+    "reliability": {
+     "mode": "reliable_ordered"
+    }
+   },
+   "revision": "none",
+   "connection": "a1-c0",
+   "operation": "op-m4"
+  },
+  {
+   "actor": 0,
+   "transport": "signed",
+   "kind": "@inbox",
+   "payload": {
+    "await": [
+     "m-4"
+    ],
+    "ms": 4000
+   },
+   "revision": "none"
+  }
+ ]
+}

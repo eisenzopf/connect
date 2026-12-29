@@ -1,0 +1,41 @@
+{
+  "format": 1,
+  "seed": 2,
+  "extras": 1,
+  "steps": [
+    {
+      "actor": 1,
+      "transport": "signed",
+      "kind": "@connect",
+      "payload": null,
+      "connection": "a1-c0",
+      "operation": "op-2",
+      "revision": "none"
+    },
+    {
+      "actor": 2,
+      "transport": "signed",
+      "kind": "@connect",
+      "payload": null,
+      "connection": "a2-c0",
+      "operation": "op-3",
+      "revision": "none"
+    },
+    {
+      "actor": 1,
+      "transport": "http",
+      "kind": "session.consult",
+      "payload": {
+        "hold_treatment": "silence",
+        "private_participants": [
+          "$p1",
+          "$p0"
+        ],
+        "retained_connid": "a2-c0"
+      },
+      "connection": "a1-c0",
+      "operation": "op-9",
+      "revision": "current"
+    }
+  ]
+}

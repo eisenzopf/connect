@@ -1,0 +1,57 @@
+# Coverage-guided fuzz targets (cargo-fuzz, libFuzzer, nightly) for parsers
+# and state machines of the prepared rvoip sources that rvoip's own fuzz
+# folders (crates/sip/fuzz, crates/media/fuzz) do not cover. Outside the
+# Connect workspace: nothing here is built by `cargo build` or `cargo test`.
+# Run with scripts/fuzz-parsers.sh after scripts/prepare-dependencies.sh.
+[package]
+name = "connect-rvoip-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+serde_json = "1"
+rvoip-uctp = { path = "../../.deps/rvoip/crates/uctp/rvoip-uctp" }
+rvoip-rtp-core = { path = "../../.deps/rvoip/crates/media/rtp-core", default-features = false }
+rvoip-sip-core = { path = "../../.deps/rvoip/crates/sip/sip-core" }
+rvoip-sip-dialog = { path = "../../.deps/rvoip/crates/sip/sip-dialog" }
+
+[[bin]]
+name = "uctp_envelope"
+path = "fuzz_targets/uctp_envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "telephone_event"
+path = "fuzz_targets/telephone_event.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sip_roundtrip"
+path = "fuzz_targets/sip_roundtrip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sip_dialog"
+path = "fuzz_targets/sip_dialog.rs"
+test = false
+doc = false
+bench = false
+
+[patch.crates-io]
+rtc-dtls = { path = "../../.deps/rtc-dtls" }
+rtc-interceptor = { path = "../../.deps/rtc-interceptor" }
+quinn-proto = { path = "../../.deps/quinn-proto" }
+web-transport-proto = { path = "../../.deps/web-transport-proto" }
+
+[workspace]

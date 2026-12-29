@@ -1,0 +1,3 @@
+# Two people in a started call; one moves to a second device. The move must
+# complete and both must hear each other before and after. The case must run
+# clean.

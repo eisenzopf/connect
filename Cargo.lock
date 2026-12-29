@@ -763,6 +763,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "connect-fuzz"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "connect-installation-conformance"
 version = "0.1.0"
 dependencies = [
@@ -946,6 +954,7 @@ dependencies = [
  "connect-connector-http",
  "connect-connector-template",
  "connect-connectors",
+ "connect-fuzz",
  "connect-mcp",
  "connect-media-connector-template",
  "connect-native-video",
