@@ -253,3 +253,48 @@ async fn a_terminal_fence_wakes_only_its_slot_and_only_after_publication() {
         root.cancel();
     }
 }
+
+#[tokio::test]
+async fn remote_offer_fence_moves_only_the_original_physical_disconnect_generation() {
+    let stop = CancellationToken::new();
+    let owner = SessionRuntime::start(1, 64, Arc::new(Fake::default()), stop.clone());
+    let registration = std::sync::OnceLock::new();
+    let (slot, generation) = owner
+        .project_bound_attachment(
+            Attachment {
+                key: key("room-session"),
+                connection: c("laptop"),
+                participant: p("alice"),
+                membership_epoch: 1,
+                conversation: "room",
+                public: "public",
+                identity: "alice",
+                topology_revision: 1,
+                role: "speaker",
+            },
+            Some(&registration),
+        )
+        .unwrap();
+    let bound = registration.get().unwrap();
+    let offer = admit(&owner, slot, true);
+    let stale = NativeAttachment::new(slot, generation);
+    assert_eq!(
+        owner.remote_offer_ended(&stale, &offer),
+        Err(RuntimeError::Stale)
+    );
+    assert_eq!(bound.snapshot(), (slot, generation));
+    owner.remote_offer_ended(bound, &offer).unwrap();
+    assert_ne!(bound.snapshot().1, generation);
+    assert_eq!(
+        owner.disconnect_native(&c("laptop"), &stale),
+        Err(RuntimeError::Stale)
+    );
+    assert!(owner.attached("laptop").is_some());
+    owner.disconnect_native(&c("laptop"), bound).unwrap();
+    assert!(owner.attached("laptop").is_none());
+    assert!(matches!(
+        owner.release_offer(slot, &offer),
+        Ok(Observed::Applied(_))
+    ));
+    stop.cancel();
+}
