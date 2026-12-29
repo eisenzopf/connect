@@ -100,8 +100,11 @@ async fn judge(case: &Case, chart: &Chart) -> (Vec<Finding>, Vec<connect_fuzz::O
 }
 
 /// Run one case; on findings shrink it and write the replay file.
-async fn examine(case: Case, chart: &Chart, label: &str) -> Vec<Finding> {
+async fn examine(case: Case, chart: &Chart, label: &str, replay: Option<&Path>) -> Vec<Finding> {
     let (findings, observations) = judge(&case, chart).await;
+    if let Some(path) = replay {
+        driver::verify_replay(path, &case, &observations).unwrap_or_else(|e| panic!("C10: {e}"));
+    }
     if findings.is_empty() {
         return findings;
     }
@@ -151,7 +154,7 @@ async fn explore() {
     let mut total = Vec::new();
     if let Some(path) = std::env::var_os("CONNECT_FUZZ_REPLAY") {
         let case = Case::from_json(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        total.extend(examine(case, &chart, "replay").await);
+        total.extend(examine(case, &chart, "replay", Some(Path::new(&path))).await);
     } else {
         let first = env_number("CONNECT_FUZZ_SEED", 1);
         let profile = Profile {
@@ -166,6 +169,7 @@ async fn explore() {
                 connect_fuzz::generate(seed, &profile),
                 &chart,
                 &format!("seed{seed}"),
+                None,
             )
             .await;
             eprintln!(
@@ -212,7 +216,10 @@ async fn regressions_replay_as_recorded() {
             .collect();
         expected.sort();
         expected.dedup();
-        let (findings, _) = judge(&case, &chart).await;
+        let (findings, observations) = judge(&case, &chart).await;
+        if let Err(error) = driver::verify_replay(&file, &case, &observations) {
+            wrong.push(format!("{}: C10: {error}", file.display()));
+        }
         let mut got: Vec<String> = findings
             .iter()
             .map(|finding| {

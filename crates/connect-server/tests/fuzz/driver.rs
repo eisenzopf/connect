@@ -11,6 +11,10 @@ use connect_fuzz::oracle::{matching_receipt, terminal};
 use connect_fuzz::{Case, Finding, Observation, Outcome, Rev, Rules, Snapshot, Step, Transport};
 use tokio::sync::Mutex;
 
+#[path = "data.rs"]
+mod data;
+use data::{inbox, note};
+
 const STEP_DEADLINE: Duration = Duration::from_secs(15);
 const QUIET_DEADLINE: Duration = Duration::from_secs(20);
 const MOVEMENTS: [&str; 4] = [
@@ -59,8 +63,8 @@ struct Member {
     config: std::sync::Mutex<CanonicalClientConfig>,
     /// A second device of the same person, not yet used: config and endpoint.
     spare: std::sync::Mutex<Option<(CanonicalClientConfig, String)>>,
-    /// Names of the data messages that reached a device of this actor.
-    inbox: std::sync::Mutex<Vec<String>>,
+    /// Verified message frames, retained to check their binding and content.
+    inbox: std::sync::Mutex<Vec<data::Delivery>>,
     signed_scope: Scope,
     http_token: String,
     http_scope: Scope,
@@ -478,77 +482,6 @@ fn device_answer(world: &World, callback: &Envelope) -> rvoip_uctp::v2::payloads
         "substrate_setup": p["substrate_setup"]}),
     )
     .unwrap()
-}
-
-/// Remember a data message that a device of this actor was given.
-fn note(member: &Member, frame: &Envelope) {
-    if matches!(frame.kind(), "operation.updated" | "error" | "ack") {
-        return;
-    }
-    if let Some(name) = frame.original()["payload"]["msg_id"].as_str() {
-        if std::env::var_os("CONNECT_FUZZ_TRACE").is_some() {
-            eprintln!("fuzz message {} as {}", name, frame.kind());
-        }
-        member.inbox.lock().unwrap().push(name.to_owned());
-    }
-}
-
-/// The actor's device reads what the server has sent it so far: one read of
-/// its own, and everything before that read's answer. Repeated until the
-/// awaited messages are there or the time is over.
-async fn inbox(world: &World, member: &Member, step: &Step) -> Outcome {
-    let wanted: Vec<&str> = step.payload["await"]
-        .as_array()
-        .map(|all| all.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
-    let until = tokio::time::Instant::now()
-        + Duration::from_millis(step.payload["ms"].as_u64().unwrap_or(2000).min(10_000));
-    loop {
-        {
-            let mut slot = member.signed.lock().await;
-            if let Ok(client) = signed_client(member, &mut slot).await {
-                let scope = CommandScope {
-                    conversation_id: Some(world.cid.clone()),
-                    ..Default::default()
-                };
-                let asked = client
-                    .send_value(
-                        "operation.get",
-                        json!({"operation_id": "fuzz-inbox"}),
-                        scope,
-                    )
-                    .await;
-                match asked {
-                    Ok(request) => {
-                        let end = tokio::time::Instant::now() + STEP_DEADLINE;
-                        loop {
-                            match tokio::time::timeout_at(end, client.receive()).await {
-                                Ok(Ok(frame)) => {
-                                    note(member, &frame);
-                                    if frame.original()["in_reply_to"] == request.as_str() {
-                                        break;
-                                    }
-                                }
-                                _ => {
-                                    retire(&mut slot);
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    Err(_) => retire(&mut slot),
-                }
-            }
-        }
-        let messages = member.inbox.lock().unwrap().clone();
-        let complete = wanted
-            .iter()
-            .all(|name| messages.iter().any(|got| got == name));
-        if complete || tokio::time::Instant::now() >= until {
-            return Outcome::Inbox { messages };
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
 }
 
 /// The actor sends chat messages until the installation says that its
@@ -1345,6 +1278,11 @@ async fn wire(world: &World, member: &Member, step: &Step, topology: u64) -> Out
                     eprintln!("fuzz record {}", frame.original()["payload"]);
                 }
             }
+            if world.data && step.transport == Transport::Signed {
+                for frame in &batch.frames {
+                    note(member, frame);
+                }
+            }
             let outcome = batch_outcome(&batch.frames, operation.as_deref());
             if let Some(update) = batch
                 .frames
@@ -1434,7 +1372,7 @@ async fn step(
         ADMIT => admit(world, member, step).await,
         MOVE => relocate(world, member, step, topology).await,
         DATA => upgrade(world, member, step, topology).await,
-        INBOX => inbox(world, member, step).await,
+        INBOX => inbox(member, step).await,
         FILL => fill(world, member).await,
         DROP => {
             retire(&mut *member.signed.lock().await);
@@ -1960,6 +1898,9 @@ pub(super) async fn run(case: &Case) -> Run {
             break;
         }
     }
+    if case.data {
+        data::verify_deliveries(case, &world, &observations, &mut findings);
+    }
     let last = case.steps.len().saturating_sub(1);
     if observations.last().is_none_or(|seen| seen.alive) {
         // After a kill nothing admitted before it may stay open, whether or
@@ -2060,4 +2001,16 @@ async fn full_journal_refuses_new_controls_but_ends_the_live_connection() {
     }
     let end = observed("connection.end");
     assert_eq!(end.settled.as_deref(), Some("completed"), "{end:?}");
+}
+
+/// A fixed regression is evidence only when it exercised the whole scenario.
+pub(super) fn verify_replay(
+    path: &std::path::Path,
+    case: &Case,
+    run: &[Observation],
+) -> Result<(), String> {
+    if path.file_name().and_then(|name| name.to_str()) == Some("data-to-a-moved-device.json") {
+        data::prove_move(case, run)?;
+    }
+    Ok(())
 }
