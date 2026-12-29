@@ -58,7 +58,7 @@ impl Session {
 }
 
 impl RuntimeRoster {
-    fn build(
+    pub(super) fn build(
         self,
         authority: Option<std::sync::Weak<dyn crate::RuntimeSessionMedia>>,
     ) -> Result<Session> {
@@ -83,6 +83,7 @@ impl RuntimeRoster {
                     invitation: entry.invitation,
                     presence: OnceLock::new(),
                     assistant: OnceLock::new(),
+                    offers: Default::default(),
                     session_role: entry.role.clone(),
                     left: state == "left",
                     invited: state == "invited",
@@ -283,6 +284,7 @@ impl Store {
             prior.transfer_controls(current, &mut retired);
             prior.transfer_presence(current, defer_resume, &mut retired);
             prior.transfer_audience(current, &mut retired);
+            prior.transfer_offers(current, moving, &mut retired);
             if let Some(enrollment) = prior.enrollment.get() {
                 retired.invalidate(enrollment);
             }
@@ -491,6 +493,7 @@ impl Index {
         let mut retire = Withdrawals::default();
         let mut directory = self.0.get().unwrap().directory.write().unwrap();
         let session = directory.sessions.get_mut(sid).unwrap();
+        session.withdraw_offers(&mut retire);
         let member = session.original.get_mut(pid).unwrap();
         assert!(member.active && !member.left);
         let narrowed = Arc::new(serde_json::json!({"audio":["g.711-a"]}));
@@ -515,6 +518,7 @@ impl Index {
             .sessions
             .get_mut(sid)
             .ok_or_else(Error::forbidden)?;
+        session.withdraw_offers(&mut retire);
         let m = session
             .original
             .get_mut(pid)

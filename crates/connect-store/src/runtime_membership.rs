@@ -21,6 +21,7 @@ pub(crate) use bindings::RouteClaim;
 mod invitation_source;
 pub(crate) mod journal_audience;
 mod offer;
+mod offers;
 mod routed;
 mod selection;
 mod snapshots;
@@ -49,6 +50,8 @@ struct Member {
     session_role: String,
     presence: OnceLock<Arc<Presence>>,
     assistant: OnceLock<Arc<AssistantJoin>>,
+    /// What this member's waiting offers were admitted under. See `offers.rs`.
+    offers: offers::Standing,
     left: bool,
     invited: bool,
     identity: String,

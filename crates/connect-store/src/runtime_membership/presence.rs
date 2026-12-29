@@ -331,7 +331,7 @@ impl Session {
     }
 
     /// The same people in the same Session, still open for media.
-    fn continues(&self, new: &Session) -> bool {
+    pub(super) fn continues(&self, new: &Session) -> bool {
         self.id == new.id
             && self.tenant == new.tenant
             && self.source == new.source
@@ -420,6 +420,7 @@ impl Session {
         {
             withdrawals.invalidate(&grant);
         }
+        self.withdraw_offers(withdrawals);
         if self.generation.current() {
             withdrawals.invalidate(&self.generation);
             self.generation = Generation::default();
