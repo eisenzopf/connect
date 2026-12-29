@@ -1,5 +1,5 @@
 {
-  "description": "The server emitted each decision in an identified test. The 14 original rows were recorded on cloud x86 on December 25, 2026. The five additional rows were observed on Linux aarch64 at the revision below. Another twelve rows were verified in the 24-case Linux ARM64 supplement at 96c774367. The six departure and reservation tests and one signed handoff at d4abcc9dc add six more. These bindings establish execution only. Guard, effect and release qualification require separate review. Verify the exported capture with scripts/check-consultation-proof.py --log-dir DIR.",
+  "description": "The server emitted each decision in an identified test. The 14 original rows were recorded on cloud x86 on December 25, 2026. The five additional rows were observed on Linux aarch64 at the revision below. Another twelve rows were verified in the 24-case Linux ARM64 supplement at 96c774367. The six departure and reservation tests and one signed handoff at d4abcc9dc add six more. One pending-move settlement was observed at c84ccf99c. These bindings establish execution only. Guard, effect and release qualification require separate review. Verify the exported capture with scripts/check-consultation-proof.py --log-dir DIR.",
   "rows": {
     "ORCH-CONSULT/anyone-gone-preparing": [
       "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate.rs#production_private_sip_candidate_owns_fresh_muted_call_and_original_cleanup_eddsa"
@@ -1478,6 +1478,102 @@
     "rows": {
       "ORCH-HANDOFF/begin-linked-ephemeral-heard": [
         "crates/connect-server/tests/behaviour_linked_handoff.rs#a_heard_private_consultation_transfers_the_same_call"
+      ]
+    }
+  },
+  "settled": {
+    "linux": {
+      "binaries": {
+        "behaviour_move_settled": "df76510877db7e57ba17821f49fa07d377c500e08ff6c6bc7f6c04ed79406ff6"
+      },
+      "case_set": "settled",
+      "commit": "c84ccf99c86e8f20feb0d8185cebbdf304a289de",
+      "inputs": {
+        "Cargo.lock": "8be672c7bc498bb55deea1ddd7e5a029c3ffce0a37ef9a70cb8acaccaf47cc12",
+        "docs/developer/connect-contract-master.html": "9165ac96e2843ca438ea77f835aee081b088b6cff1d5130b145e534c53806fcd",
+        "orchestration/connect.yaml": "29ed37c804a88e1e92d699223b6500e08c28fd02865ac6e235fb7cd032dc7083"
+      },
+      "platform": "Linux-6.8.0-117-generic-aarch64-with-glibc2.39",
+      "report_sha256": "43f41dbd6426b2dd286a4b384fb992cb1fc7d3aba3ea6bcf254ef5c859c71408",
+      "runs": [
+        {
+          "decision_lines": {
+            "ORCH-CONSULT/applied-parties-present": [
+              13
+            ],
+            "ORCH-CONSULT/consult.prepared": [
+              12
+            ],
+            "ORCH-CONSULT/consult.reserved": [
+              10
+            ],
+            "ORCH-CONSULT/move-settled-remote-alone": [
+              19
+            ],
+            "ORCH-CONSULT/session.consult-durable": [
+              9
+            ],
+            "ORCH-RETURN/begin": [
+              14
+            ],
+            "ORCH-RETURN/restored-with-agent": [
+              18
+            ]
+          },
+          "selector": "a_departing_agent_with_a_pending_move_leaves_the_caller_alone_after_return",
+          "sha256": "f13f710b7f33f010e98e39d7c60be80faf7db26a4f230fc8ab97a95eb74fb428",
+          "source": "crates/connect-server/tests/behaviour_move_settled.rs#a_departing_agent_with_a_pending_move_leaves_the_caller_alone_after_return",
+          "suite": "behaviour_move_settled"
+        }
+      ],
+      "sources": {
+        "crates/connect-client/src/canonical.rs": "a86f63c46d23861041e79558470c6a0d2d3252059f08db50888eb0d8af16e585",
+        "crates/connect-client/src/canonical/calls.rs": "2b18be3c387b3020781dc164951e4ea3c16b38250b7f93dc2cdbf4136cbd6548",
+        "crates/connect-client/src/canonical/http.rs": "924185a27e383564013e0f16fd31738bf85cd6093a9f8d12de47d4f255d77775",
+        "crates/connect-server/tests/behaviour/private_support.rs": "c25ad8904091934071d5b8fe2c54cf2791b8e3205530a892d80875e9d258639e",
+        "crates/connect-server/tests/behaviour/replace_support.rs": "4d6512bed2fb98557d14b3e67057dfbfad73e791100453a20e69f9e730d88c27",
+        "crates/connect-server/tests/behaviour_move_settled.rs": "51e2a87425c51c95c593786ce1256c7d7bd9db585fd76e2f5c57f9211a208e78",
+        "crates/connect-server/tests/support/canonical_listener_fixture.rs": "d4e79e285f47ccb20f465c57964e4aad0e89fc0c46c4d9386f042107c76d82e0",
+        "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/decoded_readiness/audio.rs": "534999d12060cbd0bde6bc7d41fd78d9a476b24be361b494a7c5d876f74c292d",
+        "crates/connect-server/tests/support/canonical_native_connections/identities.rs": "0158db579a3f2c04e1c80bd10578f87851bbe7eac7f2213ee9af1660d29b9667",
+        "crates/connect-service/src/canonical_consultation.rs": "740519be0f0dfb53731aeb21dec19c3f6f7ff8c0b992b170e2e01dfa1cebd1a4",
+        "crates/connect-service/src/canonical_consultation/ending.rs": "a2657f3da2ff40cbe0021e4af86957b4080bcb8ff77cc7866f3c4e38cb0402db",
+        "crates/connect-service/src/canonical_consultation/live.rs": "77f373fd47a12579273822813a863c9b4c98b4d4024709a1ad24558bc89c54da",
+        "crates/connect-service/src/canonical_consultation_return.rs": "2814a4f9d6b60a825e494ba477484b3c6df0e11d15f677863dbd78bc8e602381",
+        "crates/connect-service/src/canonical_media/continuation_fixture.rs": "326f2bb735879ed9c04cf11a94870078e3d991fcfe12ce4a923f4b05234374d7",
+        "crates/connect-service/src/canonical_media/lifetime.rs": "6df5af2ea869e43af7e5bea41afaf98a6230fd0bb36f2d85976fd85cba02d179",
+        "crates/connect-service/src/canonical_media/owner_revocation.rs": "936b609e3619d212a2c51ee75d95d3828d9907e5a12e2e02adaab674654e7b6f",
+        "crates/connect-service/src/canonical_media/switch_faults.rs": "2cd3a1cf636546205ee52cf612b0b7f6ce4c8da6ef4bf6f11b8c60130c4f2c3a",
+        "crates/connect-service/src/canonical_native/worker.rs": "9d52b23b06abe1fef9351bd3544b112795bddb5674819d685503716cfbd0ba76",
+        "crates/connect-service/src/canonical_operations.rs": "c1e8c5fe784b0e213c31d7a307f51aedffea135df1c0bda180a1b2772ca3a76b",
+        "crates/connect-service/src/canonical_operations/preparation.rs": "9c02597271849c1b8dbb372df0298f4df17f7d77a7a31884d7d6b544d978600b",
+        "crates/connect-service/src/canonical_replacement.rs": "c03bbb112a4fb4f8102a31f90bb4c33f45bfe57974bed37e6246f4d6d54909b5",
+        "crates/connect-service/src/canonical_transitions.rs": "b73c2cc68810d39879dbf18d9d2b5e152049ce5940e0517baff5baf1a1fc5cc7",
+        "crates/connect-service/src/lib.rs": "e94f84772fea5d41ec0d8cbfd87be54ee3de02ddfb784f1d7d3e945c9e3fd35b",
+        "crates/connect-service/src/session_runtime.rs": "26383765a475c59bf24eac104a3a68d50cd3b7595c95fa585ecce55cc901a030",
+        "crates/connect-service/src/session_runtime/attachments.rs": "2e9bfc87e33950d644c2a94bb29fee62b178072ee84a1578c7ac3eb497e5afde",
+        "crates/connect-service/src/session_runtime/replace/admission.rs": "915f04fd5364a78348ad3b51cba7624698d6f20af12f0336d086d508810bb171",
+        "crates/connect-service/src/session_runtime/replace/settlement.rs": "36f37b4209515f9983e1f3ffa571e08b2cb1d2327eb8affab6705368fb3b84c8",
+        "crates/connect-service/src/session_runtime/replace_adapter.rs": "b1a5d7a36868d7539cc36429f73e772134efde57ec0ba81e4bda5a30de50fac1",
+        "crates/connect-service/src/session_runtime/replace_preparation.rs": "2d06f48795d7938ced0f71884a3b9db27da3a2def2e0ddfaf3017f8c7b75bfde",
+        "crates/connect-service/src/session_runtime/replace_submit.rs": "3662e51ca12843590b30aa45650d262ed91283bf29426a2d7dc2be54d417e609",
+        "crates/connect-service/src/session_runtime/routed_carriers.rs": "e173dc516628d190ca8bd19407f88b128904c13f850e524d2c046dfafec16364",
+        "crates/connect-service/src/session_runtime/shadow_replace.rs": "184af9e9697fa275b84812245629aa35f7900492a0adbf0c30c77f6b11d9d48f",
+        "crates/connect-session-runtime/src/session.rs": "5448fb76b156219a6753ad200dde8b457a33013569e0b4c95237441f274ddbad",
+        "crates/connect-session-runtime/src/session/admission.rs": "3ddba0238bc0db378dd945b4fadaaf9dbbbcd909d37215e74d74ee91c4824e71",
+        "crates/connect-session-runtime/src/session/appearance.rs": "d585d88a27cf6272c9a8f913794ab9caa442d4bd01e90a1bb0036368839f5cfa",
+        "crates/connect-session-runtime/src/session/consultation.rs": "782babce23c7b895e71f651330d64a7c756f20342ef708055a29f67661ece88c",
+        "crates/connect-session-runtime/src/session/topology.rs": "2fab292e03d6ee8a1e742a221453db90014b1dc325341edd394b1ddec4c602f0",
+        "crates/connect-store/src/runtime_membership/snapshots.rs": "287461fae862256a6f215a7d5ccf4f75bf05d74a03e711c41a724e4db8b01942",
+        "crates/connect-store/src/runtime_membership/topology/attempts/control.rs": "c9f291b346d9176275e2d8572c7019b956b1ee9660de73c8eb49701d0460e9de",
+        "crates/connect-store/src/sessions.rs": "fbb6207afbaac19346fb3d153fd9b52cfddb850075c97e5aa11d8734797808b4",
+        "crates/connect-store/src/transitions/consultation_owner.rs": "fa6823f170b874b88ad04f38ccf1e4a83e13dd095ff49684eb089b748bb9340c",
+        "crates/connect-store/src/transitions/native_replacements.rs": "d57ef7a298c1ab264d4090444afcb5b37db8a3c0c9e22b325ac547e41ad125ec"
+      }
+    },
+    "rows": {
+      "ORCH-CONSULT/move-settled-remote-alone": [
+        "crates/connect-server/tests/behaviour_move_settled.rs#a_departing_agent_with_a_pending_move_leaves_the_caller_alone_after_return"
       ]
     }
   }
