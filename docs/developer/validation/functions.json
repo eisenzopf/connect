@@ -126,6 +126,24 @@
     ],
     []
    ],
+   "332": [
+    [
+     197,
+     364,
+     "CanonicalClient::open_inner"
+    ],
+    [
+     "client.write"
+    ]
+   ],
+   "393": [
+    [
+     393,
+     397,
+     "CanonicalClient::write"
+    ],
+    []
+   ],
    "402": [
     [
      402,
@@ -383,6 +401,14 @@
  "crates/connect-client/src/canonical/exchange.rs": {
   "sha256": "b1593a17f58a549816ddbcae6dd64a4731db8d0c79de3f22363964fe65ce04d0",
   "sites": {
+   "129": [
+    [
+     129,
+     139,
+     "CanonicalClient::begin_exchange"
+    ],
+    []
+   ],
    "142": [
     [
      142,
@@ -3224,6 +3250,22 @@
      "Shared::subscribe_events"
     ],
     []
+   ]
+  }
+ },
+ "crates/connect-client/src/sdk/worker/reconciliations.rs": {
+  "sha256": "5dba150fa50215c47dc2e8fd8969eb252f89e0b02be5ce0f9eba73e2407b2937",
+  "sites": {
+   "383": [
+    [
+     365,
+     397,
+     "Driver::tick"
+    ],
+    [
+     "map_err",
+     "peer.begin_exchange"
+    ]
    ]
   }
  },

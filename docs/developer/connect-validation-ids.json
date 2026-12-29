@@ -14046,7 +14046,10 @@
     "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs#Store::telephone_route_projection",
     "crates/connect-store/src/membership/journal.rs#Index::require_open_room",
     "crates/connect-store/src/identity/directory.rs#Directory::endpoint_principals",
-    "crates/connect-store/src/transitions/telephone_signals.rs#Store::require_sip_native_signal"
+    "crates/connect-store/src/transitions/telephone_signals.rs#Store::require_sip_native_signal",
+    "crates/connect-client/src/canonical/exchange.rs#CanonicalClient::begin_exchange_until",
+    "crates/connect-client/src/canonical.rs#CanonicalClient::write_observed",
+    "crates/connect-client/src/sdk/worker/reconciliations.rs#Driver::tick"
   ],
   "TS": [
     "sdk/typescript/src/node_sdk.ts#NodeClient.constructor.create",
