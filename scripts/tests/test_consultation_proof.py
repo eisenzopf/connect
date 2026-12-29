@@ -96,6 +96,46 @@ class ConsultationProof(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing test suites"):
             collector["artifacts"]('{"reason":"build-finished","success":true}', follow_up)
 
+    def test_linked_requires_one_original_and_both_admissions_before_publication(self):
+        cases = collector["LINKED"]
+        self.assertEqual(sum(map(len, cases.values())), 1)
+        suite, (selector,) = next(iter(cases.items()))
+        self.assertTrue(cases.keys().isdisjoint(collector["ADDITIONAL"]))
+        with self.assertRaisesRegex(ValueError, "Mixed"):
+            collector["cohort"](True, True)
+        with self.assertRaisesRegex(ValueError, "Unknown consultation selector"):
+            collector["binding"](suite, selector)
+        self.assertEqual(collector["binding"](suite, selector, cases),
+                         f"crates/connect-server/tests/{suite}.rs#{selector}")
+        live = collector["LINKED_ROWS"]
+        a, b, end = (collector[key] for key in ("DURABLE", "PHYSICAL", "PUBLISHED"))
+        setup = sorted(live - {a, b, end})
+        template = LOG.splitlines()[6]
+
+        def read(*tail, other=False, asked=False):
+            def trace(row):
+                line = template.replace(ROW, row)
+                if row == b:
+                    if other:
+                        line = line.replace("original=consult", "original=other")
+                    if not asked:
+                        line = line.replace("asked=true", "asked=false")
+                return line
+
+            block = "\n".join(map(trace, [*setup, *tail]))
+            raw = LOG.replace("example", selector).replace(template, block)
+            return collector["decisions"](raw, selector, live | {ROW}, linked=True)
+
+        self.assertEqual(read(a, b, end).keys(), live)
+        self.assertEqual(read(b, a, end).keys(), live)
+        for bad in [(a, end), (b, end), (a, b), (a, end, b), (a, b, b, end), (a, b, end, ROW)]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                read(*bad)
+        with self.assertRaisesRegex(ValueError, "one consultation original"):
+            read(a, b, end, other=True)
+        with self.assertRaisesRegex(ValueError, "Unexpected physical"):
+            read(a, b, end, asked=True)
+
     def test_another_module_cannot_supply_a_nested_test(self):
         suite = "behaviour_private_consultation"
         selector = next(s for s in collector["CASES"][suite] if "::" in s)
@@ -118,7 +158,9 @@ class ReviewedConsultationProof(unittest.TestCase):
 
     def test_distinct_tests_and_multiple_decisions(self):
         rows, linux = self.verify(self.proof, self.live)
-        later = self.proof.get("additional", [])
+        later = list(self.proof.get("additional", []))
+        if "linked" in self.proof:
+            later.append(self.proof["linked"])
         self.assertEqual(len(linux), 17 + sum(len(extra["rows"]) for extra in later))
         for extra in later:
             for row in extra["rows"]:
@@ -217,6 +259,46 @@ class ReviewedConsultationProof(unittest.TestCase):
                 (Path(tmp) / "results.json").write_text(json.dumps(summary))
                 with self.assertRaisesRegex(ValueError, "Wrong consultation case set"):
                     self.checker["candidate"](Path(tmp), self.live, self.pending, additional=additional)
+
+    def test_linked_pin_cannot_be_omitted_or_borrowed(self):
+        with patch.dict(self.proof, linked=self.proof["supplement"]):
+            with patch.dict(self.verify.__globals__, LINKED_PIN=None):
+                with self.assertRaisesRegex(ValueError, "unreviewed linked"):
+                    self.verify(self.proof, self.live)
+            with patch.dict(self.verify.__globals__, LINKED_PIN=self.checker["SUPPLEMENT"]):
+                with self.assertRaisesRegex(ValueError, "Wrong consultation case set"):
+                    self.verify(self.proof, self.live)
+
+    def test_linked_binds_current_callers_and_only_its_physical_row(self):
+        cases = collector["LINKED"]
+        suite, (selector,) = next(iter(cases.items()))
+        source = collector["binding"](suite, selector, cases)
+        paths = self.checker["LINKED_CALLERS"] | {source.split("#")[0]}
+        target = collector["PHYSICAL"]
+        rows = {key: [i] for i, key in enumerate(sorted(collector["LINKED_ROWS"]), 1)}
+        rows[collector["PUBLISHED"]] = [20]
+        run = dict(suite=suite, selector=selector, source=source, decision_lines=rows)
+        linux = dict(self.proof["linux"], case_set="linked", runs=[run], binaries={suite: "0" * 64},
+                     sources={p: self.checker["digest"]((ROOT / p).read_bytes()) for p in paths})
+        resolve = self.checker["supplemental_rows"]
+        self.assertEqual(resolve(linux, {target}, linked=True), {target: [source]})
+        for wrong in (set(), {target, collector["DURABLE"]}):
+            with self.assertRaisesRegex(ValueError, "Wrong linked handoff coverage"):
+                resolve(linux, wrong, linked=True)
+        with self.assertRaisesRegex(ValueError, "Wrong consultation case set"):
+            resolve(linux, {target}, additional=True)
+        for file in ("canonical_operations.rs", "session_runtime/membership_journal/host.rs",
+                     "session_runtime/shadow_replace.rs", "canonical_handoff.rs"):
+            path = "crates/connect-service/src/" + file
+            self.assertIn(path, paths)
+            with patch.dict(linux["sources"], {path: "f" * 64}):
+                with self.assertRaisesRegex(ValueError, "Stale consultation"):
+                    resolve(linux, {target}, linked=True)
+        with patch.dict(rows, {target: [20]}), self.assertRaisesRegex(ValueError, "two admissions"):
+            resolve(linux, {target}, linked=True)
+        del linux["sources"][path]
+        with self.assertRaisesRegex(ValueError, "source inventory"):
+            resolve(linux, {target}, linked=True)
 
     def test_reviewed_drift_is_historical_per_revision_file_and_reviewer_only(self):
         check = self.checker["sources_current"]

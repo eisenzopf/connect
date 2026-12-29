@@ -2,7 +2,8 @@
 """Collect Linux aarch64 server consultation traces for independent review.
 
 After scripts/prepare-dependencies.sh, run python3 scripts/collect-consultation-proof.py
-in a clean checkout. Use --additional for the separate follow-up selectors.
+in a clean checkout. Use --additional for the separate follow-up selectors
+or --linked for the signed, heard handoff and replay.
 Exit 0 means the selected tests produced attributable traces. Unobserved rules
 stay open. Collection never edits the proof list or master index.
 """
@@ -74,6 +75,19 @@ ADDITIONAL = {
         "restore_report_after_consultant_departure",
         "restore_report_after_both_departures",
     ],
+}
+LINKED = {
+    "behaviour_linked_handoff": ["a_heard_private_consultation_transfers_the_same_call"],
+}
+# Only the second admission is new coverage. Its co-observed durable admission,
+# setup and publication must belong to the same consultation in this run.
+PHYSICAL = "ORCH-HANDOFF/begin-linked-ephemeral-heard"
+DURABLE = "ORCH-HANDOFF/begin-linked-heard"
+PUBLISHED = "ORCH-CONSULT/handoff-published"
+LINKED_ROWS = {
+    "ORCH-CONSULT/session.consult-durable", "ORCH-CONSULT/consult.reserved",
+    "ORCH-CONSULT/consult.prepared", "ORCH-CONSULT/applied-parties-present",
+    DURABLE, PHYSICAL, PUBLISHED,
 }
 MODULES = {
     ("behaviour_private_consultation", "private_switch_faults"): "behaviour/private_switch_faults.rs",
@@ -147,7 +161,17 @@ def artifacts(output, cases=CASES):
     return binaries
 
 
-def decisions(raw, selector, live):
+def linked_lines(found):
+    """The two admission observations can race, but both precede publication."""
+    if (found.keys() != LINKED_ROWS
+            or any(not isinstance(lines, list) or len(lines) != 1
+                   or type(lines[0]) is not int or lines[0] < 1 for lines in found.values())
+            or len({lines[0] for lines in found.values()}) != len(LINKED_ROWS)
+            or max(found[DURABLE][0], found[PHYSICAL][0]) >= found[PUBLISHED][0]):
+        raise ValueError("Expected one linked consultation and two admissions before publication")
+
+
+def decisions(raw, selector, live, *, linked=False):
     """Accept the named libtest success block only, never a test name or fixture dump."""
     lines = re.sub(r"\x1b\[[0-9;]*m", "", raw).splitlines()
     header = f"---- {selector} stdout ----"
@@ -171,28 +195,47 @@ def decisions(raw, selector, live):
         raise ValueError("Expected libtest output and exact success footer")
     end = sections[1]
     found = {}
+    originals = set()
     trace = re.compile(
         rf"(?:\d{{4}}-\S+\s+)?DEBUG\s+{re.escape(TARGET)}:\s+The Session decided\s+"
-        r'original=\S+\s+row="([^"]+)"\s+asked=(?:true|false)\s*')
+        r'original=(\S+)\s+row="([^"]+)"\s+asked=(true|false)\s*')
     for number, line in enumerate(lines, 1):
         if "The Session decided" not in line:
             continue
         match = trace.fullmatch(line)
         if (not start < number - 1 < end
-                or not match or match[1] not in live):
+                or not match or match[2] not in live):
             raise ValueError(f"Unexpected server decision on line {number}")
-        found.setdefault(match[1], []).append(number)
+        original, row, asked = match.groups()
+        if linked and row == PHYSICAL and asked != "false":
+            raise ValueError("Unexpected physical admission request")
+        originals.add(original)
+        found.setdefault(row, []).append(number)
+    if linked:
+        if len(originals) != 1:
+            raise ValueError("Expected one consultation original for linked handoff")
+        linked_lines(found)
     if not found:
         raise ValueError("No server decisions in test output")
     return found
 
 
-def collect(directory, report, additional=False):
-    cases = ADDITIONAL if additional else CASES
-    if additional:
-        report["case_set"] = "additional"
+def cohort(additional=False, linked=False):
+    if linked and additional:
+        raise ValueError("Mixed consultation case sets")
+    if linked:
+        return "linked", LINKED
+    return ("additional", ADDITIONAL) if additional else (None, CASES)
+
+
+def collect(directory, report, additional=False, *, linked=False):
+    case_set, cases = cohort(additional, linked)
+    if case_set:
+        report["case_set"] = case_set
     commit = report["commit"] = revision()
     live, pending = rules()
+    if linked and pending.intersection(LINKED_ROWS) != {PHYSICAL}:
+        raise ValueError("Expected only the linked physical admission open in this case")
     report["open"] = sorted(pending)
     report["inputs"] = {str(p): sha(ROOT / p) for p in (MASTER, MODEL, Path("Cargo.lock"))}
     sources = {TESTS / f"{suite}.rs" for suite in cases}
@@ -234,7 +277,7 @@ def collect(directory, report, additional=False):
                                                  stdout=output, stderr=subprocess.STDOUT, timeout=180).returncode
                 if run["exit"]:
                     raise ValueError(f"Exit {run['exit']}")
-                rows = run["decision_lines"] = decisions(log.read_text(), selector, live)
+                rows = run["decision_lines"] = decisions(log.read_text(), selector, live, linked=linked)
                 for row in pending.intersection(rows):
                     candidates.setdefault(row, []).append(source)
             except (ValueError, subprocess.TimeoutExpired) as error:
@@ -257,7 +300,9 @@ def main():
     if (platform.system(), platform.machine()) != ("Linux", "aarch64"):
         raise SystemExit("Linux aarch64 required")
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--additional", action="store_true", help="Collect the separate follow-up suite only")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--linked", action="store_true", help="Collect only the signed linked handoff")
+    group.add_argument("--additional", action="store_true", help="Collect the separate follow-up suite only")
     args = parser.parse_args()
     base = ROOT / ".local"
     base.mkdir(exist_ok=True)
@@ -266,7 +311,7 @@ def main():
     report = {"platform": platform.platform(), "machine": platform.machine(),
               "started": time.time(), "complete": False}
     try:
-        collect(directory, report, args.additional)
+        collect(directory, report, args.additional, linked=args.linked)
         report["complete"] = True
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         report["error"] = str(error)
