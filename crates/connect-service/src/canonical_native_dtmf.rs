@@ -683,6 +683,12 @@ impl Runtime {
             touched: Arc::new(AtomicBool::new(false)),
         });
         let cancel = self.stop.child_token();
+        #[cfg(feature = "test-support")]
+        let gate = self.tone_gate.lock().unwrap().clone();
+        #[cfg(feature = "test-support")]
+        if let Some(gate) = &gate {
+            gate.stage_device(&policy.target);
+        }
         let route = self
             .prepare_original_dtmf_route(
                 &observed,
@@ -692,6 +698,14 @@ impl Runtime {
                 || !policy.target.registration.current(),
             )
             .await;
+        #[cfg(feature = "test-support")]
+        let policy = {
+            let mut policy = policy;
+            if let Some(binding) = gate.and_then(|g| g.take_device()) {
+                Arc::get_mut(&mut policy).expect("before dispatch").target = binding;
+            }
+            policy
+        };
         let result = match route {
             Ok(route) => {
                 self.core

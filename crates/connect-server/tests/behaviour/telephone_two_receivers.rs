@@ -4,8 +4,11 @@ use super::*;
 use connect_service::{ToneGate, ToneStop};
 use rvoip_core::staged_streams::{metadata_release::ReleaseRwLock, DtmfSourceLockForTest as Lock};
 
+#[path = "telephone_moved_authority.rs"]
+mod moved_authority;
+
 /// The moved call, with the third person now also listening on their device.
-async fn device_and_phone() -> Moved {
+pub(super) async fn device_and_phone() -> Moved {
     let mut m = Moved::new().await;
     let person = &mut m.person;
     join_audio(
@@ -27,7 +30,7 @@ async fn device_and_phone() -> Moved {
 }
 
 /// Wait for the next tone at the person's device.
-async fn next_tone(client: &mut CanonicalClient) {
+pub(super) async fn next_tone(client: &mut CanonicalClient) {
     tokio::time::timeout(Duration::from_secs(5), async {
         while receive_control(client).await.unwrap().kind() != "dtmf.received" {}
     })

@@ -1,5 +1,7 @@
-//! Tests hold one real source lock, or the time between preparation and the
-//! first write, of the next tone. Nothing here decides a tone's outcome.
+//! Stop a real tone at a delivery boundary. Tests can cross live registrations
+//! before dispatch or interrupt a completed write before its outcome is saved.
+use super::Listener;
+use crate::canonical_sip_signal::SipLeg;
 use rvoip_core::staged_streams::DtmfSourceLockForTest;
 use rvoip_uctp::v2::native_dtmf::NativeDtmfObservation;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -14,12 +16,18 @@ pub enum ToneStop {
     Writing(Option<DtmfSourceLockForTest>),
     /// Hold no lock, but let no prepared delivery continue.
     Prepared,
+    /// A successful SIP write has dropped its leases but has not yet settled.
+    GatewaySettling,
 }
 
-/// A tone for exactly two people waits here until [`ToneGate::release`].
+/// Stop deliveries until [`ToneGate::release`]. Lock tests require two recipients.
 pub struct ToneGate {
     stop: ToneStop,
     started: OnceLock<()>,
+    interrupted: OnceLock<()>,
+    crossing: OnceLock<()>,
+    phone: Mutex<Option<SipLeg>>,
+    device: Mutex<Option<Arc<Listener>>>,
     /// The lock is taken only when neither delivery needs it to get here.
     both: tokio::sync::Barrier,
     met: tokio::sync::Semaphore,
@@ -31,11 +39,67 @@ impl ToneGate {
         Arc::new(Self {
             stop,
             started: OnceLock::new(),
+            interrupted: OnceLock::new(),
+            crossing: OnceLock::new(),
+            phone: Mutex::default(),
+            device: Mutex::default(),
             both: tokio::sync::Barrier::new(2),
             met: tokio::sync::Semaphore::new(0),
             open: tokio_util::sync::CancellationToken::new(),
             released: Default::default(),
         })
+    }
+    /// Arm just one phone and one native recipient for a cross-call test.
+    pub fn arm_crossing(&self) {
+        assert_eq!(self.stop, ToneStop::Prepared);
+        self.crossing.set(()).expect("already armed");
+    }
+    // Capture only the physical bindings. The signed request, frozen target,
+    // prepared Core route and receipt remain those of the issuing server.
+    pub(super) fn stage_phone(&self, leg: &SipLeg) {
+        if self.crossing.get().is_some() && !self.open.is_cancelled() {
+            assert!(self.phone.lock().unwrap().replace(leg.clone()).is_none());
+        }
+    }
+    pub(super) fn stage_device(&self, listener: &Arc<Listener>) {
+        if self.crossing.get().is_some() && !self.open.is_cancelled() {
+            assert!(self
+                .device
+                .lock()
+                .unwrap()
+                .replace(listener.clone())
+                .is_none());
+        }
+    }
+    pub(super) fn take_phone(&self) -> Option<SipLeg> {
+        self.phone.lock().unwrap().take()
+    }
+    pub(super) fn take_device(&self) -> Option<Arc<Listener>> {
+        self.device.lock().unwrap().take()
+    }
+    /// Cross two real installed dialogs while both calls are stopped at Prepared.
+    pub fn cross_phones(&self, other: &Self) {
+        let a = self.take_phone().expect("first phone");
+        let b = other.take_phone().expect("second phone");
+        assert!(matches!(
+            (&a, &b),
+            (SipLeg::Installed(_), SipLeg::Installed(_))
+        ));
+        assert!(!a.cancelled() && !b.cancelled());
+        let (first, second) = (a.origin().unwrap(), b.origin().unwrap());
+        assert!(first.sip_call_id() != second.sip_call_id());
+        assert!(!a.matches(&second) && !b.matches(&first));
+        other.stage_phone(&a);
+        self.stage_phone(&b);
+    }
+    /// Exercise the same refusal on native physical registrations.
+    pub fn cross_devices(&self, other: &Self) {
+        let a = self.take_device().expect("first device");
+        let b = other.take_device().expect("second device");
+        assert!(a.registration.current() && b.registration.current());
+        assert!(a.id != b.id && !Arc::ptr_eq(&a.registration, &b.registration));
+        other.stage_device(&a);
+        self.stage_device(&b);
     }
     /// Resolves once this many deliveries were refused or stopped.
     pub async fn met(&self, deliveries: u32) {
@@ -44,6 +108,20 @@ impl ToneGate {
             .await
             .expect("never closed")
             .forget();
+    }
+    /// Simulate loss of the gateway worker before its captured outcome is saved.
+    pub fn interrupt(&self) {
+        assert_eq!(self.stop, ToneStop::GatewaySettling);
+        self.interrupted.set(()).expect("already interrupted");
+        self.release();
+    }
+    pub(super) async fn gateway_interrupted(&self) -> bool {
+        if self.stop != ToneStop::GatewaySettling {
+            return false;
+        }
+        self.met.add_permits(1);
+        self.open.cancelled().await;
+        self.interrupted.get().is_some()
     }
     pub fn release(&self) {
         *self.released.0.lock().unwrap() = true;
@@ -77,7 +155,7 @@ impl ToneGate {
     }
     pub(super) async fn prepared(&self, observed: &NativeDtmfObservation) {
         match self.stop {
-            ToneStop::Preparing(_) => {}
+            ToneStop::Preparing(_) | ToneStop::GatewaySettling => {}
             ToneStop::Writing(lock) => {
                 self.both.wait().await;
                 self.hold(observed, lock);

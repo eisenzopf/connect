@@ -244,6 +244,12 @@ pub(super) async fn deliver(
         touched: Arc::new(AtomicBool::new(false)),
     });
     let cancel = runtime.stop.child_token();
+    #[cfg(feature = "test-support")]
+    let gate = runtime.tone_gate.lock().unwrap().clone();
+    #[cfg(feature = "test-support")]
+    if let Some(gate) = &gate {
+        gate.stage_phone(&policy.leg);
+    }
     let route = runtime
         .prepare_original_dtmf_route(
             &observed,
@@ -253,6 +259,14 @@ pub(super) async fn deliver(
             || policy.leg.cancelled(),
         )
         .await;
+    #[cfg(feature = "test-support")]
+    let policy = {
+        let mut policy = policy;
+        if let Some(binding) = gate.and_then(|g| g.take_phone()) {
+            Arc::get_mut(&mut policy).expect("before dispatch").leg = binding;
+        }
+        policy
+    };
     let result = match route {
         Ok(route) => {
             runtime
@@ -278,6 +292,15 @@ pub(super) async fn deliver(
         Err(_) if policy.touched.load(Ordering::Acquire) => SubmissionDisposition::OutcomeUnknown,
         Err(_) => SubmissionDisposition::NotStarted,
     };
+    #[cfg(feature = "test-support")]
+    if disposition == SubmissionDisposition::LocalSubmitted {
+        let gate = runtime.tone_gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            if gate.gateway_interrupted().await {
+                return false;
+            }
+        }
+    }
     super::settle(move |wake| {
         runtime
             .media
