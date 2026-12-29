@@ -2116,8 +2116,12 @@ pub(super) fn verify_replay(
                 return Err(format!("C5: expected an admitted consultation, completed departure and failed original, got {consult:?}, {leave:?}"));
             }
         }
-        Some("offer-at-full-journal.json" | "reuse-after-refused-offer.json") => {
-            if case.steps.len() == 3 {
+        Some(name @ ("offer-at-full-journal.json" | "reuse-after-refused-offer.json")) => {
+            let reuse = name == "reuse-after-refused-offer.json";
+            if !capacity::valid_offer_case(case, reuse) {
+                return Err("C11: invalid full-journal offer or changed reuse sequence".into());
+            }
+            if reuse {
                 let leave = observation(2, "session.update")?;
                 if !matches!(&leave.outcome, Outcome::Reply {state, record: Some(_), ..} if state == "completed")
                     || leave.settled.as_deref() != Some("completed")

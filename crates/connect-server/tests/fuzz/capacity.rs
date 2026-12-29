@@ -1,6 +1,14 @@
 //! A refused first use must be absent before a later command can reuse its name.
 use super::*;
 
+// This extra observation is for a sequential signed offer. Compound
+// invitations and concurrent commands do not have that single-name boundary.
+fn sequential_offer(case: &Case, at: usize) -> bool {
+    case.steps[at].kind == CONNECT
+        && !case.steps[at].with_next
+        && (at == 0 || (!case.steps[at - 1].with_next && case.steps[at - 1].kind != KILL))
+}
+
 pub(super) async fn check_refusal(
     world: &World,
     case: &Case,
@@ -8,6 +16,9 @@ pub(super) async fn check_refusal(
     findings: &mut Vec<Finding>,
 ) {
     if !matches!(&seen.outcome, Outcome::Refused { code } if code == "capacity-exceeded") {
+        return;
+    }
+    if !sequential_offer(case, seen.step) {
         return;
     }
     let step = &case.steps[seen.step];
@@ -62,6 +73,9 @@ pub(super) fn later_receipt(
     let Some(record) = record.filter(|id| !id.is_empty()) else {
         return false;
     };
+    if !sequential_offer(case, at) {
+        return false;
+    }
     let first = &case.steps[at];
     run.iter().filter(|seen| seen.step > at).any(|seen| {
         let later = &case.steps[seen.step];
@@ -99,4 +113,45 @@ fn refused_name_requires_an_exact_later_submission_to_explain_a_receipt() {
     case.steps[2].actor = 1;
     case.steps[2].kind = "operation.get".into();
     assert!(!later_receipt(&case, &run, 1, "op-2", Some("leave")));
+}
+
+pub(super) fn valid_offer_case(case: &Case, reuse: bool) -> bool {
+    if case.steps.len() != if reuse { 3 } else { 2 } || !sequential_offer(case, 1) {
+        return false;
+    }
+    let offer = &case.steps[1];
+    if offer.operation.as_deref().is_none_or(str::is_empty) || case.steps[0].kind != FILL {
+        return false;
+    }
+    if !reuse {
+        return true;
+    }
+    let leave = &case.steps[2];
+    leave.actor == offer.actor
+        && leave.operation == offer.operation
+        && leave.kind == "session.update"
+        && leave.payload["kind"] == "participant-leave"
+        && leave.payload["details"]["participant_id"] == format!("$p{}", offer.actor)
+}
+
+#[test]
+fn require_the_same_actor_and_name_for_the_sequential_leave() {
+    let case = Case::from_json(include_str!("regressions/reuse-after-refused-offer.json")).unwrap();
+    assert!(valid_offer_case(&case, true));
+    assert!(!valid_offer_case(&case, false));
+    let mut changed = case.clone();
+    changed.steps.pop();
+    assert!(!valid_offer_case(&changed, true));
+    let mut changed = case.clone();
+    changed.steps[1].with_next = true;
+    assert!(!valid_offer_case(&changed, true));
+    let mut changed = case.clone();
+    changed.steps[2].actor = 0;
+    assert!(!valid_offer_case(&changed, true));
+    let mut changed = case.clone();
+    changed.steps[2].operation = Some("new".into());
+    assert!(!valid_offer_case(&changed, true));
+    let mut changed = case;
+    changed.steps[2].payload["kind"] = json!("other");
+    assert!(!valid_offer_case(&changed, true));
 }
