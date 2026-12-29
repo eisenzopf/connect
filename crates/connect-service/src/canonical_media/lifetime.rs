@@ -301,6 +301,9 @@ impl Policy {
 
 #[cfg(test)]
 mod tests {
+    use super::PhysicalRetirement;
+    use std::sync::Arc;
+
     #[test]
     fn projecting_a_joined_route_requires_its_own_physical_end() {
         let peer = tokio_util::sync::CancellationToken::new();
@@ -318,8 +321,6 @@ mod tests {
 
     #[test]
     fn physical_retirement_is_latched_in_both_orders_and_scoped_to_one_transport() {
-        use super::PhysicalRetirement;
-        use std::sync::Arc;
         use tokio_util::sync::CancellationToken;
 
         let peer = CancellationToken::new();
