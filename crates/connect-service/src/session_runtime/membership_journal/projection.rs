@@ -446,6 +446,42 @@ impl Views {
         self.commit_locked(&mut state, accept, next, second)
     }
 
+    /// A routed incoming call: the opening invitation and its one answer
+    /// were saved together, so readers see both or neither.
+    pub(super) fn commit_opening(
+        &self,
+        invite: Proposal,
+        mut accept: Proposal,
+        seq: i64,
+        first: &MembershipStamp,
+        second: &MembershipStamp,
+        slot: connect_session_runtime::SlotRef,
+    ) -> Result<(), Refusal> {
+        let mut state = self.state.write().map_err(|_| Refusal::Unavailable)?;
+        let next = seq.checked_add(1).ok_or(Refusal::Capacity)?;
+        let key = invite.key;
+        if !invite.initial
+            || accept.initial
+            || key != accept.key
+            || invite.seq_base.is_some()
+            || accept.seq_base != Some(0)
+            || state.sessions.contains_key(&key)
+            || second.confirmed_consultation_accept().is_none()
+        {
+            return Err(Refusal::Conflict);
+        }
+        self.commit_locked(&mut state, invite, seq, first)?;
+        if !self.restoring {
+            state
+                .sessions
+                .get_mut(&key)
+                .ok_or(Refusal::Unavailable)?
+                .local_opening = Some(slot);
+        }
+        accept.seq_base = Some(seq);
+        self.commit_locked(&mut state, accept, next, second)
+    }
+
     fn commit_locked(
         &self,
         state: &mut State,
@@ -504,27 +540,10 @@ impl Views {
         if proposal.initial {
             state.index(&proposal.session.id, key);
         }
-        let live = state.sessions.entry(key).or_insert_with(|| Live {
-            local_opening: None,
-            invitation_turn: Default::default(),
-            codec_policy: None,
-            retention: None,
-            reason_code: None,
-            session: proposal.session.clone(),
-            conversation_k: proposal.conversation_k,
-            initiator: proposal.issuer.identity.clone(),
-            counterpart: proposal
-                .changes
-                .iter()
-                .find(|m| m.state == "invited")
-                .map_or_else(
-                    || proposal.issuer.identity.clone(),
-                    |m| m.member.identity.clone(),
-                ),
-            participants: HashMap::new(),
-            seq,
-            width: proposal.width,
-        });
+        let live = state
+            .sessions
+            .entry(key)
+            .or_insert_with(|| Live::opened(&proposal, seq));
         if matches!(proposal.request.action, Action::Renegotiate { .. }) {
             live.codec_policy = Some(connect_store::RuntimeCodecPolicy {
                 request: proposal.request.clone(),
@@ -604,6 +623,31 @@ impl Views {
 }
 
 impl Live {
+    /// A Session as its opening invitation describes it, before any row.
+    fn opened(proposal: &Proposal, seq: i64) -> Self {
+        Live {
+            local_opening: None,
+            invitation_turn: Default::default(),
+            codec_policy: None,
+            retention: None,
+            reason_code: None,
+            session: proposal.session.clone(),
+            conversation_k: proposal.conversation_k,
+            initiator: proposal.issuer.identity.clone(),
+            counterpart: proposal
+                .changes
+                .iter()
+                .find(|m| m.state == "invited")
+                .map_or_else(
+                    || proposal.issuer.identity.clone(),
+                    |m| m.member.identity.clone(),
+                ),
+            participants: HashMap::new(),
+            seq,
+            width: proposal.width,
+        }
+    }
+
     fn check(&self, dir: &Directory, intent: &Intent) -> Result<(), Refusal> {
         if self.conversation_k != dir.conversation_k
             || intent.conversation != dir.conversation

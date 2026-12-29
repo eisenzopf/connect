@@ -117,8 +117,22 @@ pub(crate) fn paused(conversation: &str, session: &str, code: &str) {
     );
 }
 
+/// The assistant accepted and nobody of its Session can be heard yet. Its
+/// provider call starts with the first published connection.
+pub(crate) fn waiting(conversation: &str, session: &str) {
+    tracing::info!(
+        target: TARGET,
+        conversation = %conversation,
+        session = %session,
+        "Hosted assistant waits for the first sound"
+    );
+}
+
 /// The server gave up on a hosted assistant, or the assistant finished.
-pub(crate) fn stopped(conversation: &str, session: &str, problem: Option<&str>) {
+///
+/// An assistant that left and a Session that ended for everybody are told as
+/// information, each with its own word. Everything else is a warning.
+pub(crate) fn stopped(conversation: &str, session: &str, problem: Option<&str>, ended: bool) {
     match problem {
         Some(code) => tracing::warn!(
             target: TARGET,
@@ -131,7 +145,7 @@ pub(crate) fn stopped(conversation: &str, session: &str, problem: Option<&str>) 
             target: TARGET,
             conversation = %conversation,
             session = %session,
-            reason = "finished",
+            reason = if ended { "session-ended" } else { "finished" },
             "Hosted assistant stopped"
         ),
     }
@@ -186,7 +200,7 @@ mod tests {
 
     #[test]
     fn a_stop_with_a_problem_is_one_warning_with_its_reason_word() {
-        let text = logged(|| stopped("room-1", "call-1", Some("forbidden")));
+        let text = logged(|| stopped("room-1", "call-1", Some("forbidden"), false));
         assert_eq!(text.lines().count(), 1, "{text}");
         for part in [
             "WARN",
@@ -212,7 +226,7 @@ mod tests {
     fn a_code_outside_the_list_never_reaches_the_log() {
         let code = "wss://provider.example.invalid/call-secret";
         let text = logged(|| {
-            stopped("room-1", "call-1", Some(code));
+            stopped("room-1", "call-1", Some(code), false);
             paused("room-1", "call-1", code);
             call_stopped("delivery-1", code);
             step_failed(
@@ -238,8 +252,19 @@ mod tests {
 
     #[test]
     fn a_clean_finish_is_information_not_a_warning() {
-        let text = logged(|| stopped("room-1", "call-1", None));
+        let text = logged(|| stopped("room-1", "call-1", None, false));
         assert!(text.contains("INFO"), "{text}");
         assert!(text.contains("reason=\"finished\""), "{text}");
+    }
+
+    #[test]
+    fn a_session_that_ended_for_everybody_has_its_own_word() {
+        let text = logged(|| stopped("room-1", "call-1", None, true));
+        assert!(text.contains("INFO"), "{text}");
+        assert!(text.contains("reason=\"session-ended\""), "{text}");
+        // A problem beside an ended Session is still a warning with its word.
+        let text = logged(|| stopped("room-1", "call-1", Some("provider-error"), true));
+        assert!(text.contains("WARN"), "{text}");
+        assert!(text.contains("reason=\"provider-error\""), "{text}");
     }
 }

@@ -72,8 +72,9 @@ pub use transitions::provider_sessions::{
     ProviderIncomingVoiceResolutionPreparation, ProviderIncomingVoiceResolutionResult,
     ProviderSessionVoiceAction, ProviderSessionVoiceCapture, ProviderSessionVoiceDispatch,
     ProviderSessionVoiceOrigin, ProviderSessionVoicePolicy, ProviderSessionVoiceView,
-    ProviderSessionVoiceWorker, ProviderVoiceImport, ProviderVoiceIngressPolicy, ProviderVoiceScan,
-    ProviderVoiceScanCapture,
+    ProviderSessionVoiceWorker, ProviderVoiceImport, ProviderVoiceIngressPolicy,
+    ProviderVoiceReach, ProviderVoiceScan, ProviderVoiceScanCapture, PROVIDER_VOICE_LAG_MS,
+    PROVIDER_VOICE_LOOK_BACK_MS, PROVIDER_VOICE_SAVE_SPAN_MS,
 };
 pub use transitions::{
     CleanupSettlement, ConsultationEndApplied, ConsultationEndAttempt, EvidenceSource,
@@ -219,7 +220,7 @@ pub use endpoint_directory::{EndpointDirectory, VerifiedEndpoint};
 pub use runtime_membership::{
     AssistantGroup, AssistantJoin, CancelledConsultation, ConfirmedControl, ConfirmedHandoff,
     ConfirmedTopology, MovementPublication, RuntimeCodecPolicy, RuntimeInvitation, RuntimeRoster,
-    RuntimeRosterMember, RuntimeTelephoneRole,
+    RuntimeRosterMember, RuntimeTelephoneRole, SessionSources,
 };
 pub use session_control::ending::RuntimeSessionEnd;
 #[cfg(feature = "test-support")]
@@ -285,7 +286,8 @@ pub use identity::{Actor, IssuedCredential, RuntimeHttpCredential, Scope};
 pub use recovery::schema_fixture::SchemaStep;
 pub use recovery::{Snapshot, SnapshotBlob};
 pub use sessions::{
-    MediaBindingLifetime, MediaProjectionLifetime, RoutedInboundSession, VapiSessionRoute,
+    IncomingCallName, MediaBindingLifetime, MediaProjectionLifetime, RoutedInboundSession,
+    RuntimeRoutedAdmission, VapiSessionRoute,
 };
 pub use sip_legs::{SipConnectionEnd, SipLegAction, SipLegJob};
 pub use tasks::{

@@ -261,6 +261,23 @@ impl Host {
         self.server = Some(server);
     }
 
+    /// Start again while one result could not be saved before the stop. The
+    /// stopping server may report that one failed drain, and nothing else.
+    /// Returns whether it did.
+    pub async fn restart_unsettled(&mut self) -> bool {
+        let stopped = self.server.take().unwrap().shutdown().await;
+        if let Err(error) = &stopped {
+            assert!(
+                error
+                    .to_string()
+                    .contains("failed: canonical runtime retirement; public Session failure: None"),
+                "{error}"
+            );
+        }
+        self.restart().await;
+        stopped.is_err()
+    }
+
     pub async fn finish(mut self) {
         if let Some(server) = self.server.take() {
             server.shutdown().await.unwrap();

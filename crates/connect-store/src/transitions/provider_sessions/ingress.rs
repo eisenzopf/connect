@@ -32,9 +32,47 @@ pub struct ProviderVoiceScan {
     binding: Binding,
     since: i64,
     scanned_until: i64,
+    read_from: i64,
     scan_until: i64,
+    advance_to: i64,
+    present: bool,
     expires: i64,
 }
+/// How far one read of a round may reach.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ProviderVoiceReach {
+    /// Longest span past the cursor, in milliseconds. A round whose provider
+    /// answer could not be completed is tried again with half of it.
+    pub span_ms: i64,
+    /// The operator's round and the round at start also read
+    /// [`PROVIDER_VOICE_LOOK_BACK_MS`] before the saved cursor.
+    pub look_back: bool,
+}
+impl ProviderVoiceReach {
+    pub const PRESENT: Self = Self {
+        span_ms: i64::MAX,
+        look_back: false,
+    };
+    pub const OPERATOR: Self = Self {
+        span_ms: i64::MAX,
+        look_back: true,
+    };
+}
+/// The cursor stays this far behind the present, so a call the provider
+/// lists late is still inside every later read until it is this old.
+pub const PROVIDER_VOICE_LAG_MS: i64 = 60_000;
+/// What an operator's round reads again before the saved cursor.
+pub const PROVIDER_VOICE_LOOK_BACK_MS: i64 = 3_600_000;
+/// A round that imported nothing saves its cursor only when it is this far
+/// ahead of the saved one, so a restart never reads more than this again.
+pub const PROVIDER_VOICE_SAVE_SPAN_MS: i64 = 86_400_000;
+/// One round holds at most this much. It is recorded in journal groups of
+/// at most 128 receipts and 1 MiB each.
+const ROUND_RECEIPTS: usize = 16_384;
+const ROUND_BYTES: usize = 16 * 1024 * 1024;
+// Each new call takes two facts of its group (invitation and import).
+const GROUP_RECEIPTS: usize = connect_durable::session_journal::MAX_FACTS / 2;
+const GROUP_BYTES: usize = 1024 * 1024;
 pub struct ProviderVoiceScanCapture {
     scan: ProviderVoiceScan,
     receipts: Vec<InboundVoiceReceipt>,
@@ -43,6 +81,8 @@ pub struct ProviderVoiceImport {
     pub calls: Vec<ProviderSessionVoiceOrigin>,
     pub imported: usize,
     pub scanned_until: i64,
+    /// False when the read was shortened and the round has more to read.
+    pub present: bool,
 }
 macro_rules! redacted {($($t:ty),*) => {$(impl std::fmt::Debug for $t {fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {f.write_str(concat!(stringify!($t),"(redacted)"))}})*};}
 redacted!(
@@ -66,23 +106,57 @@ impl ProviderVoiceScan {
             assistant_id: self.ingress.policy.assistant_id.clone(),
             phone_number_id: self.ingress.policy.phone_number_id.clone(),
             since: self.since,
-            scanned_until: self.scanned_until,
+            scanned_until: self.read_from,
             scan_until: self.scan_until,
         })
     }
-    pub fn capture(self, receipts: Vec<InboundVoiceReceipt>) -> Result<ProviderVoiceScanCapture> {
-        validate_batch(&receipts, &self.ingress.policy)?;
+    /// The whole answer of one read. It is recorded in journal groups,
+    /// oldest calls first, and the cursor moves only with the last group.
+    pub fn capture(
+        self,
+        mut receipts: Vec<InboundVoiceReceipt>,
+    ) -> Result<ProviderVoiceScanCapture> {
+        validate_within(&receipts, &self.ingress.policy, ROUND_RECEIPTS, ROUND_BYTES)?;
+        receipts.sort_by(|a, b| {
+            (a.call.created_at, &a.call.provider_id).cmp(&(b.call.created_at, &b.call.provider_id))
+        });
         Ok(ProviderVoiceScanCapture {
             scan: self,
             receipts,
         })
     }
 }
+fn now_ms() -> i64 {
+    #[cfg(test)]
+    if let Some(second) = crate::test_clock::current() {
+        return second.saturating_mul(1000);
+    }
+    chrono::Utc::now().timestamp_millis()
+}
+fn encoded_bytes(receipt: &InboundVoiceReceipt) -> usize {
+    receipt.call.provider_id.len()
+        + receipt.call.assistant_id.len()
+        + receipt.call.phone_number_id.len()
+        + receipt.call.caller.len()
+        + receipt.event_id.len()
+        + receipt.call.control_url.as_ref().map_or(0, String::len)
+        + receipt.call.ended_reason.as_ref().map_or(0, String::len)
+        + 128
+}
+/// The budget of one journal group; a resolution reads one call under it.
 fn validate_batch(
     receipts: &[InboundVoiceReceipt],
     policy: &ProviderSessionVoicePolicy,
 ) -> Result<()> {
-    if receipts.len() > 256 {
+    validate_within(receipts, policy, 256, GROUP_BYTES)
+}
+fn validate_within(
+    receipts: &[InboundVoiceReceipt],
+    policy: &ProviderSessionVoicePolicy,
+    count: usize,
+    budget: usize,
+) -> Result<()> {
+    if receipts.len() > count {
         return Err(Error::new(
             "capacity-exceeded",
             "Incoming provider batch exceeds its bounded receipt budget",
@@ -91,24 +165,30 @@ fn validate_batch(
     let mut bytes = 0usize;
     for receipt in receipts {
         validate(receipt, policy)?;
-        bytes = bytes.saturating_add(
-            receipt.call.provider_id.len()
-                + receipt.call.assistant_id.len()
-                + receipt.call.phone_number_id.len()
-                + receipt.call.caller.len()
-                + receipt.event_id.len()
-                + receipt.call.control_url.as_ref().map_or(0, String::len)
-                + receipt.call.ended_reason.as_ref().map_or(0, String::len)
-                + 128,
-        );
+        bytes = bytes.saturating_add(encoded_bytes(receipt));
     }
-    if bytes > 1024 * 1024 {
+    if bytes > budget {
         return Err(Error::new(
             "capacity-exceeded",
             "Incoming provider batch exceeds its encoded budget",
         ));
     }
     Ok(())
+}
+/// Journal groups of one round, each inside the budget of one group.
+fn groups(receipts: &[InboundVoiceReceipt]) -> Vec<&[InboundVoiceReceipt]> {
+    let mut out = Vec::new();
+    let (mut start, mut bytes) = (0, 0usize);
+    for (index, receipt) in receipts.iter().enumerate() {
+        let next = encoded_bytes(receipt);
+        if index > start && (index - start == GROUP_RECEIPTS || bytes + next > GROUP_BYTES) {
+            out.push(&receipts[start..index]);
+            (start, bytes) = (index, 0);
+        }
+        bytes += next;
+    }
+    out.push(&receipts[start..]);
+    out
 }
 fn text(v: &str, max: usize) -> bool {
     !v.is_empty() && v.len() <= max && !v.chars().any(char::is_control)
@@ -332,6 +412,19 @@ impl ImportBudget {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl Store {
+    /// Test only: a route as it is after `ms` of quiet time.
+    pub fn rewind_provider_voice_route_for_test(&self, id: &str, ms: i64) -> Result<()> {
+        let c = self.connection()?;
+        journal::test_route_rewind(&c, id, ms)
+    }
+    /// Test only: the cursor in memory and the saved cursor.
+    pub fn provider_voice_route_cursors_for_test(&self, id: &str) -> Result<(i64, i64)> {
+        let c = self.connection()?;
+        journal::test_route_cursors(&c, id)
+    }
+}
 impl Store {
     pub fn configure_provider_voice_ingress(
         &self,
@@ -367,6 +460,21 @@ impl Store {
         p: &ProviderVoiceIngressPolicy,
         manifest: &Manifest,
     ) -> Result<ProviderVoiceScan> {
+        self.begin_provider_voice_scan_within(role, p, manifest, ProviderVoiceReach::PRESENT)
+    }
+    /// One read of a round. Its upper bound is the present, or the cursor
+    /// plus the given span. The cursor it may reach stays
+    /// [`PROVIDER_VOICE_LAG_MS`] behind the present.
+    pub fn begin_provider_voice_scan_within(
+        &self,
+        role: &Arc<ProviderSessionVoiceWorker>,
+        p: &ProviderVoiceIngressPolicy,
+        manifest: &Manifest,
+        reach: ProviderVoiceReach,
+    ) -> Result<ProviderVoiceScan> {
+        if reach.span_ms < 1000 {
+            return Err(invalid());
+        }
         role.require(self)?;
         self.require_provider_account()?;
         role.before_dispatch()?;
@@ -386,10 +494,20 @@ impl Store {
         let b = binding(&c, p)?;
         let (since, scanned) =
             journal::routes::current(&c, p, &b, &role.id)?.ok_or_else(Error::forbidden)?;
-        let upper = chrono::Utc::now()
-            .timestamp_millis()
-            .min(scanned.saturating_add(60_000))
+        let now = now_ms();
+        let upper = now.min(scanned.saturating_add(reach.span_ms)).max(scanned);
+        let advance_to = upper
+            .min(now.saturating_sub(PROVIDER_VOICE_LAG_MS))
             .max(scanned);
+        let read_from = if reach.look_back {
+            journal::routes::saved(&c, p)?
+                .ok_or_else(Error::forbidden)?
+                .saturating_sub(PROVIDER_VOICE_LOOK_BACK_MS)
+                .max(since.saturating_mul(1000))
+                .min(scanned)
+        } else {
+            scanned
+        };
         let mut expires = crate::now() + i64::from(p.policy.timeout_seconds);
         for credential in [
             &p.policy.assistant_credential_id,
@@ -405,7 +523,10 @@ impl Store {
             binding: b,
             since,
             scanned_until: scanned,
+            read_from,
             scan_until: upper,
+            advance_to,
+            present: upper >= now,
             expires,
         })
     }
@@ -416,19 +537,40 @@ impl Store {
         &self,
         captured: &ProviderVoiceScanCapture,
     ) -> Result<ProviderVoiceImport> {
-        self.project_voice_scan(captured, true)
+        let groups = groups(&captured.receipts);
+        let last = groups.len() - 1;
+        let mut result = ProviderVoiceImport {
+            calls: vec![],
+            imported: 0,
+            scanned_until: captured.scan.scanned_until,
+            present: captured.scan.present,
+        };
+        for (index, receipts) in groups.into_iter().enumerate() {
+            // The cursor moves only with the last group, so it never passes
+            // a call of this answer that is not recorded yet.
+            let group = self.project_voice_scan(&captured.scan, receipts, true, index == last)?;
+            result.imported += group.imported;
+            result.scanned_until = group.scanned_until;
+            for origin in group.calls {
+                if !result.calls.iter().any(|o| o.id() == origin.id()) {
+                    result.calls.push(origin);
+                }
+            }
+        }
+        Ok(result)
     }
     fn project_voice_scan(
         &self,
-        captured: &ProviderVoiceScanCapture,
+        scan: &ProviderVoiceScan,
+        receipts: &[InboundVoiceReceipt],
         issue: bool,
+        last: bool,
     ) -> Result<ProviderVoiceImport> {
         self.require_provider_account()?;
-        let scan = &captured.scan;
         scan.worker.require(self)?;
         // Resolve before taking the Store connection. Installation identity
         // is immutable and may need its first read on this handle.
-        let installation = if issue && !captured.receipts.is_empty() {
+        let installation = if issue && !receipts.is_empty() {
             self.installation_id()?
         } else {
             String::new()
@@ -437,16 +579,46 @@ impl Store {
             &AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
             || {
                 let c = self.connection()?;
-                custody::scopes(&c, scan, &captured.receipts)
+                custody::scopes(&c, scan, receipts)
             },
         )?;
         let mut c = self.connection_with_authority(&held)?;
+        if receipts.is_empty() && last {
+            // An answer without a call has nothing to save. Decide that with
+            // reads alone and move the cursor in memory, so that a round
+            // beside running calls takes no write lock. Only a cursor that
+            // must be saved goes on to the transaction, which checks again.
+            scan.worker.require(self)?;
+            current(&c, &scan.worker, &scan.ingress, &scan.binding)?;
+            if !self.authority_covers(&held, &custody::scopes(&c, scan, receipts)?) {
+                return Err(Error::forbidden());
+            }
+            let (_, cursor) =
+                journal::routes::current(&c, &scan.ingress, &scan.binding, &scan.worker.id)?
+                    .ok_or_else(Error::forbidden)?;
+            if cursor != scan.scanned_until {
+                return Err(conflict());
+            }
+            let reached =
+                match journal::routes::Cursor::advance(&scan.ingress.id, cursor, scan.advance_to) {
+                    Some(advance) => journal::routes::reached(self, &advance, || scan.current())?,
+                    None => scan.current() || return Err(Error::forbidden()),
+                };
+            if reached {
+                return Ok(ProviderVoiceImport {
+                    calls: vec![],
+                    imported: 0,
+                    scanned_until: scan.advance_to,
+                    present: scan.present,
+                });
+            }
+        }
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
         scan.worker.require(self)?;
         current(&tx, &scan.worker, &scan.ingress, &scan.binding)?;
-        if !self.authority_covers(&held, &custody::scopes(&tx, scan, &captured.receipts)?) {
+        if !self.authority_covers(&held, &custody::scopes(&tx, scan, receipts)?) {
             return Err(Error::forbidden());
         }
         let (_, cursor) =
@@ -455,7 +627,8 @@ impl Store {
         if cursor != scan.scanned_until {
             return Err(conflict());
         }
-        let advance = journal::routes::Cursor::advance(&scan.ingress.id, cursor, scan.scan_until);
+        let target = if last { scan.advance_to } else { cursor };
+        let advance = journal::routes::Cursor::advance(&scan.ingress.id, cursor, target);
         let mut batch = journal::incoming::Batch::new(&tx, advance)?;
         let mut calls = vec![];
         let mut invitations = std::collections::BTreeSet::new();
@@ -463,7 +636,7 @@ impl Store {
         let (retained, active) = batch.counts()?;
         let mut needed = 0u64;
         let mut imported = 0;
-        for receipt in &captured.receipts {
+        for receipt in receipts {
             validate(receipt, &scan.ingress.policy)?;
             let r = &receipt.call;
             if r.created_at < scan.since
@@ -556,13 +729,14 @@ impl Store {
                     request(scan, &id),
                 )?;
             }
-            return self.project_voice_scan(captured, false);
+            return self.project_voice_scan(scan, receipts, false, last);
         }
         batch.commit(self, tx, || scan.current())?;
         Ok(ProviderVoiceImport {
             calls,
             imported,
-            scanned_until: scan.scan_until,
+            scanned_until: target,
+            present: scan.present,
         })
     }
 }

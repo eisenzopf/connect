@@ -7,7 +7,7 @@ For each named program (scripts/lib/named_evidence.py finds them; a program set 
 the exceptions file is left out) this builds the program, takes the binary's own listing of its tests,
 runs it once with libtest's --logfile, and writes DIR/<crate>--<program>.tsv:
 
-    # crate--program commit <40 hex> tree <40 hex> listed <N> results <sha256> command <the command>
+    # crate--program commit <40 hex> tree <40 hex> listed <N> results <sha256> switch-unset CONNECT_TEST_RECORDS_SILENCE command <the command>
     name<TAB>pass|fail|ignored        one line per listed test
 
 A listed test without a line in libtest's file (the program crashed or ran out of time) is written as
@@ -39,6 +39,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from lib import named_evidence  # noqa: E402
+from lib.judging_run import refuse_recording  # noqa: E402
 
 # The features each crate's tests are built with. A crate not listed is built without features. For
 # every crate this holds each feature that a test command bound in the orchestration ledger asks for
@@ -65,12 +66,15 @@ def command(crate, program, threads):
 def result_file(crate, program, commit, tree, listed, states, ran, digest):
     """The text of one result file. `states` is what libtest's file said; a listed test it does not
     hold did not finish and is a failure."""
-    lines = [f"# {crate}--{program} commit {commit} tree {tree} listed {len(listed)} results {digest} command {ran}"]
+    lines = [f"# {crate}--{program} commit {commit} tree {tree} listed {len(listed)} results {digest} "
+             f"{named_evidence.JUDGED} command {ran}"]
     lines += [f"{name}\t{states.get(name, 'fail')}" for name in listed]
     return "\n".join(lines) + "\n"
 
 
 def main():
+    # Every result file says that its tests judged: the header is written only past this line.
+    refuse_recording(stream=sys.stderr)
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--out", help="directory for the result files and logs")
     parser.add_argument("--repo", default=ROOT)

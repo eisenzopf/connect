@@ -1,12 +1,11 @@
 //! Every communication-tool projection matches the typed native task API.
 #![allow(clippy::unwrap_used)]
-#[path = "support/mcp_fixture.rs"]
+#[path = "support/task_grant_fixture.rs"]
 mod fixture;
 #[path = "support/mcp_client.rs"]
 mod mcp;
 #[path = "support/mcp_operations.rs"]
 mod operations;
-use connect_client::{ClientError, ConnectClient};
 use connect_protocol::tasks::TaskCommand;
 use serde_json::json;
 
@@ -14,15 +13,11 @@ use serde_json::json;
 async fn all_communication_tools_match_native_outcomes_and_known_denials() {
     let f = fixture::Fixture::start_permitted(true, mcp::permissions()).await;
     let mcp = mcp::client(&f).await;
-    let mut native = ConnectClient::open(f.owner.clone()).await.unwrap();
-    native
-        .negotiate_tasks("connect:agent@local", Some(&f.task.conversation_id))
-        .await
-        .unwrap();
     let cases = operations::cases(&f.task.conversation_id, &f.peer.identity_id);
     assert_eq!(cases.len(), 29);
     let mut succeeded = 0;
     let mut denied = 0;
+    let mut unoffered = 0;
     for operation in cases {
         let name = format!("connect_{}", operation.name());
         let request_id = name.clone();
@@ -35,6 +30,31 @@ async fn all_communication_tools_match_native_outcomes_and_known_denials() {
         args.remove("conversation_id");
         args.insert("request_id".into(), json!(request_id));
         args.insert("step_id".into(), json!("parity"));
+        // The server that `connect serve` starts performs the two older
+        // kinds of call for nobody: its tool listener does not offer them, and
+        // its application interface refuses the same request.
+        if matches!(operation.name(), "call_start" | "sip_dial") {
+            let refused = mcp
+                .call_tool(
+                    rmcp::model::CallToolRequestParams::new(name.clone())
+                        .with_arguments(args.clone()),
+                )
+                .await;
+            assert!(refused.is_err(), "{name} is offered");
+            let answer = f
+                .owner_task_answer(TaskCommand::Invoke {
+                    request_id,
+                    task_id: f.task.id.clone(),
+                    step_id: "parity".into(),
+                    operation: Box::new(operation),
+                    reply_to: None,
+                    wait_for_reply: false,
+                })
+                .await;
+            assert!(answer.is_err(), "{name} is performed");
+            unoffered += 1;
+            continue;
+        }
         let result = mcp::call(&mcp, &name, args.into()).await;
         let positive = matches!(
             operation.name(),
@@ -46,8 +66,10 @@ async fn all_communication_tools_match_native_outcomes_and_known_denials() {
                 | "context_deliveries"
                 | "artifact_begin"
         );
-        let expected = native
-            .task(TaskCommand::Invoke {
+        // The server's own answer on the application interface; the SDK
+        // client replaces refusal texts with fixed ones.
+        let expected = f
+            .owner_task_answer(TaskCommand::Invoke {
                 request_id,
                 task_id: f.task.id.clone(),
                 step_id: "parity".into(),
@@ -70,7 +92,7 @@ async fn all_communication_tools_match_native_outcomes_and_known_denials() {
                 );
                 succeeded += 1;
             }
-            Err(ClientError::Application(error)) => {
+            Err(error) => {
                 assert!(!positive, "{name} rejected an authorized positive fixture");
                 assert_eq!(result.is_error, Some(true), "{name}");
                 let result = result.structured_content.unwrap();
@@ -78,13 +100,12 @@ async fn all_communication_tools_match_native_outcomes_and_known_denials() {
                 assert_eq!(result["message"], error.message, "{name}");
                 denied += 1;
             }
-            Err(_) => panic!("native task protocol failed for {name}"),
         }
     }
     assert_eq!(succeeded, 7);
-    assert_eq!(denied, 22);
+    assert_eq!(denied, 20);
+    assert_eq!(unoffered, 2);
     eprintln!("MCP/native parity: {succeeded} positive outcomes, {denied} known denials");
-    native.close().await;
     mcp.cancel().await.unwrap();
     f.close().await;
 }

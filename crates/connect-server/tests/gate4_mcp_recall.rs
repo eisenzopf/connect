@@ -1,10 +1,10 @@
 //! MCP pages recover an older fact outside initial context with source proof.
 #![allow(clippy::unwrap_used)]
-#[path = "support/mcp_fixture.rs"]
+#[path = "support/task_grant_fixture.rs"]
 mod fixture;
 #[path = "support/mcp_client.rs"]
 mod mcp;
-use connect_client::{tasks::*, ConnectClient};
+use connect_client::tasks::*;
 use connect_store::Store;
 use serde_json::json;
 
@@ -15,24 +15,21 @@ async fn bounded_mcp_pages_retrieve_old_source_and_deny_another_tasks_cursor() {
         vec![TaskPermission::History, TaskPermission::ContextView],
     )
     .await;
-    let mut owner = ConnectClient::open(f.owner.clone()).await.unwrap();
     let fact = "The retained launch checksum is cobalt-7391.";
     let mut fact_id = None;
     for index in 0..180 {
-        let receipt = owner
-            .send(
+        let message_id = f
+            .owner_send(
                 &format!("source-{index}"),
-                &f.task.conversation_id,
                 &if index == 60 {
                     fact.into()
                 } else {
                     format!("Source {index}: {}", "x".repeat(1200))
                 },
             )
-            .await
-            .unwrap();
+            .await;
         if index == 60 {
-            fact_id = Some(receipt.message_id)
+            fact_id = Some(message_id)
         }
     }
     let client = mcp::client(&f).await;
@@ -83,10 +80,7 @@ async fn bounded_mcp_pages_retrieve_old_source_and_deny_another_tasks_cursor() {
         found && pages > 1,
         "Old fact must require continuation beyond the first page"
     );
-    owner
-        .negotiate_tasks("connect:agent@local", Some(&f.task.conversation_id))
-        .await
-        .unwrap();
+    let mut owner = f.owner_tasks().await;
     let TaskOutcome::Record(other) = owner
         .task(TaskCommand::Create {
             request_id: "other-recall-task".into(),
@@ -134,9 +128,7 @@ async fn bounded_mcp_pages_retrieve_old_source_and_deny_another_tasks_cursor() {
         other_grant.grant.clone(),
         other_grant.expose_secret().into(),
     );
-    let mut sibling = ConnectClient::open(f.owner.clone().with_task_grant(&protected).unwrap())
-        .await
-        .unwrap();
+    let mut sibling = f.grant_tasks(&protected).await;
     sibling.negotiate_task(&other.id).await.unwrap();
     let TaskOutcome::Recall { next, .. } = sibling
         .task(TaskCommand::Recall {

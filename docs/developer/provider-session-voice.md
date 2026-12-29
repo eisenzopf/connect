@@ -111,11 +111,34 @@ bindings for the same account/assistant/phone/caller number refuse ambiguity;
 G6-045 still owns private ambiguous-contact holding/resolution. Calls outside the
 explicit configured address policy are not routed or turned into principals.
 
-Each read chooses a fixed upper bound no more than one minute beyond its last
-cursor and no later than local wall time. The Vapi adapter re-reads its bounded
-overlap and rejects truncated/unsplittable discovery. Discovery dispatch is
-bounded by the configured timeout and credential expiry. Failed/malformed
-batches cannot advance the durable cursor.
+Discovery runs in rounds. A round is started by an event (server start, the
+operator's resync signal, a verified provider callback), never by a timer. Each
+round makes one read whose fixed upper bound is local wall time, however long
+the server was quiet. The cursor then moves to that bound minus a lag of sixty
+seconds, so a call the provider lists late is still inside every later read
+until it is that old. The Vapi adapter re-reads its bounded overlap and rejects
+truncated/unsplittable discovery; a round whose answer cannot be completed is
+tried again with a shorter span. Discovery dispatch is bounded by the
+configured timeout and credential expiry. Failed/malformed batches cannot
+advance the cursor.
+
+One answer may hold up to 16,384 calls and 16 MiB. It is recorded oldest call
+first in journal groups of at most 128 calls and 1 MiB, and the cursor moves
+only with the last group, so it never passes a call that is not recorded.
+
+A round that imports nothing saves nothing: its cursor moves in memory only,
+after reads alone, and no write transaction is opened.
+The cursor is saved inside a group that is written anyway (an import, or the
+first capture of a held contact), and by an empty round only once it is more
+than one day ahead of the saved one. After a restart the next round reads the
+span after the saved cursor again; calls it already knows are recognized and
+write nothing. The operator's round and the round at start also read one hour
+before the saved cursor, never before the policy's configuration time: that is
+the remedy for a call the provider listed later than the lag.
+
+Earlier releases read at most one minute beyond the cursor per scan and saved
+a cursor fact for every scan. That bound was chosen for a five-second polling
+loop, which no longer exists.
 
 Import uses the ordinary current Session invitation engine. Stable operation and
 Session IDs bind the original ingress/provider resource. The normal invitation
@@ -132,7 +155,7 @@ without sending End.
 Scanner cancellation stops new provider reads and joins admitted work. A resource
 committed during cancellation is queued under the original identity or cleaned
 inline before the worker role retires. Restart resumes original known resources
-and the same discovery cursor without redial. This is provider telephone control;
+and the saved discovery cursor without redial. This is provider telephone control;
 it does not qualify caller identity, actual live provider/PSTN operation,
 provider context export or a native audio bridge.
 

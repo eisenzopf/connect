@@ -21,6 +21,109 @@ async fn production_native_data_observer_scope_failure_stops_known_move_without_
     .await;
 }
 
+/// A device that took over a call sends a message on its own data stream,
+/// as the device before it could.
+#[tokio::test]
+async fn production_native_data_of_a_moved_device_is_sent() {
+    exercise_replacement_with_av_control(
+        true,
+        true,
+        false,
+        true,
+        false,
+        None,
+        false,
+        Some((false, false, false)),
+        false,
+        false,
+        ActivationAudit::DataAfterMove,
+    )
+    .await;
+}
+
+/// See [`production_native_data_of_a_moved_device_is_sent`].
+pub(in super::super) async fn after_move(
+    f: &Fixture,
+    peers: &mut [Peer],
+    cid: &str,
+    candidate: &str,
+) {
+    let to = peers[0].participant.clone();
+    let scope = CommandScope {
+        conversation_id: Some(cid.into()),
+        session_id: Some("native-session".into()),
+        connection_id: Some(candidate.into()),
+        operation_id: Some("moved-device-sends-data".into()),
+        expected_revision: None,
+    };
+    let input = json!({"msg_id":"moved-device-message","label":"replacement-data","to":[to],
+        "content_type":"application/json","body":"{\"from\":\"the new device\"}"});
+    let moved = &mut peers[2].client;
+    let request = moved
+        .send_value("message.send", input, scope)
+        .await
+        .unwrap();
+    let answer = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let frame = moved.receive_control().await.unwrap();
+            if frame.original()["in_reply_to"] == request {
+                break frame;
+            }
+        }
+    })
+    .await
+    .expect("the moved device's message got no answer within two seconds");
+    eprintln!(
+        "CONTRACT-OBSERVATION data after a move: answered {} {}",
+        answer.kind(),
+        answer.original()
+    );
+    let _ = f;
+    assert_ne!(answer.kind(), "error", "{:?}", answer.original());
+    // The device that was replaced claims the same data stream on its old
+    // connection. Whatever is left of that connection, the message is never
+    // taken: an error, or an ended connection, and nothing else.
+    let scope = CommandScope {
+        conversation_id: Some(cid.into()),
+        session_id: Some("native-session".into()),
+        connection_id: Some("codec-source".into()),
+        operation_id: Some("replaced-device-sends-data".into()),
+        expected_revision: None,
+    };
+    let input = json!({"msg_id":"replaced-device-message","label":"replacement-data",
+        "to":[peers[0].participant.clone()],
+        "content_type":"application/json","body":"{\"from\":\"the old device\"}"});
+    let old = &mut peers[1].client;
+    let outcome = match old.send_value("message.send", input, scope).await {
+        Err(_) => "its connection has ended".to_string(),
+        Ok(request) => {
+            match tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    match old.receive_control().await {
+                        Err(_) => break None,
+                        Ok(frame) if frame.original()["in_reply_to"] == request => {
+                            break Some(frame)
+                        }
+                        Ok(_) => {}
+                    }
+                }
+            })
+            .await
+            {
+                Ok(None) => "its connection has ended".to_string(),
+                Ok(Some(frame)) => {
+                    assert_eq!(frame.kind(), "error", "{:?}", frame.original());
+                    format!("refused: {}", frame.original()["payload"])
+                }
+                Err(_) => panic!(
+                    "the replaced device's message got no answer and its connection stayed open"
+                ),
+            }
+        }
+    };
+    eprintln!("CONTRACT-OBSERVATION data of the replaced device after the move: {outcome}");
+}
+
 pub(in super::super) fn capabilities() -> Value {
     json!({"audio_codecs":[{"name":"pcmu","params":{"sample_rate":8000,"channels":1}}],"data_protocols":["json"],"max_streams_per_connection":8,"identity_assurance_offered":"identified"})
 }

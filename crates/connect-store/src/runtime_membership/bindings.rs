@@ -11,6 +11,17 @@ use connect_protocol::{
 struct Route {
     credential: String,
     end: Option<Box<Request>>,
+    // One admission at a time decides a call's name. A repeat that arrives
+    // meanwhile is told to come back and never starts a second decision.
+    admitting: bool,
+}
+
+/// What a call's name already stands for when it is claimed.
+pub(crate) enum RouteClaim {
+    /// Nothing yet. The caller now holds the name and one place.
+    Reserved,
+    /// The same call was admitted before. Nothing more is to be written.
+    Admitted(RoutedSession),
 }
 
 struct Binding {
@@ -162,14 +173,45 @@ impl Index {
 
     /// Reserve the shutdown obligation before the invitation can commit.
     /// This reserves capacity only. The Session owner still decides admission.
-    pub(crate) fn reserve_route(&self, sid: &str, credential: &str) -> Result<()> {
+    /// The name is the Session's: a repeated call finds what the first made.
+    pub(crate) fn claim_route(&self, sid: &str, credential: &str) -> Result<RouteClaim> {
         let index = self.0.get().ok_or_else(Error::forbidden)?;
         let mut entries = index.directory.write().map_err(|_| Error::storage())?;
-        if entries.sessions.contains_key(sid)
-            || entries.suspended.contains_key(sid)
-            || entries.bindings.routes.contains_key(sid)
-        {
-            return Err(Error::forbidden());
+        let known = entries.sessions.contains_key(sid);
+        if entries.suspended.contains_key(sid) {
+            // A writer is applying an observation to this very Session.
+            return Err(Error::new("authority-busy", "The call is being updated"));
+        }
+        if known {
+            let live = entries.attached(sid)?;
+            let session = live.routed(entries.bindings.connected(sid));
+            if terminal(&session.state) {
+                return Err(Error::new("gone", "The call has ended"));
+            }
+            // Without its route this is not a call this server admitted and
+            // still holds, whatever its name.
+            let route = entries
+                .bindings
+                .routes
+                .get(sid)
+                .filter(|route| route.credential == credential)
+                .ok_or_else(Error::forbidden)?;
+            if route.admitting {
+                return Err(Error::new("authority-busy", "The call is being admitted"));
+            }
+            if !matches!(session.state.as_str(), "accepted" | "ready" | "active") {
+                return Err(Error::forbidden());
+            }
+            return Ok(RouteClaim::Admitted(session));
+        }
+        if let Some(route) = entries.bindings.routes.get_mut(sid) {
+            if route.credential != credential {
+                return Err(Error::forbidden());
+            }
+            if std::mem::replace(&mut route.admitting, true) {
+                return Err(Error::new("authority-busy", "The call is being admitted"));
+            }
+            return Ok(RouteClaim::Reserved);
         }
         if entries.bindings.routes.len() as u64 >= index.limits.sessions {
             return Err(load::capacity());
@@ -179,18 +221,21 @@ impl Index {
             Route {
                 credential: credential.into(),
                 end: None,
+                admitting: true,
             },
         );
-        Ok(())
+        Ok(RouteClaim::Reserved)
     }
 
-    /// The synchronous command owner returned a refusal. A suspended or
-    /// already-published invitation is still owned, even without a socket.
-    pub(crate) fn refused_route(&self, sid: &str) -> Result<()> {
+    /// The admission returned. A refusal gives the place back; a published
+    /// Session keeps its route until its terminal fact, even without a socket.
+    pub(crate) fn settle_route(&self, sid: &str) -> Result<()> {
         let index = self.0.get().ok_or_else(Error::forbidden)?;
         let mut entries = index.directory.write().map_err(|_| Error::storage())?;
         if !entries.sessions.contains_key(sid) && !entries.suspended.contains_key(sid) {
             entries.bindings.routes.remove(sid);
+        } else if let Some(route) = entries.bindings.routes.get_mut(sid) {
+            route.admitting = false;
         }
         Ok(())
     }
@@ -380,19 +425,30 @@ fn route_capacity_is_reserved_before_admission_and_a_refusal_releases_only_its_o
     let store = Store::initialize(&dir.path().join("reserved.sqlite3"), limits).unwrap();
     store.load_runtime_memberships().unwrap();
     let owner = store.require_runtime_owner().unwrap();
-    owner.memberships.reserve_route("first", "issuer").unwrap();
-    assert!(owner
-        .memberships
-        .reserve_route("first", "replacement")
-        .is_err());
-    assert!(owner.memberships.reserve_route("second", "other").is_err());
-    owner.memberships.refused_route("second").unwrap();
+    let claim = |sid: &str, credential: &str| {
+        owner
+            .memberships
+            .claim_route(sid, credential)
+            .map(|claim| matches!(claim, RouteClaim::Reserved))
+            .map_err(|error| error.code)
+    };
+    assert_eq!(claim("first", "issuer"), Ok(true));
+    // The same call again while it is decided: no second decision, and a
+    // different credential never takes over a name.
+    assert_eq!(claim("first", "issuer"), Err("authority-busy".into()));
+    assert_eq!(claim("first", "replacement"), Err("forbidden".into()));
+    assert_eq!(claim("second", "other"), Err("capacity-exceeded".into()));
+    owner.memberships.settle_route("second").unwrap();
     assert_eq!(
         store.require_routed_inbound_drain().unwrap_err().code,
         "incomplete-drain"
     );
-    owner.memberships.refused_route("first").unwrap();
+    owner.memberships.settle_route("first").unwrap();
     store.require_routed_inbound_drain().unwrap();
-    owner.memberships.reserve_route("second", "other").unwrap();
-    owner.memberships.refused_route("second").unwrap();
+    assert_eq!(claim("second", "other"), Ok(true));
+    owner.memberships.settle_route("second").unwrap();
+    // A refused call left nothing, so its name can be decided again.
+    assert_eq!(claim("first", "issuer"), Ok(true));
+    owner.memberships.settle_route("first").unwrap();
+    store.require_routed_inbound_drain().unwrap();
 }

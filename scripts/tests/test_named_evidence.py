@@ -141,6 +141,12 @@ class NamedEvidence(unittest.TestCase):
             return [line.split("\t")[0] for line in problems]
 
         self.assertEqual(final(), ["RESULT WITHOUT LIBTEST'S OWN FILE"])
+        # A result that does not say the recording switch was unset is no final evidence, also
+        # when its command happens to hold the words.
+        said = out / "connect-server--gate9_sample_program.tsv"
+        said.write_text(text.replace(named_evidence.JUDGED + " command", "command " + named_evidence.JUDGED + ";"))
+        self.assertEqual(final(), ["RESULT DOES NOT SAY THAT THE RECORDING SWITCH WAS UNSET"])
+        said.write_text(text)
         (out / "logs").mkdir()
         (out / "logs" / "connect-server--gate9_sample_program.libtest.log").write_text(libtest)
         self.assertEqual(final(), [])

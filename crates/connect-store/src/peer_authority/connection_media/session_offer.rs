@@ -91,6 +91,13 @@ impl Drop for Active {
     }
 }
 
+/// The streams a device itself reported ready, as its saved result holds
+/// them. One rule for a connection that was offered and for one that took a
+/// call over: only these can be the source of a data message.
+pub(super) fn reported_streams(readiness: &serde_json::Value) -> Result<Vec<String>> {
+    serde_json::from_value(readiness["streams"].clone()).map_err(|_| Error::storage())
+}
+
 impl Active {
     pub(super) fn data_ready(&self) -> bool {
         self.phase.load(Ordering::Acquire) == READY && self.current() && self.presence.active()
@@ -355,8 +362,7 @@ impl SessionOfferLease {
             .and_then(|data| serde_json::from_slice::<serde_json::Value>(data).ok())
             .ok_or_else(Error::storage)?;
         require_private_readiness(self.active.view.private_consultation.as_deref(), &details)?;
-        let streams: Vec<String> =
-            serde_json::from_value(details["streams"].clone()).map_err(|_| Error::storage())?;
+        let streams = reported_streams(&details)?;
         let stream_revision = details["stream_revision"]
             .as_u64()
             .filter(|v| *v > 0)
