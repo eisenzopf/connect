@@ -315,6 +315,7 @@ async fn production_https_surfaces_enforce_current_auth_origins_and_tls_only_cre
             StatusCode::NOT_FOUND
         );
     }
+    let mut created = Vec::new();
     for _ in 0..2 {
         let reply = http
             .post(&admin)
@@ -324,33 +325,33 @@ async fn production_https_surfaces_enforce_current_auth_origins_and_tls_only_cre
             .await
             .unwrap();
         assert_eq!(reply.status(), StatusCode::OK);
-        assert!(reply
+        let ProvisioningOutcome::Identity { identity_id, .. } = reply
             .json::<ProvisioningResponse>()
             .await
             .unwrap()
             .result
-            .is_ok());
+            .unwrap()
+        else {
+            panic!("identity outcome")
+        };
+        created.push(identity_id);
     }
-    let database = rusqlite::Connection::open(&h.f.config.database).unwrap();
+    // The second request made no second identity: both answers name the one
+    // that the directory resolves, and the refused surfaces created none. The
+    // directory answers `forbidden` for a name it does not hold.
+    assert_eq!(created[0], created[1]);
+    let store = &h.f.server.store;
+    let operator = store.authenticate(&h.f.admin).unwrap();
     assert_eq!(
-        database
-            .query_row(
-                "SELECT count(*) FROM identities WHERE alias='hosted-admin'",
-                [],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
-        1
+        store.resolve(&operator, "connect:hosted-admin@local").unwrap().id,
+        created[0]
     );
     assert_eq!(
-        database
-            .query_row(
-                "SELECT count(*) FROM identities WHERE alias='surface-must-not-create'",
-                [],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
-        0
+        store
+            .resolve(&operator, "connect:surface-must-not-create@local")
+            .unwrap_err()
+            .code,
+        "forbidden"
     );
     let callback = h.url(HttpSurface::Callbacks, "/webhooks/telnyx");
     assert_eq!(
@@ -422,14 +423,11 @@ async fn production_https_surfaces_enforce_current_auth_origins_and_tls_only_cre
     }
     drop(plain);
     assert_eq!(
-        database
-            .query_row(
-                "SELECT count(*) FROM identities WHERE alias='accidental-plaintext'",
-                [],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
-        0
+        store
+            .resolve(&operator, "connect:accidental-plaintext@local")
+            .unwrap_err()
+            .code,
+        "forbidden"
     );
     // Revoke through the production administrative route, then reauthorize a read.
     let credential =
@@ -462,7 +460,6 @@ async fn production_https_surfaces_enforce_current_auth_origins_and_tls_only_cre
             .status(),
         StatusCode::UNAUTHORIZED
     );
-    drop(database);
     drop(http);
     h.f.server.shutdown().await.unwrap();
     eprintln!(
