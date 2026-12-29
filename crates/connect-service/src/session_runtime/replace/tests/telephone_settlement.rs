@@ -268,3 +268,18 @@ async fn cleanup_before_settlement_waits_for_the_owner_decision() {
 
 #[path = "telephone_begin.rs"]
 mod begin;
+
+#[tokio::test]
+async fn a_committed_phone_releases_the_session_turn_before_its_tone_listener_starts() {
+    let (r, stamp) = pending().await;
+    let revision = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+    let mut live = r.carriers.lock();
+    let entry = live.get_mut(&stamp.original).unwrap();
+    entry.telephone.as_mut().unwrap().turn = Some(revision.clone().try_lock_owned().unwrap());
+    assert!(revision.try_lock().is_err());
+    entry.record_completed_cut();
+    assert!(revision.try_lock().is_ok());
+    assert!(entry.saved.load(Ordering::Acquire));
+    assert!(entry.finished.is_none());
+    assert_eq!(entry.accepted.as_ref(), Some(&stamp.accepted));
+}

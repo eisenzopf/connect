@@ -3,6 +3,18 @@ use super::*;
 use tokio::sync::oneshot;
 
 impl Live {
+    // The journal and local projection are final. Release the Session turn
+    // before exposing that fact, even if the observer has yet to start.
+    // The live result and settlement ticket still belong to publish_finish.
+    pub(super) fn record_completed_cut(&mut self) {
+        if let Some(call) = self.telephone.as_mut() {
+            call.turn = None;
+        }
+        self.owed = None;
+        self.finish_hint = None;
+        self.saved.store(true, std::sync::atomic::Ordering::Release);
+    }
+
     pub(super) fn resume_finish(&mut self) {
         if let Some(tx) = self.finish_hint.take() {
             let _ = tx.send(());
@@ -163,13 +175,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                 }
                 if record.accepted == accepted && record.state == DurableState::Completed {
                     if let Some(entry) = entry {
-                        // A retry is no longer owed even if a signal observer
-                        // is still starting. No refusal can supersede this cut.
-                        entry.owed = None;
-                        entry.finish_hint = None;
-                        entry
-                            .saved
-                            .store(true, std::sync::atomic::Ordering::Release);
+                        entry.record_completed_cut();
                     }
                 }
                 if let Some(starting) = telephone.filter(|t| !t.is_cancelled()) {
