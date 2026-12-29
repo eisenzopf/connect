@@ -721,7 +721,11 @@ impl Successor {
         let Some(a) = s.attachment(&self.id) else {
             return false;
         };
-        let registration = crate::session_runtime::NativeAttachment::new(root.slot, a.generation);
+        let registration = crate::session_runtime::NativeAttachment::successor(
+            root.slot,
+            a.generation,
+            root.original.clone(),
+        );
         if !matches!(a.state, AttachmentState::Active)
             || a.participant.as_str() != target.participant_id
             || s.topology_revision() != view.session.session.topology_revision

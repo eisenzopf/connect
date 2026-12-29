@@ -30,7 +30,9 @@ impl Drop for Completion {
         if self.again {
             return;
         }
-        self.root.watch.finish();
+        // A lost physical reply ends private preparation, but the exact
+        // target must stay subscribed until that cut has a definite owner.
+        self.root.watch.end_preparation();
         if self.answered {
             return;
         }

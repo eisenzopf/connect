@@ -332,3 +332,84 @@ async fn leave_handoff_only_keeps_the_outgoing_binding_for_physical_disconnect()
     assert!(owner.attached("candidate").is_some());
     stop.cancel();
 }
+
+#[tokio::test(start_paused = true)]
+async fn installed_target_withdrawal_survives_setup_release_and_leaves_the_old_drain_alone() {
+    for drain in [true, false] {
+        let stop = CancellationToken::new();
+        let owner = SessionRuntime::start(1, 64, Arc::new(Fake::default()), stop.clone());
+        let slot = two_party(&owner);
+        let target = c("phone");
+        let id = o("moved");
+        let mut request = replace("moved", true);
+        request.drain = drain.then_some(DrainPolicy { duration: 60_000 });
+        let at = owner.now();
+        let (generation, receipt, old) = owner
+            .turn(slot, |s| {
+                s.admit(request).unwrap();
+                let effects = s.reserved(&id);
+                let [Effect::Prepare {
+                    generation,
+                    required,
+                    ..
+                }] = effects.as_slice()
+                else {
+                    panic!()
+                };
+                for track in required {
+                    s.observe_ready(&id, track, *generation);
+                }
+                let plan = s.begin_cut(&id, at).unwrap();
+                s.complete_cut(&plan.attempt, CutOutcome::Published, at)
+                    .unwrap();
+                (
+                    (
+                        s.attachment(&target).unwrap().generation,
+                        s.receipt(&id).unwrap().clone(),
+                        s.attachment(&c("laptop")).unwrap().clone(),
+                    ),
+                    Vec::new(),
+                )
+            })
+            .unwrap();
+        let binding = NativeAttachment::successor(slot, generation, id.clone());
+        owner.project_bound_owner(
+            target.clone(),
+            "phone",
+            "alice",
+            slot,
+            "room",
+            Some(binding.clone()),
+        );
+        let stale = NativeAttachment::successor(slot, generation, id.clone());
+        assert_eq!(
+            owner.withdraw_installed_target(&target, &stale),
+            Err(RuntimeError::Stale)
+        );
+        assert!(!owner.read(slot, |s| s.is_fenced(&target)).unwrap());
+        owner.withdraw_installed_target(&target, &binding).unwrap();
+        owner
+            .read(slot, |s| {
+                assert_eq!(
+                    s.move_transition(&id),
+                    Some("ORCH-REPLACE/withdraw-after-cut")
+                );
+                assert_eq!(s.receipt(&id), Some(&receipt));
+                assert_eq!(s.attachment(&c("laptop")), Some(&old));
+                assert_eq!(matches!(old.state, AttachmentState::ReceiveOnly(_)), drain);
+                assert!(s.is_fenced(&target));
+                assert_eq!(
+                    s.attachment(&target).unwrap().state,
+                    AttachmentState::Retired
+                );
+                assert_eq!(
+                    binding.snapshot().1,
+                    s.attachment(&target).unwrap().generation
+                );
+            })
+            .unwrap();
+        owner.disconnect_native(&target, &binding).unwrap();
+        assert!(owner.attached("phone").is_none());
+        stop.cancel();
+    }
+}

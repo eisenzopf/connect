@@ -12,13 +12,14 @@ use tokio_util::sync::CancellationToken;
 #[derive(Default)]
 pub(super) struct Watch {
     prepared: Arc<Notify>,
-    allocation: Arc<Notify>,
+    allocation: CancellationToken,
     // Only serializes the loss observation with this candidate's Start.
     // No Session shard or credential reader is held by the waiting watcher.
     start: tokio::sync::Mutex<()>,
     refused: CancellationToken,
     target: std::sync::Mutex<Option<Target>>,
     done: CancellationToken,
+    target_done: CancellationToken,
 }
 
 impl Watch {
@@ -49,11 +50,16 @@ impl Watch {
             removed: removed.map(|f| Box::pin(f) as Removal),
         };
         *self.target.lock().unwrap_or_else(|p| p.into_inner()) = Some(target);
-        self.allocation.notify_one();
+        self.allocation.cancel();
+    }
+
+    pub(super) fn end_preparation(&self) {
+        self.done.cancel();
     }
 
     pub(super) fn finish(&self) {
-        self.done.cancel();
+        self.end_preparation();
+        self.target_done.cancel();
     }
 }
 
@@ -120,7 +126,9 @@ async fn target_loss(
     removed: Option<Removal>,
 ) -> Loss {
     tokio::select! { biased;
-        _ = authority => Loss::TargetWithdrawn,
+        // This admission is combined with the controller. Only the
+        // independent signer listener can attest target-specific loss.
+        _ = authority => Loss::Withdrawn,
         _ = physical.cancelled() => Loss::Refused,
         _ = async {
             // WebRTC has no native route. Its original driver observes
@@ -165,6 +173,7 @@ impl NativeMove {
         let endpoint = self.endpoint.clone();
         let allocated = self.watch.allocation.clone();
         let done = self.watch.done.clone();
+        let target_done = self.watch.target_done.clone();
         let cancel = self.cancel.clone();
         handle.spawn(async move {
             // The verified destination belongs to the admitted original even
@@ -178,7 +187,7 @@ impl NativeMove {
                     return Loss::Refused;
                 };
                 let target = async {
-                    allocated.notified().await;
+                    allocated.cancelled().await;
                     let Some(target) = weak.upgrade().and_then(|root| {
                         root.watch
                             .target
@@ -214,55 +223,100 @@ impl NativeMove {
                     _ = candidate.cancelled() => Loss::Refused,
                 }
             };
-            let loss = tokio::select! {
-                biased;
-                _ = done.cancelled() => return,
-                _ = cancel.cancelled() => return,
-                _ = endpoint.invalidated() => Loss::TargetWithdrawn,
-                loss = after_preparation => loss,
-            };
-            let Some(root) = weak.upgrade() else { return };
-            // Notify Start immediately. If its ticket is already issued,
-            // let it record the exact outcome before the owner's refusal.
-            // Revocation remains immediate, even while the writer is blocked.
-            let _observe = if loss == Loss::Refused && root.native_setup() {
-                Some(root.watch.before_refusal().await)
-            } else {
-                None
-            };
-            if done.is_cancelled() || cancel.is_cancelled() {
-                return;
-            }
-            let Some(runtime) = root.runtime.upgrade() else {
-                return;
-            };
-            let Some(replacer) = runtime.replacer.get() else {
-                return;
-            };
-            if loss == Loss::TargetWithdrawn {
-                if !replacer.holds_native_binding(&root) {
-                    return;
-                }
-            } else {
-                let Some(prepared) = root.prepared.get() else {
-                    return;
+            let direct = async {
+                let signer = async {
+                    allocated.cancelled().await;
+                    let Some(grant) = weak.upgrade().and_then(|root| {
+                        root.allocated.get().map(|a| a.session.signed_target_credential())
+                    }) else { return std::future::pending::<()>().await; };
+                    withdrawn(&grant).await;
                 };
-                if prepared.is_committed()
-                    || !replacer
-                        .native_plan(&prepared.intent().operation_id)
-                        .is_some_and(|plan| Arc::ptr_eq(&plan, &root))
-                {
-                    return;
+                tokio::select! {
+                    _ = endpoint.invalidated() => {},
+                    _ = signer => {},
+                }
+            };
+            let preparation = async {
+                let loss = tokio::select! { biased;
+                    _ = done.cancelled() => return,
+                    loss = after_preparation => loss,
+                };
+                let Some(root) = weak.upgrade() else { return };
+                // Start owns the observation of an already issued action.
+                // A blocked Start cannot delay independent target authority.
+                let _observe = if loss == Loss::Refused && root.native_setup() {
+                    Some(root.watch.before_refusal().await)
+                } else {
+                    None
+                };
+                if !done.is_cancelled() && !cancel.is_cancelled() {
+                    root.report_loss(loss);
+                }
+            };
+            if observe_target(&target_done, &cancel, direct, preparation).await {
+                if let Some(root) = weak.upgrade() {
+                    root.report_loss(Loss::TargetWithdrawn);
                 }
             }
-            let Ok(target) = connect_session_runtime::ConnectionId::new(root.candidate.as_str())
-            else {
+        });
+    }
+
+    fn report_loss(self: &Arc<Self>, loss: Loss) {
+        let Some(runtime) = self.runtime.upgrade() else {
+            return;
+        };
+        let Some(replacer) = runtime.replacer.get() else {
+            return;
+        };
+        if loss == Loss::TargetWithdrawn {
+            if !replacer.holds_native_binding(self) {
+                return;
+            }
+        } else {
+            let Some(prepared) = self.prepared.get() else {
                 return;
             };
-            let _ = replacer.owner().turn(root.slot, |s| {
-                ((), loss.effects(s, &root.original, &target))
-            });
+            if prepared.is_committed()
+                || !replacer
+                    .native_plan(&prepared.intent().operation_id)
+                    .is_some_and(|plan| Arc::ptr_eq(&plan, self))
+            {
+                return;
+            }
+        }
+        let Ok(target) = connect_session_runtime::ConnectionId::new(self.candidate.as_str()) else {
+            return;
+        };
+        let _ = replacer.owner().turn(self.slot, |s| {
+            // After publication the installed custodian owns credential
+            // succession and the registered physical generation.
+            if matches!(
+                s.phase(&self.original),
+                Some(MovePhase::Draining { .. } | MovePhase::Alone { .. })
+            ) {
+                return ((), Vec::new());
+            }
+            ((), loss.effects(s, &self.original, &target))
         });
+    }
+}
+
+/// A setup observation is one-shot. It cannot consume the independent
+/// endpoint or signer subscription of a cut in flight or under reconciliation.
+async fn observe_target(
+    done: &CancellationToken,
+    cancel: &CancellationToken,
+    authority: impl Future<Output = ()>,
+    preparation: impl Future<Output = ()>,
+) -> bool {
+    tokio::select! { biased;
+        _ = done.cancelled() => false,
+        _ = cancel.cancelled() => false,
+        _ = authority => true,
+        _ = async {
+            preparation.await;
+            std::future::pending::<()>().await;
+        } => unreachable!(),
     }
 }
 

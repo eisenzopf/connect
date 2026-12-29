@@ -86,6 +86,29 @@ impl End {
 }
 
 impl Runtime {
+    /// Both native and RTC physical custodians wake on the installed
+    /// credential or endpoint. A replaced credential on the same physical
+    /// attachment must never be mistaken for loss of its successor.
+    fn fence_withdrawn_successor(&self, id: &ConnectionId, prior: &Arc<Connection>) {
+        let Ok(current) = self.media.entry(id) else {
+            return;
+        };
+        if !Arc::ptr_eq(&current.physical_retirement, &prior.physical_retirement)
+            || !current.origin.runtime_target_withdrawn()
+            || self.media.credential_install_pending(id, &current)
+        {
+            return;
+        }
+        let (Some(owner), Some(bound), Ok(target)) = (
+            self.session_owner.get(),
+            current.owner_attachment.get(),
+            connect_session_runtime::ConnectionId::new(current.origin.runtime_connection_id()),
+        ) else {
+            return;
+        };
+        let _ = owner.withdraw_installed_target(&target, bound);
+    }
+
     pub(in crate::canonical_media) async fn await_successor_end(
         &self,
         id: &ConnectionId,
@@ -102,8 +125,13 @@ impl Runtime {
             // After begin, our own End can wake that closure before Core
             // has returned its result. Keep custody until the join finishes.
             tokio::select! { biased;
-                _ = &mut terminal => return None,
-                _ = self.follow_installed_successor(id, entry, physical) => {},
+                _ = &mut terminal => {
+                    self.fence_withdrawn_successor(id, entry);
+                    return None;
+                },
+                _ = self.follow_installed_successor(id, entry, physical) => {
+                    self.fence_withdrawn_successor(id, entry);
+                },
             }
             let claim = custody.0.end.take()?;
             let Some(mut pending) = End::prepare(self, entry, claim) else {

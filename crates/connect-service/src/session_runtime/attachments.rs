@@ -11,14 +11,24 @@ pub(crate) struct NativeAttachment {
     pub(crate) slot: SlotRef,
     pub(crate) registered: u64,
     current: AtomicU64,
+    replacement: Option<OriginalId>,
 }
 
 impl NativeAttachment {
     pub(crate) fn new(slot: SlotRef, generation: u64) -> Arc<Self> {
+        Self::registered(slot, generation, None)
+    }
+
+    pub(crate) fn successor(slot: SlotRef, generation: u64, original: OriginalId) -> Arc<Self> {
+        Self::registered(slot, generation, Some(original))
+    }
+
+    fn registered(slot: SlotRef, generation: u64, replacement: Option<OriginalId>) -> Arc<Self> {
         Arc::new(Self {
             slot,
             registered: generation,
             current: AtomicU64::new(generation),
+            replacement,
         })
     }
 
@@ -330,6 +340,44 @@ impl SessionRuntime {
         generation: u64,
     ) -> Result<(), RuntimeError> {
         self.detach_current(slot, connection, Some(generation), None)
+    }
+
+    /// The original replacement record may already have left the hot
+    /// service index. Its installed registration owns this physical stay.
+    pub(crate) fn withdraw_installed_target(
+        &self,
+        connection: &ConnectionId,
+        bound: &Arc<NativeAttachment>,
+    ) -> Result<(), RuntimeError> {
+        let Some(original) = &bound.replacement else {
+            return Err(RuntimeError::Stale);
+        };
+        self.turn(bound.slot, |s| {
+            let owners = self.owners.lock().unwrap_or_else(|p| p.into_inner());
+            if !owners
+                .native(bound.slot, connection)
+                .is_some_and(|live| Arc::ptr_eq(live, bound))
+                || !s
+                    .attachment(connection)
+                    .is_some_and(|a| a.generation == bound.snapshot().1)
+                || !matches!(
+                    s.phase(original),
+                    Some(
+                        connect_session_runtime::MovePhase::Draining { .. }
+                            | connect_session_runtime::MovePhase::Alone { .. }
+                    )
+                )
+            {
+                return (Err(RuntimeError::Stale), Vec::new());
+            }
+            let effects = s.withdraw_move_target(original, connection);
+            // A credential fence advances the generation before the physical
+            // join. Only this registration may detach the retired incarnation.
+            if let Some(a) = s.attachment(connection).filter(|_| s.is_fenced(connection)) {
+                bound.current.store(a.generation, Ordering::Release);
+            }
+            (Ok(()), effects)
+        })?
     }
 
     pub(crate) fn disconnect_native(

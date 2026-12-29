@@ -146,7 +146,22 @@ impl ActiveSuccessor {
     }
 }
 
+impl RuntimeSessionWitness {
+    /// The target signer's own negative fence. The combined admission
+    /// witness also depends on its controller and cannot identify this loss.
+    pub fn signed_target_credential(&self) -> RuntimeCredentialWitness {
+        self.successor.installed.clone()
+    }
+}
+
 impl NativeMediaOrigin {
+    /// A physical disconnect, membership change or a stale controller does
+    /// not prove withdrawal of the installed target's own credential.
+    pub fn runtime_target_withdrawn(&self) -> bool {
+        matches!(&self.attempt, NativeMediaAdmission::Runtime(active)
+            if active.endpoint.withdrawn() || !active.credentials.current())
+    }
+
     /// Match the public observation to the immutable signed endpoint.
     /// This does not confer a routing or publication grant.
     pub fn runtime_successor_endpoint(&self, identity: &str, endpoint: &str, device: &str) -> bool {

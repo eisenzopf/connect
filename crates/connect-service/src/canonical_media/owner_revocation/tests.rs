@@ -47,7 +47,7 @@ async fn rtc_without_a_native_route_still_waits_for_its_own_physical_or_credenti
     }
     revoked.cancel();
     physical.cancel();
-    assert_eq!(wait.await, Loss::TargetWithdrawn);
+    assert_eq!(wait.await, Loss::Withdrawn);
 }
 
 fn preparation() -> (
@@ -261,5 +261,42 @@ fn target_credential_loss_joins_the_issued_cut_before_any_durable_answer() {
     assert_eq!(
         session.attachment(&old).unwrap().state,
         AttachmentState::Active
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_consumed_or_blocked_setup_cannot_lose_independent_target_withdrawal() {
+    for pending in [false, true] {
+        let watch = Watch::default();
+        let cancel = CancellationToken::new();
+        let grant = CancellationToken::new();
+        let setup = CancellationToken::new();
+        let observing = observe_target(&watch.target_done, &cancel, grant.cancelled(), async {
+            setup.cancel();
+            if pending {
+                std::future::pending::<()>().await;
+            }
+        });
+        tokio::pin!(observing);
+        tokio::select! { biased;
+            _ = &mut observing => panic!("setup ended the target wait"),
+            _ = setup.cancelled() => {},
+        }
+        watch.end_preparation();
+        assert!(!watch.target_done.is_cancelled());
+        grant.cancel();
+        assert!(observing.await);
+    }
+    let watch = Watch::default();
+    watch.finish();
+    let cancel = CancellationToken::new();
+    assert!(
+        !observe_target(
+            &watch.target_done,
+            &cancel,
+            std::future::pending(),
+            std::future::pending()
+        )
+        .await
     );
 }
