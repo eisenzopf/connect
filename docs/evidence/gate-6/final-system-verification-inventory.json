@@ -120,6 +120,7 @@
       "cases": [
         "canonical_websocket_control::webrtc::subscriptions::av::replacement_av::established::signed_webrtc_established_av_decodes_new_duplex_markers_while_matching_writer_is_held",
         "canonical_websocket_control::webrtc::subscriptions::av::replacement_av::owner::a_signed_owner_decodes_private_and_public_video",
+        "canonical_websocket_control::webrtc::subscriptions::av::replacement_av::owner::a_signed_owner_with_an_es256_key_decodes_private_and_public_video",
         "canonical_websocket_control::webrtc::subscriptions::av::replacement_av::owner::a_signed_owner_revoked_at_a_busy_ready_never_takes_the_call",
         "canonical_websocket_control::webrtc::subscriptions::av::configured_signed_av_picture_requests_follow_current_selection_eddsa",
         "canonical_webtransport_mixed::actual_signed_webtransport_and_native_decode_new_duplex_audio_while_matching_writer_is_held"
@@ -284,7 +285,7 @@
       "target": "gate6_canonical_webtransport",
       "case_removed": "canonical_websocket_control::webrtc::subscriptions::av::replacement_av::signed_webrtc_av_replacement_waits_for_decoded_target_before_retiring_original_eddsa",
       "replaced_by": "canonical_websocket_control::webrtc::subscriptions::av::replacement_av::owner::a_signed_owner_decodes_private_and_public_video (was not in this inventory before; enters in this case's place)",
-      "no_longer_proven": "That the reservation row of the old move tables stays equal until the target is decoded, and the ES256 twin of that check. The move itself is read over HTTP operation.get."
+      "no_longer_proven": "That the reservation row of the old move tables stays equal until the target is decoded. The move itself is read over HTTP operation.get. The ES256 twin (signed_webrtc_av_replacement_waits_for_decoded_target_before_retiring_original_es256, never in this inventory) is stood for by canonical_websocket_control::webrtc::subscriptions::av::replacement_av::owner::a_signed_owner_with_an_es256_key_decodes_private_and_public_video, which enters this group."
     },
     {
       "target": "gate6_canonical_webtransport",
