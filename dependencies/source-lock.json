@@ -4556,6 +4556,12 @@
       "path": "patches/rvoip/connect-sip-udp-datagram-guard-log-rate.patch",
       "sha256": "446f9ca969de255a7b6f3b4e2b82fccbdba345aac73b35a45e347de23a6ace8c",
       "source": "SIP over UDP: the warning about a datagram whose handling panicked is written at most once in ten seconds and carries the number of such datagrams that got no line, so a flood of them does not flood the log."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-answered-phone-admitted-beside-a-join.patch",
+      "sha256": "cbf67ea70880661bd14de0ecd45a6a2d4e4cc4f8aad73a4a949ef06e7c0f2ee3",
+      "source": "Dialed phone: the final admission of an answered outbound call is no longer refused as a conflict because somebody else joined, left or changed role since the host read the revision. It is prepared at the current revision and carried at the commit, which still refuses when the joining person's own place changed. With one test."
     }
   ]
 }

@@ -208,6 +208,7 @@ impl Index {
                 return Err(Error::forbidden());
             }
             let mut participant = None;
+            let mut standing = None;
             let mut scopes = vec![
                 AuthorityScope::conversation(&intent.conversation_id, Read)?,
                 AuthorityScope::connection(&intent.connection_id, Read)?,
@@ -230,12 +231,13 @@ impl Index {
                         return Err(Error::forbidden());
                     }
                     participant = Some((id.clone(), m.epoch));
+                    standing = Some(m.offer_standing(session));
                 }
                 scopes.push(AuthorityScope::identity(&m.identity, Read)?);
             }
             audience.require_complete(count)?;
             Ok(SignedOfferScope {
-                generation: session.generation.clone(),
+                generation: standing.ok_or_else(Error::forbidden)?,
                 participant: participant.ok_or_else(Error::forbidden)?,
                 scopes,
             })
@@ -357,7 +359,7 @@ impl Index {
                 subjects,
                 memberships: memberships.into(),
                 once_public,
-                generation: session.generation.clone(),
+                generation: member.offer_standing(session),
                 reconnect_deadline: session.reconnect_deadline,
             })
         })?

@@ -279,6 +279,7 @@ impl Index {
                 }
                 if refresh != Refresh::Enrollment {
                     retired.invalidate(&current.generation);
+                    current.withdraw_offers(&mut retired);
                 }
             }
             let ticket = Arc::new(Ticket {
@@ -397,6 +398,7 @@ impl Index {
                     current.suspend_presence();
                     current.withdraw_controls(&mut retired);
                     retired.invalidate(&current.generation);
+                    current.withdraw_offers(&mut retired);
                     if ticket.awaits_owner && current.owner == Owner::Watching {
                         current.owner = Owner::Publishing;
                     }
