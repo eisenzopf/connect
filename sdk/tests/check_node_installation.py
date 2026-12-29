@@ -124,7 +124,7 @@ def main():
     output.mkdir(parents=True,mode=0o700)
     private=output/"private";private.mkdir(mode=0o700)
     package=json.loads((ROOT/"sdk/typescript/package.json").read_text())
-    assert package["name"]=="@rudeless/connect" and package["version"]=="0.1.0"
+    assert package["name"]=="@rudeless/connect" and package["version"]=="0.1.1"
     distribution=ROOT/"dist/sdk/typescript"/output.name
     distribution.mkdir(parents=True,exist_ok=False)
     before=inputs()

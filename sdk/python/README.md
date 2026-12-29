@@ -8,7 +8,7 @@ Native APIs use the `connect` executable from the same candidate on PATH.
 The candidate manifest pins its platform, source revision, checksum and helper
 protocol versions. Explicit HTTP clients use their configured endpoint directly.
 
-Install the candidate wheel with `python -m pip install --no-index ./rudeless_connect-0.1.0-py3-none-any.whl`.
+Install the candidate wheel with `python -m pip install --no-index ./rudeless_connect-0.1.1-py3-none-any.whl`.
 Use the SDK examples and documentation shipped alongside the matching candidate.
 Candidate packaging and complete platform qualification are still in progress.
 

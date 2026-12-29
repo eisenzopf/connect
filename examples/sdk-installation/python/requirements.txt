@@ -1,1 +1,1 @@
-rudeless-connect==0.1.0
+rudeless-connect==0.1.1

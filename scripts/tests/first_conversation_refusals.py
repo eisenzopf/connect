@@ -9,7 +9,7 @@ with tempfile.TemporaryDirectory(prefix='connect-first-refusals-',dir='/tmp') as
  run('extract',['tar','-xzf',str(archive),'--strip-components=1'],True)
  run('missing-sdk',[node,'app/run.mjs'],False);assert not (project/'.local/parley').exists()
  deps=sorted(str(p.relative_to(project)) for p in (project/'sdk/dependencies').glob('*.tgz'));assert len(deps)==2
- run('install',['npm','install','--offline','--ignore-scripts','--no-audit','--no-fund','--no-save','--cache','.local/npm-cache','./sdk/rudeless-connect-0.1.0.tgz',*['./'+n for n in deps]],True)
+ run('install',['npm','install','--offline','--ignore-scripts','--no-audit','--no-fund','--no-save','--cache','.local/npm-cache','./sdk/rudeless-connect-0.1.1.tgz',*['./'+n for n in deps]],True)
  env['PATH']=str(project/'runtime/bin')+':'+env['PATH']
  run('missing-runtime',[node,'app/run.mjs','--connect',str(project/'no-such-connect')],False);assert not (project/'.local/parley').exists()
  bad=project/'.local/not-private';bad.mkdir(mode=0o755);bad.chmod(0o755)

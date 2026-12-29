@@ -42,7 +42,10 @@ def main():
     components = importlib.util.module_from_spec(spec); spec.loader.exec_module(components)
     installation = components.install(args.runtime.resolve(), args.runtime_proof.resolve(), args.node.resolve(), args.node_proof.resolve(), evidence / 'verified-components')
     target = {'aarch64-apple-darwin': 'darwin-arm64', 'aarch64-unknown-linux-gnu': 'linux-arm64'}[native['target']]
-    identity = 'connect-first-conversation-0.1.0-' + target + '-' + revision[:12]
+    version = json.loads((ROOT / 'scripts/fixtures/first-conversation/package.json').read_text())['version']
+    if node['version'] != version or native['version'] != version:
+        raise ValueError('The review kit, SDK and runtime versions must match')
+    identity = f'connect-first-conversation-{version}-{target}-{revision[:12]}'
     output.mkdir(parents=True, exist_ok=True)
     kit = output / identity; kit.mkdir()
     shutil.copytree(evidence / 'verified-components/runtime', kit / 'runtime')

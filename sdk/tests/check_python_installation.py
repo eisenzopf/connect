@@ -67,10 +67,10 @@ def main():
         names=archive.namelist();assert len(names)==len(set(names))
         assert {n for n in names if n.startswith('connect_sdk/')}==set(runtime)
         for name,guard in runtime.items():assert hashlib.sha256(archive.read(name)).hexdigest()==guard['sha256'],name
-        metadata=archive.read('rudeless_connect-0.1.0.dist-info/METADATA').decode()
+        metadata=archive.read('rudeless_connect-0.1.1.dist-info/METADATA').decode()
         assert 'Name: rudeless-connect' in metadata and 'Requires-Python: >=3.11' in metadata and 'Requires-Dist:' not in metadata
         assert 'License-Expression: MIT' in metadata
-        assert archive.read('rudeless_connect-0.1.0.dist-info/licenses/LICENSE') == (ROOT/'sdk/python/LICENSE').read_bytes()
+        assert archive.read('rudeless_connect-0.1.1.dist-info/licenses/LICENSE') == (ROOT/'sdk/python/LICENSE').read_bytes()
     with tempfile.TemporaryDirectory(prefix='connect-python-installed-') as directory:
         project=Path(directory).resolve()
         assert not project.is_relative_to(ROOT.resolve()), 'Consumer must be outside the repository'

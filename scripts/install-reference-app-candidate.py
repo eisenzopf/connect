@@ -32,6 +32,10 @@ def install(target, output):
     proof = platform['sealed_verification']
     if not (proof['passed'] and proof['source_revision'] == public['source_revision']):
         raise ValueError('Candidate qualification identity differs')
+    version = json.loads((ROOT / 'sdk/typescript/package.json').read_text())['version']
+    prefix = f"connect-sdk-{version}-{target}-{public['source_revision'][:12]}"
+    if platform['assembled']['archive_name'] != prefix + '.tar.gz':
+        raise ValueError('Recorded SDK candidate does not match this reference app release')
     artifact = platform['artifacts']['complete_sdk']
     request = urllib.request.Request(f'https://api.github.com/repos/eisenzopf/connect/actions/artifacts/{artifact}/zip',
         headers={'Authorization': 'Bearer ' + os.environ['GH_TOKEN'], 'Accept': 'application/vnd.github+json',
@@ -62,7 +66,6 @@ def install(target, output):
             shutil.copyfileobj(src, dst)
     if digest(archive) != proof['archive_sha256']:
         raise ValueError('Candidate tar identity differs')
-    prefix = f"connect-sdk-0.1.0-{target}-{public['source_revision'][:12]}"
     selected = output / 'selected'
     selected.mkdir()
     with tarfile.open(archive, 'r:gz') as source:

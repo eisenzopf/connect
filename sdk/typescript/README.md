@@ -13,7 +13,7 @@ The public Node declarations require the pinned `@types/node` dependency. Its
 Install the candidate and its dependency archives together:
 
 ```sh
-npm install --offline --ignore-scripts ./dependencies/*.tgz ./rudeless-connect-0.1.0.tgz
+npm install --offline --ignore-scripts ./dependencies/*.tgz ./rudeless-connect-0.1.1.tgz
 ```
 Use the SDK examples and documentation shipped alongside the matching candidate.
 Candidate packaging and complete platform qualification are still in progress.

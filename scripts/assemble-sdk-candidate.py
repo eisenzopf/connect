@@ -43,6 +43,10 @@ def main():
     if not (node['passed'] and python['passed'] and installed['native_helpers_joined'] == 2
             and installed['original_server_joined'] and offline['typescript_distribution_byte_identical'] and offline['python_wheel_byte_identical']):
         raise ValueError('Required package/owner checks are missing')
+    version = tomllib.loads((ROOT / 'Cargo.toml').read_text())['workspace']['package']['version']
+    if not (version == runtime['version'] == rust['version'] == node['version']
+            == python['consumer']['distribution_version']):
+        raise ValueError('Runtime and SDK versions must match the workspace')
     if {value['source_revision'] for value in (runtime, rust, installed, offline)} != {head}:
         raise ValueError('Qualified component source revisions differ')
     if not (installed['runtime_archive_sha256'] == runtime['archive_sha256']

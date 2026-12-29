@@ -36,7 +36,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "connect-connector-api"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "serde",
@@ -132,7 +132,7 @@ checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
 
 [[package]]
 name = "prism-fixture"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "connect-connector-api",

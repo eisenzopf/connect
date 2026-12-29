@@ -71,7 +71,7 @@ async function main() {
     const packageRoot = dirname(dirname(entry));
     const packageInfo = JSON.parse(await readFile(join(packageRoot, "package.json"), "utf8"));
     if (!entry.split("/").includes("node_modules") || (await lstat(packageRoot)).isSymbolicLink() ||
-        packageInfo.name !== "@rudeless/connect" || packageInfo.version !== "0.1.0") fail("installed-sdk-required");
+        packageInfo.name !== "@rudeless/connect" || packageInfo.version !== "0.1.1") fail("installed-sdk-required");
     const { NodeAdministrativeClient, NodeClient } = await import("@rudeless/connect");
     const installed = await executablePath(selected), binarySha = await digest(installed);
     await privateDirectory(state);

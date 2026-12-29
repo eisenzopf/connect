@@ -32,7 +32,7 @@ def prepare(output, package_output):
     with (output / 'pack.json').open('w') as stream:
         subprocess.run(['npm', 'pack', '--ignore-scripts', '--json', '--pack-destination', str(package_output)],
                        cwd=sdk, env=environment, stdout=stream, check=True, timeout=60)
-    archive = package_output / 'rudeless-connect-0.1.0.tgz'
+    archive = package_output / 'rudeless-connect-0.1.1.tgz'
     project = output / 'project'
     project.mkdir(mode=0o700)
     (project / 'package.json').write_text('{"private":true,"type":"module"}\n')

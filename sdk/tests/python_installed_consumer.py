@@ -15,7 +15,8 @@ from connect_sdk import (CanonicalHttpClient, ConversationId, HttpCommandScope,
 
 root=Path(sys.prefix).resolve()
 assert Path(connect_sdk.__file__).resolve().is_relative_to(root)
-assert importlib.metadata.version('rudeless-connect')=='0.1.0'
+distribution_version = importlib.metadata.version('rudeless-connect')
+assert distribution_version == '0.1.1'
 assert importlib.resources.files('connect_sdk').joinpath('py.typed').is_file()
 assert os.environ.get('PYTHONPATH') is None
 options=RequestOptions(4000)
@@ -89,6 +90,6 @@ for child in processes:
     try:os.kill(child.pid,0)
     except ProcessLookupError:pass
     else:raise AssertionError('Original worker still exists')
-print(json.dumps({'profile':'connect-python-installed-http/1','passed':True,'distribution_version':'0.1.0','python_version':sys.version.split()[0],
+print(json.dumps({'profile':'connect-python-installed-http/1','passed':True,'distribution_version':distribution_version,'python_version':sys.version.split()[0],
                   'isolated_installed_import':True,'typed_marker_installed':True,'async_and_sync_control':True,'fresh_physical_same_original_id':True,
                   'owned_workers_joined':6,'requests':6,'native_server_qualified':False,'full_sdk_qualified':False}))

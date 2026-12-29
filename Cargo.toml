@@ -4,7 +4,7 @@ exclude = [".local", "fuzz/rvoip", ".deps/rvoip", ".deps/parley", ".deps/rtc-dtl
 members = ["crates/connect-orchestration", "crates/connect-call-settlement", "crates/connect-session-runtime", "crates/connect-media", "crates/connect-installation-conformance", "crates/connect-media-conformance", "crates/connect-connector-http", "crates/connect-connector-api", "crates/connect-protocol", "crates/connect-store", "crates/connect-durable", "crates/connect-service", "crates/connect-client", "crates/connect-server", "examples/review-loop", "examples/native-video", "crates/connect-connectors", "crates/connect-mcp", "crates/connect-layering", "crates/connect-fuzz"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.97.1"
 license = "MIT"
