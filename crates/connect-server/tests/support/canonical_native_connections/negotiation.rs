@@ -226,6 +226,49 @@ async fn production_native_initial_codec_selection_uses_offered_fallback_within_
             }
             assert_eq!(frame.original()["in_reply_to"], id);
         }
+        // The wrong transport is refused alike on a repeat and leaves nothing
+        // behind: the server knows no such operation.
+        let again = authority_refusals[1]["request_payload"].clone();
+        let scope = CommandScope {
+            conversation_id: Some(cid.clone()),
+            session_id: Some("native-session".into()),
+            connection_id: Some("fallback-foreign-substrate".into()),
+            operation_id: Some("fallback-foreign-substrate".into()),
+            expected_revision: Some(0),
+        };
+        let id = target
+            .send_value("connection.offer", again, scope.clone())
+            .await
+            .unwrap();
+        let refusal = target.receive_control().await.unwrap();
+        assert_eq!(refusal.original()["in_reply_to"], id);
+        assert_eq!(refusal.kind(), "error", "{:?}", refusal.original());
+        assert_eq!(
+            refusal.original()["payload"],
+            authority_refusals[1]["refusal"]["payload"]
+        );
+        let barrier = target.keepalive().await.unwrap();
+        loop {
+            let frame = target.receive_control().await.unwrap();
+            assert_eq!(frame.kind(), "ack", "{:?}", frame.original());
+            if frame.original()["in_reply_to"] == barrier {
+                break;
+            }
+            assert_eq!(frame.original()["in_reply_to"], id);
+        }
+        let unread = target
+            .operation_get(
+                "fallback-foreign-substrate",
+                CommandScope {
+                    conversation_id: Some(cid.clone()),
+                    ..Default::default()
+                },
+            )
+            .await;
+        assert!(
+            matches!(&unread, Err(connect_client::ClientError::Application(error)) if error.code == "forbidden"),
+            "{unread:?}"
+        );
         let (mut source_side, mut target_side) = (source, target);
         codecs::decoded_audio(&source_side, &mut target_side, sh, 0, th, 0, 40000).await;
         codecs::decoded_audio(&target_side, &mut source_side, th, 0, sh, 0, 40200).await;
@@ -335,6 +378,27 @@ async fn production_native_preflight_refusal_retires_dormant_slot_and_replays_ex
                 .connections,
             0
         );
+    }
+    // The same IDs on a transport this connection is not on: refused as
+    // unsupported too, and again nothing is kept.
+    let mut elsewhere = offered.clone();
+    elsewhere["substrate"] = json!("webtransport");
+    let request = client
+        .send_value("connection.offer", elsewhere, scope.clone())
+        .await
+        .unwrap();
+    let refusal = client.receive_control().await.unwrap();
+    assert_eq!(refusal.kind(), "error", "{:?}", refusal.original());
+    assert_eq!(refusal.original()["in_reply_to"], request);
+    assert_eq!(Some(&refusal.original()["payload"]), original.as_ref());
+    let barrier = client.keepalive().await.unwrap();
+    loop {
+        let frame = client.receive_control().await.unwrap();
+        assert_eq!(frame.kind(), "ack", "{:?}", frame.original());
+        if frame.original()["in_reply_to"] == barrier {
+            break;
+        }
+        assert_eq!(frame.original()["in_reply_to"], request);
     }
     // The refusal reserved nothing: the same operation and connection name
     // with a format the call has is accepted and answered.
