@@ -36,6 +36,8 @@ pub const INBOX: &str = "@inbox";
 /// The host sends chat messages until the installation answers that its
 /// journal is full. Only in a case with `journal`.
 pub const FILL: &str = "@fill";
+/// The actor's device closes its transport without a word (no command).
+pub const DROP: &str = "@drop";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

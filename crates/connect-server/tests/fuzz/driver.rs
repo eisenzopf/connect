@@ -4,8 +4,8 @@
 //! handle exactly as the behaviour tests do.
 use super::*;
 use connect_fuzz::case::{
-    data_stream_name, stream_name, ADMIT, CONNECT, DATA, FILL, INBOX, KILL, MOVE, PREPARE, REVOKE,
-    TALK,
+    data_stream_name, stream_name, ADMIT, CONNECT, DATA, DROP, FILL, INBOX, KILL, MOVE, PREPARE,
+    REVOKE, TALK,
 };
 use connect_fuzz::{Case, Finding, Observation, Outcome, Rev, Rules, Snapshot, Step, Transport};
 use tokio::sync::Mutex;
@@ -1419,6 +1419,13 @@ async fn step(
         DATA => upgrade(world, member, step, topology).await,
         INBOX => inbox(world, member, step).await,
         FILL => fill(world, member).await,
+        DROP => {
+            retire(&mut *member.signed.lock().await);
+            world
+                .disturbed
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            Outcome::Done
+        }
         REVOKE => revoke(world, member).await,
         kind if kind.starts_with('@') => Outcome::NotSent {
             why: format!("{kind} is not for this driver"),
