@@ -11,6 +11,13 @@ async fn a_signed_owner_decodes_private_and_public_video() {
     scenario(false, false, None, false).await;
 }
 
+/// The same move by a device that signs with an ES256 key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit local VP8 decoder and fixture set"]
+async fn a_signed_owner_with_an_es256_key_decodes_private_and_public_video() {
+    scenario_signed("ES256", false, false, None, false).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "explicit local VP8 decoder and fixture set"]
 async fn a_signed_owner_bridges_the_same_receiver_across_the_cut() {
@@ -72,6 +79,16 @@ async fn a_signed_owner_cannot_confirm_end_after_losing_the_driver_join() {
 }
 
 async fn scenario(bridge: bool, cancel: bool, release: Option<end::Release>, revoke: bool) {
+    scenario_signed("EdDSA", bridge, cancel, release, revoke).await
+}
+
+async fn scenario_signed(
+    algorithm: &str,
+    bridge: bool,
+    cancel: bool,
+    release: Option<end::Release>,
+    revoke: bool,
+) {
     let pair::Pair {
         f,
         host,
@@ -90,7 +107,7 @@ async fn scenario(bridge: bool, cancel: bool, release: Option<end::Release>, rev
         mut b,
         retained_marker,
         ..
-    } = pair::connected("EdDSA", true, false, bridge).await;
+    } = pair::connected(algorithm, true, false, bridge).await;
     eprintln!("before replacement: OLD received 880Hz/blue, retained received 440Hz/red; verified actual Opus samples and VP8 RGB24 frames");
     #[cfg(feature = "test-support")]
     let original = generations::Original::capture(&f);
