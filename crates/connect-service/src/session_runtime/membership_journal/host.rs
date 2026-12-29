@@ -975,6 +975,13 @@ impl Server {
             Err(_) => ReadState::Ready,
         }
     }
+    /// Returns once no published cut of this conversation waits for its
+    /// outcome, and at once when no Session owner runs here.
+    pub(crate) async fn publications_settle(&self, cid: &str) {
+        if let Some(owner) = self.session_owner.get() {
+            owner.publications_settle(cid).await;
+        }
+    }
     /// See `Host::read_settles`.
     pub(crate) async fn read_settles(&self, cid: &str) -> ReadState {
         match self.membership_writer() {

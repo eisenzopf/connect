@@ -498,6 +498,15 @@ impl Service {
         }
         Ok(runtime.lost_control_marks.left())
     }
+    /// The next device move is carried out and its outcome saved, and its
+    /// owner is told, but the Session's published connections stay
+    /// unsettled until the returned sender is used or dropped.
+    #[cfg(feature = "test-support")]
+    pub fn hold_move_settlement_for_test(&self) -> Result<std::sync::mpsc::Sender<()>> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        let owner = runtime.session_owner.get().ok_or_else(Error::forbidden)?;
+        Ok(owner.hold_next_move_settlement())
+    }
     /// How many further handoff switches meet a busy Session model. Zero
     /// after a run proves that each one was really refused and retried.
     #[cfg(feature = "test-support")]
