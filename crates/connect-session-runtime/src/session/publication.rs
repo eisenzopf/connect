@@ -83,6 +83,7 @@ impl Session {
                 MoveVariant::TransferResponsibility { .. }
             );
         let m = self.moves.get_mut(original).expect("original held");
+        let selection_before = m.flow.state();
         let correlated = guards.event_custody_matches_fact_custody;
         let drain_until = data.drain_until;
         let step = m.flow.advance(event, guards, data).map_err(|_| {
@@ -102,7 +103,14 @@ impl Session {
         };
         let mut effects = match step.effects {
             [Command::AuthorityFenceCandidate, Command::JournalSettleOriginal] => {
-                self.publish_revoked(original)
+                let link = m.linked_transfer.take();
+                let decision = link.and_then(|link| {
+                    let (consultation, record) = *link;
+                    self.revoked_transfer(&consultation, record, selection_before)
+                });
+                let mut effects = self.publish_revoked(original);
+                effects.extend(decision);
+                effects
             }
             [Command::NotifyOriginalPublication, Command::JournalSettleOriginalCut] => {
                 self.install_published(original, route_generation)

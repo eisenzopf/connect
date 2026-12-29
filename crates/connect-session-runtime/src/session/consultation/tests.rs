@@ -838,6 +838,84 @@ fn a_loss_during_a_handoff_or_a_return_waits_for_that_answer() {
 
 // a_successor_revoked_during_a_leave_cut_settles_revoked_not_success, the row
 #[test]
+fn linked_physical_cut_only_closes_its_reserved_consultation_on_revocation() {
+    for (remote_here, row) in [
+        (true, "ORCH-CONSULT/handoff-revoked-at-cut-remote-live"),
+        (false, "ORCH-CONSULT/handoff-revoked-at-cut"),
+    ] {
+        let mut call = Call::new(At::Committing);
+        let s = &mut call.session;
+        s.consultations = call.book;
+        for device in ["a", "b"] {
+            s.set_floor(&c(device), Some(Floor::Private(o("k"))));
+        }
+        let request = MoveRequest {
+            engagement: Active,
+            expected_revision: 1,
+            original: o("move"),
+            digest: "pass".into(),
+            variant: MoveVariant::TransferResponsibility {
+                from: p("agent"),
+                from_connection: c("a"),
+                to: p("consultant"),
+                to_connection: c("b"),
+                disposition: Disposition::Leave,
+                scope: crate::RoleScope::Session,
+            },
+            required: vec![uplink()],
+            deadline: 100,
+            drain: None,
+            durable: false,
+            successor_may_receive: BTreeSet::from([c("r")]),
+        };
+
+        assert!(matches!(
+            s.follow_consultation_transfer(request.clone(), &o("k"), &o("another")),
+            Err(MoveError::NotPermitted)
+        ));
+        let mut wrong = request.clone();
+        if let MoveVariant::TransferResponsibility {
+            ref mut to_connection,
+            ..
+        } = wrong.variant
+        {
+            *to_connection = c("r");
+        }
+        assert!(matches!(
+            s.follow_consultation_transfer(wrong, &o("k"), &o("pass")),
+            Err(MoveError::NotPermitted)
+        ));
+        s.follow_consultation_transfer(request, &o("k"), &o("pass"))
+            .unwrap();
+        let plan = cut(s, "move", "b");
+        if !remote_here {
+            s.complete_cut(&plan.attempt, CutOutcome::Uncertain, 2)
+                .unwrap();
+            s.detach(&c("r"));
+        }
+        s.permit(&p("consultant"), None);
+        let effects = s
+            .complete_cut(&plan.attempt, CutOutcome::Published, 3)
+            .unwrap();
+        assert_eq!(
+            effects
+                .iter()
+                .filter_map(|e| match e {
+                    Effect::Consultation { original, row, .. } if original == &o("k") => Some(*row),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            [row]
+        );
+        assert!(s.consultations.get(&o("k")).is_none());
+        assert!(!s.attachment(&c("b")).unwrap().sends);
+        assert!(s
+            .complete_cut(&plan.attempt, CutOutcome::Published, 4)
+            .is_err());
+    }
+}
+
+#[test]
 fn yaml_204_and_205_a_successor_revoked_at_the_cut() {
     for (remote_here, row) in [
         (true, "ORCH-CONSULT/handoff-revoked-at-cut-remote-live"),

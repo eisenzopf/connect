@@ -546,10 +546,27 @@ impl SessionRuntime {
         slot: SlotRef,
         request: MoveRequest,
     ) -> Result<Result<Admitted, MoveError>, RuntimeError> {
-        self.turn(slot, |s| match s.admit(request) {
-            Ok(AdmitOutcome::Accepted(effects)) => (Ok(Admitted::Accepted), effects),
-            Ok(AdmitOutcome::Replay(receipt)) => (Ok(Admitted::Replay(receipt)), Vec::new()),
-            Err(error) => (Err(error), Vec::new()),
+        self.admit_linked(slot, request, None)
+    }
+
+    fn admit_linked(
+        &self,
+        slot: SlotRef,
+        request: MoveRequest,
+        link: Option<(&OriginalId, &OriginalId)>,
+    ) -> Result<Result<Admitted, MoveError>, RuntimeError> {
+        self.turn(slot, |s| {
+            let result = match link {
+                Some((consultation, record)) => {
+                    s.follow_consultation_transfer(request, consultation, record)
+                }
+                None => s.admit(request),
+            };
+            match result {
+                Ok(AdmitOutcome::Accepted(effects)) => (Ok(Admitted::Accepted), effects),
+                Ok(AdmitOutcome::Replay(receipt)) => (Ok(Admitted::Replay(receipt)), Vec::new()),
+                Err(error) => (Err(error), Vec::new()),
+            }
         })
     }
 

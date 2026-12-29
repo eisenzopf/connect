@@ -314,6 +314,7 @@ impl Session {
                 projected_cut: false,
                 public_claim: None,
                 cancel_on_nonpublication: false,
+                linked_transfer: None,
                 deferred: Vec::new(),
             },
         );

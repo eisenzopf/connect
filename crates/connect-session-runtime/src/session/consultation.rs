@@ -317,6 +317,20 @@ impl Consultation {
         })
     }
 
+    fn revoked_at_cut(
+        &mut self,
+        source: State,
+        remote_gone: bool,
+        guards: GuardValues,
+    ) -> Result<Decision, Refusal> {
+        let event = if remote_gone {
+            Event::ConsultHandoffRevokedAtCut
+        } else {
+            Event::ConsultHandoffRevokedAtCutRemoteLive
+        };
+        self.run(source, event, guards)
+    }
+
     fn step(&mut self, session: &Session, report: Report) -> Result<Decision, Refusal> {
         use SessionConsultation as At;
         let mine = |follower: &Option<Follower>, named: Follower| *follower == Some(named);
@@ -455,12 +469,7 @@ impl Consultation {
                     event_binding_matches_fact_binding: true,
                     ..applied(mine(&self.follower, Follower::Handoff(o)))
                 };
-                let event = if missing.remote {
-                    Event::ConsultHandoffRevokedAtCut
-                } else {
-                    Event::ConsultHandoffRevokedAtCutRemoteLive
-                };
-                self.run(source, event, guards)
+                self.revoked_at_cut(source, missing.remote, guards)
             }
             Report::Isolated(request) => {
                 let mine = self.request == Some(request);
@@ -762,6 +771,77 @@ impl Session {
             TimerKind::Consultation,
         ));
         Ok(vec![done.effect(&original)])
+    }
+
+    /// Follow the private transfer already admitted and reserved by the
+    /// journal owner. Only the linked-heard decision creates this follower.
+    /// Reuse its proof for this exact pair, never for another operation.
+    pub fn follow_consultation_transfer(
+        &mut self,
+        request: MoveRequest,
+        consultation: &OriginalId,
+        record: &OriginalId,
+    ) -> Result<AdmitOutcome, MoveError> {
+        let own = self
+            .consultations
+            .get(consultation)
+            .ok_or(MoveError::NotPermitted)?;
+        let MoveVariant::TransferResponsibility {
+            from,
+            from_connection,
+            to,
+            to_connection,
+            ..
+        } = &request.variant
+        else {
+            return Err(MoveError::InvalidRequest);
+        };
+        if request.durable
+            || own.at != SessionConsultation::Committing
+            || own.follower.as_ref() != Some(&Follower::Handoff(record.clone()))
+            || from != &own.agent.participant
+            || to != &own.consultant.participant
+            || !own.agent.on(from_connection)
+            || !own.consultant.on(to_connection)
+            || !own.unchanged(self)
+        {
+            return Err(MoveError::NotPermitted);
+        }
+        let original = request.original.clone();
+        let result = self.admit_move(request, Some((consultation, true)))?;
+        if matches!(result, AdmitOutcome::Accepted(_)) {
+            self.moves
+                .get_mut(&original)
+                .expect("just admitted")
+                .linked_transfer = Some(Box::new((consultation.clone(), record.clone())));
+        }
+        Ok(result)
+    }
+
+    /// A physical publication was correlated and the selection row fenced
+    /// the successor. Evaluate the consultation against the same pre-cut
+    /// state before publishing changes to topology or roles.
+    pub(super) fn revoked_transfer(
+        &mut self,
+        consultation: &OriginalId,
+        record: OriginalId,
+        source: State,
+    ) -> Option<Effect> {
+        let mut book = self.take_consultations();
+        let result = book.live.get_mut(consultation).and_then(|own| {
+            let missing = own.missing(self);
+            let correlated = own.follower.as_ref() == Some(&Follower::Handoff(record));
+            let guards = GuardValues {
+                event_custody_matches_fact_custody: correlated,
+                event_binding_matches_fact_binding: correlated,
+                event_applied_witness: true,
+                ..missing.facts()
+            };
+            own.revoked_at_cut(source, missing.remote, guards).ok()
+        });
+        book.forget(consultation);
+        self.consultations = book;
+        result.map(|decision| decision.effect(consultation))
     }
 
     /// One report about one consultation, from Core, the writer or a command.

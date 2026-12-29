@@ -98,11 +98,21 @@ impl ShadowReplace {
         old: &str,
         new: &str,
     ) -> Option<Arc<Self>> {
-        Self::follow_move(owner, tenant, session, operation, old, new, Kind::Replace)
+        Self::follow_move(
+            owner,
+            tenant,
+            session,
+            operation,
+            old,
+            new,
+            Kind::Replace,
+            None,
+        )
     }
 
     /// RT-7: follow one Store-reserved handoff. The incoming connection is
     /// already live, so its readiness is observed at once.
+    #[cfg(test)]
     pub(crate) fn follow_transfer(
         owner: &Arc<SessionRuntime>,
         tenant: Option<&str>,
@@ -113,9 +123,34 @@ impl ShadowReplace {
         disposition: Disposition,
         scope: RoleScope,
     ) -> Option<Arc<Self>> {
+        Self::follow_transfer_with_consultation(
+            owner,
+            tenant,
+            session,
+            operation,
+            outgoing,
+            incoming,
+            disposition,
+            scope,
+            None,
+        )
+    }
+
+    pub(crate) fn follow_transfer_with_consultation(
+        owner: &Arc<SessionRuntime>,
+        tenant: Option<&str>,
+        session: &str,
+        operation: &str,
+        outgoing: &str,
+        incoming: &str,
+        disposition: Disposition,
+        scope: RoleScope,
+        link: Option<(&str, &str)>,
+    ) -> Option<Arc<Self>> {
         let kind = Kind::Transfer { disposition, scope };
-        let shadow =
-            Self::follow_move(owner, tenant, session, operation, outgoing, incoming, kind)?;
+        let shadow = Self::follow_move(
+            owner, tenant, session, operation, outgoing, incoming, kind, link,
+        )?;
         shadow.ready();
         Some(shadow)
     }
@@ -128,8 +163,9 @@ impl ShadowReplace {
         old: &str,
         new: &str,
         kind: Kind,
+        link: Option<(&str, &str)>,
     ) -> Option<Arc<Self>> {
-        let followed = Self::try_follow(owner, tenant, session, operation, old, new, kind);
+        let followed = Self::try_follow(owner, tenant, session, operation, old, new, kind, link);
         let counter = if followed.is_ok() {
             &owner.agreement.followed
         } else {
@@ -157,6 +193,7 @@ impl ShadowReplace {
         old: &str,
         new: &str,
         kind: Kind,
+        link: Option<(&str, &str)>,
     ) -> Result<Self, &'static str> {
         let key = session_key(tenant, session).ok_or("invalid-session-key")?;
         let original = OriginalId::new(operation).map_err(|_| "invalid-original")?;
@@ -236,7 +273,14 @@ impl ShadowReplace {
             durable: false,
             successor_may_receive: grant,
         };
-        match owner.admit(slot, request) {
+        let admission = if let Some((consultation, record)) = link {
+            let consultation = OriginalId::new(consultation).map_err(|_| "invalid-consultation")?;
+            let record = OriginalId::new(record).map_err(|_| "invalid-record")?;
+            owner.admit_linked(slot, request, Some((&consultation, &record)))
+        } else {
+            owner.admit(slot, request)
+        };
+        match admission {
             Ok(Ok(Admitted::Accepted)) => {}
             Ok(Ok(Admitted::Replay(_))) => return Err("replayed"),
             Ok(Err(_)) => return Err("owner-refused-admission"),

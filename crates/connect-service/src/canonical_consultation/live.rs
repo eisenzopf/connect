@@ -267,7 +267,11 @@ impl Runtime {
         if !answering::keeps_open(decided.effects) {
             self.close_invitation(&record);
         }
-        if decided.effects.contains(&Command::JournalSettleOriginal) {
+        // A revoked published handoff is already fenced and settled by
+        // its physical owner. Never expire the consultation a second time.
+        if decided.effects.contains(&Command::JournalSettleOriginal)
+            && !decided.effects.contains(&Command::AuthorityFenceCandidate)
+        {
             // The original may still be committing. No invitation or caller
             // is required for the Session to record its own decision.
             self.settle_consultation_row(record, lost_before_switch(decided.row));

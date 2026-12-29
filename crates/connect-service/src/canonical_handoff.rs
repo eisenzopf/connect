@@ -831,8 +831,15 @@ impl Runtime {
         };
         // RT-7: the Session owner follows the reserved handoff and decides
         // before the durable Begin.
-        let owner_shadow =
-            self.follow_handoff_in_owner(followed_tenant.as_deref(), &command, &followed_pair);
+        let owner_shadow = self.follow_handoff_in_owner(
+            followed_tenant.as_deref(),
+            &command,
+            &followed_pair,
+            context
+                .consultation_record_id
+                .as_deref()
+                .map(|c| (c, record.as_str())),
+        );
         *stage = HandoffStage::Publication;
         let until = self.managed_publication_cutoff(
             &record,
@@ -1029,6 +1036,7 @@ impl Runtime {
         tenant: Option<&str>,
         command: &TransitionCommand,
         (outgoing, incoming): &(String, String),
+        link: Option<(&str, &str)>,
     ) -> Option<Arc<crate::session_runtime::shadow_replace::ShadowReplace>> {
         use connect_protocol::transitions::{RoleScope, TransitionIntent};
         use connect_session_runtime::{Disposition, RoleScope as OwnerScope};
@@ -1051,7 +1059,7 @@ impl Runtime {
                 default_revision: 0,
             },
         };
-        crate::session_runtime::shadow_replace::ShadowReplace::follow_transfer(
+        crate::session_runtime::shadow_replace::ShadowReplace::follow_transfer_with_consultation(
             owner,
             tenant,
             &command.session_id,
@@ -1060,6 +1068,7 @@ impl Runtime {
             incoming,
             disposition,
             scope,
+            link,
         )
     }
     /// End a reserved handoff whose switch can never be made.
