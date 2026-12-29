@@ -1,4 +1,4 @@
-import { BrowserAuthorityRetired, BrowserClient, BrowserClientOpenError, browserTransportSupport, } from "./browser_client.js";
+import { BrowserAuthorityRetired, BrowserClient, BrowserClientOpenError, browserTransportSupport, conversationReadOptions, } from "./browser_client.js";
 import { ConnectError } from "./errors.js";
 import { BrowserTasks } from "./browser_tasks.js";
 import { jsonObject } from "./uctp_json.js";
@@ -451,7 +451,7 @@ export class BrowserTransportClient {
         const budget = new Budget(duration(options.timeoutMs, this.timeoutMs)), signal = options.signal;
         const client = this.client, epoch = this.epoch;
         const request = async (type, payload) => {
-            const frames = await client.request(type, payload, { cid: conversationId }, { timeoutMs: budget.remaining(), signal });
+            const frames = await client.request(type, payload, { cid: conversationId }, conversationReadOptions(budget.remaining(), signal));
             this.observed(client, epoch);
             return frames;
         };

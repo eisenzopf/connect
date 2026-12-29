@@ -16,6 +16,15 @@ const busyConversationReads = new WeakSet();
 export function takeBusyRead(error) {
     return error instanceof ConnectError && busyConversationReads.delete(error);
 }
+// A typed snapshot or journal reader shares the physical writer even when
+// no media is open. Give only that one read a bounded late-reply slot.
+const sharedConversationReads = new WeakSet();
+/** @internal For typed conversation readers, never raw commands or mutations. */
+export function conversationReadOptions(timeoutMs, signal) {
+    const options = { timeoutMs, signal };
+    sharedConversationReads.add(options);
+    return options;
+}
 // Keep late retries of a release already accepted by its renderer out of an
 // idle event queue. Unobserved notices, changed floors and live listeners
 // still follow the normal signed event path.
@@ -804,7 +813,11 @@ export class BrowserClient {
         const until = originalReadUntil ?? performance.now() + this.timeout(options.timeoutMs);
         if (options.signal?.aborted)
             throw new ConnectError("cancelled", "Browser request cancelled before submission");
-        if (retainMediaOnReplyTimeout) {
+        const sharedRead = signed && sharedConversationReads.delete(options) &&
+            (frame.type === "conversation.subscribe" || frame.type === "conversation.get") &&
+            frame.cid !== undefined && frame.operation_id === undefined;
+        const retainPeer = retainMediaOnReplyTimeout || sharedRead;
+        if (retainPeer) {
             this.expireAbandonedReplies(Date.now());
             if (this.abandonedReplies.size + this.pending.size >= 64)
                 throw new ConnectError("backpressure", "Signed reply recovery window exhausted");
@@ -817,7 +830,7 @@ export class BrowserClient {
             reject = no;
         });
         // Attach before asynchronous signing/writing: close can reject at any await.
-        const result = this.bound(reply, until, options.signal, !retainMediaOnReplyTimeout);
+        const result = this.bound(reply, until, options.signal, !retainPeer);
         let received = false;
         void result.catch(() => { });
         this.pending.set(frame.id, {
@@ -830,7 +843,8 @@ export class BrowserClient {
         try {
             // A queued read can expire before its turn on the signed writer.
             // Drop that unsubmitted read while already submitted work keeps its ID.
-            const isolatedRead = retainMediaOnReplyTimeout && mediaOwners.has(this) && FROZEN_READ_KINDS.includes(frame.type);
+            const isolatedRead = sharedRead ||
+                (retainMediaOnReplyTimeout && mediaOwners.has(this) && FROZEN_READ_KINDS.includes(frame.type));
             const shouldSubmit = isolatedRead
                 ? () => this.pending.has(frame.id) && performance.now() < until && !options.signal?.aborted
                 : undefined;
@@ -894,7 +908,7 @@ export class BrowserClient {
         }
         finally {
             this.pending.delete(frame.id);
-            if (retainMediaOnReplyTimeout && !received && !this.closed)
+            if (retainPeer && !received && !this.closed)
                 this.abandonedReplies.set(frame.id, {
                     until: Date.now() + 60000,
                     cid: typeof frame.cid === "string" ? frame.cid : undefined,

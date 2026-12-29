@@ -3,7 +3,7 @@ import { BrowserDeadline } from "./browser_deadline.js";
 import { fields } from "./browser_sdk_sessions.js";
 import { canonicalJson, MAX_ENVELOPE_BYTES, jsonObject, parseCanonicalJson, } from "./uctp_json.js";
 import { identifier } from "./uctp_wire.js";
-import { takeBusyRead } from "./browser_client.js";
+import { conversationReadOptions, takeBusyRead } from "./browser_client.js";
 import { ConnectError } from "./errors.js";
 export function isBrowserCursor(v) {
     return (typeof v === "string" &&
@@ -225,7 +225,7 @@ export class BrowserEventLeases {
             const timeoutMs = until - performance.now();
             if (timeoutMs < 1)
                 throw new ConnectError("resync-required", "Journal lease expired");
-            const request = peer.begin("conversation.subscribe", { after, live: true, limit: 1, lease_seconds: leaseSeconds }, { cid }, { timeoutMs });
+            const request = peer.begin("conversation.subscribe", { after, live: true, limit: 1, lease_seconds: leaseSeconds }, { cid }, conversationReadOptions(timeoutMs));
             source.id = request.id;
             source.event = false;
             void request.response.then((frames) => {
@@ -238,6 +238,10 @@ export class BrowserEventLeases {
             }, (error) => {
                 if (this.live.get(cid) !== source || source.id !== request.id)
                     return;
+                if (source.leaseUntil === until && error instanceof ConnectError && error.code === "timeout") {
+                    this.finish(source, new ConnectError("resync-required", "Journal lease expired"));
+                    return;
+                }
                 if (retryUntil === undefined && takeBusyRead(error)) {
                     this.subscribe(source, until);
                     return;
