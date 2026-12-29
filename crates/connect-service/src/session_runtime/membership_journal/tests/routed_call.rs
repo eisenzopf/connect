@@ -223,3 +223,35 @@ async fn a_call_name_never_invites_into_a_session_something_else_opened() {
         .is_err());
     assert_eq!(saved(&w).await, before);
 }
+
+/// The paired save of a routed call must not open a way for a private
+/// consultation's child commands to open a Session of their own.
+#[tokio::test]
+async fn a_consultation_join_can_still_never_open_a_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("session.sqlite"));
+    let d = room();
+    let stage = |initial: bool| {
+        w.turn().stage_after(
+            &w.runtime,
+            admission(&d, 1, initial),
+            req("pvj_join_invite", None, invite(&["pid2"])),
+            Some(&w),
+            None,
+            None,
+            Some("parent".into()),
+        )
+    };
+    assert!(matches!(stage(true), Err(Refusal::WrongScope)));
+    assert_eq!(saved(&w).await, 0);
+    assert!(w.views.session("call").is_none());
+    assert_eq!(
+        roster(&w).0,
+        connect_session_runtime::membership::Phase::Reserved
+    );
+    // The refusal staged nothing: an ordinary call can still open the name.
+    assert!(matches!(
+        call(&w, &d, assistant()).await.unwrap(),
+        Outcome::Applied { .. }
+    ));
+}
