@@ -12246,64 +12246,64 @@
   }
  },
  "crates/connect-service/src/session_runtime/replace/settlement.rs": {
-  "sha256": "c84ec8acb5f02df3758e3a592f308e5f41d6c0f7cfcec3f55916396cd40e8242",
+  "sha256": "36f37b4209515f9983e1f3ffa571e08b2cb1d2327eb8affab6705368fb3b84c8",
   "sites": {
-   "19": [
+   "31": [
     [
-     19,
-     21,
+     31,
+     33,
      "ReplaceCarriers<S, M>::finish"
     ],
     []
    ],
-   "23": [
+   "35": [
     [
-     23,
-     25,
+     35,
+     37,
      "ReplaceCarriers<S, M>::retry_finish"
     ],
     []
    ],
-   "27": [
+   "39": [
     [
-     27,
-     286,
+     39,
+     292,
      "ReplaceCarriers<S, M>::write_finish"
     ],
     []
    ],
-   "157": [
+   "169": [
     [
-     27,
-     286,
+     39,
+     292,
      "ReplaceCarriers<S, M>::write_finish"
     ],
     [
      "pin.answer"
     ]
    ],
-   "228": [
+   "234": [
     [
-     27,
-     286,
+     39,
+     292,
      "ReplaceCarriers<S, M>::write_finish"
     ],
     [
      "pin.answer"
     ]
    ],
-   "289": [
+   "295": [
     [
-     289,
-     318,
+     295,
+     324,
      "ReplaceCarriers<S, M>::publish_finish"
     ],
     []
    ],
-   "334": [
+   "340": [
     [
-     334,
-     362,
+     340,
+     368,
      "finish_for"
     ],
     []
