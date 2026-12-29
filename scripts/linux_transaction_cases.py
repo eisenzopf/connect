@@ -15,8 +15,8 @@ PREFIX = ROOT / 'docs/releases/v0.1.1-linux-transactions'
 SELECTORS = Path(str(PREFIX) + '.selectors.tsv')
 REPORTS = Path(str(PREFIX) + '.runs.json')
 # Review the selector, role, source and report together before changing either digest.
-SELECTOR_SHA = '9d070a24309f0f220f63983f39f4450a957cdcab74484a64e90e5fb0ceac0813'
-REPORT_SHA = '94fa7b1f6379393c3a2cd54f94f8e9d116f81a2bb0910befab19c441878b7789'
+SELECTOR_SHA = '6f858e399bfd5510ffb00f15a2211d17e00eb9aa867e9b74e82c251aad28dd54'
+REPORT_SHA = 'dbd45feec7b4187e1d257a5d85301d5949e222d278c3dc623174cce9bcd5ab84'
 ROLES = ['positive', 'refusal', 'recovery']
 TRACE = {'device_trace': ('JRN-011', [2, 1, 2]), 'movement_trace': ('JRN-066', [1] * 8 + [2])}
 
@@ -63,6 +63,7 @@ SIGNALS = {
         'The sealed target matched the installed phone, actual generation, route credential and observed SIP dialog.'),
     'recovery_preserves_original_reserved_uncertainty_and_never_replays': (
         ['reserved_phone_and_confirmed_device_replay_after_restart_without_a_second_send',
+         'the_phone_reservation_alone_changes_the_backup_and_recovers_as_unknown',
          'moved_phone_recovers_only_the_reserved_generation_and_never_reissues_a_tone',
          'a_tone_of_unknown_outcome_is_not_reported_as_busy_and_is_never_sent_later'],
         'After interrupting the delivery worker and restarting the server, only the phone result was unknown. The journal remained unchanged and no second INFO reached the phone.'),
@@ -80,7 +81,10 @@ SIGNALS = {
 
 def legacy_signals(cases):
     old = (ROOT / 'docs/engineering/gate-6-tests-not-ported.md').read_text()
-    names = {c['selector'].split('::')[-1]: c for c in cases if c['role'] != 'legacy'}
+    names = {}
+    for case in cases:
+        if case['role'] != 'legacy':
+            names.setdefault(case['selector'].split('::')[-1], []).append(case)
     found = set()
     for case in cases:
         if case['role'] == 'legacy':
@@ -90,7 +94,17 @@ def legacy_signals(cases):
             key = name.removeprefix('established_gateway_dtmf_')
             found.add(key)
             current, needed = SIGNALS[key]
-            case['coverage'] = [names[n]['selector'] for n in current]
+            coverage = []
+            for index, target in enumerate(current):
+                matches = names.get(target, [])
+                require(len(matches) == 1 and matches[0]['result'] == 'Passed',
+                        'Missing, ambiguous or unverified signal evidence ' + target)
+                match = matches[0]
+                if index == 0:
+                    require((match['run'], match['program']) == ('T2', 'behaviour_telephone'),
+                            'Expected the mounted Linux telephone case ' + target)
+                coverage.append(match['selector'])
+            case['coverage'] = coverage
             case['evidence_scope'] = needed
     require(found == set(SIGNALS), 'Incomplete migration review for gateway tests')
 

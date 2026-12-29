@@ -382,6 +382,25 @@ def main():
     if args.self_test:
         self_test(data)
         evidence.self_test()
+        signals = register['transactions']['TX-019']['linux_cases']
+        first = next(c['coverage'][0] for c in signals if c['role'] == 'legacy')
+        for fault in ['duplicate', 'unrun', 'wrong run', 'wrong binary']:
+            cases = deepcopy(signals)
+            target = next(c for c in cases if c['selector'] == first)
+            if fault == 'duplicate':
+                cases.append({**target, 'selector': 'other::' + first.split('::')[-1]})
+            elif fault == 'unrun':
+                target['result'] = 'Unrun'
+            elif fault == 'wrong run':
+                target['run'] = 'T'
+            else:
+                target['program'] = 'connect_store'
+            try:
+                evidence.legacy_signals(cases)
+            except ValueError:
+                continue
+            raise AssertionError('Accepted invalid telephone evidence ' + fault)
+        print('Rejected four missing or substituted gateway checks.')
     if args.verify_logs:
         evidence.verify_raw(register, args.verify_logs)
     for suffix, text in [('json', json.dumps(register, indent=2, ensure_ascii=False) + '\n'),
