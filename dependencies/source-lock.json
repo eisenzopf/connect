@@ -4550,6 +4550,12 @@
       "path": "patches/rvoip/connect-sip-udp-datagram-guard.patch",
       "sha256": "12386fb109929263a5545306407f8601936a7fea9fc359a9c5db0ae5d50d43ab",
       "source": "SIP over UDP: a panic while one received datagram is handled loses only that datagram; the parse worker and its queue live on, and one log line names the worker and the sender, never the datagram's content. Brings rvoip main's guard into this copy."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-udp-datagram-guard-log-rate.patch",
+      "sha256": "446f9ca969de255a7b6f3b4e2b82fccbdba345aac73b35a45e347de23a6ace8c",
+      "source": "SIP over UDP: the warning about a datagram whose handling panicked is written at most once in ten seconds and carries the number of such datagrams that got no line, so a flood of them does not flood the log."
     }
   ]
 }
