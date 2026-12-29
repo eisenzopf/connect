@@ -3,16 +3,17 @@
 # place may run only programs that need no fixture of the guest and judge no timing; each program runs in exactly
 # one place and a red one is never moved; both places build with the locked dependencies of the frozen commit;
 # the check runs once over both result folders. This file is committed before the run and both validators read
-# every change. Proposal of the gate thread: everything of connect-server, connect-service and
-# connect-media-conformance in the guest, the other crates in the second place.
+# every change. The rule is scripts/lib/confirming_places.py: everything of connect-server, connect-service and
+# connect-media-conformance, and every program whose test sources compare an elapsed time or the clock or name a
+# guest fixture, runs in the guest; the rest in the second place. scripts/tests/test_named_evidence.py compares.
 connect-client--gate6_browser_canonical	cloud
-connect-client--lib	cloud
+connect-client--lib	guest
 connect-client--sdk_contract	cloud
 connect-connector-api--contracts	cloud
 connect-connector-api--host_context	cloud
 connect-connector-api--media_contract	cloud
 connect-connector-api--voice_receipts	cloud
-connect-connector-http--lib	cloud
+connect-connector-http--lib	guest
 connect-connectors--adapters	cloud
 connect-connectors--crypto_init	cloud
 connect-connectors--lib	cloud
@@ -37,7 +38,7 @@ connect-durable--pages	cloud
 connect-durable--published	cloud
 connect-durable--purge_trace	cloud
 connect-durable--recovery	cloud
-connect-durable--rules	cloud
+connect-durable--rules	guest
 connect-durable--session_end	cloud
 connect-durable--session_invitations	cloud
 connect-durable--session_journal	cloud
@@ -50,10 +51,10 @@ connect-durable--video_reservation	cloud
 connect-durable--wall_time	cloud
 connect-durable--worker_receipt	cloud
 connect-installation-conformance--gate6_canonical_recovery	cloud
-connect-installation-conformance--gate6_hosting_limits	cloud
-connect-installation-conformance--gate6_operational_visibility	cloud
-connect-installation-conformance--orchestration_qualification	cloud
-connect-mcp--lib	cloud
+connect-installation-conformance--gate6_hosting_limits	guest
+connect-installation-conformance--gate6_operational_visibility	guest
+connect-installation-conformance--orchestration_qualification	guest
+connect-mcp--lib	guest
 connect-media-conformance--gate6_sip_duplex	guest
 connect-orchestration--bounded_schedules	cloud
 connect-orchestration--compiler_validation	cloud
@@ -234,18 +235,18 @@ connect-store--gate6_membership	cloud
 connect-store--gate6_membership_control	cloud
 connect-store--gate6_messages	cloud
 connect-store--gate6_peer_credentials	cloud
-connect-store--gate6_provisioning	cloud
+connect-store--gate6_provisioning	guest
 connect-store--gate6_receipts	cloud
 connect-store--gate6_routing	cloud
 connect-store--gate6_schema	cloud
 connect-store--identity	cloud
-connect-store--lib	cloud
+connect-store--lib	guest
 connect-store--mixed_runtime	cloud
 connect-store--operation_transactions	cloud
 connect-store--provider_chat_context	cloud
 connect-store--providers	cloud
 connect-store--recovery	cloud
-connect-store--session_metadata_polling	cloud
+connect-store--session_metadata_polling	guest
 connect-store--setup_snapshot	cloud
 connect-store--signal_witness	cloud
 connect-store--video_binding	cloud
