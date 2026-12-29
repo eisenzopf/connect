@@ -464,9 +464,9 @@
       "saving": "Replace parallel event materialization inside the same commit. Keep distinct views, permissions and operation events even with one sequence.",
       "guard": "Test failed preparation, interrupted return and restart. Preserve the original leg and private audience across each boundary.",
       "refs": [
-        "crates/connect-store/src/transitions/native_consultations.rs:482",
-        "crates/connect-store/src/transitions/native_consultations.rs:494",
-        "crates/connect-store/src/transitions/native_consultations.rs:495",
+        "crates/connect-store/src/transitions/native_consultations.rs:504",
+        "crates/connect-store/src/transitions/native_consultations.rs:516",
+        "crates/connect-store/src/transitions/native_consultations.rs:517",
         "crates/connect-store/src/transitions/native_returns/custody.rs:1238",
         "crates/connect-store/src/transitions/native_returns/custody.rs:1247",
         "crates/connect-store/src/transitions/native_returns/custody.rs:1252"
@@ -3400,8 +3400,8 @@
           "refs": [
             "crates/connect-service/src/canonical_consultation.rs:347",
             "crates/connect-service/src/canonical_consultation.rs:364",
-            "crates/connect-store/src/transitions/native_consultations.rs:732",
-            "crates/connect-store/src/transitions/native_consultations.rs:892",
+            "crates/connect-store/src/transitions/native_consultations.rs:754",
+            "crates/connect-store/src/transitions/native_consultations.rs:914",
             "crates/connect-service/src/canonical_consultation.rs:570",
             "crates/connect-service/src/canonical_consultation.rs:694"
           ]
@@ -3451,7 +3451,7 @@
           ]
         }
       ],
-      "route_sha256": "8d89f0d559a697154ae124af9faa4b376acbd043585f0f0f4457e5d874d43254"
+      "route_sha256": "4d0d44abc90cec751299d6b0acb20ce7953fe637410b1dbde3fcbaf82bebece8"
     },
     "session.consult.return": {
       "stages": [
@@ -5556,8 +5556,8 @@
           "guard": "Preserve current authority, evidence scope, original ID, and the separate decision ID.",
           "refs": [
             "crates/connect-store/src/transitions/actions.rs:732",
-            "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1356",
-            "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1479"
+            "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1417",
+            "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1540"
           ]
         },
         {
@@ -5611,7 +5611,7 @@
           ]
         }
       ],
-      "route_sha256": "e0f4c72a16d0076229969f99b0400ec8292674e7a5e83e5698e656365dc607e1"
+      "route_sha256": "518c28dc083e7abf34f4ff34172e640dbbe2bf4efd3660d7a686fc0115b7c1ca"
     },
     "operation.reconcile": {
       "stages": [
@@ -5703,8 +5703,8 @@
           "guard": "Preserve current authority, evidence scope, original ID, and the separate decision ID.",
           "refs": [
             "crates/connect-store/src/transitions/actions.rs:722",
-            "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1356",
-            "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1479"
+            "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1417",
+            "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1540"
           ]
         },
         {
@@ -5714,8 +5714,8 @@
           "guard": "Preserve current authority, evidence scope, original ID, and the separate decision ID.",
           "refs": [
             "crates/connect-store/src/transitions/actions.rs:722",
-            "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1356",
-            "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1479"
+            "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1417",
+            "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1540"
           ]
         },
         {
@@ -5755,7 +5755,7 @@
           ]
         }
       ],
-      "route_sha256": "595cb9f9a258fe401e9329043519a5496b310801ab8a48b59a8f4bd586c3d3f0"
+      "route_sha256": "fadec15cf8efad5ac7ebdd8182056f579812fb0ba42096d48c2363878ea02045"
     },
     "events": {
       "stages": [

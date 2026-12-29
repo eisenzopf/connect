@@ -23,7 +23,6 @@
     "connection.ice-candidate": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
     "shutdown": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
     "remote-end": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
-    "effect-completion:applied": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
     "move.target-withdrawn": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
     "membership.identity-revoked": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart."
   }

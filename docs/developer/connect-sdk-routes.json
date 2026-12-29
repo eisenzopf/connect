@@ -3117,13 +3117,13 @@
       {
         "layer": "store",
         "fn": "Store::prepare_native_consultation",
-        "ref": "crates/connect-store/src/transitions/native_consultations.rs:732",
+        "ref": "crates/connect-store/src/transitions/native_consultations.rs:754",
         "note": "Reserve lease, effect and native consultation attempt."
       },
       {
         "layer": "store",
         "fn": "Store::begin_native_consultation",
-        "ref": "crates/connect-store/src/transitions/native_consultations.rs:892",
+        "ref": "crates/connect-store/src/transitions/native_consultations.rs:914",
         "note": "Begin the reserved attempt under the current scene read."
       },
       {
@@ -3141,7 +3141,7 @@
       {
         "layer": "store",
         "fn": "Store::complete_native_consultation",
-        "ref": "crates/connect-store/src/transitions/native_consultations.rs:482",
+        "ref": "crates/connect-store/src/transitions/native_consultations.rs:504",
         "note": "Stage the confirmed change in the same Store transaction as the operation result."
       },
       {
@@ -3224,7 +3224,7 @@
       {
         "layer": "store",
         "fn": "Store::complete_native_consultation",
-        "ref": "crates/connect-store/src/transitions/native_consultations.rs:495",
+        "ref": "crates/connect-store/src/transitions/native_consultations.rs:517",
         "note": "Return the correlated result after the pending movement commits. The commit callback resolves the Session stamp."
       },
       {
@@ -6318,13 +6318,13 @@
         "branch_refs": [
           "crates/connect-store/src/transitions/actions.rs:579",
           "crates/connect-store/src/transitions/actions.rs:708",
-          "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1262"
+          "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1323"
         ]
       },
       {
         "layer": "store",
         "fn": "native_control::settle",
-        "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1356",
+        "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1417",
         "note": "Stage the decision ID, target and exact disposition together. A finished application original uses its own typed receipt.",
         "branch_refs": [
           "crates/connect-store/src/transitions/actions.rs:742",
@@ -6334,7 +6334,7 @@
       {
         "layer": "store",
         "fn": "Pending::commit",
-        "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1479",
+        "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1540",
         "note": "Append the control fact once and check the current guard before commit. Publish the signed decision only after success.",
         "branch_refs": [
           "crates/connect-durable/src/movement.rs:341",
@@ -6537,7 +6537,7 @@
       {
         "layer": "store",
         "fn": "native_control::settle",
-        "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1356",
+        "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1417",
         "note": "Stage the decision ID, target and exact disposition together. A finished application original uses its own typed receipt.",
         "branch_refs": [
           "crates/connect-store/src/transitions/actions.rs:742",
@@ -6547,7 +6547,7 @@
       {
         "layer": "store",
         "fn": "Pending::commit",
-        "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1479",
+        "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1540",
         "note": "Append the control fact once and check the current guard before commit. Publish the signed decision only after success.",
         "branch_refs": [
           "crates/connect-durable/src/movement.rs:341",
