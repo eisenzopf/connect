@@ -6,7 +6,7 @@ use rvoip_uctp::v2::auth_dispatch::{
 use serde_json::Value;
 use std::{sync::Arc, time::Duration};
 use tokio::{
-    sync::{mpsc, Mutex, OwnedSemaphorePermit, Semaphore},
+    sync::{mpsc, Mutex, Notify, OwnedSemaphorePermit, Semaphore},
     time::Instant,
 };
 use tokio_util::sync::CancellationToken;
@@ -59,12 +59,14 @@ impl NegotiatedReceipt {
 }
 
 pub(crate) struct Queue {
+    ack_reader: Arc<Notify>,
     sender: mpsc::Sender<Box<Publication>>,
     slots: Arc<Semaphore>,
     reader: Mutex<Reader<Publication>>,
 }
 
 struct Reader<T> {
+    ack_reader: Arc<Notify>,
     incoming: mpsc::Receiver<Box<T>>,
     pending: Vec<Box<T>>,
 }
@@ -85,6 +87,7 @@ struct Slot {
     _scope: Option<Box<dyn Send + Sync>>,
 }
 pub(crate) struct Reservation {
+    ack_reader: Arc<Notify>,
     slot: Mutex<Option<(mpsc::OwnedPermit<Box<Publication>>, Arc<Slot>)>>,
 }
 
@@ -103,29 +106,19 @@ impl Repeat for Publication {
     type Delivery = ReceiverVideoDelivery;
 
     fn retired(&mut self, now: Instant) -> Result<bool, DispatchError> {
-        let deadline = self.notice.deadline();
-        if now >= deadline {
-            // The terminal wake is not a seventh send. Only this notice
-            // expires, even if a receiver drain is still in progress.
-            return Ok(self
-                .notice
-                .decide(&self.origin, Input::Expiry(deadline), now, false)?
-                == Action::Expired);
-        }
-        if !self.origin.receipt().is_some_and(|r| r.acknowledged()) {
-            return Ok(false);
-        }
-        // rvoip accepts handoff.received only on this signed physical peer,
-        // matching the original operation, notice, track digest and receiver.
-        let binding = self.release["stream_generation"].as_u64() == Some(self.binding.generation)
-            && self.release["connection_generation"].as_u64()
-                == Some(self.binding.connection_generation);
-        Ok(self.notice.decide(
-            &self.origin,
-            Input::Received { binding },
-            now,
-            self.installed.current(),
-        )? == Action::Acknowledged)
+        let received = self.origin.receipt().and_then(|r| r.acknowledged_at());
+        Ok(self
+            .notice
+            .terminal(&self.origin, now, received, || {
+                // rvoip verified handoff.received on the signed physical peer,
+                // matching the original operation, notice, track digest and receiver.
+                let binding = self.release["stream_generation"].as_u64()
+                    == Some(self.binding.generation)
+                    && self.release["connection_generation"].as_u64()
+                        == Some(self.binding.connection_generation);
+                (binding, self.installed.current())
+            })?
+            .is_some())
     }
 
     fn due(&self) -> Instant {
@@ -200,6 +193,9 @@ impl Reservation {
         let deadline = origin
             .deadline()
             .min(installed.deadline().unwrap_or(origin.deadline()));
+        if let Some(receipt) = origin.receipt() {
+            receipt.bind_ack_reader(self.ack_reader.clone())?;
+        }
         permit.send(Box::new(Publication {
             slot,
             notice: Notice::published(&origin, published, deadline),
@@ -217,10 +213,13 @@ impl Reservation {
 impl Default for Queue {
     fn default() -> Self {
         let (sender, incoming) = mpsc::channel(CAPACITY);
+        let ack_reader = Arc::new(Notify::new());
         Self {
+            ack_reader: ack_reader.clone(),
             sender,
             slots: Arc::new(Semaphore::new(CAPACITY)),
             reader: Mutex::new(Reader {
+                ack_reader,
                 incoming,
                 pending: Vec::new(),
             }),
@@ -248,6 +247,7 @@ impl Queue {
             .clone()
             .try_reserve_owned()
             .map(|permit| Reservation {
+                ack_reader: self.ack_reader.clone(),
                 slot: Mutex::new(Some((
                     permit,
                     Arc::new(Slot {
@@ -311,6 +311,9 @@ impl<T: Repeat> Reader<T> {
             tokio::select! { biased;
                 _ = physical.cancelled() => return Err(DispatchError::Closed),
                 _ = stop.cancelled() => return Err(DispatchError::Closed),
+                // notify_one retains a permit across the scan-to-wait gap.
+                // Coalesced wakes are enough because we examine every pending origin.
+                _ = self.ack_reader.notified() => {},
                 entry = self.incoming.recv() => self.pending.push(entry.ok_or(DispatchError::Closed)?),
                 _ = async {
                     match earliest {
@@ -327,10 +330,7 @@ impl<T: Repeat> Reader<T> {
 mod tests {
     use super::{next_retry, Queue, Reader, Repeat, CAPACITY, DELIVERY_LIFETIME, RETRY_OFFSETS_MS};
     use rvoip_uctp::v2::auth_dispatch::DispatchError;
-    use std::sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    };
+    use std::sync::{Arc, OnceLock};
     use std::time::Duration;
     use tokio::time::Instant;
     use tokio_util::sync::CancellationToken;
@@ -411,9 +411,11 @@ mod tests {
     }
 
     struct Notice {
-        notice: super::Notice<AtomicBool>,
+        notice: super::Notice<OnceLock<Instant>>,
         attempt: usize,
-        confirmed: Arc<AtomicBool>,
+        confirmed: Arc<OnceLock<Instant>>,
+        outcome: Arc<OnceLock<super::Action>>,
+        retired: Arc<tokio::sync::Notify>,
         _slot: Arc<()>,
     }
     impl Repeat for Notice {
@@ -422,15 +424,18 @@ mod tests {
             self.notice.due(self.attempt)
         }
         fn retired(&mut self, now: Instant) -> Result<bool, DispatchError> {
-            let until = self.notice.deadline();
-            let event = if now >= until {
-                super::Input::Expiry(until)
-            } else if self.confirmed.load(Ordering::Acquire) {
-                super::Input::Received { binding: true }
-            } else {
+            let Some(action) = self.notice.terminal(
+                &self.confirmed,
+                now,
+                self.confirmed.get().copied(),
+                || (true, true),
+            )?
+            else {
                 return Ok(false);
             };
-            Ok(self.notice.decide(&self.confirmed, event, now, true)? != super::Action::Repeat)
+            self.outcome.set(action).unwrap();
+            self.retired.notify_one();
+            Ok(true)
         }
         fn next_attempt(&mut self) -> Result<usize, DispatchError> {
             if self.attempt > 0 {
@@ -458,10 +463,12 @@ mod tests {
         for confirm_after in [Some(1), Some(3), Some(6), None] {
             let (sender, incoming) = tokio::sync::mpsc::channel(1);
             let mut reader = Reader {
+                ack_reader: Default::default(),
                 incoming,
                 pending: Vec::new(),
             };
-            let confirmed = Arc::new(AtomicBool::new(false));
+            let confirmed = Arc::new(OnceLock::new());
+            let outcome = Arc::new(OnceLock::new());
             let slot = Arc::new(());
             let published = Instant::now();
             sender
@@ -473,6 +480,8 @@ mod tests {
                     ),
                     attempt: 0,
                     confirmed: confirmed.clone(),
+                    outcome: outcome.clone(),
+                    retired: Default::default(),
                     _slot: slot.clone(),
                 }))
                 .await
@@ -485,9 +494,15 @@ mod tests {
             {
                 sent.push(delivery.unwrap());
                 if confirm_after == Some(sent.len()) {
-                    confirmed.store(true, Ordering::Release);
+                    confirmed.set(Instant::now()).unwrap();
                 }
             }
+            let terminal = if confirm_after.is_some() {
+                super::Action::Acknowledged
+            } else {
+                super::Action::Expired
+            };
+            assert_eq!(outcome.get(), Some(&terminal));
             let expected = confirm_after.unwrap_or(RETRY_OFFSETS_MS.len());
             assert_eq!(sent, (0..expected).collect::<Vec<_>>());
             assert_eq!(
@@ -496,6 +511,57 @@ mod tests {
                 "the settled notice frees its slot"
             );
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn verified_receipt_wakes_a_parked_reader_after_the_sixth_send() {
+        let (sender, incoming) = tokio::sync::mpsc::channel(1);
+        let wake = Arc::new(tokio::sync::Notify::new());
+        let retired = Arc::new(tokio::sync::Notify::new());
+        let mut reader = Reader {
+            ack_reader: wake.clone(),
+            incoming,
+            pending: vec![],
+        };
+        let confirmed = Arc::new(OnceLock::new());
+        let outcome = Arc::new(OnceLock::new());
+        let slot = Arc::new(());
+        let published = Instant::now();
+        sender
+            .send(Box::new(Notice {
+                notice: super::Notice::published(
+                    &confirmed,
+                    published,
+                    published + DELIVERY_LIFETIME,
+                ),
+                attempt: 0,
+                confirmed: confirmed.clone(),
+                outcome: outcome.clone(),
+                retired: retired.clone(),
+                _slot: slot.clone(),
+            }))
+            .await
+            .unwrap();
+        let (physical, stop) = (CancellationToken::new(), CancellationToken::new());
+        for attempt in 0..RETRY_OFFSETS_MS.len() {
+            assert_eq!(reader.next(&physical, &stop).await.unwrap(), attempt);
+        }
+        // Poll the reader first so it parks on expiry. The receipt must
+        // wake that exact future with no intervening incoming publication.
+        tokio::select! { biased;
+            _ = reader.next(&physical, &stop) => panic!("unexpected seventh send"),
+            _ = async {
+                assert!(outcome.get().is_none());
+                assert_eq!(Arc::strong_count(&slot), 2);
+                confirmed.set(Instant::now()).unwrap();
+                wake.notify_one();
+                retired.notified().await;
+            } => {},
+            _ = tokio::time::sleep_until(published + DELIVERY_LIFETIME) => panic!("missed receipt wake"),
+        }
+        assert!(Instant::now() < published + DELIVERY_LIFETIME);
+        assert_eq!(outcome.get(), Some(&super::Action::Acknowledged));
+        assert_eq!(Arc::strong_count(&slot), 1);
     }
 
     #[tokio::test]

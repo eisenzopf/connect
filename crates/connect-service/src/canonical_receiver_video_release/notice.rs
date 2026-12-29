@@ -38,6 +38,7 @@ impl<T> Notice<T> {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn deadline(&self) -> Instant {
         self.until
     }
@@ -55,6 +56,29 @@ impl<T> Notice<T> {
         *attempt =
             next_retry(self.published, *attempt, now, self.until).unwrap_or(RETRY_OFFSETS_MS.len());
         *attempt < RETRY_OFFSETS_MS.len() || negotiated
+    }
+
+    /// The verification instant decides the deadline race, even if the
+    /// reader does not run until the timer is also ready.
+    pub(super) fn terminal(
+        &mut self,
+        origin: &Arc<T>,
+        now: Instant,
+        received: Option<Instant>,
+        validate: impl FnOnce() -> (bool, bool),
+    ) -> Result<Option<Action>, DispatchError> {
+        if let Some(at) = received.filter(|&at| at >= self.published && at < self.until) {
+            let (binding, authorized) = validate();
+            return self
+                .decide(origin, Input::Received { binding }, at, authorized)
+                .map(Some);
+        }
+        if now >= self.until {
+            return self
+                .decide(origin, Input::Expiry(self.until), now, false)
+                .map(Some);
+        }
+        Ok(None)
     }
 
     pub(super) fn decide(
@@ -174,6 +198,31 @@ mod tests {
             .decide(&origin, Input::Received { binding: true }, now, true)
             .is_err());
         assert!(notice.decide(&origin, Input::Retry, now, true).is_err());
+    }
+
+    #[test]
+    fn a_delayed_reader_uses_the_verified_receipt_instant_and_rechecks_authority() {
+        let origin = Arc::new(1);
+        let now = Instant::now();
+        let until = now + Duration::from_secs(1);
+        let before = until - Duration::from_nanos(1);
+        let late = until + Duration::from_nanos(1);
+        for (receipt, expected) in [
+            (Some(before), Action::Acknowledged),
+            (Some(until), Action::Expired),
+            (Some(late), Action::Expired),
+            (None, Action::Expired),
+        ] {
+            let mut notice = Notice::published(&origin, now, until);
+            assert_eq!(
+                notice.terminal(&origin, late, receipt, || (true, true)),
+                Ok(Some(expected))
+            );
+        }
+        let mut revoked = Notice::published(&origin, now, until);
+        assert!(revoked
+            .terminal(&origin, late, Some(before), || (true, false))
+            .is_err());
     }
 
     #[test]
