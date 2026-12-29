@@ -176,11 +176,11 @@ async fn installed_task_and_offer_share_promises_through_abort_race_and_restart(
             }
         };
         match accepted {
-            Err(Error::Busy) => {
+            Err(Error::Capacity) => {
                 assert!(!db.device_name_taken("installed-connection").unwrap());
                 assert!(matches!(
                     db.write(move |tx| device.admit(tx, true)).await,
-                    Err(Error::Busy)
+                    Err(Error::Capacity)
                 ));
             }
             Err(error) => panic!("unexpected offer error {error:?}"),
