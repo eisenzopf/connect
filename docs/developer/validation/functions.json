@@ -102,7 +102,7 @@
   }
  },
  "crates/connect-client/src/canonical.rs": {
-  "sha256": "d83136b985869563ce2df01a771f6719f75f93bce7355ec8b2e33533c3324291",
+  "sha256": "a86f63c46d23861041e79558470c6a0d2d3252059f08db50888eb0d8af16e585",
   "sites": {
    "185": [
     null,
@@ -111,131 +111,133 @@
    "195": [
     [
      187,
-     196,
+     208,
      "CanonicalClient::open"
     ],
     [
-     "map_err"
+     "map_err",
+     "tokio::time::timeout_at",
+     "Self::open_inner"
     ]
    ],
-   "197": [
+   "209": [
     [
-     197,
-     364,
+     209,
+     380,
      "CanonicalClient::open_inner"
     ],
     []
    ],
-   "332": [
+   "348": [
     [
-     197,
-     364,
+     209,
+     380,
      "CanonicalClient::open_inner"
     ],
     [
      "client.write"
     ]
    ],
-   "393": [
+   "409": [
     [
-     393,
-     397,
+     409,
+     413,
      "CanonicalClient::write"
     ],
     []
    ],
-   "402": [
+   "418": [
     [
-     402,
-     460,
+     418,
+     476,
      "CanonicalClient::write_observed"
     ],
     []
    ],
-   "492": [
+   "508": [
     [
-     492,
-     498,
+     508,
+     514,
      "CanonicalClient::refresh_credential"
     ],
     []
    ],
-   "499": [
+   "515": [
     [
-     499,
-     592,
+     515,
+     608,
      "CanonicalClient::refresh_credential_with_cancel"
     ],
     []
    ],
-   "595": [
+   "611": [
     [
-     595,
-     606,
+     611,
+     622,
      "CanonicalClient::keepalive"
     ],
     []
    ],
-   "610": [
+   "626": [
     [
-     610,
-     629,
+     626,
+     645,
      "CanonicalClient::receive"
     ],
     []
    ],
-   "715": [
+   "731": [
     [
-     715,
-     718,
+     731,
+     734,
      "CanonicalClient::request"
     ],
     []
    ],
-   "843": [
+   "859": [
     [
-     843,
-     887,
+     859,
+     903,
      "CanonicalClient::rebind_network"
     ],
     []
    ],
-   "954": [
+   "970": [
     [
-     954,
-     959,
+     970,
+     975,
      "ReplyBatch::step_up_request"
     ],
     []
    ],
-   "960": [
+   "976": [
     [
-     960,
-     974,
+     976,
+     990,
      "ReplyBatch::ack"
     ],
     []
    ],
-   "979": [
+   "995": [
     [
-     979,
      995,
+     1011,
      "remote_problem"
     ],
     []
    ],
-   "997": [
+   "1013": [
     [
-     997,
-     1027,
+     1013,
+     1043,
      "remote_error"
     ],
     []
    ],
-   "998": [
+   "1014": [
     [
-     997,
-     1027,
+     1013,
+     1043,
      "remote_error"
     ],
     []
@@ -416,6 +418,17 @@
      "CanonicalClient::begin_exchange_until"
     ],
     []
+   ],
+   "156": [
+    [
+     142,
+     164,
+     "CanonicalClient::begin_exchange_until"
+    ],
+    [
+     "map_err",
+     "self.write_observed"
+    ]
    ],
    "172": [
     [
@@ -7004,7 +7017,7 @@
   }
  },
  "crates/connect-service/src/canonical_media/owner_execution.rs": {
-  "sha256": "0b3eb24bce5da3ab633a0045d5fd0bcc1faac3825ab17c1925c357a4d4ebef74",
+  "sha256": "061da02fb5c70d3c77402ff9e793aa1e905c366d3d4c68c97e1acc57aef06a48",
   "sites": {
    "65": [
     [
@@ -7017,7 +7030,7 @@
    "140": [
     [
      111,
-     374,
+     369,
      "Completion::attempt"
     ],
     [
@@ -7027,7 +7040,7 @@
    "164": [
     [
      111,
-     374,
+     369,
      "Completion::attempt"
     ],
     [
@@ -7037,7 +7050,7 @@
    "250": [
     [
      111,
-     374,
+     369,
      "Completion::attempt"
     ],
     [
@@ -7047,7 +7060,7 @@
    "265": [
     [
      111,
-     374,
+     369,
      "Completion::attempt"
     ],
     [
@@ -7058,35 +7071,35 @@
    "297": [
     [
      111,
-     374,
+     369,
      "Completion::attempt"
     ],
     [
      "stopped_after_loss"
     ]
    ],
-   "313": [
+   "308": [
     [
      111,
-     374,
+     369,
      "Completion::attempt"
     ],
     [
      "owner.settle_unpublished_target"
     ]
    ],
-   "378": [
+   "373": [
     [
-     378,
-     437,
+     373,
+     432,
      "NativeMove::dispatch_cut"
     ],
     []
    ],
-   "426": [
+   "421": [
     [
-     378,
-     437,
+     373,
+     432,
      "NativeMove::dispatch_cut"
     ],
     [
@@ -12227,7 +12240,7 @@
   }
  },
  "crates/connect-service/src/session_runtime/replace/operations.rs": {
-  "sha256": "3724cec23c3413aa9003e1379807b196be3776d33dd7e94dc21c80d7f6515a93",
+  "sha256": "85de1747279e1aa0ad29f795bb3aa74597f42083f158f4af629dbd7dea2cebcb",
   "sites": {
    "57": [
     [
@@ -12248,39 +12261,39 @@
    "137": [
     [
      137,
-     194,
+     198,
      "Replacer<S, M>::settle_unpublished_target"
     ],
     []
    ],
-   "256": [
+   "260": [
     [
-     256,
-     283,
+     260,
+     287,
      "Replacer<S, M>::still_observed"
     ],
     []
    ],
-   "518": [
+   "522": [
     [
-     518,
-     527,
+     522,
+     531,
      "Replacer<S, M>::published"
     ],
     []
    ],
-   "529": [
+   "533": [
     [
-     529,
-     538,
+     533,
+     542,
      "Replacer<S, M>::publish_while_current"
     ],
     []
    ],
-   "540": [
+   "544": [
     [
-     540,
-     593,
+     544,
+     597,
      "Replacer<S, M>::publish_installed"
     ],
     []
