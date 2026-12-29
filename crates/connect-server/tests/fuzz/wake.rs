@@ -49,8 +49,8 @@ impl StoreChangeSignal for Signal {
     fn changed(&self, change: &StoreChange) {
         let row = match change {
             StoreChange::Operation(row) if self.phase.relevant(&row.state, row.progress) => row,
-            // An unconfirmed publication cannot stand in for a committed
-            // change. Keep waiting for its resolution or the deadline read.
+            // Loss requires an authorized reread, never an inferred result.
+            StoreChange::OperationLost(row) => row,
             _ => return,
         };
         if row.owner_id == self.identity
@@ -185,24 +185,24 @@ where
         if phase.observed(&status) {
             return Ok(status);
         }
+        original.get_or_insert_with(|| id.to_owned());
+        // A fast recovery read may still race a publication. Keep the
+        // listener armed through the last second without another timer read.
+        let boundary = if final_read { until } else { final_at };
+        if let Some(reader) = &mut wake {
+            if matches!(timeout_at(boundary, reader.changed(id)).await, Ok(true))
+                && Instant::now() < boundary
+            {
+                continue;
+            }
+        }
+        tokio::time::sleep_until(boundary).await;
         if final_read {
-            // Preserve the last inconclusive observation as such, only at
-            // the deadline. It never authorizes a target or a media switch.
-            tokio::time::sleep_until(until).await;
             return status["state"]
                 .is_string()
                 .then_some(status)
                 .ok_or(Outcome::Timeout);
         }
-        original.get_or_insert_with(|| id.to_owned());
-        if let Some(reader) = &mut wake {
-            if matches!(timeout_at(final_at, reader.changed(id)).await, Ok(true))
-                && Instant::now() < final_at
-            {
-                continue;
-            }
-        }
-        tokio::time::sleep_until(final_at).await;
         final_read = true;
     }
 }
@@ -330,9 +330,15 @@ async fn absent_or_lost_signal_has_only_one_final_read_and_no_early_settlement()
                 },
             )
             .await;
-            assert_eq!(reads.len(), 2);
             assert_eq!(reads[0], Duration::ZERO);
-            assert!(reads[1] >= Duration::from_secs(9) && reads[1] < Duration::from_secs(10));
+            if missing {
+                assert_eq!(reads.len(), 2);
+            } else {
+                assert_eq!(reads.len(), 3);
+                assert_eq!(reads[1], Duration::ZERO, "loss prompts an immediate reread");
+            }
+            let last = *reads.last().unwrap();
+            assert!(last >= Duration::from_secs(9) && last < Duration::from_secs(10));
             assert!(Instant::now() >= until);
             if state.is_null() {
                 assert_eq!(result, Err(Outcome::Timeout));
@@ -406,4 +412,57 @@ async fn a_matching_wake_during_the_first_read_schedules_an_immediate_authorized
     assert_eq!(result.unwrap()["native_replacement_prepared"], true);
     assert_eq!(reads, 2);
     assert_eq!(Instant::now(), begin);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_scoped_change_after_the_recovery_read_can_still_settle() {
+    let (sender, changes) = tokio::sync::broadcast::channel(8);
+    let signal = Arc::new(Signal {
+        identity: "actor".into(),
+        conversation: "room".into(),
+        operation: "move".into(),
+        phase: Phase::Finish,
+        sender,
+    });
+    let wake = Wake {
+        _signal: signal.clone(),
+        changes,
+    };
+    let begin = Instant::now();
+    let until = begin + Duration::from_secs(10);
+    let changed = tokio::spawn(async move {
+        tokio::time::sleep_until(begin + Duration::from_millis(9500)).await;
+        signal.changed(&StoreChange::Operation(
+            connect_store::OperationStateChange {
+                owner_id: "actor".into(),
+                operation_id: "move".into(),
+                record_id: "original".into(),
+                state: "completed".into(),
+                revision: 3,
+                conversation_id: None,
+                session_id: None,
+                progress: false,
+            },
+        ));
+    });
+    let mut reads = 0;
+    let result = wait(
+        Some(wake),
+        "move",
+        Some("original"),
+        Phase::Finish,
+        until,
+        || {
+            reads += 1;
+            let state = if reads == 3 { "completed" } else { "unknown" };
+            std::future::ready(Ok(
+                json!({"operation_id":"move","record_id":"original","state":state}),
+            ))
+        },
+    )
+    .await;
+    changed.await.unwrap();
+    assert_eq!(result.unwrap()["state"], "completed");
+    assert_eq!(reads, 3);
+    assert!(Instant::now() < until);
 }
