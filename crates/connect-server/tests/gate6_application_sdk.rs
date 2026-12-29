@@ -751,15 +751,9 @@ async fn provisioning_sdk_executes_all_routes_and_projects_current_state_on_repl
         admin.provision(key).await.unwrap(),
         ProvisioningOutcome::SigningKey { revoked: true, .. }
     ));
-    // Fresh devices start at revision zero; retrieve the persisted public projection.
-    let c = rusqlite::Connection::open(f.server.store.path()).unwrap();
-    let device_revision = c
-        .query_row(
-            "SELECT revision FROM devices WHERE id='sdk_key_device'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
+    // A device nothing was changed on is at revision zero. No public read
+    // gives the number, so the command itself says whether it is current.
+    let device_revision = 0;
     admin
         .provision(ProvisioningCommand::RevokeDevice {
             operation_id: "sdk-revoke-device".into(),
@@ -795,6 +789,16 @@ async fn cancelled_provisioning_reuses_saved_intent_and_replay_requires_current_
     );
     let mut admin = administrator(&f).await;
     let lock = rusqlite::Connection::open(f.server.store.path()).unwrap();
+    let saved = || {
+        lock.query_row(
+            // SUBJECT_PROVISIONING in connect-durable
+            "SELECT COUNT(DISTINCT original_seq) FROM durable_journal_facts WHERE subject_kind=28",
+            [],
+            |r| r.get::<_, u64>(0),
+        )
+        .unwrap()
+    };
+    let before = saved();
     lock.execute_batch("BEGIN IMMEDIATE").unwrap();
     let token = tokio_util::sync::CancellationToken::new();
     let cancel = token.clone();
@@ -810,15 +814,8 @@ async fn cancelled_provisioning_reuses_saved_intent_and_replay_requires_current_
     let mut fresh = administrator(&f).await;
     let first = fresh.provision(command.clone()).await.unwrap();
     assert_eq!(fresh.provision(command.clone()).await.unwrap(), first);
-    assert_eq!(
-        lock.query_row(
-            "SELECT COUNT(*) FROM operations WHERE operation_id='sdk-cancel-provisioning'",
-            [],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
-        1
-    );
+    // The cancelled attempt and the two repeats are one saved provisioning.
+    assert_eq!(saved(), before + 1);
     let cfg = ApplicationClientConfig::load(&f.state.join("operator.application.toml")).unwrap();
     let actor = f.server.store.authenticate(&cfg.credential).unwrap();
     f.server.store.revoke(&actor, &actor.credential_id).unwrap();
@@ -916,14 +913,8 @@ async fn credential_revocation_sdk_retires_signed_peer_and_native_recovery_share
             &cfg.signing_algorithm,
         )
         .unwrap();
-    let c = rusqlite::Connection::open(f.server.store.path()).unwrap();
-    let revision = c
-        .query_row(
-            "SELECT revision FROM peer_signing_keys WHERE key_id=?1",
-            [&cfg.signing_key_id],
-            |r| r.get(0),
-        )
-        .unwrap();
+    // The key the installation made for this agent was never changed.
+    let revision = 0;
     let mut enrollment = administrator(&f).await;
     enrollment
         .provision(ProvisioningCommand::SigningKey {
