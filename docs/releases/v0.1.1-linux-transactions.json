@@ -325,20 +325,27 @@
         }
       },
       "scope": "All 165 selected durable checks passed. This repeats the 26 registered durable selectors, including both metered writer fixtures. The run excludes installed server and SDK ingress."
+    },
+    "LIVE": {
+      "file": "costs-c03a.log",
+      "sha256": "a61d38ba817c3ec918dc176a80dc01fdb0f9c1b25eaa7d2b73ea99f437a66215",
+      "commit": "c03abcc61f7f6142c17df71fc67c2a8662e36495",
+      "tree": "80d2c44d12ad5df4443150f8f4f7d87ea9aadd65",
+      "scope": "Three running server programs passed 13 tests, including fixture checks. Five named tests cover the signed offer, subscription, device move and refusal paths. Individual append samples exist for offer and move only."
     }
   },
   "component_totals": {
-    "links": 257,
-    "selectors": 255,
-    "observed": 255,
-    "passed": 249,
+    "links": 262,
+    "selectors": 260,
+    "observed": 260,
+    "passed": 254,
     "failed": 6,
     "unrun": 0,
     "pass_roles": {
       "positive": 27,
       "refusal": 27,
       "recovery": 27,
-      "supplemental": 170
+      "supplemental": 175
     }
   },
   "historical_product": "950e310f6361258d22dd73e2de8d0ff08b4a01cb",
@@ -1401,9 +1408,19 @@
           "source_sha256": "55f0eb7fd6143f906301a22cf2e99377d34a0dd01d95c66d136e9cb408ad746d",
           "run": "T2",
           "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::someone_who_hung_up_the_phone_joins_again_and_everyone_hears_everyone --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "runtime_offer_cost",
+          "selector": "signed_offer_counts_durable_and_store_work_through_retirement",
+          "path": "crates/connect-server/tests/runtime_offer_cost.rs",
+          "result": "Passed",
+          "source_sha256": "e2e8202531235a27102a0b98d0fd97edaa1857ebab1380330e482f7bba2f7af4",
+          "run": "LIVE",
+          "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test runtime_offer_cost -- --exact signed_offer_counts_durable_and_store_work_through_retirement --include-ignored --test-threads=1 --show-output --color=never"
         }
       ],
-      "linux_scope": "Runtime readiness and the isolated device writer were exercised separately. No signed ingress through decoder and observer cost trace is attached."
+      "linux_scope": "The signed offer through retirement includes an observer and two snapshots. All seven appends were measured. Still verify the late-answer and release races across transports."
     },
     "TX-006": {
       "title": "Control or renegotiate a connection",
@@ -1970,9 +1987,19 @@
           "source_sha256": "030985813d203360e43a2bf6217cb1db84a4aff69b7c5358e2e2e25cebad8b09",
           "run": "L",
           "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact canonical_native::target_preparation::tests::replaced_audio_ports_or_foreign_generations_cannot_confirm_a_signed_selection --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "runtime_subscription_cost",
+          "selector": "unchanged_selector_is_idle_then_a_camera_and_its_new_publisher_both_commit",
+          "path": "crates/connect-server/tests/runtime_subscription_cost.rs",
+          "result": "Passed",
+          "source_sha256": "452a4512953191b04c80a62ea9cacc477ce1e1b243f90729de3fdaa255d3ed8e",
+          "run": "LIVE",
+          "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test runtime_subscription_cost -- --exact unchanged_selector_is_idle_then_a_camera_and_its_new_publisher_both_commit --include-ignored --test-threads=1 --show-output --color=never"
         }
       ],
-      "linux_scope": "Direction and generation checks cover selection changes. Still compare equivalent selectors under different IDs, including idle adapter and SQL costs."
+      "linux_scope": "A signed selector was idle with zero SQL for 600 ms. Camera changes retained the receiver port. Still compare equivalent selectors under different IDs and measure individual appends."
     },
     "TX-009": {
       "title": "Replace a device",
@@ -2637,9 +2664,39 @@
           "source_sha256": "55f0eb7fd6143f906301a22cf2e99377d34a0dd01d95c66d136e9cb408ad746d",
           "run": "T2",
           "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::nobody_changes_device_beside_a_phone_that_somebody_moved_to --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "runtime_replace_cost",
+          "selector": "signed_device_move_counts_store_and_durable_statements_through_terminal_reply",
+          "path": "crates/connect-server/tests/runtime_replace_cost.rs",
+          "result": "Passed",
+          "source_sha256": "79fe1c322244d0f6c7e68e3caa43fe976cab4bf843aad15cecab9327d0f8b7a4",
+          "run": "LIVE",
+          "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test runtime_replace_cost -- --exact signed_device_move_counts_store_and_durable_statements_through_terminal_reply --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "runtime_replace_cost",
+          "selector": "signed_device_move_late_readiness_after_cancel_retains_the_incumbent_duplex_route",
+          "path": "crates/connect-server/tests/runtime_replace_cost.rs",
+          "result": "Passed",
+          "source_sha256": "79fe1c322244d0f6c7e68e3caa43fe976cab4bf843aad15cecab9327d0f8b7a4",
+          "run": "LIVE",
+          "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test runtime_replace_cost -- --exact signed_device_move_late_readiness_after_cancel_retains_the_incumbent_duplex_route --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "runtime_replace_cost",
+          "selector": "reserved_move_rejects_an_unrelated_or_unaddressed_checkpoint",
+          "path": "crates/connect-server/tests/runtime_replace_cost.rs",
+          "result": "Passed",
+          "source_sha256": "79fe1c322244d0f6c7e68e3caa43fe976cab4bf843aad15cecab9327d0f8b7a4",
+          "run": "LIVE",
+          "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test runtime_replace_cost -- --exact reserved_move_rejects_an_unrelated_or_unaddressed_checkpoint --include-ignored --test-threads=1 --show-output --color=never"
         }
       ],
-      "linux_scope": "Target loss, cancellation after issue, first-tone readiness and late listener changes were exercised. Confirm continued incumbent transmission until duplex confirmation on every supported transport. The writer trace excludes physical media."
+      "linux_scope": "Target loss, cancellation after issue, first-tone readiness and late listener changes were exercised. Confirm continued incumbent transmission until duplex confirmation on every supported transport. The HTTP move with a signed target covered ten appends including retirement. The separate writer fixture excludes physical media."
     },
     "TX-010": {
       "title": "Consult privately and return",

@@ -324,5 +324,12 @@
       }
     },
     "scope": "All 165 selected durable checks passed. This repeats the 26 registered durable selectors, including both metered writer fixtures. The run excludes installed server and SDK ingress."
+  },
+  "LIVE": {
+    "file": "costs-c03a.log",
+    "sha256": "a61d38ba817c3ec918dc176a80dc01fdb0f9c1b25eaa7d2b73ea99f437a66215",
+    "commit": "c03abcc61f7f6142c17df71fc67c2a8662e36495",
+    "tree": "80d2c44d12ad5df4443150f8f4f7d87ea9aadd65",
+    "scope": "Three running server programs passed 13 tests, including fixture checks. Five named tests cover the signed offer, subscription, device move and refusal paths. Individual append samples exist for offer and move only."
   }
 }

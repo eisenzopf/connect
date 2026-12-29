@@ -15,8 +15,8 @@ PREFIX = ROOT / 'docs/releases/v0.1.1-linux-transactions'
 SELECTORS = Path(str(PREFIX) + '.selectors.tsv')
 REPORTS = Path(str(PREFIX) + '.runs.json')
 # Review the selector, role, source and report together before changing either digest.
-SELECTOR_SHA = '6f858e399bfd5510ffb00f15a2211d17e00eb9aa867e9b74e82c251aad28dd54'
-REPORT_SHA = '8b971a69a7faf00c6c5fba2670b411464d12593a4490674f7d934b6d2cffe4cc'
+SELECTOR_SHA = '266ebea30ba1c45b13c4726009fb05ed48f594ff451c2862f3f31bb983945423'
+REPORT_SHA = '56873b18c67922a4b8ff33cd01262400e3e2c257dde45db118eafd9c57d1fcdc'
 ROLES = ['positive', 'refusal', 'recovery']
 TRACE = {'device_trace': ('JRN-011', [2, 1, 2]), 'movement_trace': ('JRN-066', [1] * 8 + [2])}
 
@@ -32,7 +32,9 @@ def sha(blob):
 
 def command(package, program, selector):
     args = ['cargo', 'test', '--locked', '--offline', '-p', package]
-    if package not in ('connect-client', 'connect-installation-conformance', 'connect-session-runtime'):
+    if package == 'connect-server' and program in ('runtime_offer_cost', 'runtime_subscription_cost', 'runtime_replace_cost'):
+        args += ['--features', 'test-support,fault-injection']
+    elif package not in ('connect-client', 'connect-installation-conformance', 'connect-session-runtime'):
         args += ['--features', 'test-support']
     args += ['--lib'] if program == package.replace('-', '_') else ['--test', program]
     return shlex.join(args + ['--', '--exact', selector, '--include-ignored', '--test-threads=1',
@@ -324,11 +326,11 @@ SCOPE = {
     'reply': 'Accept versus cancel survived a restart. Verify activation with two devices for one participant and another participant still absent.',
     'change': 'Codec fallback, refusal and storage retry were exercised. Still measure aggregate cancellation with two outstanding devices and revocation during commit.',
     'end': 'The routed shutdown selector, pre-fence authority and restart were exercised. Still interrupt between each physical join and the terminal append.',
-    'offer': 'Runtime readiness and the isolated device writer were exercised separately. No signed ingress through decoder and observer cost trace is attached.',
+    'offer': 'The signed offer through retirement includes an observer and two snapshots. All seven appends were measured. Still verify the late-answer and release races across transports.',
     'control': 'Commit custody and late claims were exercised. Trace one refusal and one lost device response through the signed adapter and restored profile.',
     'repair': 'The host refuses trickle. Store checks cover private answer retention and recovery of the original. The earlier duplicate-SDP issue concerned a retired writer. Still measure full-SDP restart through the signed host.',
-    'select': 'Direction and generation checks cover selection changes. Still compare equivalent selectors under different IDs, including idle adapter and SQL costs.',
-    'replace': 'Target loss, cancellation after issue, first-tone readiness and late listener changes were exercised. Confirm continued incumbent transmission until duplex confirmation on every supported transport. The writer trace excludes physical media.',
+    'select': 'A signed selector was idle with zero SQL for 600 ms. Camera changes retained the receiver port. Still compare equivalent selectors under different IDs and measure individual appends.',
+    'replace': 'Target loss, cancellation after issue, first-tone readiness and late listener changes were exercised. Confirm continued incumbent transmission until duplex confirmation on every supported transport. The HTTP move with a signed target covered ten appends including retirement. The separate writer fixture excludes physical media.',
     'consult': 'The public Rust SDK and private replacement cases exercise real media. Still correlate each authorized return and its SQL from ingress to delivery.',
     'handoff': 'Interrupted switches and candidate withdrawal were exercised. The signed consultation trace at d4abcc9dc confirms both admissions and replay for one agent pair. Still verify all scope and disposition combinations and distinguish residence from historical lookups.',
     'room': 'Close tests cover stale rosters and interrupted child settlement. Still meter a normal SDK room creation with an empty historical prefix.',
