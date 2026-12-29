@@ -261,9 +261,18 @@ writes per append including trigger work. Exact replay and transient operations 
                    f'</small><h2>{tx} · {escape(row["title"])}</h2><p>{escape(row["owner"])}</p>'
                    f'<h3>Audit challenge</h3><p>{escape(row["audit_challenge"])}</p>'
                    f'<h3>Linux scope</h3><p>{escape(row["linux_scope"])}</p>')
+        shown = set()
         for case in row['linux_cases']:
             drift = case.get('source_drift')
-            if drift:
+            if drift and case['path'] not in shown:
+                shown.add(case['path'])
+                if case['path'] in evidence.PHONE_PARENTS:
+                    out.append(f'<p><strong>Historical result only.</strong> '
+                               f'<a href="../../{case["path"]}">{Path(case["path"]).name}</a> gained new '
+                               f'test modules in <code>{drift["change"]}</code>. The old selectors and '
+                               f'test bodies at <code>d4abcc9dc</code> are unchanged. The original run '
+                               f'cannot qualify the new cases.</p>')
+                    continue
                 out.append(f'<p><strong>Historical result only.</strong> '
                            f'<a href="../../{case["path"]}">control.rs</a> changed at '
                            f'<code>{drift["change"]}</code> to add the reservation rollback hook. '

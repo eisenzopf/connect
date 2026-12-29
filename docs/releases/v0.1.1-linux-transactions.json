@@ -4292,7 +4292,16 @@
           "result": "Passed",
           "source_sha256": "88bf00629303762348bc5b793673ccb9580c5cc34cf2d6d29a6c0c1da49086c2",
           "run": "T",
-          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::two_receivers::a_device_and_a_phone_each_get_every_tone_once --include-ignored --test-threads=1 --show-output --color=never"
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::two_receivers::a_device_and_a_phone_each_get_every_tone_once --include-ignored --test-threads=1 --show-output --color=never",
+          "source_drift": {
+            "current_source_sha256": "d180abed4cbca76c5f55d30bba1e92f4d93b2d79056b6d1ce6047768f112e923",
+            "change": "25086a810",
+            "qualification": "Historical only",
+            "reviewers": [
+              "review_fuzz",
+              "version"
+            ]
+          }
         },
         {
           "role": "refusal",
@@ -4302,7 +4311,16 @@
           "result": "Passed",
           "source_sha256": "88bf00629303762348bc5b793673ccb9580c5cc34cf2d6d29a6c0c1da49086c2",
           "run": "T",
-          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::two_receivers::a_sender_revoked_after_preparation_sends_no_tone --include-ignored --test-threads=1 --show-output --color=never"
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::two_receivers::a_sender_revoked_after_preparation_sends_no_tone --include-ignored --test-threads=1 --show-output --color=never",
+          "source_drift": {
+            "current_source_sha256": "d180abed4cbca76c5f55d30bba1e92f4d93b2d79056b6d1ce6047768f112e923",
+            "change": "25086a810",
+            "qualification": "Historical only",
+            "reviewers": [
+              "review_fuzz",
+              "version"
+            ]
+          }
         },
         {
           "role": "recovery",
@@ -4372,7 +4390,16 @@
           "result": "Passed",
           "source_sha256": "d824d7e8570a0b4928dda1d61cff0d11511dd0c08b05e0f1c27a4731bc24f256",
           "run": "T",
-          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::tones_keyed_on_the_phone_reach_the_other_person_after_the_move --include-ignored --test-threads=1 --show-output --color=never"
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::tones_keyed_on_the_phone_reach_the_other_person_after_the_move --include-ignored --test-threads=1 --show-output --color=never",
+          "source_drift": {
+            "current_source_sha256": "55f0eb7fd6143f906301a22cf2e99377d34a0dd01d95c66d136e9cb408ad746d",
+            "change": "3600d2600",
+            "qualification": "Historical only",
+            "reviewers": [
+              "review_fuzz",
+              "version"
+            ]
+          }
         },
         {
           "role": "supplemental",
@@ -4382,7 +4409,16 @@
           "result": "Passed",
           "source_sha256": "d824d7e8570a0b4928dda1d61cff0d11511dd0c08b05e0f1c27a4731bc24f256",
           "run": "T",
-          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::first_tone_after_move_success_reaches_the_other_person --include-ignored --test-threads=1 --show-output --color=never"
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::first_tone_after_move_success_reaches_the_other_person --include-ignored --test-threads=1 --show-output --color=never",
+          "source_drift": {
+            "current_source_sha256": "55f0eb7fd6143f906301a22cf2e99377d34a0dd01d95c66d136e9cb408ad746d",
+            "change": "3600d2600",
+            "qualification": "Historical only",
+            "reviewers": [
+              "review_fuzz",
+              "version"
+            ]
+          }
         },
         {
           "role": "supplemental",
@@ -4392,7 +4428,16 @@
           "result": "Passed",
           "source_sha256": "d824d7e8570a0b4928dda1d61cff0d11511dd0c08b05e0f1c27a4731bc24f256",
           "run": "T",
-          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::a_moved_phone_without_send_permission_cannot_publish_a_tone --include-ignored --test-threads=1 --show-output --color=never"
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::a_moved_phone_without_send_permission_cannot_publish_a_tone --include-ignored --test-threads=1 --show-output --color=never",
+          "source_drift": {
+            "current_source_sha256": "55f0eb7fd6143f906301a22cf2e99377d34a0dd01d95c66d136e9cb408ad746d",
+            "change": "3600d2600",
+            "qualification": "Historical only",
+            "reviewers": [
+              "review_fuzz",
+              "version"
+            ]
+          }
         },
         {
           "role": "supplemental",
@@ -4402,7 +4447,16 @@
           "result": "Passed",
           "source_sha256": "d824d7e8570a0b4928dda1d61cff0d11511dd0c08b05e0f1c27a4731bc24f256",
           "run": "T",
-          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::tones_reach_the_phone_after_the_call_moved_to_it --include-ignored --test-threads=1 --show-output --color=never"
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::tones_reach_the_phone_after_the_call_moved_to_it --include-ignored --test-threads=1 --show-output --color=never",
+          "source_drift": {
+            "current_source_sha256": "55f0eb7fd6143f906301a22cf2e99377d34a0dd01d95c66d136e9cb408ad746d",
+            "change": "3600d2600",
+            "qualification": "Historical only",
+            "reviewers": [
+              "review_fuzz",
+              "version"
+            ]
+          }
         },
         {
           "role": "supplemental",
@@ -4412,7 +4466,16 @@
           "result": "Passed",
           "source_sha256": "d824d7e8570a0b4928dda1d61cff0d11511dd0c08b05e0f1c27a4731bc24f256",
           "run": "T",
-          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::a_tone_goes_to_the_old_device_and_not_to_a_phone_still_being_added --include-ignored --test-threads=1 --show-output --color=never"
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::a_tone_goes_to_the_old_device_and_not_to_a_phone_still_being_added --include-ignored --test-threads=1 --show-output --color=never",
+          "source_drift": {
+            "current_source_sha256": "55f0eb7fd6143f906301a22cf2e99377d34a0dd01d95c66d136e9cb408ad746d",
+            "change": "3600d2600",
+            "qualification": "Historical only",
+            "reviewers": [
+              "review_fuzz",
+              "version"
+            ]
+          }
         },
         {
           "role": "supplemental",
@@ -4422,7 +4485,16 @@
           "result": "Passed",
           "source_sha256": "d824d7e8570a0b4928dda1d61cff0d11511dd0c08b05e0f1c27a4731bc24f256",
           "run": "T",
-          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::no_tone_reaches_a_phone_that_is_no_longer_entitled_to_the_call --include-ignored --test-threads=1 --show-output --color=never"
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::no_tone_reaches_a_phone_that_is_no_longer_entitled_to_the_call --include-ignored --test-threads=1 --show-output --color=never",
+          "source_drift": {
+            "current_source_sha256": "55f0eb7fd6143f906301a22cf2e99377d34a0dd01d95c66d136e9cb408ad746d",
+            "change": "3600d2600",
+            "qualification": "Historical only",
+            "reviewers": [
+              "review_fuzz",
+              "version"
+            ]
+          }
         },
         {
           "role": "supplemental",
@@ -4432,7 +4504,16 @@
           "result": "Passed",
           "source_sha256": "d824d7e8570a0b4928dda1d61cff0d11511dd0c08b05e0f1c27a4731bc24f256",
           "run": "T",
-          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::a_tone_of_unknown_outcome_is_not_reported_as_busy_and_is_never_sent_later --include-ignored --test-threads=1 --show-output --color=never"
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::a_tone_of_unknown_outcome_is_not_reported_as_busy_and_is_never_sent_later --include-ignored --test-threads=1 --show-output --color=never",
+          "source_drift": {
+            "current_source_sha256": "55f0eb7fd6143f906301a22cf2e99377d34a0dd01d95c66d136e9cb408ad746d",
+            "change": "3600d2600",
+            "qualification": "Historical only",
+            "reviewers": [
+              "review_fuzz",
+              "version"
+            ]
+          }
         },
         {
           "role": "supplemental",
@@ -4442,7 +4523,16 @@
           "result": "Passed",
           "source_sha256": "88bf00629303762348bc5b793673ccb9580c5cc34cf2d6d29a6c0c1da49086c2",
           "run": "T",
-          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::two_receivers::a_device_and_a_phone_each_get_one_tone_when_the_call_record_was_busy --include-ignored --test-threads=1 --show-output --color=never"
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::two_receivers::a_device_and_a_phone_each_get_one_tone_when_the_call_record_was_busy --include-ignored --test-threads=1 --show-output --color=never",
+          "source_drift": {
+            "current_source_sha256": "d180abed4cbca76c5f55d30bba1e92f4d93b2d79056b6d1ce6047768f112e923",
+            "change": "25086a810",
+            "qualification": "Historical only",
+            "reviewers": [
+              "review_fuzz",
+              "version"
+            ]
+          }
         },
         {
           "role": "supplemental",
@@ -4452,7 +4542,16 @@
           "result": "Passed",
           "source_sha256": "88bf00629303762348bc5b793673ccb9580c5cc34cf2d6d29a6c0c1da49086c2",
           "run": "T",
-          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::two_receivers::a_call_record_that_stays_busy_ends_both_tones_as_not_started --include-ignored --test-threads=1 --show-output --color=never"
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::two_receivers::a_call_record_that_stays_busy_ends_both_tones_as_not_started --include-ignored --test-threads=1 --show-output --color=never",
+          "source_drift": {
+            "current_source_sha256": "d180abed4cbca76c5f55d30bba1e92f4d93b2d79056b6d1ce6047768f112e923",
+            "change": "25086a810",
+            "qualification": "Historical only",
+            "reviewers": [
+              "review_fuzz",
+              "version"
+            ]
+          }
         },
         {
           "role": "supplemental",
@@ -4462,7 +4561,16 @@
           "result": "Passed",
           "source_sha256": "88bf00629303762348bc5b793673ccb9580c5cc34cf2d6d29a6c0c1da49086c2",
           "run": "T",
-          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::two_receivers::a_recipient_removed_while_the_write_waits_gets_no_tone --include-ignored --test-threads=1 --show-output --color=never"
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::two_receivers::a_recipient_removed_while_the_write_waits_gets_no_tone --include-ignored --test-threads=1 --show-output --color=never",
+          "source_drift": {
+            "current_source_sha256": "d180abed4cbca76c5f55d30bba1e92f4d93b2d79056b6d1ce6047768f112e923",
+            "change": "25086a810",
+            "qualification": "Historical only",
+            "reviewers": [
+              "review_fuzz",
+              "version"
+            ]
+          }
         },
         {
           "role": "legacy",

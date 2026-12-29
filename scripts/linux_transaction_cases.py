@@ -89,7 +89,7 @@ def legacy_signals(cases):
     require(found == set(SIGNALS), 'Incomplete migration review for gateway tests')
 
 
-# This is the single reviewed drift in passing case sources. The reservation
+# Preserve a reviewed source relocation in passing case sources. The reservation
 # test hook changes Pending::commit, outside the entire unchanged test module.
 # Preserve the old SHA in the manifest and require both digests in raw audits.
 CONTROL = 'crates/connect-store/src/runtime_membership/topology/attempts/control.rs'
@@ -114,6 +114,27 @@ def control_review(item, source):
             and sha(source) == CONTROL_AFTER, 'Review changed control source or binding')
     return dict(current_source_sha256=CONTROL_AFTER, test_sha256=sha(cancel_test(source)),
                 change='750ccafc7', qualification='Historical only')
+
+
+# The two fixture parents only added modules and widened the visibility of
+# two test helpers. Require both reviewed digests. No other run is eligible.
+PHONE_PARENTS = {
+    'crates/connect-server/tests/behaviour/telephone_after_move.rs': (
+        'd824d7e8570a0b4928dda1d61cff0d11511dd0c08b05e0f1c27a4731bc24f256',
+        '55f0eb7fd6143f906301a22cf2e99377d34a0dd01d95c66d136e9cb408ad746d', '3600d2600'),
+    'crates/connect-server/tests/behaviour/telephone_two_receivers.rs': (
+        '88bf00629303762348bc5b793673ccb9580c5cc34cf2d6d29a6c0c1da49086c2',
+        'd180abed4cbca76c5f55d30bba1e92f4d93b2d79056b6d1ce6047768f112e923', '25086a810'),
+}
+
+
+def phone_review(item, source, commit):
+    before, after, change = PHONE_PARENTS[item['path']]
+    require((item['transaction'], item['program'], item['run'], item['sha256'], sha(source), commit)
+            == ('TX-019', 'behaviour_telephone', 'T', before, after, 'd4abcc9dc562ea3c1dade9584005865e4c0b4fa2'),
+            'Review the historical moved telephone binding')
+    return dict(current_source_sha256=after, change=change, qualification='Historical only',
+                reviewers=['review_fuzz', 'version'])
 
 
 def ledger(rows):
@@ -143,6 +164,8 @@ def ledger(rows):
             source = path.read_bytes()
             failed = name in runs.get(run, {}).get('failed', [])
             drift = control_review(item, source) if item['path'] == CONTROL else None
+            if run == 'T' and item['path'] in PHONE_PARENTS:
+                drift = phone_review(item, source, runs[run]['commit'])
             if not failed and not drift:
                 require(sha(source) == item['sha256'], 'Check changed selector source ' + item['path'])
             symbol = name.split('::')[-1]
@@ -275,7 +298,7 @@ def verify_raw(register, raw):
                     continue
                 blob = subprocess.check_output(['git', 'show', commit + ':' + case['path']], cwd=ROOT)
                 require(sha(blob) == case['source_sha256'], 'Test changed since ' + commit)
-                if 'source_drift' in case:
+                if 'source_drift' in case and case['path'] == CONTROL:
                     require(cancel_test(blob) == cancel_test((ROOT / case['path']).read_bytes()),
                             'Historical cancellation selector changed')
                 program = case['program']
@@ -362,3 +385,17 @@ def self_test():
             continue
         raise AssertionError('Accepted an unreviewed selector or revision')
     print('Rejected 5 changes to the historical cancellation binding or reviewed source.')
+
+    for path, (before, _, _) in PHONE_PARENTS.items():
+        source = (ROOT / path).read_bytes()
+        commit = 'd4abcc9dc562ea3c1dade9584005865e4c0b4fa2'
+        item = dict(path=path, transaction='TX-019', program='behaviour_telephone', run='T', sha256=before)
+        phone_review(item, source, commit)
+        for edits, raw, revision in [({'run': 'T2'}, source, commit), ({}, source + b' ', commit),
+                                     ({'sha256': sha(source)}, source, commit), ({}, source, '0' * 40)]:
+            try:
+                phone_review({**item, **edits}, raw, revision)
+            except ValueError:
+                continue
+            raise AssertionError('Accepted a mismatched telephone receipt')
+    print('Rejected 8 changes to the historical telephone inputs.')
