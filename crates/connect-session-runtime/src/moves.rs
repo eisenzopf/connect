@@ -257,9 +257,8 @@ pub(crate) struct Move {
     /// An authorized cancel crossed the issue of this move's physical cut.
     /// It can only apply if that exact attempt is proved unpublished.
     pub(crate) cancel_on_nonpublication: bool,
-    /// Consultation and durable follower already authorized at admission.
-    /// The physical move has its own (client operation) original.
-    pub(crate) linked_transfer: Option<Box<(OriginalId, OriginalId)>>,
+    /// Linked consultation. The move original is the durable follower record.
+    pub(crate) linked_transfer: Option<OriginalId>,
     /// Whether the exact issued cut had a successor sender to fence. This
     /// survives uncertainty and is never a current grant.
     pub(crate) issued_sender: bool,

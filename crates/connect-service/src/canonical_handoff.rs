@@ -835,10 +835,8 @@ impl Runtime {
             followed_tenant.as_deref(),
             &command,
             &followed_pair,
-            context
-                .consultation_record_id
-                .as_deref()
-                .map(|c| (c, record.as_str())),
+            &record,
+            context.consultation_record_id.as_deref(),
         );
         *stage = HandoffStage::Publication;
         let until = self.managed_publication_cutoff(
@@ -1036,7 +1034,8 @@ impl Runtime {
         tenant: Option<&str>,
         command: &TransitionCommand,
         (outgoing, incoming): &(String, String),
-        link: Option<(&str, &str)>,
+        record: &str,
+        link: Option<&str>,
     ) -> Option<Arc<crate::session_runtime::shadow_replace::ShadowReplace>> {
         use connect_protocol::transitions::{RoleScope, TransitionIntent};
         use connect_session_runtime::{Disposition, RoleScope as OwnerScope};
@@ -1063,7 +1062,7 @@ impl Runtime {
             owner,
             tenant,
             &command.session_id,
-            &command.operation_id,
+            record,
             outgoing,
             incoming,
             disposition,

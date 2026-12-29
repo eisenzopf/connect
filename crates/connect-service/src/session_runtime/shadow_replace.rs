@@ -145,7 +145,7 @@ impl ShadowReplace {
         incoming: &str,
         disposition: Disposition,
         scope: RoleScope,
-        link: Option<(&str, &str)>,
+        link: Option<&str>,
     ) -> Option<Arc<Self>> {
         let kind = Kind::Transfer { disposition, scope };
         let shadow = Self::follow_move(
@@ -163,7 +163,7 @@ impl ShadowReplace {
         old: &str,
         new: &str,
         kind: Kind,
-        link: Option<(&str, &str)>,
+        link: Option<&str>,
     ) -> Option<Arc<Self>> {
         let followed = Self::try_follow(owner, tenant, session, operation, old, new, kind, link);
         let counter = if followed.is_ok() {
@@ -193,7 +193,7 @@ impl ShadowReplace {
         old: &str,
         new: &str,
         kind: Kind,
-        link: Option<(&str, &str)>,
+        link: Option<&str>,
     ) -> Result<Self, &'static str> {
         let key = session_key(tenant, session).ok_or("invalid-session-key")?;
         let original = OriginalId::new(operation).map_err(|_| "invalid-original")?;
@@ -273,10 +273,9 @@ impl ShadowReplace {
             durable: false,
             successor_may_receive: grant,
         };
-        let admission = if let Some((consultation, record)) = link {
+        let admission = if let Some(consultation) = link {
             let consultation = OriginalId::new(consultation).map_err(|_| "invalid-consultation")?;
-            let record = OriginalId::new(record).map_err(|_| "invalid-record")?;
-            owner.admit_linked(slot, request, Some((&consultation, &record)))
+            owner.admit_linked(slot, request, Some(&consultation))
         } else {
             owner.admit(slot, request)
         };

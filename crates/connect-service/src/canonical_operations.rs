@@ -217,7 +217,16 @@ impl Service {
             .get()
             .and_then(|runtime| runtime.session_owner.get())
         {
-            owner.shadow_status(&observation.record.operation_id, observation.record.state);
+            // Client operation IDs are scoped to the authenticated principal.
+            // Handoff cuts and their comparison receipts use the same unique
+            // durable record, even for equal client IDs in one Session.
+            let record = &observation.record;
+            let key = if record.command_type == "session.handoff" {
+                &record.record_id
+            } else {
+                &record.operation_id
+            };
+            owner.shadow_status(key, record.state);
         }
         if !observation.record.state.terminal() {
             if let Some(runtime) = self.canonical_runtime.get() {

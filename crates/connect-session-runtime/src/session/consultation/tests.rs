@@ -852,7 +852,7 @@ fn linked_physical_cut_only_closes_its_reserved_consultation_on_revocation() {
         let request = MoveRequest {
             engagement: Active,
             expected_revision: 1,
-            original: o("move"),
+            original: o("pass"),
             digest: "pass".into(),
             variant: MoveVariant::TransferResponsibility {
                 from: p("agent"),
@@ -869,8 +869,10 @@ fn linked_physical_cut_only_closes_its_reserved_consultation_on_revocation() {
             successor_may_receive: BTreeSet::from([c("r")]),
         };
 
+        let mut unlinked = request.clone();
+        unlinked.original = o("other");
         assert!(matches!(
-            s.follow_consultation_transfer(request.clone(), &o("k"), &o("another")),
+            s.follow_consultation_transfer(unlinked, &o("k")),
             Err(MoveError::NotPermitted)
         ));
         let mut wrong = request.clone();
@@ -882,12 +884,11 @@ fn linked_physical_cut_only_closes_its_reserved_consultation_on_revocation() {
             *to_connection = c("r");
         }
         assert!(matches!(
-            s.follow_consultation_transfer(wrong, &o("k"), &o("pass")),
+            s.follow_consultation_transfer(wrong, &o("k")),
             Err(MoveError::NotPermitted)
         ));
-        s.follow_consultation_transfer(request, &o("k"), &o("pass"))
-            .unwrap();
-        let plan = cut(s, "move", "b");
+        s.follow_consultation_transfer(request, &o("k")).unwrap();
+        let plan = cut(s, "pass", "b");
         if !remote_here {
             s.complete_cut(&plan.attempt, CutOutcome::Uncertain, 2)
                 .unwrap();

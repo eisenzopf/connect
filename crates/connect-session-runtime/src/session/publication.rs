@@ -104,9 +104,8 @@ impl Session {
         let mut effects = match step.effects {
             [Command::AuthorityFenceCandidate, Command::JournalSettleOriginal] => {
                 let link = m.linked_transfer.take();
-                let decision = link.and_then(|link| {
-                    let (consultation, record) = *link;
-                    self.revoked_transfer(&consultation, record, selection_before)
+                let decision = link.and_then(|consultation| {
+                    self.revoked_transfer(&consultation, original, selection_before)
                 });
                 let mut effects = self.publish_revoked(original);
                 effects.extend(decision);

@@ -780,7 +780,6 @@ impl Session {
         &mut self,
         request: MoveRequest,
         consultation: &OriginalId,
-        record: &OriginalId,
     ) -> Result<AdmitOutcome, MoveError> {
         let own = self
             .consultations
@@ -798,7 +797,7 @@ impl Session {
         };
         if request.durable
             || own.at != SessionConsultation::Committing
-            || own.follower.as_ref() != Some(&Follower::Handoff(record.clone()))
+            || own.follower.as_ref() != Some(&Follower::Handoff(request.original.clone()))
             || from != &own.agent.participant
             || to != &own.consultant.participant
             || !own.agent.on(from_connection)
@@ -813,7 +812,7 @@ impl Session {
             self.moves
                 .get_mut(&original)
                 .expect("just admitted")
-                .linked_transfer = Some(Box::new((consultation.clone(), record.clone())));
+                .linked_transfer = Some(consultation.clone());
         }
         Ok(result)
     }
@@ -824,13 +823,14 @@ impl Session {
     pub(super) fn revoked_transfer(
         &mut self,
         consultation: &OriginalId,
-        record: OriginalId,
+        record: &OriginalId,
         source: State,
     ) -> Option<Effect> {
         let mut book = self.take_consultations();
         let result = book.live.get_mut(consultation).and_then(|own| {
             let missing = own.missing(self);
-            let correlated = own.follower.as_ref() == Some(&Follower::Handoff(record));
+            let correlated =
+                matches!(own.follower.as_ref(),Some(Follower::Handoff(named)) if named==record);
             let guards = GuardValues {
                 event_custody_matches_fact_custody: correlated,
                 event_binding_matches_fact_binding: correlated,

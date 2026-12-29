@@ -553,13 +553,11 @@ impl SessionRuntime {
         &self,
         slot: SlotRef,
         request: MoveRequest,
-        link: Option<(&OriginalId, &OriginalId)>,
+        link: Option<&OriginalId>,
     ) -> Result<Result<Admitted, MoveError>, RuntimeError> {
         self.turn(slot, |s| {
             let result = match link {
-                Some((consultation, record)) => {
-                    s.follow_consultation_transfer(request, consultation, record)
-                }
+                Some(consultation) => s.follow_consultation_transfer(request, consultation),
                 None => s.admit(request),
             };
             match result {
