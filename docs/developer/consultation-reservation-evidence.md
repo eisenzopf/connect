@@ -1,8 +1,10 @@
 # Consultation reservation evidence
 
 The [master index](connect-contract-master.html) tracks each v3 rule separately.
-The scenarios below are verification targets. They do not confer a Linux pass or
-an independent review.
+At `d4abcc9dc` both [YAML-268](validation/rules.html#YAML-268) scenarios passed
+on Ubuntu ARM64. Two independent reviewers checked the three decisions in each
+log against the [receipt](connect-consultation-server-proof.json). The receipt
+establishes execution. The table below describes the assertions in each case.
 
 ## Departure during reservation
 
@@ -51,13 +53,41 @@ run after the reservation answer. It cannot supply a decision during the pause.
   The [runtime guard test](../../crates/connect-session-runtime/src/session/consultation/tests.rs#L387)
   exercises the model directly. An observed `cancel-preparing` cannot qualify this row.
 * [ORCH-CONSULT/withdrawn-reserving](../../orchestration/connect.yaml#L8535)
-  requires a newer member epoch. [Directory reconciliation](../../crates/connect-service/src/session_runtime/membership_journal/host.rs#L719)
+  requires a newer member epoch. [Directory reconciliation](../../crates/connect-service/src/session_runtime/membership_journal/host.rs#L716)
   [fences membership after durable binding loss](../../crates/connect-service/src/session_runtime/membership_journal/withdrawal.rs#L174).
   A public removal cannot commit past the held reservation. Closing the invited
-  person's unused device does not advance that epoch. The [direct Session test](../../crates/connect-service/src/canonical_consultation/live.rs#L549)
+  person's unused device does not advance that epoch. The [direct Session test](../../crates/connect-service/src/canonical_consultation/live.rs#L550)
   exercises epoch loss but does not demonstrate public dispatch.
 
 Both rules stay open for server qualification. A new independent event source
 would need evidence that it can meet these guards before the reservation answer.
 Changing authorization, injecting a report, or reclassifying a preparing trace
 would invalidate this evidence.
+
+
+## Runtime guard coverage and server applicability
+
+Six focused runtime cases passed at `5c3e194c2` on Linux ARM64, with zero
+ignored. The test names predate some master numbers. Use the chart IDs and
+the assertions when reviewing the links. None of these direct Rust calls
+establishes a signed server path.
+
+| Master row | Rust evidence | Server requirement |
+| --- | --- | --- |
+| [YAML-067](validation/rules.html#YAML-067) | [Ephemeral admission](../../crates/connect-session-runtime/src/session/consultation/tests.rs#L301) | The library permits an unrecorded consultation. [Gate 6](../connect-gate-6-implementation.html#L116) and [the admission contract](../../contracts/connect-operations.md#L74) require durable admission. Both [service](../../crates/connect-service/src/canonical_consultation/live.rs#L415) and [Store](../../crates/connect-store/src/transitions/handoff_control/chart.rs#L90) request the durable variant. |
+| [YAML-187](validation/rules.html#YAML-187) | [Cancel during reservation](../../crates/connect-session-runtime/src/session/consultation/tests.rs#L387) | An authorized cancellation would need to reach the owner before the answer. The current command waits for the same writer. |
+| [YAML-193](validation/rules.html#YAML-193) | [Withdrawal during reservation](../../crates/connect-session-runtime/src/session/consultation/tests.rs#L420) | A newer membership epoch must arrive before the answer. A physical departure alone selects another row. |
+| [YAML-204](validation/rules.html#YAML-204) and [205](validation/rules.html#YAML-205) | [Guard checks](../../crates/connect-session-runtime/src/session/consultation/tests.rs#L920) and [issued cut](../../crates/connect-session-runtime/src/session/consultation/tests.rs#L841) | Require an applied switch, revocation of the same successor and the actual presence of the remote at [publication](../../crates/connect-service/src/session_runtime/attachments.rs#L283). Preserve the incumbent until the switch is confirmed. Never grant the revoked successor permission from a historical receipt. |
+| [YAML-281](validation/rules.html#YAML-281) | [Move still running when the hold ends](../../crates/connect-session-runtime/src/session/consultation/tests.rs#L574) | Observe a real device move, confirmed agent departure and a reachable remote. [Presence](../../contracts/connect-events.md#participant-connected-presence) must reflect the resulting participant set. |
+
+The original focused run log has SHA-256
+`0254d8867295da752bbd4d598faa8b7dd2082bc067ccb477208d3ffe711b2dc2`.
+Reproduce after dependency preparation in the Linux ARM64 checkout.
+
+```sh
+cargo test --offline --locked -p connect-session-runtime --lib -- \
+  session::consultation::tests::yaml_67_ session::consultation::tests::yaml_185_ \
+  session::consultation::tests::yaml_193_ session::consultation::tests::yaml_280_ \
+  session::consultation::tests::yaml_204_ session::consultation::tests::linked_physical_ \
+  --test-threads=1
+```
