@@ -800,6 +800,7 @@ async fn transfer_to_a_phone_that_never_answers_does_not_complete_and_the_call_c
         "the native device keeps the call"
     );
     natives_still_talk(&mut call, "after the unanswered transfer").await;
+    let invites = route.phone.count(Method::Invite);
     let replay = transfer
         .controller
         .http
@@ -810,7 +811,10 @@ async fn transfer_to_a_phone_that_never_answers_does_not_complete_and_the_call_c
         replay.record_id, done.record_id,
         "same-ID retry returns the original"
     );
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    drain(&mut call.remote).await;
+    drain(&mut call.old).await;
+    natives_still_talk(&mut call, "after the unanswered retry").await;
+    assert_eq!(route.phone.count(Method::Invite), invites);
     assert_eq!(
         route.phone.calls(),
         1,
@@ -884,6 +888,7 @@ async fn strict_unanswered_transfer_fails_expired_and_status_reads_never_fail() 
             .wait_for(Method::Cancel, Duration::from_secs(5))
             .await
     );
+    let invites = route.phone.count(Method::Invite);
     let replay = transfer
         .controller
         .http
@@ -894,7 +899,10 @@ async fn strict_unanswered_transfer_fails_expired_and_status_reads_never_fail() 
     assert_eq!(replay.revision, done.revision);
     assert_eq!(replay.result, done.result);
     assert_eq!(state_of(&replay), "unknown");
+    drain(&mut call.remote).await;
+    drain(&mut call.old).await;
     natives_still_talk(&mut call, "after no-answer replay").await;
+    assert_eq!(route.phone.count(Method::Invite), invites);
     assert_eq!(route.phone.calls(), 1);
     close(call).await;
     host.finish().await;

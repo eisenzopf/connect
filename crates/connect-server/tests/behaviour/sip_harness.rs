@@ -238,6 +238,14 @@ impl Phone {
                             .unwrap()
                             .push(request.call_id().unwrap().value());
                     }
+                    // Publish the Call-ID before waking any INVITE observer,
+                    // including for refusing and in-dialog responses.
+                    if request.method() == Method::Invite {
+                        invites
+                            .lock()
+                            .unwrap()
+                            .push(request.call_id().unwrap().value());
+                    }
                     methods.lock().unwrap().push(request.method());
                     method_seen.notify_waiters();
                     if Arc::ptr_eq(wire, &elsewhere) {
@@ -273,12 +281,6 @@ impl Phone {
                     if let Some(status) = refusal {
                         refreshed.lock().unwrap().push((request.method(), status));
                         if status != 200 {
-                            if request.method() == Method::Invite {
-                                invites
-                                    .lock()
-                                    .unwrap()
-                                    .push(request.call_id().unwrap().value());
-                            }
                             let response = rvoip_sip_dialog::transaction::utils::response_builders::create_response(
                                 &request,
                                 StatusCode::from_u16(status).unwrap(),
@@ -291,10 +293,6 @@ impl Phone {
                     }
                     let mut response = match request.method() {
                         Method::Invite => {
-                            invites
-                                .lock()
-                                .unwrap()
-                                .push(request.call_id().unwrap().value());
                             if request.to().and_then(|to| to.tag()).is_none() {
                                 original = Some(request.clone());
                             }
@@ -457,11 +455,11 @@ impl Phone {
         }
     }
     pub async fn wait_for_call(&self, within: Duration) {
-        let until = Instant::now() + within;
-        while self.calls() == 0 {
-            assert!(Instant::now() < until, "the server never called the phone");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        assert!(
+            self.wait_for(Method::Invite, within).await,
+            "the server never called the phone"
+        );
+        assert!(self.calls() > 0, "missing Call-ID for observed INVITE");
     }
     fn in_dialog(
         &self,
