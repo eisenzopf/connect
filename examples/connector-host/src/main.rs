@@ -1,3 +1,7 @@
+// Checking the future that `serve_canonical` returns makes the compiler evaluate auto traits
+// through the telephone stack's nested SIP message types, deeper than its default limit of 128.
+// Without this line a release build stops with "overflow evaluating the requirement
+// `rvoip_sip_core::types::via::ViaHeader: Sync`". The server's own `main.rs` sets the same limit.
 #![recursion_limit = "256"]
 //! A server program that carries one contributed message connector.
 //!
