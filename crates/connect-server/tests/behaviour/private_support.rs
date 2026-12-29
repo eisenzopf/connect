@@ -579,7 +579,17 @@ impl Desk {
         leg: &Leg,
         operation: &str,
     ) -> Result<(), String> {
-        let command = TransitionCommand {
+        let command = self.return_command(call, leg, operation).await;
+        let asked = self.controller.transition(command).await;
+        asked.map(drop).map_err(|error| format!("{error:?}"))
+    }
+    pub(crate) async fn return_command(
+        &self,
+        call: &Call,
+        leg: &Leg,
+        operation: &str,
+    ) -> TransitionCommand {
+        TransitionCommand {
             operation_id: operation.into(),
             expected_revision: replace_support::topology_revision(call).await,
             intent: TransitionIntent::ConsultReturn {
@@ -587,9 +597,7 @@ impl Desk {
                 retained_connid: REMOTE.into(),
             },
             ..leg.consult.clone()
-        };
-        let asked = self.controller.transition(command).await;
-        asked.map(drop).map_err(|error| format!("{error:?}"))
+        }
     }
     pub(crate) async fn hand_off(&mut self, call: &Call, leg: &Leg, operation: &str) {
         self.ask_hand_off(call, leg, operation).await;
@@ -605,7 +613,17 @@ impl Desk {
         leg: &Leg,
         operation: &str,
     ) -> Result<(), String> {
-        let command = TransitionCommand {
+        let command = self.handoff_command(call, leg, operation).await;
+        let asked = self.controller.transition(command).await;
+        asked.map(drop).map_err(|error| format!("{error:?}"))
+    }
+    pub(crate) async fn handoff_command(
+        &self,
+        call: &Call,
+        leg: &Leg,
+        operation: &str,
+    ) -> TransitionCommand {
+        TransitionCommand {
             operation_id: operation.into(),
             expected_revision: replace_support::topology_revision(call).await,
             intent: TransitionIntent::Handoff {
@@ -622,8 +640,6 @@ impl Desk {
                 ("consultation_record_id".into(), json!(leg.record)),
             ]),
             ..leg.consult.clone()
-        };
-        let asked = self.controller.transition(command).await;
-        asked.map(drop).map_err(|error| format!("{error:?}"))
+        }
     }
 }

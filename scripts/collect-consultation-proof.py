@@ -49,6 +49,8 @@ CASES = {
         "private_switch_faults::an_abandoned_reservation_is_proved_absent_on_rollback",
         "private_switch_faults::an_abandoned_reservation_is_settled_when_the_commit_arrives",
         "private_switch_faults::a_hold_that_cannot_be_lifted_ends_the_session",
+        "private_switch_faults::an_unpublished_handoff_loses_its_consulted_device",
+        "private_switch_faults::an_unsubmitted_return_loses_its_consulted_device",
     ],
     "behaviour_consult_after_handoff": [
         "ask_return_ask_and_hand_over_after_a_consulted_handoff",

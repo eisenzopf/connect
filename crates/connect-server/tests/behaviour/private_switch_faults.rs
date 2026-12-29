@@ -1097,3 +1097,93 @@ async fn a_hold_that_cannot_be_lifted_ends_the_session() {
     );
     scene.close(call).await;
 }
+
+/// Stop at the real Store admission boundary, before the HTTP worker that
+/// could submit this follower to Core. The private device then ends its own
+/// connection. Only the durable cancellation can prove non-publication.
+async fn cancelled_after_departure(handoff: bool) {
+    let (call, mut scene) = Scene::new().await;
+    let mut events = scene.faults.watch_consultations();
+    on_air(&call, scene.voices(), async {
+        let leg = scene.consult(&call, "consult").await;
+        scene
+            .private(&leg, PRIVATE, "private before departure")
+            .await;
+        let (command, phase, row) = if handoff {
+            (
+                scene.desk.handoff_command(&call, &leg, "handoff").await,
+                "committing",
+                "ORCH-CONSULT/handoff-unpublished-party-gone",
+            )
+        } else {
+            (
+                scene.desk.return_command(&call, &leg, "return").await,
+                "restoring",
+                "ORCH-RETURN/refused-party-gone",
+            )
+        };
+        let operation = command.operation_id.clone();
+        let store = call.f.server.store.clone();
+        let key = scene.desk.key.clone();
+        let admitted =
+            tokio::task::spawn_blocking(move || store.admit_transition_command(&key, command))
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(
+            admitted.state,
+            connect_protocol::transitions::OperationState::Accepted
+        );
+        assert!(admitted.effects.is_empty());
+        assert_eq!(live(&call, &leg.record), Some(phase));
+
+        let mut device = replace_support::http_as(&call.f, &scene.desk.config.credential).await;
+        let end = replace_support::scope(&call.cid, Some(&leg.connection), Some("end-own"));
+        scene
+            .candidate
+            .send_value(
+                "connection.end",
+                json!({"reason_code":1000,"reason":"finished"}),
+                end,
+            )
+            .await
+            .unwrap();
+        replace_support::wait_state(
+            (&call.f, &scene.desk.identity),
+            &mut device,
+            &call.cid,
+            Some(&leg.connection),
+            "end-own",
+            &["completed"],
+            Duration::from_secs(10),
+        )
+        .await;
+        assert_eq!(live(&call, &leg.record), Some(phase));
+        scene.desk.cancel(&call, &operation).await;
+        decided(&mut events, &leg.record, row, SOON).await;
+        let ended = scene.desk.ended(&call, &operation, "cancelled").await;
+        assert_eq!(ended["record_id"], admitted.record_id);
+        decided(
+            &mut events,
+            &leg.record,
+            "ORCH-CONSULT/candidate-isolated",
+            Duration::from_secs(12),
+        )
+        .await;
+        scene.public(AGAIN, "original call after departure").await;
+        silent(&scene.at_caller, &[PRIVATE, CONSULTED], "private traffic");
+        silent(&scene.at_consulted, &[AGAIN, CALLER], "departed consultant");
+    })
+    .await;
+    scene.close(call).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unpublished_handoff_loses_its_consulted_device() {
+    cancelled_after_departure(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unsubmitted_return_loses_its_consulted_device() {
+    cancelled_after_departure(false).await;
+}
