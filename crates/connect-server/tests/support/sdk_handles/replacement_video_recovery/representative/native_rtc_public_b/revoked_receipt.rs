@@ -68,6 +68,22 @@ pub(super) fn result(
     assert_eq!(quiet["record_id"], record);
     assert_eq!(quiet["target"], candidate);
     assert_eq!(quiet["before"], quiet["after"]);
+    // A row of sound may arrive after the count at closure only if its
+    // samples began before the browser's own disconnect request and within
+    // the playout depth after the revocation started. `after` excludes them.
+    const PLAYOUT_DEPTH_MS: f64 = 60.0;
+    let late = &quiet["rows_begun_before_closure"];
+    let disconnect = late["disconnect_context_s"].as_f64().unwrap();
+    let rows = late["rows"].as_array().unwrap();
+    assert!(rows.len() <= 3, "{late}");
+    for row in rows {
+        assert_eq!(row["identified"], true, "{late}");
+        assert!(row["context_begin_s"].as_f64().unwrap() < disconnect, "{late}");
+        assert!(
+            row["delivered_ms"].as_f64().unwrap() - 20.0 <= started + PLAYOUT_DEPTH_MS,
+            "{late} revocation started {started}"
+        );
+    }
     for field in ["draws", "frames", "samples"] {
         assert!(quiet["after"][field].as_u64().is_some_and(|n| n > 0));
     }
