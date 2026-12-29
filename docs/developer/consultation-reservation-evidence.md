@@ -29,7 +29,7 @@ the exact decision sequence and original record.
 The [native worker](../../crates/connect-service/src/canonical_native/worker.rs#L249)
 requires adapter absence and the exact negotiation's retirement fact before
 [projecting a closed physical peer](../../crates/connect-service/src/canonical_media/lifetime.rs#L204)
-into the Session. The [attachment owner](../../crates/connect-service/src/session_runtime/attachments.rs#L424)
+into the Session. The [attachment owner](../../crates/connect-service/src/session_runtime/attachments.rs#L489)
 checks the registration and generation again. A live peer or a different
 incarnation cannot supply this observation. The registry, retirement notice and
 durable settlement retain their original commit ordering. The
@@ -77,7 +77,7 @@ establishes a signed server path.
 | [YAML-067](validation/rules.html#YAML-067) | [Ephemeral admission](../../crates/connect-session-runtime/src/session/consultation/tests.rs#L301) | The library permits an unrecorded consultation. [Gate 6](../connect-gate-6-implementation.html#L116) and [the admission contract](../../contracts/connect-operations.md#L74) require durable admission. Both [service](../../crates/connect-service/src/canonical_consultation/live.rs#L415) and [Store](../../crates/connect-store/src/transitions/handoff_control/chart.rs#L90) request the durable variant. |
 | [YAML-187](validation/rules.html#YAML-187) | [Cancel during reservation](../../crates/connect-session-runtime/src/session/consultation/tests.rs#L387) | An authorized cancellation would need to reach the owner before the answer. The current command waits for the same writer. |
 | [YAML-193](validation/rules.html#YAML-193) | [Withdrawal during reservation](../../crates/connect-session-runtime/src/session/consultation/tests.rs#L420) | A newer membership epoch must arrive before the answer. A physical departure alone selects another row. |
-| [YAML-204](validation/rules.html#YAML-204) and [205](validation/rules.html#YAML-205) | [Guard checks](../../crates/connect-session-runtime/src/session/consultation/tests.rs#L920) and [issued cut](../../crates/connect-session-runtime/src/session/consultation/tests.rs#L841) | Require an applied switch, revocation of the same successor and the actual presence of the remote at [publication](../../crates/connect-service/src/session_runtime/attachments.rs#L283). Preserve the incumbent until the switch is confirmed. Never grant the revoked successor permission from a historical receipt. |
+| [YAML-204](validation/rules.html#YAML-204) and [205](validation/rules.html#YAML-205) | [Guard checks](../../crates/connect-session-runtime/src/session/consultation/tests.rs#L920) and [issued cut](../../crates/connect-session-runtime/src/session/consultation/tests.rs#L841) | Require an applied switch, revocation of the same successor and the actual presence of the remote at [publication](../../crates/connect-service/src/session_runtime/attachments.rs#L300). Preserve the incumbent until the switch is confirmed. Never grant the revoked successor permission from a historical receipt. |
 | [YAML-281](validation/rules.html#YAML-281) | [Move still running when the hold ends](../../crates/connect-session-runtime/src/session/consultation/tests.rs#L574) | Observe a real device move, confirmed agent departure and a reachable remote. [Presence](../../contracts/connect-events.md#participant-connected-presence) must reflect the resulting participant set. |
 
 The original focused run log has SHA-256

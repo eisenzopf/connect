@@ -6726,7 +6726,7 @@
   }
  },
  "crates/connect-service/src/canonical_handoff.rs": {
-  "sha256": "43b112cea0259a403d7a83e79da5290ecb74b70d20cec03f0af47704bdbf8cae",
+  "sha256": "2e3862f84598f8708b14fd34940ba4460294fb11da54dccae9eac79beee2a49b",
   "sites": {
    "320": [
     [
@@ -6739,16 +6739,16 @@
    "622": [
     [
      622,
-     1039,
+     1057,
      "Runtime::apply_handoff"
     ],
     []
    ],
    "1182": [
     [
-     1182,
-     1244,
-     "Runtime::settle_original_handoff"
+     1162,
+     1184,
+     "Runtime::settle_uncertain_handoff"
     ],
     []
    ]
@@ -16623,29 +16623,25 @@
   }
  },
  "crates/connect-store/src/peer_authority/connection_media/session_offer.rs": {
-  "sha256": "dbb93bcec857c93a4d3e490a6e13bae201596be1dc5ff3e211721e656ada443d",
+  "sha256": "a5e568fbd8cc7b6878f48a8ef84576c8da2f58fa919bfd4d720691d982705f87",
   "sites": {
    "105": [
-    [
-     105,
-     115,
-     "Active::ready_sequence"
-    ],
+    null,
     []
    ],
    "193": [
     [
-     193,
-     204,
-     "Active::signal_facts"
+     190,
+     195,
+     "Active::view"
     ],
     []
    ],
    "330": [
     [
+     316,
      330,
-     332,
-     "SessionOfferLease::publish_ready"
+     "SessionOfferLease::candidate"
     ],
     []
    ]
@@ -16681,7 +16677,7 @@
   }
  },
  "crates/connect-store/src/peer_authority/connection_media/session_offer/credential.rs": {
-  "sha256": "2c4b810eda80f19846e9caf55e19ccb94cec2158d14b86c7425a60bf66a1896f",
+  "sha256": "93b92d4e2ecd84f1627cac67ceee321bc13aa31a07096d93c63347c5fb06cd8a",
   "sites": {
    "204": [
     [
@@ -16694,17 +16690,13 @@
    "219": [
     [
      219,
-     317,
+     318,
      "NativeMediaOrigin::stage_session_credential"
     ],
     []
    ],
    "319": [
-    [
-     319,
-     355,
-     "NativeMediaOrigin::bind_session_credential"
-    ],
+    null,
     []
    ]
   }

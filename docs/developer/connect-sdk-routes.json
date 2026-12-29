@@ -3559,7 +3559,7 @@
       {
         "layer": "service",
         "fn": "Runtime::settle_original_handoff",
-        "ref": "crates/connect-service/src/canonical_handoff.rs:1182",
+        "ref": "crates/connect-service/src/canonical_handoff.rs:1200",
         "note": "Record the applied attempt and request the final operation result."
       },
       {
