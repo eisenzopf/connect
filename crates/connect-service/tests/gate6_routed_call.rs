@@ -252,6 +252,12 @@ async fn a_call_over_the_limit_is_refused_and_an_ended_call_gives_its_place_back
     let saved = f.commits();
     assert_eq!(f.invite("call-3").unwrap_err().code, "capacity-exceeded");
     assert_eq!(f.commits(), saved, "a call over the limit writes nothing");
+    // The refused call left no place behind: once the open call has
+    // ended, the Store holds none.
+    f.store
+        .end_routed_inbound_session(&second.session.id, "caller-hung-up")
+        .unwrap();
+    assert!(f.drained(), "a refused call holds no place in the Store");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
