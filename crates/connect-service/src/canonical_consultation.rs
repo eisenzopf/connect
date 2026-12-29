@@ -118,6 +118,35 @@ impl Drop for Job {
     }
 }
 
+/// Observe one inline publication. Core errors prove non-application. A
+/// panic can instead lose the answer after the switch. Deliver exactly that
+/// uncertainty to the Session before resuming the panic. The durable attempt
+/// keeps its existing deadline and original for reconciliation. Never reissue.
+pub(crate) async fn observe_switch<T, E>(
+    switch: impl std::future::Future<Output = std::result::Result<T, E>>,
+    lost: impl FnOnce(),
+) -> std::result::Result<T, E> {
+    use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+    use std::task::Poll;
+    let mut switch = std::pin::pin!(switch);
+    let result = std::future::poll_fn(|cx| {
+        match catch_unwind(AssertUnwindSafe(|| {
+            std::future::Future::poll(switch.as_mut(), cx)
+        })) {
+            Ok(progress) => progress.map(Ok),
+            Err(panic) => Poll::Ready(Err(panic)),
+        }
+    })
+    .await;
+    match result {
+        Ok(answer) => answer,
+        Err(panic) => {
+            lost();
+            resume_unwind(panic)
+        }
+    }
+}
+
 impl Runtime {
     /// What Core did is a fact. The Session may only have left the step that
     /// waited for it.
@@ -539,7 +568,7 @@ impl Runtime {
             NotSwitched::in_use,
             || {
                 let held = first.take();
-                let (attempt, plan, sid) = (&attempt, &plan, &sid);
+                let (attempt, plan, sid, record) = (&attempt, &plan, &sid, &record);
                 async move {
                     let store = &self.media.store;
                     let read = match held {
@@ -565,16 +594,29 @@ impl Runtime {
                     // that nothing changed. In a task of its own a dropped
                     // waiter would prove nothing. A panic records nothing,
                     // and the original then ends `unknown`.
-                    let asked = self
-                        .core
-                        .start_private_consultation_with_held(
-                            sid,
-                            plan.clone(),
-                            until.min(tokio::time::Instant::now() + Duration::from_secs(left)),
-                            invocation.cancel.clone(),
-                            &invocation,
-                        )
-                        .await;
+                    let asked = observe_switch(
+                        async {
+                            let result = self
+                                .core
+                                .start_private_consultation_with_held(
+                                    sid,
+                                    plan.clone(),
+                                    until.min(
+                                        tokio::time::Instant::now() + Duration::from_secs(left),
+                                    ),
+                                    invocation.cancel.clone(),
+                                    &invocation,
+                                )
+                                .await;
+                            #[cfg(feature = "test-support")]
+                            if result.is_ok() {
+                                self.media.switch_faults.answered();
+                            }
+                            result
+                        },
+                        || self.tell_session(sid.as_str(), record, Report::Unknown),
+                    )
+                    .await;
                     match asked {
                         Ok((outcome, handle)) => Ok((outcome, handle, invocation)),
                         // The invocation ends here, with the read, its
@@ -612,8 +654,6 @@ impl Runtime {
             }
         };
         let (outcome, handle, invocation) = applied;
-        #[cfg(feature = "test-support")]
-        self.media.switch_faults.answered();
         let observation = outcome_record(&outcome);
         let receipt =
             crate::canonical_runtime::capture_audience_metadata(handle.audience().commit())

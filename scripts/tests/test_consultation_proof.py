@@ -68,13 +68,28 @@ class ConsultationProof(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing test suites"):
             collector["artifacts"]('{"reason":"build-finished","success":true}')
 
-    def test_selectors_are_unique_top_level_tests(self):
+    def test_selectors_have_unique_sources_and_exact_qualified_names(self):
+        sources = set()
         for suite, selectors in collector["CASES"].items():
-            source = (ROOT / collector["TESTS"] / f"{suite}.rs").read_text()
             self.assertTrue(selectors)
-            self.assertEqual(len(selectors), len(set(selectors)))
             for selector in selectors:
-                self.assertEqual(source.count(f"\nasync fn {selector}() {{"), 1, selector)
+                source = collector["binding"](suite, selector)
+                self.assertNotIn(source, sources)
+                sources.add(source)
+                path, name = source.split("#")
+                self.assertEqual((ROOT / path).read_text().count(f"\nasync fn {name}() {{"), 1, selector)
+                self.assertEqual(selector.split("::")[-1], name)
+
+    def test_another_module_cannot_supply_a_nested_test(self):
+        suite = "behaviour_private_consultation"
+        selector = next(s for s in collector["CASES"][suite] if "::" in s)
+        name = selector.split("::")[-1]
+        self.assertEqual(collector["binding"](suite, selector),
+                         f"crates/connect-server/tests/behaviour/private_switch_faults.rs#{name}")
+        with self.assertRaises(ValueError):
+            collector["binding"](suite, name)
+        with self.assertRaises(ValueError):
+            collector["decisions"](LOG.replace("example", name), selector, {ROW})
 
 
 class ReviewedConsultationProof(unittest.TestCase):

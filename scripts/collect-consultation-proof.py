@@ -31,6 +31,7 @@ CASES = {
         "an_agent_revoked_after_the_claim_switches_nobody",
         "a_person_revoked_after_the_claim_is_not_switched_in",
         "nobody_joins_after_the_deadline",
+        "somebody_who_was_removed_and_added_again_is_not_the_one_who_was_asked",
     ],
     "behaviour_consultation_leaving": [
         "a_revocation_is_not_held_up_by_a_waiting_consultation",
@@ -42,12 +43,34 @@ CASES = {
     ],
     "behaviour_private_consultation": [
         "two_ordinary_callers_consult_return_and_hand_off_without_leaking_private_audio",
+        "private_switch_faults::a_refused_switch_ends_as_failed_and_the_next_request_works",
+        "private_switch_faults::an_unproven_switch_is_never_given_a_result_and_the_call_can_still_end",
     ],
     "behaviour_consult_after_handoff": [
         "ask_return_ask_and_hand_over_after_a_consulted_handoff",
         "a_consultation_that_cannot_start_ends_as_failed_with_a_reason",
     ],
 }
+
+
+def binding(suite, selector):
+    """Bind the qualified libtest selector to its exact Rust module and function."""
+    root = TESTS / f"{suite}.rs"
+    path = root
+    module, _, function = selector.rpartition("::")
+    if (not re.fullmatch("[a-z0-9_]+", function)
+            or selector not in CASES.get(suite, ())):
+        raise ValueError("Unknown consultation selector " + selector)
+    if module:
+        if (suite, module) != ("behaviour_private_consultation", "private_switch_faults"):
+            raise ValueError("Unknown consultation module " + module)
+        path = TESTS / "behaviour/private_switch_faults.rs"
+        declaration = f'#[path = "{path.relative_to(TESTS)}"]\nmod {module};'
+        if (ROOT / root).read_text().count(declaration) != 1:
+            raise ValueError("Missing exact consultation module " + module)
+    if (ROOT / path).read_text().count(f"\nasync fn {function}() {{") != 1:
+        raise ValueError("Missing exact consultation function " + function)
+    return f"{path}#{function}"
 
 
 def sha(path):
@@ -141,6 +164,10 @@ def collect(directory, report):
     live, pending = rules()
     report["open"] = sorted(pending)
     report["inputs"] = {str(p): sha(ROOT / p) for p in (MASTER, MODEL, Path("Cargo.lock"))}
+    sources = {TESTS / f"{suite}.rs" for suite in CASES}
+    sources.update(Path(binding(suite, selector).split("#")[0])
+                   for suite in CASES for selector in CASES[suite])
+    report["sources"] = {str(path): sha(ROOT / path) for path in sorted(sources)}
     env = {**os.environ, "RUST_LOG": TARGET + "=debug"}
     env.pop("RUST_TEST_NOCAPTURE", None)
     report["environment"] = {k: env.get(k) for k in ("RUST_LOG", "RUST_MIN_STACK", "CARGO_NET_OFFLINE")}
@@ -165,10 +192,10 @@ def collect(directory, report):
         binary = binaries[suite]
         for selector in selectors:
             log = directory / f"{suite}.{selector}.log"
-            source = f"{TESTS}/{suite}.rs#{selector}"
+            source = binding(suite, selector)
             cmd = [str(binary), "--exact", selector, "--show-output", "--test-threads=1", "--color=never"]
             print(f"Running {suite}::{selector}", flush=True)
-            run = {"source": source, "command": cmd, "log": log.name}
+            run = {"source": source, "suite": suite, "selector": selector, "command": cmd, "log": log.name}
             runs.append(run)
             try:
                 with log.open("xb") as output:

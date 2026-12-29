@@ -138,3 +138,36 @@ fn a_consultation_that_never_started_names_one_public_reason() {
     let moved = scene_moved(Error::new("authority-unavailable", ""));
     assert_eq!(moved.code, "authority-busy");
 }
+
+#[tokio::test]
+async fn only_a_lost_switch_answer_reports_uncertainty_and_never_retries() {
+    use super::observe_switch;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for result in [Ok(()), Err("refused")] {
+        let observed = observe_switch(std::future::ready(result), || panic!("known answer")).await;
+        assert_eq!(observed, result);
+    }
+    let mut waiting = Box::pin(observe_switch(
+        std::future::pending::<Result<(), ()>>(),
+        || panic!("a dropped inline wait is not a lost answer"),
+    ));
+    tokio::select! { biased;
+        _ = &mut waiting => panic!("not ready"),
+        _ = std::future::ready(()) => (),
+    }
+    drop(waiting);
+    let reports = Arc::new(AtomicUsize::new(0));
+    let observed = reports.clone();
+    let task = tokio::spawn(observe_switch::<(), ()>(
+        async {
+            tokio::task::yield_now().await;
+            panic!("original switch")
+        },
+        move || {
+            observed.fetch_add(1, Ordering::SeqCst);
+        },
+    ));
+    let panic = task.await.unwrap_err().into_panic();
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"original switch"));
+    assert_eq!(reports.load(Ordering::SeqCst), 1);
+}

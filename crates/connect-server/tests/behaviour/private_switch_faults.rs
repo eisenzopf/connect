@@ -23,6 +23,10 @@ pub(super) struct Scene {
 }
 impl Scene {
     pub(super) async fn new() -> (Call, Self) {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+            .with_test_writer()
+            .try_init();
         let mut call = replace_support::call().await;
         let (desk, candidate) = Desk::new(&mut call).await;
         let scene = Self {
@@ -512,22 +516,25 @@ async fn an_unproven_switch_is_never_given_a_result_and_the_call_can_still_end()
         on_air(&call, voices.clone(), async {
             let s = &mut scene;
             s.public(PUBLIC, "before").await;
-            if step == "consult" {
+            let (leg, waiting) = if step == "consult" {
                 s.faults.arm(fault);
-                s.ask(&call, step).await;
+                (s.ask(&call, step).await, "uncertain")
             } else {
                 let leg = s.consult(&call, "consult").await;
                 s.faults.arm(fault);
                 s.desk.ask_back(&call, &leg, step).await;
-            }
+                (leg, "restoring")
+            };
             let until = Instant::now() + SOON;
             while !s.faults.happened() {
                 assert!(Instant::now() < until, "{step} {fault:?}");
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
             s.stays_open(&call, step).await;
+            assert_eq!(live(&call, &leg.record), Some(waiting));
             s.desk.cancel(&call, step).await;
             s.stays_open(&call, step).await;
+            assert_eq!(live(&call, &leg.record), Some(waiting));
         })
         .await;
         scene.hang_up(&mut call).await;
