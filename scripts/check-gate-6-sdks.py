@@ -147,6 +147,11 @@ def verdict(states, unchanged):
     return unchanged and not states['unresolved']
 
 
+def installed_node_manifest(directory):
+    dist = directory / 'node/project/node_modules/@rudeless/connect/dist'
+    return {str(file.relative_to(dist)): digest(file) for file in dist.rglob('*') if file.is_file()}
+
+
 def verify_evidence(directory):
     """Reconstruct SDK coverage from one clean ARM64 run and its individual test logs."""
     def require(condition, reason):
@@ -163,7 +168,13 @@ def verify_evidence(directory):
     require(not parity.problems(ROOT) and not parity.gaps(), 'incomplete SDK method bindings')
     for field, keys in [('packages', {'npm_archive_sha256', 'installed_node_sha256', 'python_wheel_sha256'}),
                         ('programs', set(BINARIES) | {'connect'})]:
-        hashes = report[field]
+        hashes = dict(report[field])
+        if field == 'packages':
+            files = installed_node_manifest(directory)
+            require('index.js' in files and hashes.get('installed_node_sha256') == files,
+                    'installed Node distribution differs from the SDK run')
+            hashes = {key: value for key, value in hashes.items() if key != 'installed_node_sha256'}
+            keys = keys - {'installed_node_sha256'}
         require(set(hashes) == keys and all(isinstance(h, str) and re.fullmatch(r'[0-9a-f]{64}', h)
                                             for h in hashes.values()), f'missing or malformed {field} hashes')
     tests = report['tests']

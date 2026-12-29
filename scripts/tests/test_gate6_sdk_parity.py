@@ -94,6 +94,9 @@ class Verdict(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             directory = Path(work)
             (directory / 'logs').mkdir()
+            dist = directory / 'node/project/node_modules/@rudeless/connect/dist'
+            dist.mkdir(parents=True)
+            (dist / 'index.js').write_text('export {}')
             tests = results()
             for item in tests:
                 function = item['function']
@@ -103,7 +106,8 @@ class Verdict(unittest.TestCase):
             table = runner.table(tests)
             report = dict(schema='connect-gate6-sdk-parity/1', task='G6-070', platform='Linux aarch64',
                           preparation_only=False, source_unchanged=True, commit='test-commit', passed=True,
-                          packages={k: 'a'*64 for k in ('npm_archive_sha256', 'installed_node_sha256', 'python_wheel_sha256')},
+                          packages={'npm_archive_sha256': 'a'*64, 'python_wheel_sha256': 'b'*64,
+                                    'installed_node_sha256': runner.installed_node_manifest(directory)},
                           programs={k: 'b'*64 for k in [*runner.BINARIES, 'connect']}, table=table, tests=tests,
                           cells=Counter(c['state'] for row in table.values() for c in row.values()))
 
@@ -118,6 +122,10 @@ class Verdict(unittest.TestCase):
                             dict(packages={}), dict(programs={}), dict(passed=False)):
                 with self.subTest(fields=list(changes)), self.assertRaises(ValueError):
                     verify(**changes)
+            (dist / 'extra.js').write_text('export {}')
+            with self.assertRaisesRegex(ValueError, 'installed Node'):
+                verify()
+            (dist / 'extra.js').unlink()
             log.write_text("test other ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored;\n")
             with self.assertRaisesRegex(ValueError, 'changed log'):
                 verify()
