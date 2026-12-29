@@ -21,6 +21,8 @@ Rules of this page:
 Sources: the two independent reviews of the Gate 6 repairs (27 and 28 December 2026) and the
 contract and test maintenance work of the same days.
 
+See the [v0.1.1 Linux candidate tracker](../releases/v0.1.1.md) for current verification.
+
 ## Integration on main
 
 The [integration merge](https://github.com/eisenzopf/connect/commit/236339d3d8cae903fa4abdcfa9f6b50e27a32735) includes

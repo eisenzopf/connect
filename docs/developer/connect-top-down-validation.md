@@ -115,7 +115,7 @@ Run from the repository root. The normal integrity check uses the committed func
 ```sh
 python3 -B scripts/check-top-down-validation.py --self-test
 python3 -B scripts/check-runtime-edit-plan.py --diff --self-test
-python3 -B scripts/check-top-down-validation.py --strict
+python3 -B scripts/check-top-down-validation.py --strict --sdk-results .local/gate-6/sdk-011
 ```
 
 For regeneration after reviewing the existing [master links and source references](connect-orchestration-verification-guide.md), first regenerate the underlying contract register. A new canonical item needs an explicit number allocation. Review additions to the number register before committing. Never recycle an issued number.
@@ -132,6 +132,11 @@ python3 -B scripts/check-top-down-validation.py --self-test
 The function index checks the writer inventory before indexing. Use the same Python environment for both scripts and review changed writer ownership in the [writer inventory](connect-writer-inventory.html).
 
 The syntax index covers the reviewed references, including the shared SDK and server routes. It records enclosing definitions and calls at the cited lines. It does not infer runtime dispatch from matching names. Implementation steps, document pointers and shared scope remain separate from executable behavior. The strict check follows the ledger and rejects unqualified work.
+
+Strict verification checks the G6-070 evidence from the same clean commit. Preserve the
+installed Node files, package archives, Linux executables, result table and per-test logs
+under the run directory. The frozen API records the specification at approval. Its historical
+flags stay unchanged. See the [v0.1.1 release checks](../releases/v0.1.1.md).
 
 ## Runtime workstreams
 
