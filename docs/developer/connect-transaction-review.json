@@ -145,7 +145,7 @@
       "refs": [
         "crates/connect-service/src/canonical_sessions.rs:163",
         "crates/connect-service/src/canonical_sessions.rs:197",
-        "crates/connect-service/src/session_runtime/membership_journal/host.rs:270",
+        "crates/connect-service/src/session_runtime/membership_journal/host.rs:267",
         "crates/connect-durable/src/session_journal.rs:1206",
         "crates/connect-durable/src/session_journal.rs:1326"
       ],
@@ -2174,9 +2174,9 @@
           "why": "Return the active directory when the generation matches. Reconcile and republish only on activation or invalidation.",
           "guard": "Change membership during activation and refuse the stale generation before exposing its directory.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:785",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:789",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:798"
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:782",
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:786",
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:795"
           ]
         },
         {
@@ -2301,7 +2301,7 @@
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:62",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:517",
             "crates/connect-service/src/session_runtime/membership_journal.rs:960",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:626"
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:623"
           ]
         },
         {
@@ -2354,7 +2354,7 @@
           ]
         }
       ],
-      "route_sha256": "0011cc15abf204e5a452fe2c45725f57b95615c631c2da8c89519a2cd058acdb"
+      "route_sha256": "81a955f89db4c930d533b86997b040ae82c05942b55e53929dc86ebdb4ef87f9"
     },
     "session.accept": {
       "stages": [
@@ -2486,9 +2486,9 @@
           "why": "Return the active directory when the generation matches. Reconcile and republish only on activation or invalidation.",
           "guard": "Change membership during activation and refuse the stale generation before exposing its directory.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:785",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:789",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:798"
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:782",
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:786",
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:795"
           ]
         },
         {
@@ -2634,7 +2634,7 @@
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:62",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:517",
             "crates/connect-service/src/session_runtime/membership_journal.rs:960",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:626"
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:623"
           ]
         },
         {
@@ -2676,7 +2676,7 @@
           ]
         }
       ],
-      "route_sha256": "1d0403f48ceb284a2969ea254f75abf447ea0e21465c7a6183ad4b2d67d0de6a"
+      "route_sha256": "53476b49d5daf84b12c19383ed1f8d2a6b0b9a61163d0749484cc82e45c84f36"
     },
     "session.reject": {
       "stages": [
@@ -2808,9 +2808,9 @@
           "why": "Return the active directory when the generation matches. Reconcile and republish only on activation or invalidation.",
           "guard": "Change membership during activation and refuse the stale generation before exposing its directory.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:785",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:789",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:798"
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:782",
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:786",
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:795"
           ]
         },
         {
@@ -2830,7 +2830,7 @@
           "why": "Bind the actor, deadline and original key, then check access to the affected identities and the current appearance.",
           "guard": "A manager who lost the required scope or a readmitted actor with a new epoch must not replay the old receipt.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:870",
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:867",
             "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:248",
             "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:273"
           ]
@@ -2966,7 +2966,7 @@
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:62",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:517",
             "crates/connect-service/src/session_runtime/membership_journal.rs:960",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:626"
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:623"
           ]
         },
         {
@@ -3008,7 +3008,7 @@
           ]
         }
       ],
-      "route_sha256": "cbc449b510543ebef0f37933d8091612125069af98379ee84a01d45743cd6c44"
+      "route_sha256": "48fde51f1eb288229e950b1cc5c9dff0f05c8f2c952609ff0ceea36e059c1afc"
     },
     "session.cancel": {
       "stages": [
@@ -3140,9 +3140,9 @@
           "why": "Return the active directory when the generation matches. Reconcile and republish only on activation or invalidation.",
           "guard": "Change membership during activation and refuse the stale generation before exposing its directory.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:785",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:789",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:798"
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:782",
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:786",
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:795"
           ]
         },
         {
@@ -3151,7 +3151,7 @@
           "why": "Bind the actor, deadline and original key, then check access to the affected identities and the current appearance.",
           "guard": "A manager who lost the required scope or a readmitted actor with a new epoch must not replay the old receipt.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:870",
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:867",
             "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:248",
             "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:273"
           ]
@@ -3276,7 +3276,7 @@
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:62",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:517",
             "crates/connect-service/src/session_runtime/membership_journal.rs:960",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:626"
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:623"
           ]
         },
         {
@@ -3318,7 +3318,7 @@
           ]
         }
       ],
-      "route_sha256": "535737fdfdafd8af1a4492e61b70bd27cd71b3fc523ccb6e5414cc7cba733a7b"
+      "route_sha256": "8a2e038fee470b4fa1bc36d0c8c60d7f16aed1ba95c039060ee977064f48b0d3"
     },
     "session.consult": {
       "stages": [
@@ -3669,7 +3669,7 @@
             "crates/connect-store/src/transitions/native_handoffs/owned_journal.rs:214",
             "crates/connect-service/src/canonical_handoff/managed_final.rs:310",
             "crates/connect-service/src/canonical_handoff/managed_final/publication.rs:190",
-            "crates/connect-service/src/canonical_handoff.rs:1172"
+            "crates/connect-service/src/canonical_handoff.rs:1171"
           ]
         },
         {
@@ -3717,7 +3717,7 @@
           ]
         }
       ],
-      "route_sha256": "89324b6bb4c2896b3c20f2aca0997ef4e9123ee98a7c9c4fa95f73e148e87965"
+      "route_sha256": "7f1074a5c9834dd9aac3dcaa97cabb32d3478c6c3ab1d23c484eac29afa411b2"
     },
     "session.update": {
       "stages": [
@@ -3849,9 +3849,9 @@
           "why": "Return the active directory when the generation matches. Reconcile and republish only on activation or invalidation.",
           "guard": "Change membership during activation and refuse the stale generation before exposing its directory.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:785",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:789",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:798"
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:782",
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:786",
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:795"
           ]
         },
         {
@@ -3987,7 +3987,7 @@
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:62",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:517",
             "crates/connect-service/src/session_runtime/membership_journal.rs:960",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:626"
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:623"
           ]
         },
         {
@@ -4041,7 +4041,7 @@
           ]
         }
       ],
-      "route_sha256": "2599aee9510fec0cb78bdf0cfbe4c2d2fc413760d8063435eeae1bb2dd60b635"
+      "route_sha256": "9ed84b5fa5b25d55a9aa7963edd162d1bd04c15b57e02e4613ad89f2012a6987"
     },
     "session.end": {
       "stages": [
@@ -4173,9 +4173,9 @@
           "why": "Return the active directory when the generation matches. Reconcile and republish only on activation or invalidation.",
           "guard": "Change membership during activation and refuse the stale generation before exposing its directory.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:785",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:789",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:798"
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:782",
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:786",
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:795"
           ]
         },
         {
@@ -4184,7 +4184,7 @@
           "why": "Bind the actor, deadline and original key, then check access to the affected identities and the current appearance.",
           "guard": "A manager who lost the required scope or a readmitted actor with a new epoch must not replay the old receipt.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:870",
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:867",
             "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:248",
             "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:273"
           ]
@@ -4266,7 +4266,7 @@
           "why": "Physical release requires a durable private issue and correlated confirmation. A confirmed retry joins settlement without repeating the side effect.",
           "guard": "Check current authority at the issue commit and again on disclosure. Always settle a confirmed physical outcome.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:358",
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:355",
             "crates/connect-service/src/session_runtime/membership_journal/end_attempt.rs:419",
             "crates/connect-session-runtime/src/membership/lifecycle/staging/media.rs:245",
             "crates/connect-service/src/session_runtime/membership_journal/end_attempt.rs:478",
@@ -4332,7 +4332,7 @@
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:62",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:517",
             "crates/connect-service/src/session_runtime/membership_journal.rs:960",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:626"
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:623"
           ]
         },
         {
@@ -4374,7 +4374,7 @@
           ]
         }
       ],
-      "route_sha256": "ffd7ec1c84a04a2ccc9ebe0331aeded17498691bd4b1e947b72c6f61118d24be"
+      "route_sha256": "d293a7ac476c3d49711cab15078db4c7075c8d837b5e07ee95b244eff7caa164"
     },
     "connection.offer": {
       "stages": [
@@ -4820,7 +4820,7 @@
           ]
         }
       ],
-      "route_sha256": "9854f179c2790769bb96a778c8c415cee3c6fb767cbab8f87d5c21451144eb6c"
+      "route_sha256": "3a44fe0eb2895ce1cb1d6e92f4182a4cf89e83a723477900f38e1b92e724a8b9"
     },
     "connection.end": {
       "stages": [
@@ -5408,7 +5408,7 @@
             "crates/connect-store/src/transitions/actions.rs:210",
             "crates/connect-store/src/transitions/actions.rs:308",
             "crates/connect-store/src/transitions/actions.rs:335",
-            "crates/connect-service/src/canonical_operations.rs:227"
+            "crates/connect-service/src/canonical_operations.rs:235"
           ]
         },
         {
@@ -5438,7 +5438,7 @@
           ]
         }
       ],
-      "route_sha256": "7bf66cc398e28b1035bb17684a5bc1dc50be3b7bdc82cbcd7b32e6530a660d0d"
+      "route_sha256": "26478591198f21dba3abf90c9a37138d3a0b7ed2dce8cdcb5de3cddd3568e8ed"
     },
     "operation.cancel": {
       "stages": [
@@ -5611,7 +5611,7 @@
           ]
         }
       ],
-      "route_sha256": "01259cb22bdc94a0b4e11d7f52a5fe008640d3d43e8b015e724b518a363f9079"
+      "route_sha256": "1e1420d9699cc872ef14a40f7eccbc40f30d009a782894f88da98d867ca315ce"
     },
     "operation.reconcile": {
       "stages": [
@@ -5755,7 +5755,7 @@
           ]
         }
       ],
-      "route_sha256": "7aae43fd5d0bd77fe73796c9a16324d6a34f823d1af3aa46e69a7649f9296d06"
+      "route_sha256": "e08e64c2e15b83ab5f9357e9582ba138b9425002072531dd340bc858ad62d5cb"
     },
     "events": {
       "stages": [
@@ -6048,7 +6048,7 @@
           ]
         }
       ],
-      "route_sha256": "06de8905b0bd8c641f72d45868957e1ed0514865d77c20f87ae49e81854e137d"
+      "route_sha256": "5dd2b864f9d6c5794baecb00d875a88ef8cd3574525691958373a0473053a6ef"
     },
     "message.history": {
       "stages": [

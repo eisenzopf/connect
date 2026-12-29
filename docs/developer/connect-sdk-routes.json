@@ -1075,13 +1075,13 @@
       {
         "layer": "service",
         "fn": "Writer::activate",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:782",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:779",
         "note": "Reuse the current provisioned generation or reconcile the directory."
       },
       {
         "layer": "service",
         "fn": "Writer::admission",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:870",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:867",
         "note": "Resolve the actor, original session key and deadline bounded by credential expiry."
       },
       {
@@ -1328,7 +1328,7 @@
       {
         "layer": "service",
         "fn": "Host::publish",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:581",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:578",
         "note": "Project the current roster for Store consumers."
       },
       {
@@ -1346,7 +1346,7 @@
       {
         "layer": "service",
         "fn": "Host::dispatch",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:626",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:623",
         "note": "Dispatch the committed decision’s effects and wake the owning deadline shard."
       },
       {
@@ -1655,7 +1655,7 @@
       {
         "layer": "service",
         "fn": "Writer::activate",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:782",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:779",
         "note": "Reuse the current provisioned generation or reconcile the directory."
       },
       {
@@ -1667,7 +1667,7 @@
       {
         "layer": "service",
         "fn": "Writer::admission",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:870",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:867",
         "note": "Resolve the actor, original session key and deadline bounded by credential expiry."
       },
       {
@@ -1911,7 +1911,7 @@
       {
         "layer": "service",
         "fn": "Host::publish",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:581",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:578",
         "note": "Project the current roster for Store consumers."
       },
       {
@@ -1929,7 +1929,7 @@
       {
         "layer": "service",
         "fn": "Host::dispatch",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:626",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:623",
         "note": "Dispatch the committed decision’s effects and wake the owning deadline shard."
       },
       {
@@ -2181,7 +2181,7 @@
       {
         "layer": "service",
         "fn": "Writer::activate",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:782",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:779",
         "note": "Reuse the current provisioned generation or reconcile the directory."
       },
       {
@@ -2193,7 +2193,7 @@
       {
         "layer": "service",
         "fn": "Writer::admission",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:870",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:867",
         "note": "Resolve the actor, original session key and deadline bounded by credential expiry."
       },
       {
@@ -2437,7 +2437,7 @@
       {
         "layer": "service",
         "fn": "Host::publish",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:581",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:578",
         "note": "Project the current roster for Store consumers."
       },
       {
@@ -2455,7 +2455,7 @@
       {
         "layer": "service",
         "fn": "Host::dispatch",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:626",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:623",
         "note": "Dispatch the committed decision’s effects and wake the owning deadline shard."
       },
       {
@@ -2707,13 +2707,13 @@
       {
         "layer": "service",
         "fn": "Writer::activate",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:782",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:779",
         "note": "Reuse the current provisioned generation or reconcile the directory."
       },
       {
         "layer": "service",
         "fn": "Writer::admission",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:870",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:867",
         "note": "Resolve the actor, original session key and deadline bounded by credential expiry."
       },
       {
@@ -2939,7 +2939,7 @@
       {
         "layer": "service",
         "fn": "Host::publish",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:581",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:578",
         "note": "Project the current roster for Store consumers."
       },
       {
@@ -2957,7 +2957,7 @@
       {
         "layer": "service",
         "fn": "Host::dispatch",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:626",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:623",
         "note": "Dispatch the committed decision’s effects and wake the owning deadline shard."
       },
       {
@@ -3559,7 +3559,7 @@
       {
         "layer": "service",
         "fn": "Runtime::settle_original_handoff",
-        "ref": "crates/connect-service/src/canonical_handoff.rs:1172",
+        "ref": "crates/connect-service/src/canonical_handoff.rs:1171",
         "note": "Record the applied attempt and request the final operation result."
       },
       {
@@ -3846,13 +3846,13 @@
       {
         "layer": "service",
         "fn": "Writer::activate",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:782",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:779",
         "note": "Reuse the current provisioned generation or reconcile the directory."
       },
       {
         "layer": "service",
         "fn": "Writer::admission",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:870",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:867",
         "note": "Resolve the actor, original session key and deadline bounded by credential expiry."
       },
       {
@@ -4110,7 +4110,7 @@
       {
         "layer": "service",
         "fn": "Host::publish",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:581",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:578",
         "note": "Project the current roster for Store consumers."
       },
       {
@@ -4128,7 +4128,7 @@
       {
         "layer": "service",
         "fn": "Host::dispatch",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:626",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:623",
         "note": "Dispatch the committed decision’s effects and wake the owning deadline shard."
       },
       {
@@ -4404,13 +4404,13 @@
       {
         "layer": "service",
         "fn": "Writer::activate",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:782",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:779",
         "note": "Reuse the current provisioned generation or reconcile the directory."
       },
       {
         "layer": "service",
         "fn": "Writer::admission",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:870",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:867",
         "note": "Resolve the actor, original session key and deadline bounded by credential expiry."
       },
       {
@@ -4513,12 +4513,12 @@
       {
         "layer": "service",
         "fn": "Host::join_end",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:358",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:355",
         "note": "Reserve the stamped session.end and persist the private release issue. Only a correlated server ingress can select routed shutdown. A caller supplying the same reason or operation ID still selects session.end. Check the caller at issue commit. A confirmed retry resumes settlement without issuing a second release.",
         "branch_refs": [
-          "crates/connect-service/src/session_runtime/membership_journal/host.rs:275",
-          "crates/connect-service/src/session_runtime/membership_journal/host.rs:303",
-          "crates/connect-service/src/session_runtime/membership_journal/host.rs:310",
+          "crates/connect-service/src/session_runtime/membership_journal/host.rs:272",
+          "crates/connect-service/src/session_runtime/membership_journal/host.rs:300",
+          "crates/connect-service/src/session_runtime/membership_journal/host.rs:307",
           "crates/connect-service/src/session_runtime/membership_journal/end_attempt.rs:419"
         ]
       },
@@ -4528,13 +4528,13 @@
         "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging/media.rs:208",
         "note": "Fence only the stamped Session with an issued release. Authority was checked at the irreversible issue boundary.",
         "branch_refs": [
-          "crates/connect-service/src/session_runtime/membership_journal/host.rs:379"
+          "crates/connect-service/src/session_runtime/membership_journal/host.rs:376"
         ]
       },
       {
         "layer": "service",
         "fn": "Host::join_end",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:397",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:394",
         "note": "End the exact matching Core session when present and join the registered releases. A missing confirmation cannot authorize a successful final append."
       },
       {
@@ -4543,8 +4543,8 @@
         "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging/media.rs:245",
         "note": "Match the actual release to the stamped turn and bind settlement to that same issue.",
         "branch_refs": [
-          "crates/connect-service/src/session_runtime/membership_journal/host.rs:446",
-          "crates/connect-service/src/session_runtime/membership_journal/host.rs:451",
+          "crates/connect-service/src/session_runtime/membership_journal/host.rs:443",
+          "crates/connect-service/src/session_runtime/membership_journal/host.rs:448",
           "crates/connect-service/src/session_runtime/membership_journal/end_attempt.rs:478"
         ]
       },
@@ -4694,7 +4694,7 @@
       {
         "layer": "service",
         "fn": "Host::publish",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:581",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:578",
         "note": "Project the current roster for Store consumers."
       },
       {
@@ -4712,7 +4712,7 @@
       {
         "layer": "service",
         "fn": "Host::dispatch",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:626",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:623",
         "note": "Dispatch the committed decision’s effects and wake the owning deadline shard."
       },
       {
@@ -5270,7 +5270,7 @@
       {
         "layer": "service",
         "fn": "SessionRuntime::runnable",
-        "ref": "crates/connect-service/src/session_runtime.rs:658",
+        "ref": "crates/connect-service/src/session_runtime.rs:656",
         "note": "Resume on target events. Signed devices confirm preparation, allocation and muted start separately. For a telephone, record the private SIP Call-ID before the INVITE."
       },
       {
@@ -6156,7 +6156,7 @@
       {
         "layer": "runtime",
         "fn": "Runtime::session_operation",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:1013",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:1010",
         "note": "Read the Rust membership writer’s projected operation by issuer and logical ID."
       },
       {
@@ -6302,7 +6302,7 @@
       {
         "layer": "runtime",
         "fn": "Runtime::session_operation",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:1013",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:1010",
         "note": "Look up the membership projection by issuer and original ID. Codec decisions retain an independent reference and a private cancellation fact."
       },
       {
@@ -6529,7 +6529,7 @@
       {
         "layer": "runtime",
         "fn": "Runtime::session_operation",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:1013",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:1010",
         "note": "Read the Rust membership writer’s projected operation by issuer and logical ID."
       },
       {
@@ -6943,7 +6943,7 @@
       {
         "layer": "service",
         "fn": "Writer::activate",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:782",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:779",
         "note": "Activate one current directory before deriving the close scope."
       },
       {
@@ -6986,7 +6986,7 @@
       {
         "layer": "service",
         "fn": "Host::join_end",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:234",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:231",
         "note": "Fence once and join the witnessed teardown."
       },
       {
