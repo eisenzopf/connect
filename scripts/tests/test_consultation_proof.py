@@ -192,6 +192,49 @@ class ConsultationProof(unittest.TestCase):
         with self.assertRaises(ValueError):
             read((*order[:-2], direct, order[-1]))
 
+    def test_revoked_requires_distinct_consultations_and_exact_caller_outcomes(self):
+        gone, present = collector["GONE"], collector["PRESENT"]
+        a, b = collector["DURABLE"], collector["PHYSICAL"]
+        setup, fence = collector["LINKED_SETUP"], collector["FENCED"]
+        lost = "ORCH-CONSULT/handoff-revoked-at-cut"
+        kept = "ORCH-CONSULT/handoff-revoked-at-cut-remote-live"
+        live = {*collector["LINKED_ROWS"], fence, lost, kept}
+        template = LOG.splitlines()[6].replace("asked=true", "asked=false")
+
+        def read(selector, tail, *, original="first", seen=None, wrong=None, asked=None):
+            block = []
+            for row in (*setup, *tail):
+                key = original if row != wrong else "other"
+                line = template.replace(ROW, row).replace("original=consult", "original=" + key)
+                if row == asked:
+                    line = line.replace("asked=false", "asked=true")
+                block.append(line)
+            raw = LOG.replace("example", selector).replace(template, "\n".join(block))
+            return collector["decisions"](raw, selector, live, revoked=True, seen=seen)
+
+        seen = set()
+        self.assertEqual(len(read(gone, (a, b, fence, lost), seen=seen)), 8)
+        with self.assertRaisesRegex(ValueError, "Reused consultation"):
+            read(present, (b, a, kept), seen=seen)
+        self.assertEqual(len(read(present, (b, a, kept), seen=seen, original="second")), 7)
+        read(gone, (b, a, fence, lost))
+        read(present, (a, b, kept))
+        for selector, bad in [
+            (gone, (a, b, lost)), (gone, (a, fence, b, lost)), (gone, (a, b, lost, fence)),
+            (gone, (a, b, fence, kept)), (present, (a, b, fence, kept)), (present, (a, b, lost)),
+            (present, (a, b, collector["PUBLISHED"])), (present, (a, a, b, kept)),
+            (present, (a, kept)), (gone, (a, b, fence, lost, lost)),
+        ]:
+            with self.subTest(selector=selector, bad=bad), self.assertRaises(ValueError):
+                read(selector, bad)
+        with self.assertRaisesRegex(ValueError, "one consultation original"):
+            read(gone, (a, b, fence, lost), wrong=fence)
+        with self.assertRaisesRegex(ValueError, "Unexpected request"):
+            read(present, (a, b, kept), asked=kept)
+        for flag in ("additional", "linked", "settled"):
+            with self.assertRaisesRegex(ValueError, "Mixed"):
+                collector["cohort"](revoked=True, **{flag: True})
+
     def test_another_module_cannot_supply_a_nested_test(self):
         suite = "behaviour_private_consultation"
         selector = next(s for s in collector["CASES"][suite] if "::" in s)
@@ -215,7 +258,7 @@ class ReviewedConsultationProof(unittest.TestCase):
     def test_distinct_tests_and_multiple_decisions(self):
         rows, linux = self.verify(self.proof, self.live)
         later = list(self.proof.get("additional", []))
-        for name in ("linked", "settled"):
+        for name in ("linked", "settled", "revoked"):
             if name in self.proof:
                 later.append(self.proof[name])
         self.assertEqual(len(linux), 17 + sum(len(extra["rows"]) for extra in later))
@@ -399,6 +442,56 @@ class ReviewedConsultationProof(unittest.TestCase):
         del linux["sources"][path]
         with self.assertRaisesRegex(ValueError, "source inventory"):
             resolve(linux, {target}, settled=True)
+
+    def test_revoked_binds_both_exact_selectors_and_their_credential_sources(self):
+        suite = "behaviour_handoff_revocation"
+        selectors = [collector["GONE"], collector["PRESENT"]]
+        self.assertEqual(collector["REVOKED"], {suite: selectors})
+        paths = set(self.checker["REVOKED_CALLERS"])
+        runs, expected = [], {}
+        for selector in selectors:
+            target = collector["REVOKED_TARGET"][selector]
+            source = collector["binding"](suite, selector, collector["REVOKED"])
+            self.assertEqual(source, f"crates/connect-server/tests/{suite}.rs#{selector}")
+            paths.add(source.split("#")[0])
+            rows = [*collector["LINKED_SETUP"], collector["DURABLE"], collector["PHYSICAL"]]
+            if selector == collector["GONE"]:
+                rows.append(collector["FENCED"])
+            rows.append(target)
+            lines = {row: [n] for n, row in enumerate(rows, 1)}
+            runs.append(dict(suite=suite, selector=selector, source=source, decision_lines=lines))
+            expected[target] = [source]
+        linux = dict(self.proof["linux"], case_set="revoked", runs=runs, binaries={suite: "0" * 64},
+                     sources={p: self.checker["digest"]((ROOT / p).read_bytes()) for p in paths})
+        resolve = self.checker["supplemental_rows"]
+        self.assertEqual(resolve(linux, set(expected), revoked=True), expected)
+        for wrong in (runs[:1], runs[::-1], [runs[0], runs[0]]):
+            with self.assertRaisesRegex(ValueError, "Incomplete or duplicate"):
+                resolve(dict(linux, runs=wrong), set(expected), revoked=True)
+        with self.assertRaisesRegex(ValueError, "Wrong revoked handoff coverage"):
+            resolve(linux, set(expected) | {collector["FENCED"]}, revoked=True)
+        with patch.dict(runs[0], decision_lines=runs[1]["decision_lines"]), self.assertRaises(ValueError):
+            resolve(linux, set(expected), revoked=True)
+        with self.assertRaisesRegex(ValueError, "Wrong consultation case set"):
+            resolve(linux, set(expected), linked=True)
+        for file in ("connect-service/src/canonical_handoff/parties.rs",
+                     "connect-store/src/peer_authority/connection_media/session_offer.rs"):
+            path = "crates/" + file
+            self.assertIn(path, paths)
+            with patch.dict(linux["sources"], {path: "a" * 64}), self.assertRaisesRegex(ValueError, "Stale"):
+                resolve(linux, set(expected), revoked=True)
+        del linux["sources"][path]
+        with self.assertRaisesRegex(ValueError, "source inventory"):
+            resolve(linux, set(expected), revoked=True)
+
+    def test_revoked_requires_its_own_review(self):
+        with patch.dict(self.proof, revoked=self.proof["linked"]):
+            with patch.dict(self.verify.__globals__, REVOKED_PIN=None):
+                with self.assertRaisesRegex(ValueError, "unreviewed revoked"):
+                    self.verify(self.proof, self.live)
+            with patch.dict(self.verify.__globals__, REVOKED_PIN=self.checker["LINKED_PIN"]):
+                with self.assertRaisesRegex(ValueError, "Wrong consultation case set"):
+                    self.verify(self.proof, self.live)
 
     def test_reviewed_drift_is_historical_per_revision_file_and_reviewer_only(self):
         check = self.checker["sources_current"]

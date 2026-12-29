@@ -4,7 +4,8 @@
 After scripts/prepare-dependencies.sh, run python3 scripts/collect-consultation-proof.py
 in a clean checkout. Use --additional for the separate follow-up selectors,
 --linked for signed handoff and replay, or --settled for a pending device move
-at the end of a private consultation.
+at the end of a private consultation. Use --revoked for both signed handoffs
+whose incoming credential is revoked after physical publication.
 Exit 0 means the selected tests produced attributable traces. Unobserved rules
 stay open. Collection never edits the proof list or master index.
 """
@@ -84,6 +85,16 @@ SETTLED = {
     "behaviour_move_settled": [
         "a_departing_agent_with_a_pending_move_leaves_the_caller_alone_after_return",
     ],
+}
+GONE = "signed_handoff_credential_revocation_at_cut_with_the_caller_gone"
+PRESENT = "signed_handoff_credential_revocation_at_cut_with_the_caller_present"
+REVOKED = {"behaviour_handoff_revocation": [GONE, PRESENT]}
+# The caller's separate departure must be decided before the incoming
+# credential is revoked. A publication, refusal or sibling is never equivalent.
+FENCED = "ORCH-CONSULT/remote-fenced"
+REVOKED_TARGET = {
+    GONE: "ORCH-CONSULT/handoff-revoked-at-cut",
+    PRESENT: "ORCH-CONSULT/handoff-revoked-at-cut-remote-live",
 }
 # Only the second admission is new coverage. Its co-observed durable admission,
 # setup and publication must belong to the same consultation in this run.
@@ -193,9 +204,20 @@ def settled_lines(found):
         raise ValueError("Expected one restoration with agent before move settlement")
 
 
-def decisions(raw, selector, live, *, linked=False, settled=False):
+def revoked_lines(found, selector):
+    """Only observation order of the two admissions can vary."""
+    if selector not in REVOKED_TARGET:
+        raise ValueError("Unknown revocation selector")
+    tail = ((FENCED,) if selector == GONE else ()) + (REVOKED_TARGET[selector],)
+    expected = (*LINKED_SETUP, DURABLE, PHYSICAL, *tail)
+    order = exact_order(found, expected)
+    if order[:len(LINKED_SETUP)] != LINKED_SETUP or order[-len(tail):] != tail:
+        raise ValueError("Wrong handoff revocation sequence for " + selector)
+
+
+def decisions(raw, selector, live, *, linked=False, settled=False, revoked=False, seen=None):
     """Accept the named libtest success block only, never a test name or fixture dump."""
-    if linked and settled:
+    if sum((linked, settled, revoked)) > 1:
         raise ValueError("Mixed consultation case sets")
     lines = re.sub(r"\x1b\[[0-9;]*m", "", raw).splitlines()
     header = f"---- {selector} stdout ----"
@@ -231,24 +253,34 @@ def decisions(raw, selector, live, *, linked=False, settled=False):
                 or not match or match[2] not in live):
             raise ValueError(f"Unexpected server decision on line {number}")
         original, row, asked = match.groups()
-        if (linked or settled) and asked != "false":
+        if (linked or settled or revoked) and asked != "false":
             raise ValueError("Unexpected request during consultation")
         originals.add(original)
         found.setdefault(row, []).append(number)
-    if (linked or settled) and len(originals) != 1:
+    if (linked or settled or revoked) and len(originals) != 1:
         raise ValueError("Expected one consultation original")
     if linked:
         linked_lines(found)
     if settled:
         settled_lines(found)
+    if revoked:
+        revoked_lines(found, selector)
+        # Raw consultation identifiers remain private. Do not export them
+        # to the evidence projection, even as a digest.
+        if seen is not None:
+            if seen.intersection(originals):
+                raise ValueError("Reused consultation original across revocation cases")
+            seen.update(originals)
     if not found:
         raise ValueError("No server decisions in test output")
     return found
 
 
-def cohort(additional=False, linked=False, settled=False):
-    if sum((additional, linked, settled)) > 1:
+def cohort(additional=False, linked=False, settled=False, revoked=False):
+    if sum((additional, linked, settled, revoked)) > 1:
         raise ValueError("Mixed consultation case sets")
+    if revoked:
+        return "revoked", REVOKED
     if settled:
         return "settled", SETTLED
     if linked:
@@ -256,8 +288,8 @@ def cohort(additional=False, linked=False, settled=False):
     return ("additional", ADDITIONAL) if additional else (None, CASES)
 
 
-def collect(directory, report, additional=False, *, linked=False, settled=False):
-    case_set, cases = cohort(additional, linked, settled)
+def collect(directory, report, additional=False, *, linked=False, settled=False, revoked=False):
+    case_set, cases = cohort(additional, linked, settled, revoked)
     if case_set:
         report["case_set"] = case_set
     commit = report["commit"] = revision()
@@ -266,6 +298,10 @@ def collect(directory, report, additional=False, *, linked=False, settled=False)
         raise ValueError("Expected only the linked physical admission open in this case")
     if settled and pending.intersection(SETTLED_ROWS) != {ALONE}:
         raise ValueError("Expected only move settlement open in this case")
+    if revoked:
+        targets = set(REVOKED_TARGET.values())
+        if pending.intersection({*LINKED_SETUP, DURABLE, PHYSICAL, FENCED, *targets}) != targets:
+            raise ValueError("Expected both revoked-at-cut decisions open in this case set")
     report["open"] = sorted(pending)
     report["inputs"] = {str(p): sha(ROOT / p) for p in (MASTER, MODEL, Path("Cargo.lock"))}
     sources = {TESTS / f"{suite}.rs" for suite in cases}
@@ -292,6 +328,7 @@ def collect(directory, report, additional=False, *, linked=False, settled=False)
         raise ValueError("Revision changed during build")
     runs = report["runs"] = []
     candidates = {}
+    seen = set()
     for suite, selectors in cases.items():
         binary = binaries[suite]
         for selector in selectors:
@@ -308,7 +345,8 @@ def collect(directory, report, additional=False, *, linked=False, settled=False)
                 if run["exit"]:
                     raise ValueError(f"Exit {run['exit']}")
                 rows = run["decision_lines"] = decisions(
-                    log.read_text(), selector, live, linked=linked, settled=settled)
+                    log.read_text(), selector, live, linked=linked, settled=settled,
+                    revoked=revoked, seen=seen)
                 for row in pending.intersection(rows):
                     candidates.setdefault(row, []).append(source)
             except (ValueError, subprocess.TimeoutExpired) as error:
@@ -332,6 +370,7 @@ def main():
         raise SystemExit("Linux aarch64 required")
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--revoked", action="store_true", help="Collect only both revoked handoffs")
     group.add_argument("--settled", action="store_true", help="Collect only the pending move at return")
     group.add_argument("--linked", action="store_true", help="Collect only the signed linked handoff")
     group.add_argument("--additional", action="store_true", help="Collect the separate follow-up suite only")
@@ -343,7 +382,8 @@ def main():
     report = {"platform": platform.platform(), "machine": platform.machine(),
               "started": time.time(), "complete": False}
     try:
-        collect(directory, report, args.additional, linked=args.linked, settled=args.settled)
+        collect(directory, report, args.additional, linked=args.linked,
+                settled=args.settled, revoked=args.revoked)
         report["complete"] = True
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         report["error"] = str(error)
