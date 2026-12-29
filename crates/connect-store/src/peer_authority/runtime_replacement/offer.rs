@@ -215,9 +215,8 @@ impl RuntimeOffer {
         Ok(None)
     }
 
-    /// Reconfirm a changed intent under the same owner and original audience
-    /// scopes. Preserve normal admission errors for expired grants, different
-    /// commands and unobservable records. Only a conflict may reach the peer.
+    /// Only an authorized conflict may reach the peer. Changed verbs need
+    /// both the original receipt audience and the requested live control.
     pub(super) fn conflict(
         &self,
         store: &Store,
@@ -228,6 +227,48 @@ impl RuntimeOffer {
         let PeerCommand::NativeStream(intent) = &request.command else {
             return Err(Error::forbidden());
         };
+        if self.command.name() != intent.command.name() {
+            if matches!(
+                self.command,
+                RuntimeConnectionCommand::Offer | RuntimeConnectionCommand::Reconcile(_)
+            ) || intent.operation_id != self.operation
+                || intent.conversation_id != self.conversation
+                || intent.session_id != self.session
+                || intent.connection_id != self.source
+            {
+                return Err(Error::forbidden());
+            }
+            // A settled operation may no longer have a registered worker.
+            // Its acceptance still has to pass the usual audience checks.
+            let generation = self.current(store, c, meta, None)?;
+            let origin = store
+                .require_runtime_owner()?
+                .session_offers
+                .lookup(&self.session, &self.source)?
+                .ok_or_else(Error::forbidden)?;
+            if origin.participant_id() != self.participant
+                || origin.membership_epoch() != self.epoch
+                || self
+                    .observed_generation
+                    .is_some_and(|g| g != origin.generation())
+                || self
+                    .audience
+                    .as_ref()
+                    .is_some_and(|a| a.control_origin().is_none_or(|o| !Arc::ptr_eq(&o, &origin)))
+            {
+                return Err(Error::forbidden());
+            }
+            let (mut scopes, until, live) = origin.control_grant(store, meta, request)?;
+            if !live.as_ref().is_some_and(Generation::current) {
+                return Err(Error::forbidden());
+            }
+            scopes.extend(self.scopes_in(AuthorityMode::Read)?);
+            return Ok((
+                scopes,
+                until.min(meta.actor.expires_at),
+                generation.or(live),
+            ));
+        }
         if !matches!(self.current(store, c, meta, Some(intent)), Err(e) if e.code == "conflict") {
             return Err(Error::forbidden());
         }

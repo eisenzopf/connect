@@ -161,8 +161,19 @@ impl<'a> Subject<'a> {
             (Self::Offer(r), PeerCommand::NativeStream(_)) if r.audience.is_some() => {
                 r.control_scopes().map(Some)
             }
-            (Self::ControlConflict(r), PeerCommand::NativeStream(_)) if r.audience.is_some() => {
-                r.scopes_in(AuthorityMode::Read).map(Some)
+            (Self::ControlConflict(r), PeerCommand::NativeStream(intent))
+                if r.audience.is_some() =>
+            {
+                let mut scopes = r.scopes_in(AuthorityMode::Read)?;
+                if r.command.name() != intent.command.name() {
+                    let origin = r
+                        .audience
+                        .as_ref()
+                        .and_then(|a| a.control_origin())
+                        .ok_or_else(Error::forbidden)?;
+                    scopes.extend(origin.control_scopes()?);
+                }
+                Ok(Some(scopes))
             }
             _ => Ok(None),
         }

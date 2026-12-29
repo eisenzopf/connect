@@ -298,6 +298,32 @@ async fn a_held_observation_sees_success_only_after_the_stream_or_quality_receip
             .unwrap();
         assert!(store.prepare_session_control(&historical).is_err());
         assert_eq!(cold.respond(&query).unwrap().state, seen.state);
+        if name == "quality" {
+            // The caller may learn that the ID was used, but the denial
+            // must never authorize End or expose the original record.
+            for original in [&held.scope, &cold.scope] {
+                let mut ending = Intent {
+                    command: Command::End,
+                    expected_revision: None,
+                    payload: json!({"reason":"finished","reason_code":1000}),
+                    ..wire.clone()
+                };
+                let mut request = signed.clone();
+                request.command = PeerCommand::NativeStream(ending.clone());
+                let denial = store
+                    .admit_session_control_conflict(&request, &wait(), original)
+                    .unwrap();
+                assert!(denial.current() && denial.rejected_session_control());
+                assert!(denial.offer_record().is_none());
+                assert!(store.prepare_session_control(&denial).is_err());
+                drop(denial);
+                ending.connection_id = "not-the-authorized-connection".into();
+                request.command = PeerCommand::NativeStream(ending);
+                assert!(store
+                    .admit_session_control_conflict(&request, &wait(), original)
+                    .is_err_and(|e| e.code == "forbidden"));
+            }
+        }
         if command == Command::Update {
             let mut other = wire;
             other.payload["quality_interval_ms"] = json!(500);
