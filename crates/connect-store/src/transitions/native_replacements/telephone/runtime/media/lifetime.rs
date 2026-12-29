@@ -362,18 +362,13 @@ impl Store {
         if actor.identity_id != s.route_owner_id || !actor.permits_recipient(s.identity_id) {
             return Err(Error::forbidden());
         }
-        // The running installation owns its endpoints. Their table is history.
+        // Require the live writer before endpoint lookup. With no installation
+        // the directory also supports bootstrap reads, never valid for a line.
+        let rooms = crate::membership::journal::resident(c)?;
         let endpoint = crate::endpoint_directory::current_in(c, s.endpoint_id)?
             .ok_or_else(Error::forbidden)?;
-        let open: bool = c
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND tenant_id=?2 AND closed=0)",
-                params![s.conversation_id, endpoint.tenant],
-                |r| r.get(0),
-            )
-            .map_err(|_| Error::storage())?;
-        if !open
-            || endpoint.identity != s.identity_id
+        rooms.require_open_room(s.conversation_id, &endpoint.tenant)?;
+        if endpoint.identity != s.identity_id
             || endpoint.device != s.device_id
             || endpoint.transport != connect_protocol::provisioning::EndpointTransport::Telephone
             || endpoint.address != s.endpoint_address

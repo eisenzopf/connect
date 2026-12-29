@@ -79,6 +79,8 @@ impl InstalledTelephoneOrigin {
         })
     }
     pub(super) fn scopes(&self, c: &Connection) -> Result<Vec<AuthorityScope>> {
+        // Scope discovery must also fail closed before any bootstrap fallback.
+        crate::membership::journal::resident(c)?;
         let mut scopes = crate::authority_admission::conversation_scopes(
             c,
             &self.facts.conversation_id,

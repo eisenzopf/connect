@@ -20,6 +20,8 @@ use std::{
 mod admin;
 mod directory;
 mod lookup;
+#[cfg(test)]
+mod resident_tests;
 pub(crate) use admin::AdminGrant;
 pub(crate) use directory::{
     address_high, address_id, address_key, appearance, current_epoch, idle_page, participant, room,
@@ -218,6 +220,11 @@ pub(crate) fn index(c: &Connection) -> Option<Arc<Index>> {
     let grants = owner.session_writer.get()?.grants.clone();
     crate::authority_facts::used_process_state();
     Some(grants)
+}
+/// Live adapters must never authorize from provisioning rows if their
+/// installed writer is absent. Resolve the same owner as the authority guard.
+pub(crate) fn resident(c: &Connection) -> Result<Arc<Index>> {
+    index(c).ok_or_else(Error::storage)
 }
 pub(crate) fn revision(c: &Connection, cid: &str, base: u64) -> Result<u64> {
     let Some(index) = index(c) else {
@@ -459,6 +466,18 @@ impl State {
     }
 }
 impl Index {
+    /// Check the tenant and close marker together without cloning metadata
+    /// or scanning the historical conversation view.
+    pub(crate) fn require_open_room(&self, cid: &str, tenant: &str) -> Result<()> {
+        let state = self.0.read().map_err(storage)?;
+        let room = state.rooms.get(cid).ok_or_else(Error::forbidden)?;
+        let parent = room.parent.as_ref().ok_or_else(Error::storage)?;
+        if parent.closed || parent.tenant != tenant {
+            return Err(Error::forbidden());
+        }
+        Ok(())
+    }
+
     /// A retired appearance may still have a physical connection to fence.
     /// Rejoining raises the epoch, but cannot transfer its participant ID
     /// to a different room or principal.
