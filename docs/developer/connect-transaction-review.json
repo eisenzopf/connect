@@ -3389,7 +3389,7 @@
             "crates/connect-service/src/canonical_transitions.rs:144",
             "crates/connect-service/src/canonical_transitions.rs:179",
             "crates/connect-service/src/canonical_transitions.rs:192",
-            "crates/connect-service/src/canonical_consultation.rs:153"
+            "crates/connect-service/src/canonical_consultation.rs:182"
           ]
         },
         {
@@ -3398,12 +3398,12 @@
           "why": "An existing private audience resumes settlement directly. Only a new eligible leg needs reservation, begin and the private switch. Configured hold is refused here.",
           "guard": "Replay after physical application must settle the same audience once. A reservation alone cannot prove application.",
           "refs": [
-            "crates/connect-service/src/canonical_consultation.rs:347",
-            "crates/connect-service/src/canonical_consultation.rs:364",
+            "crates/connect-service/src/canonical_consultation.rs:376",
+            "crates/connect-service/src/canonical_consultation.rs:393",
             "crates/connect-store/src/transitions/native_consultations.rs:754",
             "crates/connect-store/src/transitions/native_consultations.rs:914",
-            "crates/connect-service/src/canonical_consultation.rs:570",
-            "crates/connect-service/src/canonical_consultation.rs:694"
+            "crates/connect-service/src/canonical_consultation.rs:601",
+            "crates/connect-service/src/canonical_consultation.rs:734"
           ]
         },
         {
@@ -3451,7 +3451,7 @@
           ]
         }
       ],
-      "route_sha256": "5575df0e7b6194fe0626fe541a315b84d877357a102362335f1bc7d11124ba94"
+      "route_sha256": "2492929bb6d7edbfd38d6e9abcadfa6d83121b413280de7a2074409f8b721ed4"
     },
     "session.consult.return": {
       "stages": [
@@ -3522,7 +3522,7 @@
             "crates/connect-service/src/canonical_transitions.rs:144",
             "crates/connect-service/src/canonical_transitions.rs:179",
             "crates/connect-service/src/canonical_transitions.rs:192",
-            "crates/connect-service/src/canonical_consultation_return.rs:46"
+            "crates/connect-service/src/canonical_consultation_return.rs:47"
           ]
         },
         {
@@ -3531,12 +3531,12 @@
           "why": "A saved return receipt resumes settlement. Otherwise resolve the named consultation and begin under its original deadline before restoring the audience.",
           "guard": "Refuse a foreign parent. Metadata deferrals cannot extend the deadline. An ambiguous restoration stays unresolved.",
           "refs": [
-            "crates/connect-service/src/canonical_consultation_return.rs:164",
-            "crates/connect-service/src/canonical_consultation_return.rs:188",
-            "crates/connect-service/src/canonical_consultation_return.rs:76",
+            "crates/connect-service/src/canonical_consultation_return.rs:165",
+            "crates/connect-service/src/canonical_consultation_return.rs:189",
+            "crates/connect-service/src/canonical_consultation_return.rs:77",
             "crates/connect-store/src/transitions/native_returns/custody.rs:629",
-            "crates/connect-service/src/canonical_consultation_return.rs:444",
-            "crates/connect-service/src/canonical_consultation_return.rs:519"
+            "crates/connect-service/src/canonical_consultation_return.rs:448",
+            "crates/connect-service/src/canonical_consultation_return.rs:544"
           ]
         },
         {
@@ -3584,7 +3584,7 @@
           ]
         }
       ],
-      "route_sha256": "725085d96c1158b37ba40b7b954bfcf3cd8543adbed07c001c2681c5372e74d3"
+      "route_sha256": "ee2768f5dba231051c9f899e6fea19cacc041bf5c1280726a8fc4da3f7c1ef5d"
     },
     "session.handoff": {
       "stages": [

@@ -915,7 +915,7 @@
       "contracts/private-consultation.md:75",
       "orchestration/connect.yaml:5107",
       "orchestration/connect.yaml:5190",
-      "crates/connect-service/src/canonical_consultation.rs:570",
+      "crates/connect-service/src/canonical_consultation.rs:601",
       "crates/connect-store/src/transitions/native_consultations.rs:776",
       "crates/connect-store/src/transitions/native_consultations.rs:504",
       "crates/connect-store/src/transitions/native_returns/custody.rs:1238",

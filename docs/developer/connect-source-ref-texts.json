@@ -4915,7 +4915,7 @@
    "pub(crate) fn queue_consultation(": 1
   },
   "crates/connect-service/src/canonical_consultation_return.rs": {
-   ".turn(self.core.change_staged_audio_audience_with_held(": 1,
+   ".change_staged_audio_audience_with_held(": 1,
    "async fn apply_consultation_return(": 1,
    "async fn begin_original_return(": 1,
    "async fn settle_consultation_return(": 1,
@@ -5955,8 +5955,8 @@
    "pub(crate) fn queue_consultation(": 1
   },
   "crates/connect-service/src/canonical_consultation_return.rs": {
+   ".change_staged_audio_audience_with_held(": 1,
    ".get(origin.consultation_record_id())": 1,
-   ".turn(self.core.change_staged_audio_audience_with_held(": 1,
    "// One original metadata-admission window. Never renew it on a fresh": 1,
    "async fn settle_consultation_return(": 1,
    "let saved = self": 1,

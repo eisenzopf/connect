@@ -3095,13 +3095,13 @@
       {
         "layer": "service",
         "fn": "Runtime::queue_consultation",
-        "ref": "crates/connect-service/src/canonical_consultation.rs:153",
+        "ref": "crates/connect-service/src/canonical_consultation.rs:182",
         "note": "Queue eligible work on the original record. Acceptance precedes the physical switch."
       },
       {
         "layer": "service",
         "fn": "Runtime::apply_consultation",
-        "ref": "crates/connect-service/src/canonical_consultation.rs:339",
+        "ref": "crates/connect-service/src/canonical_consultation.rs:368",
         "note": "Plan the private audience. If a configured assistant must join, admit its invitation and acceptance separately, bind both to the private parent, and commit all three facts in one optional append. Only then expose the joined leg. Recovery rejects a missing or unrelated child.",
         "branch_refs": [
           "crates/connect-store/src/transitions/consultation_source/join.rs:362",
@@ -3129,13 +3129,13 @@
       {
         "layer": "service",
         "fn": "Runtime::apply_consultation",
-        "ref": "crates/connect-service/src/canonical_consultation.rs:570",
+        "ref": "crates/connect-service/src/canonical_consultation.rs:601",
         "note": "Call Core start_private_consultation_with_held and capture the applied audience."
       },
       {
         "layer": "service",
         "fn": "Runtime::settle_consultation",
-        "ref": "crates/connect-service/src/canonical_consultation.rs:694",
+        "ref": "crates/connect-service/src/canonical_consultation.rs:734",
         "note": "Record the applied receipt and decoded evidence before completing the private lifetime."
       },
       {
@@ -3308,13 +3308,13 @@
       {
         "layer": "service",
         "fn": "Runtime::queue_consultation_return",
-        "ref": "crates/connect-service/src/canonical_consultation_return.rs:46",
+        "ref": "crates/connect-service/src/canonical_consultation_return.rs:47",
         "note": "Queue restoration for the admitted return record."
       },
       {
         "layer": "service",
         "fn": "Runtime::apply_consultation_return",
-        "ref": "crates/connect-service/src/canonical_consultation_return.rs:158",
+        "ref": "crates/connect-service/src/canonical_consultation_return.rs:159",
         "note": "Resolve the original retained engagement and plan restoration."
       },
       {
@@ -3326,7 +3326,7 @@
       {
         "layer": "service",
         "fn": "Runtime::begin_original_return",
-        "ref": "crates/connect-service/src/canonical_consultation_return.rs:69",
+        "ref": "crates/connect-service/src/canonical_consultation_return.rs:70",
         "note": "Begin the exact reservation using the remaining deadline."
       },
       {
@@ -3338,13 +3338,13 @@
       {
         "layer": "service",
         "fn": "Runtime::apply_consultation_return",
-        "ref": "crates/connect-service/src/canonical_consultation_return.rs:444",
+        "ref": "crates/connect-service/src/canonical_consultation_return.rs:448",
         "note": "Call Core change_staged_audio_audience_with_held. An ambiguous result enters reconciliation."
       },
       {
         "layer": "service",
         "fn": "Runtime::settle_consultation_return",
-        "ref": "crates/connect-service/src/canonical_consultation_return.rs:519",
+        "ref": "crates/connect-service/src/canonical_consultation_return.rs:544",
         "note": "Record the applied witness, then request completion."
       },
       {

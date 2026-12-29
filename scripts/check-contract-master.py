@@ -336,6 +336,8 @@ def graph():
         add('UCTP/'+verb,'Wire',verb,'contracts/schemas/uctp-envelope-2.schema.json#/properties/type/enum',
             bound,flows,'Open' if w['gaps'] else ('Source' if bound else 'Boundary'),
             w['direction']+'. '+(w['notes']+' '+' '.join(w['gaps'])).rstrip()+'\n'+fields,refs+assertions)
+    ice=runpy.run_path(str(ROOT/'scripts/check-linux-ice-profile.py'))
+    pinned.update([ice['RECEIPT'], 'scripts/check-linux-ice-profile.py'])
     uncalled=json.loads((ROOT/'docs/developer/connect-chart-callers.json').read_text())['events']
     # Rows of a private consultation that a test on a running server has applied.
     consulting={v['id'] for v in chart['transitions'] if v['id'] not in retired
@@ -370,6 +372,14 @@ def graph():
             flows.append('replace')
         # A rule that no product code asks for proves nothing about the server.
         reason=uncalled.get(row['on'])
+        if row['id']=='ORCH-REPAIR/candidate':
+            require(reason, 'Review enabled incremental candidate dispatch')
+            refs,commit=ice['bindings'](row)
+            add(row['id'],'YAML v3',row['on'],'orchestration/connect.yaml:'+str(number),match or related(flows),flows,
+                'Boundary',f'U6-REQ-0168 permits full SDP in v0. Linux ARM64 at {commit} verified signaling host '
+                'acceptance with complete gathering configured and refusal of trickle ICE. The server does not '
+                'submit individual candidates. YAML-089 and COS-T07 dispatch remain unqualified. '+reason,refs)
+            continue
         said='Not proven. No server code asks the chart for this rule. '+reason+' · ' if reason else ''
         if not reason and row['id'] in consulting:
             seen=served.get(row['id'])

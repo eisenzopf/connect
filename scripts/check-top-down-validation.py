@@ -498,6 +498,11 @@ def build(numbers):
             rule = names[selector['id']]
             if graph.items[rule]['kind']=='YAML v3':
                 edge(code,rule,'Current selectors','UCTP scope')
+    ice = names['ORCH-REPAIR/candidate']
+    require(ice == 'YAML-089' and names['UCTP/connection.ice-candidate'] in graph.links[ice]['UCTP scope'],
+            'Check candidate profile alignment')
+    for src in (ice, names['UCTP/connection.ice-candidate']):
+        edge(src, names['U6-REQ-0168'], 'Optional ICE profile', 'ICE scope')
     for decision in re.findall(r'id="(VC-D\d+)"',model):
         heading = model.split('id="'+decision+'"',1)[1].split('<h3>',1)[1].split('</h3>',1)[0]
         add('model',None,decision,html.unescape(re.sub('<[^>]+>','',heading)),
