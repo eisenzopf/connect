@@ -124,7 +124,19 @@ impl Dialog {
         ) {
             return Err(Error::forbidden());
         }
-        let runtime = self.held.permit.current()?;
+        #[cfg(feature = "test-support")]
+        if let Some(runtime) = leg.pair.runtime.upgrade() {
+            runtime
+                .media
+                .await_replacement_projection_for_test(
+                    &format!("telephone-before-invite:{}", leg.pair.operation),
+                    false,
+                    leg.pair.deadline,
+                    &self.held.permit.stop,
+                )
+                .await?;
+        }
+        let runtime = self.held.permit.before_invite()?;
         let handle = leg.pair.prepared.get().ok_or_else(Error::forbidden)?;
         let member = &self.held.target.member;
         let original = c4::Member {

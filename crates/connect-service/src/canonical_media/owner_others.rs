@@ -242,15 +242,18 @@ impl NativeMove {
         if self.endpoint.transport != EndpointTransport::Telephone {
             return Ok(());
         }
-        let [old, retained, _] = self.ends()?;
         let owner = runtime.session_owner.get().ok_or_else(Error::forbidden)?;
+        owner
+            .read(self.slot, |s| self.phone_moves_alone_in(s))
+            .map_err(|_| Error::forbidden())?
+    }
+
+    /// The initial INVITE checks the same directions inside its existing
+    /// candidate read. Other listeners of the retained party do not move.
+    pub(super) fn phone_moves_alone_in(&self, s: &Session) -> Result<()> {
+        let [old, retained, _] = self.ends()?;
         // Pictures count too, although the command maps none for a phone.
-        let others = owner
-            .read(self.slot, |s| {
-                touching(s, &old, &retained, true).next().is_some()
-            })
-            .map_err(|_| Error::forbidden())?;
-        if others {
+        if touching(s, &old, &retained, true).next().is_some() {
             return Err(Error::new(
                 "unsupported-operation",
                 "A phone cannot take over while somebody else hears or sees this person, or is heard or seen by them",

@@ -167,7 +167,7 @@ impl ClientRequestWriteAuthority for Invite {
                 let lost = pair.prepared.get().is_none_or(|handle| {
                     handle.is_committed() || handle.cancellation().is_cancelled()
                 });
-                if lost || permit.current().is_err() {
+                if lost || permit.before_invite().is_err() {
                     return std::task::Poll::Ready(Err(denied()));
                 }
                 io.as_mut().poll(cx)

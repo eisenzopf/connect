@@ -1830,6 +1830,11 @@ async fn the_phone_hears_and_is_heard_after_a_transfer_with_a_third_person_in_th
     let route = configure_phone(&mut host, Phone::new(true).await).await;
     let (mut call, mut third, _) = three_person_call(&host).await;
     let _moved = transfer_to_phone(&host, &call, &route, "three-transfer").await;
+    assert_eq!(
+        route.phone.calls(),
+        1,
+        "only the retained person has another listener"
+    );
     assert!(
         phone_hears(&mut call.remote, &route.phone).await > 30,
         "remote→phone"
@@ -1861,11 +1866,93 @@ async fn no_phone_is_called_for_a_person_whom_somebody_else_hears() {
     let revision = topology_revision(&reader, &call.cid).await;
     let command = replace_command("beside-others", &call.cid, revision, &route.endpoint);
     let mut controller = Controller::open(&host, REPLACE_OPS).await;
-    let refused = controller.http.transition(command).await.unwrap_err();
-    let refused = format!("{refused:?}");
-    assert!(refused.contains("unsupported"), "{refused}");
+    assert_unsupported_phone_move(controller.http.transition(command).await.unwrap_err());
     natives_still_talk(&mut call, "after the refusal").await;
     assert!(hears(&mut call.old, &mut third).await, "old→third after");
+    assert!(!route.phone.received(Method::Invite), "a phone was called");
+    let _ = third.client.shutdown().await;
+    close(call).await;
+    host.finish().await;
+}
+
+fn assert_unsupported_phone_move(refusal: connect_client::ClientError) {
+    let connect_client::ClientError::Application(error) = refusal else {
+        panic!("expected a public unsupported feature refusal, got {refusal:?}");
+    };
+    let problem = connect_protocol::canonical_http::Problem::from_error(&error);
+    assert_eq!(problem.code, 501);
+    assert_eq!(problem.reason, "unsupported_feature");
+}
+
+/// The opposite direction also matters. Moving the listener would silently
+/// discard a third person's speech even if the third person never heard them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_phone_is_called_for_a_person_who_hears_somebody_else() {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(true).await).await;
+    let (mut call, mut third, _) = three_person_call(&host).await;
+    subscribe(
+        &mut call.old.client,
+        &call.cid,
+        OLD,
+        "old-hears-third",
+        2,
+        "third-voice",
+    )
+    .await;
+    assert!(hears(&mut third, &mut call.old).await, "third→old before");
+    let (reader, _) = host.device(&host.owner.identity_id, "third-speaker-reader", &[]);
+    let revision = topology_revision(&reader, &call.cid).await;
+    let command = replace_command("third-speaker", &call.cid, revision, &route.endpoint);
+    let mut controller = Controller::open(&host, REPLACE_OPS).await;
+    assert_unsupported_phone_move(controller.http.transition(command).await.unwrap_err());
+    natives_still_talk(&mut call, "after the refusal").await;
+    assert!(hears(&mut third, &mut call.old).await, "third→old after");
+    assert!(!route.phone.received(Method::Invite));
+    let _ = third.client.shutdown().await;
+    close(call).await;
+    host.finish().await;
+}
+
+/// A dial journal entry authorizes no audience change. Start a new direction
+/// after admission and recording, before the first transport write.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_listener_who_joins_after_admission_prevents_the_first_invite() {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(true).await).await;
+    let (mut call, mut third, _) = three_person_call(&host).await;
+    let id = "before-invite";
+    let pause = host
+        .server()
+        .service
+        .pause_canonical_replacement_projection_for_test(&format!("telephone-before-invite:{id}"))
+        .unwrap();
+    let mut transfer = start_transfer(&host, &call, &route, id).await;
+    tokio::time::timeout(Duration::from_secs(5), pause.entered())
+        .await
+        .expect("the admitted dial did not reach the INVITE boundary");
+    assert!(!route.phone.received(Method::Invite));
+    subscribe(
+        &mut third.client,
+        &call.cid,
+        THIRD,
+        "third-hears-old",
+        2,
+        "old-voice",
+    )
+    .await;
+    assert!(
+        hears(&mut call.old, &mut third).await,
+        "old→third before release"
+    );
+    pause.release();
+    let done = wait_terminal(&mut transfer.controller, &transfer.command).await;
+    assert_eq!(state_of(&done), "failed", "{done:?}");
+    natives_still_talk(&mut call, "after the refused dial").await;
+    assert!(
+        hears(&mut call.old, &mut third).await,
+        "old→third after release"
+    );
     assert!(!route.phone.received(Method::Invite), "a phone was called");
     let _ = third.client.shutdown().await;
     close(call).await;
