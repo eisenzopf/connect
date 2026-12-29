@@ -1,6 +1,6 @@
 //! Bounded admission and interrupted authentication cannot orphan a listener.
 #![allow(clippy::unwrap_used)]
-#[path = "support/mcp_fixture.rs"]
+#[path = "support/task_grant_fixture.rs"]
 mod fixture;
 use async_trait::async_trait;
 use axum::http::HeaderMap;

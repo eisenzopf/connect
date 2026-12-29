@@ -1,6 +1,6 @@
 //! Owned server composition, cold configuration and failed-start recovery.
 #![allow(clippy::unwrap_used)]
-#[path = "support/mcp_fixture.rs"]
+#[path = "support/task_grant_fixture.rs"]
 mod fixture;
 use connect_protocol::tasks::{InvocationBinding, InvocationKind};
 use connect_server::{

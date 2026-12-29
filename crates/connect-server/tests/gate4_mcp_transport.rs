@@ -1,6 +1,6 @@
 //! Independent MCP client and raw HTTP authority/transport boundaries.
 #![allow(clippy::unwrap_used)]
-#[path = "support/mcp_fixture.rs"]
+#[path = "support/task_grant_fixture.rs"]
 mod fixture;
 use connect_mcp::{FixedBindingAuth, RunningMcp};
 use connect_protocol::tasks::{TaskCommand, TaskRequest};
@@ -69,7 +69,14 @@ async fn independent_mcp_client_negotiates_discovers_and_uses_only_its_bound_tas
                 .iter()
                 .map(|tool| tool.name.as_ref())
                 .collect::<Vec<_>>(),
-            ["connect_task_status", "connect_recall", "connect_history"]
+            // A history grant also reads receipts
+            // (docs/developer/attachments-and-receipts.md, "delegated history authority").
+            [
+                "connect_task_status",
+                "connect_recall",
+                "connect_message_receipts",
+                "connect_history"
+            ]
         );
         assert_eq!(tools.tools[0].name, "connect_task_status");
         assert_eq!(tools.tools[0].input_schema["additionalProperties"], false);
