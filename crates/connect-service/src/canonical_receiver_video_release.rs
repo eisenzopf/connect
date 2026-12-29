@@ -11,6 +11,9 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+mod notice;
+use notice::{Action, Input, Notice};
+
 const CAPACITY: usize = 16;
 const RETRY_OFFSETS_MS: [u64; 6] = [0, 100, 300, 700, 1500, 3100];
 pub(super) const DELIVERY_LIFETIME: Duration = Duration::from_secs(5);
@@ -71,8 +74,8 @@ struct Reader<T> {
 trait Repeat {
     type Delivery;
     fn due(&self) -> Instant;
-    /// The browser's verified receipt for this publication.
-    fn confirmed(&self) -> bool;
+    /// Consume a verified receipt or the one expiry of this publication.
+    fn retired(&mut self, now: Instant) -> Result<bool, DispatchError>;
     fn next_attempt(&mut self) -> Result<Self::Delivery, DispatchError>;
     fn schedule_next(&mut self, now: Instant) -> bool;
 }
@@ -92,27 +95,58 @@ struct Publication {
     release: Value,
     installed: AuthorityLease,
     first: Option<ReceiverVideoDelivery>,
-    published: Instant,
+    notice: Notice<ReceiverVideoReleaseOrigin>,
     attempt: usize,
 }
 
 impl Repeat for Publication {
     type Delivery = ReceiverVideoDelivery;
 
-    fn confirmed(&self) -> bool {
-        // One ordered socket carries the release before the notice that the
-        // receipt answers, so the receipt also proves the release arrived.
-        self.origin
-            .receipt()
-            .is_some_and(|receipt| receipt.acknowledged())
+    fn retired(&mut self, now: Instant) -> Result<bool, DispatchError> {
+        let deadline = self.notice.deadline();
+        if now >= deadline {
+            // The terminal wake is not a seventh send. Only this notice
+            // expires, even if a receiver drain is still in progress.
+            return Ok(self
+                .notice
+                .decide(&self.origin, Input::Expiry(deadline), now, false)?
+                == Action::Expired);
+        }
+        if !self.origin.receipt().is_some_and(|r| r.acknowledged()) {
+            return Ok(false);
+        }
+        // rvoip accepts handoff.received only on this signed physical peer,
+        // matching the original operation, notice, track digest and receiver.
+        let binding = self.release["stream_generation"].as_u64() == Some(self.binding.generation)
+            && self.release["connection_generation"].as_u64()
+                == Some(self.binding.connection_generation);
+        Ok(self.notice.decide(
+            &self.origin,
+            Input::Received { binding },
+            now,
+            self.installed.current(),
+        )? == Action::Acknowledged)
     }
 
     fn due(&self) -> Instant {
-        self.published + Duration::from_millis(RETRY_OFFSETS_MS[self.attempt])
+        self.notice.due(self.attempt)
     }
 
     fn next_attempt(&mut self) -> Result<ReceiverVideoDelivery, DispatchError> {
-        if !self.installed.current() || Instant::now() >= self.origin.deadline() {
+        let now = Instant::now();
+        if self.retired(now)? || self.attempt >= RETRY_OFFSETS_MS.len() {
+            return Err(DispatchError::Authority);
+        }
+        let authorized = self.installed.current();
+        if self.first.is_none() {
+            if self
+                .notice
+                .decide(&self.origin, Input::Retry, now, authorized)?
+                != Action::Repeat
+            {
+                return Err(DispatchError::Authority);
+            }
+        } else if !authorized {
             return Err(DispatchError::Authority);
         }
         let delivery = match self.first.take() {
@@ -128,15 +162,8 @@ impl Repeat for Publication {
     }
 
     fn schedule_next(&mut self, now: Instant) -> bool {
-        let deadline = self
-            .origin
-            .deadline()
-            .min(self.installed.deadline().unwrap_or(self.origin.deadline()));
-        if let Some(attempt) = next_retry(self.published, self.attempt, now, deadline) {
-            self.attempt = attempt;
-            return true;
-        }
-        false
+        self.notice
+            .advance(&mut self.attempt, now, self.origin.receipt().is_some())
     }
 }
 
@@ -170,14 +197,17 @@ impl Reservation {
             .map_err(|_| DispatchError::Closed)?
             .take()
             .ok_or(DispatchError::Closed)?;
+        let deadline = origin
+            .deadline()
+            .min(installed.deadline().unwrap_or(origin.deadline()));
         permit.send(Box::new(Publication {
             slot,
+            notice: Notice::published(&origin, published, deadline),
             origin,
             binding,
             release,
             installed,
             first: Some(first),
-            published,
             attempt: 0,
         }));
         Ok(())
@@ -255,7 +285,10 @@ impl<T: Repeat> Reader<T> {
                 self.pending.push(publication);
             }
             // A confirmed notice sends nothing more and frees its slot.
-            self.pending.retain(|entry| !entry.confirmed());
+            let observed = Instant::now();
+            // Retire on authority loss as well. No refused event can dispatch.
+            self.pending
+                .retain_mut(|entry| matches!(entry.retired(observed), Ok(false)));
             let earliest = self
                 .pending
                 .iter()
@@ -378,7 +411,7 @@ mod tests {
     }
 
     struct Notice {
-        published: Instant,
+        notice: super::Notice<AtomicBool>,
         attempt: usize,
         confirmed: Arc<AtomicBool>,
         _slot: Arc<()>,
@@ -386,23 +419,35 @@ mod tests {
     impl Repeat for Notice {
         type Delivery = usize;
         fn due(&self) -> Instant {
-            self.published + Duration::from_millis(RETRY_OFFSETS_MS[self.attempt])
+            self.notice.due(self.attempt)
         }
-        fn confirmed(&self) -> bool {
-            self.confirmed.load(Ordering::Acquire)
+        fn retired(&mut self, now: Instant) -> Result<bool, DispatchError> {
+            let until = self.notice.deadline();
+            let event = if now >= until {
+                super::Input::Expiry(until)
+            } else if self.confirmed.load(Ordering::Acquire) {
+                super::Input::Received { binding: true }
+            } else {
+                return Ok(false);
+            };
+            Ok(self.notice.decide(&self.confirmed, event, now, true)? != super::Action::Repeat)
         }
         fn next_attempt(&mut self) -> Result<usize, DispatchError> {
+            if self.attempt > 0 {
+                assert_eq!(
+                    self.notice.decide(
+                        &self.confirmed,
+                        super::Input::Retry,
+                        Instant::now(),
+                        true
+                    )?,
+                    super::Action::Repeat
+                );
+            }
             Ok(self.attempt)
         }
         fn schedule_next(&mut self, now: Instant) -> bool {
-            let next = next_retry(
-                self.published,
-                self.attempt,
-                now,
-                self.published + DELIVERY_LIFETIME,
-            );
-            self.attempt = next.unwrap_or(self.attempt);
-            next.is_some()
+            self.notice.advance(&mut self.attempt, now, true)
         }
     }
 
@@ -410,7 +455,7 @@ mod tests {
     /// receipt, and never pass six without one.
     #[tokio::test(start_paused = true)]
     async fn repeats_stop_at_the_browsers_receipt_and_are_bounded_without_one() {
-        for confirm_after in [Some(1), Some(3), None] {
+        for confirm_after in [Some(1), Some(3), Some(6), None] {
             let (sender, incoming) = tokio::sync::mpsc::channel(1);
             let mut reader = Reader {
                 incoming,
@@ -421,7 +466,11 @@ mod tests {
             let published = Instant::now();
             sender
                 .send(Box::new(Notice {
-                    published,
+                    notice: super::Notice::published(
+                        &confirmed,
+                        published,
+                        published + DELIVERY_LIFETIME,
+                    ),
                     attempt: 0,
                     confirmed: confirmed.clone(),
                     _slot: slot.clone(),
