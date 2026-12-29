@@ -4544,6 +4544,12 @@
       "path": "patches/rvoip/connect-sip-referred-by-content-id-test.patch",
       "sha256": "5a809635e19e87af7ed4c4558fad3ed2e100cca3cfe7862f6b239e41f77610c0",
       "source": "Referred-By content ID: a test that the content ID of a Referred-By header is returned however its value is stored. Tests only."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-udp-datagram-guard.patch",
+      "sha256": "12386fb109929263a5545306407f8601936a7fea9fc359a9c5db0ae5d50d43ab",
+      "source": "SIP over UDP: a panic while one received datagram is handled loses only that datagram; the parse worker and its queue live on, and one log line names the worker and the sender, never the datagram's content. Brings rvoip main's guard into this copy."
     }
   ]
 }
