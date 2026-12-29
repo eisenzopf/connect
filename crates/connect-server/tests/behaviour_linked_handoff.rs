@@ -90,6 +90,21 @@ async fn a_heard_private_consultation_transfers_the_same_call() {
         .try_init();
     let mut call = replace_support::call().await;
     let (mut desk, mut consultant) = Desk::new(&mut call).await;
+    // A separately enrolled, signed controlling device of the same agent.
+    // Only receipt reads use this credential over HTTP.
+    let mut scope = Scope::collaboration(vec!["*".into()]);
+    scope
+        .operations
+        .extend(["session.handoff".into(), "operation.get".into()]);
+    let config = canonical_native_connections::party_with_scope(
+        &call.f,
+        &call.f.client.identity_id,
+        223,
+        vec!["audio".into()],
+        scope,
+    );
+    let mut http = replace_support::http_as(&call.f, &config.credential).await;
+    let mut signed = CanonicalClient::open(config).await.unwrap();
     let service = &call.f.server.service;
     let caller = AtomicU8::new(0x33);
     let agent = AtomicU8::new(0x11);
@@ -127,9 +142,11 @@ async fn a_heard_private_consultation_transfers_the_same_call() {
             // physical switch can precede its report.
             incoming.store(0x54, Ordering::Release);
             let command = desk.handoff_command(&call, &leg, "handoff").await;
-            let accepted = desk.controller.transition(command.clone()).await.unwrap();
+            let accepted = signed.transition(command.clone()).await.unwrap();
             let admission = serde_json::to_value(accepted).unwrap();
             let record = admission["record_id"].as_str().unwrap();
+            assert_eq!(admission["operation_id"], command.operation_id);
+            assert_eq!(admission["command_type"], "session.handoff");
             assert_ne!(leg.record, record);
             assert_ne!(record, command.operation_id);
             // All three decisions belong to this particular consultation.
@@ -154,29 +171,39 @@ async fn a_heard_private_consultation_transfers_the_same_call() {
             .await
             .expect("no handoff publication");
             assert_eq!(phase(), None);
-            let done = desk.ended(&call, "handoff", "completed").await;
+            let done = replace_support::wait_state(
+                (&call.f, &call.f.client.identity_id),
+                &mut http,
+                &call.cid,
+                Some(PRIMARY),
+                &command.operation_id,
+                &["completed"],
+                Duration::from_secs(20),
+            )
+            .await;
             assert_eq!(done["record_id"], record);
-            let replay = desk.controller.transition(command).await.unwrap();
-            assert_eq!(serde_json::to_value(replay).unwrap()["record_id"], record);
-            assert!(
-                matches!(
-                    decisions.try_recv(),
-                    Err(tokio::sync::mpsc::error::TryRecvError::Empty)
-                ),
-                "replay started another switch or lost its observer"
-            );
+            let replay = signed.transition(command).await.unwrap();
+            assert_eq!(serde_json::to_value(replay).unwrap(), done);
             // The replay must leave the successor audible on the same call.
             incoming.store(NEW_SPEAKER, Ordering::Release);
+            decisions
         };
-        tokio::select! {
-            () = async {
+        let (mut decisions, ()) = tokio::select! {
+            result = async {
                 tokio::join!(
                     follow,
                     heard(&call.retained, NEW_SPEAKER, &[AGENT_PRIVATE, CONSULTANT_PRIVATE]),
-                );
-            } => {}
+                )
+            } => result,
             () = speaker(&consultant, leg.handle, &incoming, epoch) => unreachable!(),
-        }
+        };
+        assert!(
+            matches!(
+                decisions.try_recv(),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+            ),
+            "replay started another switch or lost its observer"
+        );
     };
     tokio::select! {
         result = tokio::time::timeout(Duration::from_secs(45), story) =>
@@ -184,6 +211,7 @@ async fn a_heard_private_consultation_transfers_the_same_call() {
         () = speaker(&call.retained, call.retained_handle, &caller, epoch) => unreachable!(),
         () = speaker(&call.old, call.old_handle, &agent, epoch) => unreachable!(),
     }
+    let _ = signed.shutdown().await;
     let _ = consultant.shutdown().await;
     let _ = call.old.shutdown().await;
     let _ = call.retained.shutdown().await;
