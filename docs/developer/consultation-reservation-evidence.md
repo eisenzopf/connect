@@ -91,3 +91,15 @@ cargo test --offline --locked -p connect-session-runtime --lib -- \
   session::consultation::tests::yaml_204_ session::consultation::tests::linked_physical_ \
   --test-threads=1
 ```
+
+## Confirmed agent departure during a move
+
+The [signed pending move test](../../crates/connect-server/tests/behaviour_move_settled.rs)
+passed at `c84ccf99c` on Ubuntu ARM64. The agent had a confirmed private consultation and a
+pending device move. The actual return restored the caller with the agent. After the agent’s
+QUIC connection closed, the Session selected [YAML-281](validation/rules.html#YAML-281).
+The move failed, the return completed and the authorized snapshot showed only the caller.
+The [receipt](connect-consultation-server-proof.json) records the seven decisions in order.
+The two reviewers checked the same original, exact test and 42 source digests. This trace
+does not measure continuous audio during the switch. The evidence for 067, 187, 193, 204
+and 205 remains separate.
