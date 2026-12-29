@@ -894,3 +894,49 @@ async fn public_native_enrollment_restores_original_claim_and_installs_real_sign
     }
     h.f.server.shutdown().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn https_enrollment_for_or_toward_another_tenant_is_refused() {
+    let h = Hosted::new().await;
+    // No command creates a second tenant, so the fixture registers its person.
+    let foreign =
+        h.f.server
+            .store
+            .create_identity_in_tenant_for_test("foreigner", "tnt_other")
+            .unwrap()
+            .id;
+    let key = Key::new(SigningAlgorithm::EdDSA);
+    let own = request(
+        &h,
+        &key,
+        SigningAlgorithm::EdDSA,
+        EnrollmentTransport::Quic,
+        "tenant",
+    );
+    let mut for_foreign = own.clone();
+    for_foreign.operation_id = "approve-for-foreign".into();
+    for_foreign.identity_id = foreign.clone();
+    let mut toward_foreign = own.clone();
+    toward_foreign.operation_id = "approve-toward-foreign".into();
+    toward_foreign.recipients = vec![foreign.clone()];
+    for refused in [&for_foreign, &toward_foreign] {
+        let r = h
+            .http
+            .post(h.url(HttpSurface::Administration, "/v2/enrollments"))
+            .bearer_auth(&h.f.admin)
+            .json(refused)
+            .send()
+            .await
+            .unwrap();
+        let status = r.status().as_u16();
+        let body: Value = r.json().await.unwrap();
+        assert_eq!(
+            (status, &body["result"]["Err"]["code"]),
+            (403, &json!("forbidden")),
+            "{}: {body}",
+            refused.operation_id
+        );
+    }
+    // The same request for a person of the administrator's tenant is approved.
+    h.approve(&own).await;
+}

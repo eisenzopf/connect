@@ -851,6 +851,8 @@ enum ActivationAudit {
     #[cfg(feature = "test-support")]
     RefuseDataObserver,
     #[cfg(feature = "test-support")]
+    DataAfterMove,
+    #[cfg(feature = "test-support")]
     LifecycleRegistryBusy,
     #[cfg(feature = "test-support")]
     RetainedWriter,
@@ -859,7 +861,7 @@ impl ActivationAudit {
     fn data_observer(self) -> bool {
         #[cfg(feature = "test-support")]
         {
-            matches!(self, Self::RefuseDataObserver)
+            matches!(self, Self::RefuseDataObserver | Self::DataAfterMove)
         }
         #[cfg(not(feature = "test-support"))]
         {
@@ -2377,6 +2379,15 @@ async fn replacement_with_av_transfer_body(
                     replacement_video_handle.unwrap(),
                 )
                 .await;
+            }
+            #[cfg(feature = "test-support")]
+            if matches!(activation_audit, ActivationAudit::DataAfterMove) {
+                activation::data_observer::after_move(&f, &mut peers, &cid, candidate).await;
+                for peer in peers {
+                    let _ = peer.client.shutdown().await;
+                }
+                f.server.shutdown().await.unwrap();
+                return;
             }
             let remote_revision = stream_revision(&f, "codec-source");
             // Somebody who only listens offers nothing to select, on a new

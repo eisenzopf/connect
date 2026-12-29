@@ -97,54 +97,148 @@ fn insert_call(c: &Connection, p: &Parents, id: &str) -> rusqlite::Result<usize>
 
 #[test]
 fn public_invited_provider_session_and_pending_call_preserve_original_read_and_replay() {
-    let p = fixture();
-    let read =
-        p.f.store
-            .try_acquire_authority(&[
-                AuthorityScope::conversation(&p.cid, AuthorityMode::Read).unwrap()
-            ])
-            .unwrap();
-    let before = p.f.store.authority.test_admission_attempts();
-    let session = invited(&p, "new-session");
+    // The Session owner holds a new Session and its roster; the room, the
+    // route and both births are made by the ordinary commands.
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::initialize_owned_for_test(
+        &directory.path().join("state.sqlite3"),
+        connect_protocol::Limits::default(),
+    )
+    .unwrap();
+    let owner = store.create_identity("parent-birth-owner").unwrap().id;
+    let peer = store.create_identity("parent-birth-peer").unwrap().id;
+    let key = store
+        .issue(&owner, crate::Scope::operator(), crate::now() + 600)
+        .unwrap()
+        .id;
+    let Outcome::Conversation(room) = store
+        .execute(
+            &key,
+            &Operation::Create {
+                request_id: "room".into(),
+                request: CreateRequest::persistent(vec![peer.clone()]),
+            },
+        )
+        .unwrap()
+    else {
+        panic!("conversation")
+    };
+    let cid = room.id;
+    store
+        .configure_voice_route(
+            &key,
+            &crate::VoiceRoute {
+                id: "parent-birth-route".into(),
+                conversation_id: cid.clone(),
+                identity_id: peer.clone(),
+                assistant_id: uuid::Uuid::new_v4().to_string(),
+                phone_number_id: uuid::Uuid::new_v4().to_string(),
+                destinations: vec!["+12025550101".into()],
+                enabled: true,
+            },
+        )
+        .unwrap();
+    let _host = store.session_host_for_test();
+    let invite = |id: &str| {
+        let Outcome::Session(session) = store
+            .execute(
+                &key,
+                &Operation::SessionInvite {
+                    request_id: id.into(),
+                    conversation_id: cid.clone(),
+                    participant_id: peer.clone(),
+                    media: vec!["audio".into()],
+                },
+            )
+            .unwrap()
+        else {
+            panic!("session")
+        };
+        session
+    };
+    let start = |id: &str| {
+        let Outcome::Call(call) = store
+            .execute(
+                &key,
+                &Operation::CallStart {
+                    request_id: id.into(),
+                    conversation_id: cid.clone(),
+                    route_id: "parent-birth-route".into(),
+                    destination: "+12025550101".into(),
+                },
+            )
+            .unwrap()
+        else {
+            panic!("call")
+        };
+        call
+    };
+    // Media in the room holds its reader for as long as it flows.
+    let read = store
+        .try_acquire_authority(&[AuthorityScope::conversation(&cid, AuthorityMode::Read).unwrap()])
+        .unwrap();
+    let before = store.authority.test_admission_attempts();
+    let attempts = || store.authority.test_admission_attempts() - before;
+    let began = std::time::Instant::now();
+    let session = invite("new-session");
+    assert!(began.elapsed() < std::time::Duration::from_secs(1));
     assert_eq!(session.state, "invited");
     assert_eq!(session.media, vec!["audio"]);
-    assert_eq!(session.initiator_id, p.f.identity);
-    assert_eq!(session.participant_id, p.peer);
-    assert_eq!(invited(&p, "new-session"), session);
-    let pending = call(&p, "new-call");
+    assert_eq!(session.initiator_id, owner);
+    assert_eq!(session.participant_id, peer);
+    // An invitation is authorized at admission: one attempt, which is
+    // admitted beside the held reader and not queued behind it.
+    assert_eq!(attempts(), 1);
+    assert_eq!(invite("new-session"), session);
+    // The replay is a command of its own and is admitted the same way.
+    assert_eq!(attempts(), 2);
+    let pending = start("new-call");
     assert_eq!(pending.state, "pending");
-    assert_eq!(call(&p, "new-call"), pending);
+    assert_eq!(start("new-call"), pending);
+    assert_eq!(attempts(), 2, "a pending call takes no admission");
+    // Both births and both replays returned while the reader was held.
+    assert!(read.covers(&[AuthorityScope::conversation(&cid, AuthorityMode::Read).unwrap()]));
+    drop(read);
+    // Under a held writer an invitation waits the product's bounded time
+    // for the release and is then told busy.
+    let wait = crate::authority_fences::DEFAULT_WAIT;
+    let margin = std::time::Duration::from_secs(1);
+    let scope = || [AuthorityScope::conversation(&cid, AuthorityMode::Write).unwrap()];
+    let under_a_writer = |id: &str| {
+        store.execute(
+            &key,
+            &Operation::SessionInvite {
+                request_id: id.into(),
+                conversation_id: cid.clone(),
+                participant_id: peer.clone(),
+                media: vec!["audio".into()],
+            },
+        )
+    };
+    let writer = store.try_acquire_authority(&scope()).unwrap();
+    let began = std::time::Instant::now();
     assert_eq!(
-        p.f.store.authority.test_admission_attempts(),
-        before,
-        "new parents cannot queue a writer behind existing media"
+        under_a_writer("under-a-writer").unwrap_err().code,
+        "authority-busy"
     );
-    assert!(read.covers(&[AuthorityScope::conversation(&p.cid, AuthorityMode::Read).unwrap()]));
-    let c = p.f.store.connection().unwrap();
-    assert!(!matched(&c, "invited-session", &session.id, &p.cid));
-    assert!(!matched(&c, "call", &pending.id, &p.cid));
-    let rows:Vec<(String,String)>=c.prepare("SELECT identity_id,state FROM session_participants sp JOIN participants member ON member.participant_id=sp.participant_id AND member.membership_epoch=sp.membership_epoch WHERE sp.session_id=?1 ORDER BY identity_id").unwrap().query_map([&session.id],|row|Ok((row.get(0)?,row.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
-    assert_eq!(rows.len(), 2);
-    assert!(rows.contains(&(p.f.identity.clone(), "present".into())));
-    assert!(rows.contains(&(p.peer.clone(), "invited".into())));
-    assert!(c
-        .execute(
-            "UPDATE sessions SET state='accepted' WHERE id=?1",
-            [&session.id]
-        )
-        .is_err());
-    assert!(c
-        .execute(
-            "UPDATE session_participants SET role='observer' WHERE session_id=?1",
-            [&session.id]
-        )
-        .is_err());
-    assert!(c
-        .execute(
-            "DELETE FROM resource_audiences WHERE kind='call' AND id=?1",
-            [&pending.id]
-        )
-        .is_err());
+    assert!(began.elapsed() < wait + margin, "{:?}", began.elapsed());
+    drop(writer);
+    // A writer released inside that wait lets the invitation through at once.
+    let writer = store.try_acquire_authority(&scope()).unwrap();
+    let release = wait / 4;
+    let began = std::time::Instant::now();
+    std::thread::scope(|threads| {
+        threads.spawn(move || {
+            std::thread::sleep(release);
+            drop(writer);
+        });
+        assert!(matches!(
+            under_a_writer("after-a-release"),
+            Ok(Outcome::Session(_))
+        ));
+    });
+    assert!(began.elapsed() >= release);
+    assert!(began.elapsed() < wait, "{:?}", began.elapsed());
 }
 
 #[test]

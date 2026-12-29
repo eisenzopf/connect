@@ -38,6 +38,12 @@ Device moves and browser calls
   hold, with its two planted faults.
 - A test that turns red when only the switch question is removed; the fault "alone" at the switch.
 - Coverage by current tests for eleven outdated browser move tests.
+- A stream selection with ephemeral storage while another writer holds the database for longer
+  than the journal worker's busy timeout of five seconds: a test. Shorter holds are tested; the wait
+  there is SQLite's busy handler, which sleeps in 20 ms steps.
+- The older stream worker (`ledger_stream_worker`): a statement, by test or by reading, of which
+  commands still reach it and whether a `stream.subscribe` among them can succeed there; code that
+  nothing reaches is then listed for removal.
 - The move refusal code named in the contract as the code sends it.
 - A test of the settled stream revision when a private candidate is revoked; "selection withdrawn"
   at the last step, one test.
@@ -170,6 +176,13 @@ Store unit tests ported off the old device-move set-up (28 December)
 - A warning in the server's status before a phone's route account expires.
 - `connect setup demo` and the documented `connect voice-route` refuse on a current installation.
 - The wording of the release notice; the list of public error codes.
+- Hosted assistant: text written in the conversation during a call reaches the running provider
+  call (today a call gets the text that exists when it is created; the lower-level update exists and
+  has no caller in the server). Two tests of the assistant group stay red and named until then:
+  `the_same_call_goes_on_when_someone_leaves` and `two_people_who_join_together_get_one_new_call`.
+- Hosted assistant: somebody whose sound arrives later is added to the running provider call in
+  place (today the call is renewed, so two people who connect one after the other cost two provider
+  calls).
 
 ## After the gate
 

@@ -1,6 +1,6 @@
 //! Incomplete authenticated bodies release admission at the whole-request deadline.
 #![allow(clippy::unwrap_used)]
-#[path = "support/mcp_fixture.rs"]
+#[path = "support/task_grant_fixture.rs"]
 mod fixture;
 #[path = "support/mcp_client.rs"]
 mod mcp;

@@ -671,15 +671,30 @@ try{
     }
     while(!(physicalClosure&&capture.closed&&renderer.diagnostics.closed&&peer.connectionState==='closed')){remaining();await pause();}
     check(Number.isFinite(renderedAck.revocation_started_ms)&&physicalClosure.connectionId===prepared.connection.id&&physicalClosure.at>=renderedAck.revocation_started_ms,'same actual Firefox physical closure follows the exact credential revocation');
-    const before={draws:publicDraws,frames:videoFrames,samples:audioSamples};
+    const before={draws:publicDraws,frames:videoFrames,samples:audioSamples},rowsAtClose=pcmLedger.rows.length;
     await globalThis.mixedCheckpoint('exact-revocation',{
      operation_id:spec.operationId,record_id:publicRelease.operation_record_id,target:prepared.connection.id,
      rtc_state:peer.connectionState,capture_closed:capture.closed,renderer_closed:renderer.diagnostics.closed,
      ...(resumed?{receipt:resumed,output_at_close:before}:{}),
     },opts().timeoutMs);
-    check(publicDraws===before.draws&&videoFrames===before.frames&&audioSamples===before.samples,'revoked physical owner emits no public output while disjoint Session advances');
+    // The sound tap posts each 20 ms row from the audio thread, so a row whose
+    // samples began before this browser's own disconnect request can still be
+    // delivered after the count at closure. Such a row is judged by when its
+    // samples began, never by when it arrived: it must be the identified public
+    // tone, begin before the disconnect request on the audio clock, and begin
+    // within the 60 ms playout depth after the revocation started. Any other
+    // row after closure fails.
+    const lateRows=pcmLedger.rows.slice(rowsAtClose).filter(row=>row.owner===prepared.connection.id);
+    const disconnect=(observer.report()?.lifetime?.events??[]).filter(event=>event.owner===prepared.connection.id&&event.kind==='source-disconnect-request'&&event.target==='all-outputs').at(-1);
+    const begunBeforeClosure={playout_depth_ms:60,disconnect_context_s:disconnect?.context_time_seconds??null,
+     rows:lateRows.map(row=>({context_begin_s:row.timestamp/1000000,delivered_ms:performance.timeOrigin+row.at,identified:row.usable===true&&row.duplicate===false}))};
+    check(Number.isFinite(begunBeforeClosure.disconnect_context_s)&&begunBeforeClosure.rows.length<=3&&begunBeforeClosure.rows.every(row=>row.identified&&
+     row.context_begin_s<begunBeforeClosure.disconnect_context_s&&row.delivered_ms-20<=renderedAck.revocation_started_ms+begunBeforeClosure.playout_depth_ms),
+     'every row after closure began before the disconnect request and within the playout depth of the revocation');
+    const afterClose={draws:publicDraws,frames:videoFrames,samples:audioSamples-960*begunBeforeClosure.rows.length};
+    check(afterClose.draws===before.draws&&afterClose.frames===before.frames&&afterClose.samples===before.samples,'revoked physical owner emits no public output while disjoint Session advances');
     if(queuedReceipts)await globalThis.mixedRevokedOutputQuiet({operation_id:spec.operationId,record_id:publicRelease.operation_record_id,
-     target:prepared.connection.id,before,after:{draws:publicDraws,frames:videoFrames,samples:audioSamples}});
+     target:prepared.connection.id,before,after:afterClose,rows_begun_before_closure:begunBeforeClosure});
     revocationVerified=true;
    }
    if(spec.returnEndpoint) {

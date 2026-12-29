@@ -102,7 +102,7 @@ fn unknown_wrong_conversation_undelivered_and_ambiguous_questions_do_not_mutate(
         .store
         .issue(
             &late,
-            Scope::messaging(vec![f.owner.clone()]),
+            Scope::messaging(vec![f.owner.clone(), human.clone()]),
             f.now + 3_600,
         )
         .unwrap();
@@ -126,6 +126,9 @@ fn unknown_wrong_conversation_undelivered_and_ambiguous_questions_do_not_mutate(
             },
         )
         .unwrap();
+    // The late member may write here: an ordinary message is accepted. Only
+    // the answer to a question that never reached them is refused.
+    super::replies::incoming(&f, &late_key, "late-plain");
     assert_eq!(
         f.store
             .execute_task(&late_key.id, &reply(&f, &a, "undelivered"))

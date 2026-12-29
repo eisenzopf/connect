@@ -254,3 +254,159 @@ async fn sdk_and_http_select_current_participant_devices_without_private_route_a
     client.close().await;
     server.shutdown().await.unwrap();
 }
+
+/// One HTTP operation under a bearer credential: status and the answer.
+async fn operation(
+    http: &reqwest::Client,
+    address: std::net::SocketAddr,
+    token: &str,
+    operation: &Operation,
+) -> (u16, serde_json::Value) {
+    let response = http
+        .post(format!("http://{address}/v1/operations"))
+        .bearer_auth(token)
+        .json(operation)
+        .send()
+        .await
+        .unwrap();
+    (response.status().as_u16(), response.json().await.unwrap())
+}
+
+#[tokio::test]
+async fn a_person_of_another_tenant_is_refused_through_the_server_even_with_wildcard_recipients() {
+    let dir = tempfile::tempdir().unwrap();
+    let directory = dir.path().join("state");
+    init::initialize(&directory, true, "127.0.0.1:0".parse().unwrap()).unwrap();
+    let server = RunningServer::start_local(
+        ServerConfig::load(&directory.join("server.toml")).unwrap(),
+        Some("127.0.0.1:0".parse().unwrap()),
+        false,
+    )
+    .await
+    .unwrap();
+    let address = server.http_address.unwrap();
+    let admin = ClientConfig::load(&directory.join("operator.toml")).unwrap();
+    let caller = ClientConfig::load(&directory.join("reviews.toml")).unwrap();
+    let expires = chrono::Utc::now().timestamp() + 600;
+    // The caller may reach every recipient its tenant has.
+    let key = server
+        .store
+        .issue(
+            &caller.identity_id,
+            Scope::collaboration(vec!["*".into()]),
+            expires,
+        )
+        .unwrap();
+    // No command creates a second tenant, so the fixture registers its person.
+    let foreign = server
+        .store
+        .create_identity_in_tenant_for_test("foreigner", "tnt_other")
+        .unwrap()
+        .id;
+    let foreign_key = server
+        .store
+        .issue(&foreign, Scope::collaboration(vec!["*".into()]), expires)
+        .unwrap();
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let asks = |address: &str, identity: &str| {
+        vec![
+            Operation::Resolve {
+                address: address.into(),
+            },
+            Operation::Capabilities {
+                address: address.into(),
+                conversation_id: None,
+            },
+            Operation::AvailabilityGet {
+                identity_id: identity.into(),
+            },
+        ]
+    };
+    for ask in asks("connect:foreigner@local", &foreign) {
+        let (status, body) = operation(&http, address, &key.token, &ask).await;
+        assert_eq!(
+            (status, &body["result"]["Err"]["code"]),
+            (403, &serde_json::json!("forbidden")),
+            "{ask:?}: {body}"
+        );
+    }
+    // The other tenant's own person is answered about itself: the person
+    // exists, and only the tenant boundary refuses the caller.
+    let (status, body) = operation(
+        &http,
+        address,
+        &foreign_key.token,
+        &Operation::Resolve {
+            address: "connect:foreigner@local".into(),
+        },
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    // And the same asks about a person of the caller's tenant are answered.
+    let peer = ClientConfig::load(&directory.join("agent.toml")).unwrap();
+    for ask in asks("connect:agent@local", &peer.identity_id) {
+        let (status, body) = operation(&http, address, &key.token, &ask).await;
+        assert_eq!(status, 200, "{ask:?}: {body}");
+    }
+    // A voice route is bound by the operator's command, which calls this
+    // function on the installation; no listener offers it. An operator
+    // credential names every recipient, and still binds nothing to a
+    // Conversation of another tenant.
+    let connect_protocol::Outcome::Conversation(foreign_room) = server
+        .store
+        .execute(
+            &foreign_key.id,
+            &Operation::Create {
+                request_id: "foreign".into(),
+                request: connect_protocol::conversations::CreateRequest::persistent(vec![]),
+            },
+        )
+        .unwrap()
+    else {
+        panic!("conversation")
+    };
+    let foreign_room = foreign_room.id;
+    let route = |conversation: &str, identity: &str| connect_store::VoiceRoute {
+        id: "tenant-boundary".into(),
+        conversation_id: conversation.into(),
+        identity_id: identity.into(),
+        assistant_id: uuid::Uuid::new_v4().to_string(),
+        phone_number_id: uuid::Uuid::new_v4().to_string(),
+        destinations: vec!["+12025550123".into()],
+        enabled: true,
+    };
+    assert_eq!(
+        server
+            .store
+            .configure_voice_route(&admin.credential_id, &route(&foreign_room, &foreign))
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
+    // A route request for that Conversation is refused as well.
+    let (status, body) = operation(
+        &http,
+        address,
+        &key.token,
+        &Operation::ParticipantRoute {
+            request: ParticipantRouteRequest {
+                conversation_id: foreign_room,
+                participant_id: "part_unknown".into(),
+                purpose: RoutePurpose::Session,
+                direction: RouteDirection::Outgoing,
+                media: vec![RouteMedium::Audio],
+                transports: vec![EndpointTransport::Quic],
+                preferred_device_id: None,
+                failover: FailoverPolicy::None,
+                reachability: ReachabilityPolicy::RequireFresh,
+            },
+        },
+    )
+    .await;
+    assert_eq!(
+        (status, &body["result"]["Err"]["code"]),
+        (403, &serde_json::json!("forbidden")),
+        "{body}"
+    );
+    server.shutdown().await.unwrap();
+}

@@ -28,6 +28,101 @@ struct Got {
     pictures: BTreeMap<usize, usize>,
     last: Option<Instant>,
     gap: Duration,
+    /// When the longest silence ended.
+    gap_end: Option<Instant>,
+    /// How far the sender's own clock went on in it. Much less than the silence
+    /// means that its packets came late; as much, that they were lost.
+    gap_clock: Duration,
+    last_clock: u32,
+}
+
+/// Which of the tones one decoded packet holds. Counting its waves is not
+/// enough: a packet that is partly silent has more of them than its tone.
+fn tones_in(samples: &[i16]) -> Vec<usize> {
+    let energy: f64 = samples.iter().map(|x| f64::from(*x).powi(2)).sum();
+    let share = |hz: f32| {
+        let step = f64::from(hz) * std::f64::consts::TAU / 48000.0;
+        let (mut re, mut im) = (0.0, 0.0);
+        for (n, x) in samples.iter().enumerate() {
+            let (sin, cos) = (step * n as f64).sin_cos();
+            re += f64::from(*x) * cos;
+            im += f64::from(*x) * sin;
+        }
+        2.0 * (re * re + im * im) / samples.len() as f64 / energy
+    };
+    let shares = TONES.map(share);
+    let held = |at: &usize| shares[*at] > 0.1;
+    let tones: Vec<_> = (0..TONES.len()).filter(held).collect();
+    let waves = samples.windows(2).filter(|p| p[0] <= 0 && p[1] > 0).count();
+    let hz = waves as f32 * 48000.0 / samples.len() as f32;
+    let counted = TONES.iter().position(|tone| (hz - tone).abs() < 75.0);
+    if counted.is_some_and(|tone| tones != [tone]) {
+        eprintln!("CONTRACT-OBSERVATION a packet of {hz} waves a second holds {shares:.2?}");
+    }
+    tones
+}
+
+/// How late this process itself runs: a thread of its own shows a computer
+/// that is too busy, a task on the server's threads also shows a server that
+/// blocks them. A silence that neither explains is the server's.
+#[derive(Clone, Default)]
+struct Late {
+    thread: Arc<Mutex<Vec<(Instant, Duration)>>>,
+    task: Arc<Mutex<Vec<(Instant, Duration)>>>,
+}
+
+impl Late {
+    const STEP: Duration = Duration::from_millis(5);
+
+    fn start() -> Self {
+        let late = Self::default();
+        let note = |seen: &Mutex<Vec<(Instant, Duration)>>, before: Instant| {
+            let took = before.elapsed();
+            if took > Duration::from_millis(40) {
+                seen.lock().unwrap().push((before, took));
+            }
+        };
+        let thread = Arc::downgrade(&late.thread);
+        std::thread::spawn(move || {
+            while let Some(seen) = thread.upgrade() {
+                let before = Instant::now();
+                std::thread::sleep(Self::STEP);
+                note(&seen, before);
+            }
+        });
+        let task = Arc::downgrade(&late.task);
+        tokio::spawn(async move {
+            while let Some(seen) = task.upgrade() {
+                let before = Instant::now();
+                tokio::time::sleep(Self::STEP).await;
+                note(&seen, before);
+            }
+        });
+        late
+    }
+
+    /// What was late during one silence, by when in it that began.
+    fn during(&self, got: &Got) -> String {
+        let Some(end) = got.gap_end else {
+            return "no silence".into();
+        };
+        let start = end - got.gap;
+        let within = |seen: &Mutex<Vec<(Instant, Duration)>>| {
+            let seen = seen.lock().unwrap();
+            let within = seen
+                .iter()
+                .filter(|(at, took)| *at < end && *at + *took > start);
+            within
+                .map(|(at, took)| (at.saturating_duration_since(start), *took))
+                .collect::<Vec<_>>()
+        };
+        format!(
+            "sender's clock {:?}, thread late {:?}, task late {:?}",
+            got.gap_clock,
+            within(&self.thread),
+            within(&self.task)
+        )
+    }
 }
 
 struct Device {
@@ -59,17 +154,24 @@ fn listen(received: Received, got: Arc<Mutex<Got>>) -> Vec<Arc<WebRtcMediaStream
             if (energy / count as f64).sqrt() < 2000.0 {
                 continue;
             }
-            let crossings = samples.windows(2).filter(|p| p[0] <= 0 && p[1] > 0);
-            let hz = crossings.count() as f32 * 48000.0 / count as f32;
-            let Some(from) = TONES.iter().position(|tone| (hz - tone).abs() < 75.0) else {
+            let tones = tones_in(samples);
+            if tones.is_empty() {
                 continue;
-            };
+            }
             let mut got = heard.lock().unwrap();
             let now = Instant::now();
+            let clock = std::mem::replace(&mut got.last_clock, frame.timestamp_rtp);
             if let Some(last) = got.last.replace(now) {
-                got.gap = got.gap.max(now - last);
+                if now - last > got.gap {
+                    got.gap = now - last;
+                    got.gap_end = Some(now);
+                    let ticks = frame.timestamp_rtp.wrapping_sub(clock);
+                    got.gap_clock = Duration::from_millis(u64::from(ticks / 48));
+                }
             }
-            *got.sound.entry(from).or_default() += 1;
+            for from in tones {
+                *got.sound.entry(from).or_default() += 1;
+            }
         }
     });
     watch(video, got);
@@ -132,6 +234,21 @@ async fn device(
     (config, endpoint)
 }
 
+/// What happens to a move between the new device's picture and the switch.
+#[derive(Clone, Copy, PartialEq)]
+enum Meanwhile {
+    Nothing,
+    /// The second person's credential is revoked.
+    SecondRevoked,
+    /// The new device's packet grows too old, and the next ones arrive.
+    PacketTooOld,
+    /// It grows too old, and the new device sends no other.
+    NoFurtherPacket,
+    /// It grows too old, no other comes, and the new device's credential is
+    /// revoked while the move waits.
+    RevokedWhileWaiting,
+}
+
 struct Room {
     f: Fixture,
     host: Arc<SignalingHost>,
@@ -143,6 +260,7 @@ struct Room {
     moved: usize,
     /// Their credential is revoked.
     gone: Option<usize>,
+    late: Late,
 }
 
 impl Room {
@@ -186,6 +304,7 @@ impl Room {
             retired: Vec::new(),
             moved: 0,
             gone: None,
+            late: Late::start(),
         };
         for to in 0..PEOPLE {
             let from = Self::before(to);
@@ -355,8 +474,15 @@ impl Room {
                 (vec![from], vec![from]),
                 "{when}: {to} receives {from} and nobody else: {got:?}"
             );
-            assert!(got.sound[&from] >= 30, "{when}: {to} hears: {got:?}");
-            assert!(got.pictures[&from] >= 8, "{when}: {to} sees: {got:?}");
+            let (sound, pictures) = (got.sound[&from], got.pictures[&from]);
+            let (least_sound, least_pictures) = least_received();
+            if recording() {
+                eprintln!(
+                    "CONTRACT-OBSERVATION {when}: {to} received {sound} sound packets and {pictures} pictures of {from} in {WINDOW:?}"
+                );
+            }
+            assert!(sound >= least_sound, "{when}: {to} hears: {got:?}");
+            assert!(pictures >= least_pictures, "{when}: {to} sees: {got:?}");
         }
         for device in &self.retired {
             let got = device.got.lock().unwrap().clone();
@@ -473,7 +599,11 @@ impl Room {
     /// see, is the one the command names; the second comes along, unless their
     /// credential is revoked as soon as the new device decoded its preview.
     /// Returns whether the call moved.
-    async fn move_to(&mut self, step: &str, revoke_second: bool) -> bool {
+    async fn move_to(&mut self, step: &str, meanwhile: Meanwhile) -> bool {
+        let revoke_second = meanwhile == Meanwhile::SecondRevoked;
+        let waits = ![Meanwhile::Nothing, Meanwhile::SecondRevoked].contains(&meanwhile);
+        let faults = self.f.server.service.switch_faults_for_test().unwrap();
+        let hold = waits.then(|| faults.delay_next_cut());
         let index = PEOPLE + self.retired.len();
         let identity = self.f.client.identity_id.clone();
         let (config, endpoint) = device(&self.f, &identity, step, index).await;
@@ -623,20 +753,72 @@ impl Room {
         assert!(shown.is_some() || revoke_second, "{step} ended early");
         let mut streams = streams;
         streams.extend(shown);
-        let ends: &[&str] = if revoke_second {
-            &["completed", "failed", "cancelled"]
-        } else {
-            &["completed"]
+        let mut revoked = None;
+        if let Some(hold) = hold {
+            let limit = Duration::from_secs(10);
+            tokio::time::timeout(limit, hold.found_too_old())
+                .await
+                .unwrap_or_else(|_| panic!("{step}: the packet was not found too old"));
+            if meanwhile != Meanwhile::PacketTooOld {
+                senders[0].0.cancel();
+                // What is still on its way arrives before the move goes on.
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+            hold.release();
+            match meanwhile {
+                Meanwhile::RevokedWhileWaiting => {
+                    let store = &self.f.server.store;
+                    let admin = store.authenticate(&self.f.admin).unwrap();
+                    let credential = store.authenticate(&config.credential).unwrap();
+                    store.revoke(&admin, &credential.credential_id).unwrap();
+                    revoked = Some(Instant::now());
+                }
+                // The move has 30 seconds in all, and uses them.
+                Meanwhile::NoFurtherPacket => {
+                    tokio::time::sleep(Duration::from_secs(12)).await;
+                    let (state, _) = operation_reaches(
+                        &mut controller,
+                        &cid,
+                        step,
+                        &["preparing", "committing", "failed", "cancelled"],
+                    )
+                    .await;
+                    assert!(
+                        ["preparing", "committing"].contains(&state.as_str()),
+                        "{step}: {state} before its time is over"
+                    );
+                }
+                _ => {}
+            }
+        }
+        let ends: &[&str] = match meanwhile {
+            Meanwhile::Nothing | Meanwhile::PacketTooOld => &["completed"],
+            Meanwhile::SecondRevoked => &["completed", "failed", "cancelled"],
+            _ => &["failed", "cancelled"],
         };
         let (end, _) = operation_reaches(&mut controller, &cid, step, ends).await;
         let completed = end == "completed";
+        if let Some(revoked) = revoked {
+            let took = revoked.elapsed();
+            eprintln!("CONTRACT-OBSERVATION {step}: ended {took:?} after the revocation");
+            assert!(took < Duration::from_secs(3), "{step}: {took:?}");
+        }
         // The third hears the second, who may be gone.
-        for uninvolved in if revoke_second { 3..4 } else { 2..4 } {
-            let gap = self.people[uninvolved].got.lock().unwrap().gap;
-            eprintln!("CONTRACT-OBSERVATION {step}: longest silence for {uninvolved}: {gap:?}");
+        let whole = match meanwhile {
+            Meanwhile::SecondRevoked => 3..4,
+            Meanwhile::Nothing | Meanwhile::PacketTooOld => 2..4,
+            // Nothing moved, so the second heard the old device throughout.
+            _ => 1..4,
+        };
+        for uninvolved in whole {
+            let got = self.people[uninvolved].got.lock().unwrap().clone();
+            let (gap, late) = (got.gap, self.late.during(&got));
+            eprintln!(
+                "CONTRACT-OBSERVATION {step}: longest silence for {uninvolved}: {gap:?}, {late}"
+            );
             assert!(
-                gap <= Duration::from_millis(200),
-                "{step}: {uninvolved} heard nothing for {gap:?}"
+                gap <= silence_limit(),
+                "{step}: {uninvolved} heard nothing for {gap:?}, {late}"
             );
         }
         let new = Device {
@@ -680,7 +862,7 @@ impl Room {
 async fn a_browser_video_call_of_four_moves_twice_and_everybody_keeps_their_own() {
     let mut room = Room::open().await;
     for step in ["ring-next", "ring-last"] {
-        assert!(room.move_to(step, false).await);
+        assert!(room.move_to(step, Meanwhile::Nothing).await);
         room.check(step).await;
     }
     room.close().await;
@@ -692,8 +874,86 @@ async fn a_browser_video_call_of_four_moves_twice_and_everybody_keeps_their_own(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_browser_viewer_who_is_revoked_during_the_move_sees_neither_device() {
     let mut room = Room::open().await;
-    let moved = room.move_to("ring-next", true).await;
+    let moved = room.move_to("ring-next", Meanwhile::SecondRevoked).await;
     eprintln!("CONTRACT-OBSERVATION viewer revoked during a browser move: moved {moved}");
     room.check("the viewer is gone").await;
+    room.close().await;
+}
+
+/// Between the last look at the new device's sound and the switch, other
+/// people's rights are proved. When that takes long, the packet found fresh
+/// before is too old at the switch, and the move goes on with the next one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_browser_move_whose_packet_grew_too_old_goes_on_with_the_next_one() {
+    let mut room = Room::open().await;
+    assert!(room.move_to("ring-next", Meanwhile::PacketTooOld).await);
+    room.check("the packet was too old").await;
+    room.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_browser_move_without_a_further_packet_ends_in_time_and_the_old_device_stays() {
+    let mut room = Room::open().await;
+    assert!(!room.move_to("ring-next", Meanwhile::NoFurtherPacket).await);
+    room.check("no further packet").await;
+    room.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_browser_move_revoked_while_it_waits_for_a_packet_ends_at_once() {
+    let mut room = Room::open().await;
+    assert!(
+        !room
+            .move_to("ring-next", Meanwhile::RevokedWhileWaiting)
+            .await
+    );
+    room.check("revoked while waiting").await;
+    room.close().await;
+}
+
+/// A run that sets `CONNECT_TEST_RECORDS_SILENCE` measures a machine too busy
+/// to send in time: there the silence and the number of packets are written
+/// down and not judged, and the run shows only that every move still ends as
+/// it should and that the right device, and nobody else, is still heard and
+/// seen. Such a run proves nothing about the sound, and no gate sets the
+/// variable.
+fn recording() -> bool {
+    std::env::var_os("CONNECT_TEST_RECORDS_SILENCE").is_some()
+}
+
+/// The longest silence a person who is not part of a move may hear.
+fn silence_limit() -> Duration {
+    if recording() {
+        Duration::MAX
+    } else {
+        Duration::from_millis(200)
+    }
+}
+
+/// The fewest sound packets and pictures of the one sender in a window.
+fn least_received() -> (usize, usize) {
+    if recording() {
+        (1, 1)
+    } else {
+        (30, 8)
+    }
+}
+
+/// The control of the runs under load: the same call of four for ten seconds
+/// with no move at all. What it loses then, no move has cost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_browser_video_call_of_four_without_a_move_keeps_its_sound() {
+    let room = Room::open().await;
+    room.check("at first").await;
+    room.clear();
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    for (to, device) in room.people.iter().enumerate() {
+        let gap = device.got.lock().unwrap().gap;
+        eprintln!("CONTRACT-OBSERVATION no move: longest silence for {to}: {gap:?}");
+        assert!(
+            gap <= Duration::from_millis(200),
+            "no move: {to} heard nothing for {gap:?}"
+        );
+    }
     room.close().await;
 }

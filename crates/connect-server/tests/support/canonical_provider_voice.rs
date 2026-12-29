@@ -963,6 +963,51 @@ async fn inbound_discovery_reaches_native_sdk_and_restart_never_redials() {
     client.close();
     f.server.shutdown().await.unwrap();
 }
+// A search that is recording a call the worker already holds when the stop
+// arrives must leave that call to its own job. The stop is tried at many
+// moments of such a search.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_during_a_search_over_a_held_call_ends_the_call_once_and_reports_no_unresolved_work()
+{
+    fn facts(f: &Fixture) -> u64 {
+        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+        let db = rusqlite::Connection::open_with_flags(&f.config.database, flags).unwrap();
+        db.query_row("SELECT count(*) FROM durable_journal_facts", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    }
+    for step in 0..12u64 {
+        let (f, route, incoming, driver, _) = incoming_setup(false).await;
+        let before = facts(&f);
+        let worker =
+            Worker::with_routes_and_ingress(&f.server.service, vec![route], vec![incoming])
+                .unwrap();
+        // The search at start records the call and its job holds it.
+        let until = tokio::time::Instant::now() + Duration::from_secs(6);
+        while facts(&f) == before {
+            assert!(
+                tokio::time::Instant::now() < until,
+                "the call was not imported"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let scans = driver.scans.load(Ordering::SeqCst);
+        assert_eq!(worker.request_reconciliation().unwrap(), 1);
+        driver.wait_for_scan(scans).await;
+        tokio::time::sleep(Duration::from_millis(2 * step)).await;
+        let stopped = worker.shutdown().await;
+        assert!(
+            stopped.is_ok(),
+            "stop {} ms into the search: {stopped:?}",
+            2 * step
+        );
+        assert_eq!(driver.control.starts.load(Ordering::SeqCst), 0);
+        assert_eq!(driver.control.ends.load(Ordering::SeqCst), 1);
+        f.server.shutdown().await.unwrap();
+    }
+}
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn normalized_voice_without_start_refuses_creation_but_retains_inbound_status_and_cleanup() {
     let (f, route, incoming, driver, cid) = incoming_setup(true).await;

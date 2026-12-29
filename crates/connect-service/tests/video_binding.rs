@@ -17,6 +17,8 @@ struct Fixture {
     bk: String,
     session: String,
     conversation: String,
+    // Each member's reader credential and where its event read begins.
+    readers: [(String, String); 2],
 }
 fn fixture(video: bool) -> Fixture {
     fixture_with_acceptance(video, true)
@@ -51,6 +53,21 @@ fn fixture_with_acceptance(video: bool, accepted: bool) -> Fixture {
     else {
         panic!()
     };
+    // Session facts reach a member through the Conversation's events. That
+    // read needs `conversation.subscribe`, which the call credentials do not
+    // carry, so each member reads with a credential that does. A first read
+    // returns the state and a cursor; what follows the cursor are the events
+    // from here on, which is before the Session exists.
+    let readers = [(&a, &b), (&b, &a)].map(|(member, peer)| {
+        let reader = store
+            .issue(member, Scope::collaboration(vec![peer.clone()]), expiry)
+            .unwrap()
+            .id;
+        let first = store
+            .conversation_events(&reader, &c.id, events_after(None))
+            .unwrap();
+        (reader, first.cursor)
+    });
     let Outcome::Session(s) = store
         .execute(
             &ak,
@@ -91,6 +108,16 @@ fn fixture_with_acceptance(video: bool, accepted: bool) -> Fixture {
         bk,
         session: s.id,
         conversation: c.id,
+        readers,
+    }
+}
+fn events_after(after: Option<String>) -> connect_protocol::events::EventQuery {
+    connect_protocol::events::EventQuery {
+        after,
+        limit: Some(100),
+        lease: None,
+        lease_seconds: None,
+        wait_ms: 0,
     }
 }
 #[test]
@@ -291,10 +318,10 @@ fn crashed_video_bindings_reconcile_without_resurrecting_media_or_ending_history
     let restarted =
         Arc::new(Store::open(&_dir.path().join("state.sqlite3"), Limits::default()).unwrap());
     let _host = session_host::SessionHost::start(&restarted);
-    assert_eq!(
-        restarted.reconcile_interrupted_video_connections().unwrap(),
-        1
-    );
+    // The start-up step the server runs. The lost process's sockets were
+    // never saved, so there is nothing to count: the properties are read
+    // below from the restarted installation itself.
+    restarted.reconcile_interrupted_video_connections().unwrap();
     assert_eq!(
         restarted.reconcile_interrupted_video_connections().unwrap(),
         0
@@ -576,30 +603,28 @@ fn session_state(f: &Fixture) -> String {
     session.state
 }
 fn event_count(f: &Fixture, key: &str, kind: &str) -> usize {
-    let Outcome::Inbox { events, .. } = f
+    let (reader, start) = &f.readers[usize::from(key != f.ak)];
+    let page = f
         .store
-        .execute(
-            key,
-            &Operation::Inbox {
-                cursor: None,
-                limit: 100,
-                wait_ms: 0,
-            },
-        )
-        .unwrap()
-    else {
-        panic!()
-    };
-    events
+        .conversation_events(reader, &f.conversation, events_after(Some(start.clone())))
+        .unwrap();
+    assert!(!page.has_more);
+    // A member's Session events are all of kind `session_control`. The body
+    // is the Session as that transition left it, or the ended Session.
+    let names = page
+        .events
         .iter()
-        .filter(|event| {
-            event.kind == kind
-                && event
-                    .session
-                    .as_ref()
-                    .is_some_and(|session| session.id == f.session)
+        .filter(|event| event.session_id.as_deref() == Some(&*f.session))
+        .map(|event| {
+            assert_eq!(event.kind, "session_control");
+            let body = serde_json::to_value(&event.data).unwrap();
+            match body["kind"].as_str().unwrap() {
+                "session_control" => format!("session_{}", body["data"]["state"].as_str().unwrap()),
+                other => other.to_owned(),
+            }
         })
-        .count()
+        .collect::<Vec<_>>();
+    names.iter().filter(|name| *name == kind).count()
 }
 fn end_operation(f: &Fixture, request_id: &str) -> Operation {
     Operation::SessionEnd {
@@ -660,7 +685,7 @@ fn explicit_end_races_attach_without_terminal_resurrection_or_duplicate_events()
         };
         barrier.wait();
         let attachment = attach.join().unwrap();
-        end.join().unwrap().unwrap();
+        let ended = end.join().unwrap().unwrap();
         assert_terminal(&f, "ended");
         f.store.unbind_session_connection("racing-attach").unwrap();
         assert!(f
@@ -668,12 +693,22 @@ fn explicit_end_races_attach_without_terminal_resurrection_or_duplicate_events()
             .unbind_session_connection("racing-attach")
             .unwrap()
             .is_none());
-        f.store
-            .execute(&f.bk, &end_operation(&f, "racing-end"))
-            .unwrap();
-        f.store
-            .execute(&f.ak, &end_operation(&f, "second-end"))
-            .unwrap();
+        // A repeat under the original id answers the original result.
+        assert_eq!(
+            f.store
+                .execute(&f.bk, &end_operation(&f, "racing-end"))
+                .unwrap(),
+            ended
+        );
+        // A new end of an ended Session is refused: connect.yaml
+        // ORCH-END/session.end has no row from `ended`.
+        assert_eq!(
+            f.store
+                .execute(&f.ak, &end_operation(&f, "second-end"))
+                .unwrap_err()
+                .code,
+            "conflict"
+        );
         for key in [&f.ak, &f.bk] {
             assert_eq!(event_count(&f, key, "session_ended"), 1);
             assert_eq!(

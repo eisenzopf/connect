@@ -178,18 +178,25 @@ fn forged_signature_unknown_grant_wrong_origin_and_changed_metadata_are_denied()
     let c = rusqlite::Connection::open(&copy).unwrap();
     let changed = c
         .execute(
-            "UPDATE durable_journal_facts SET body=CAST(substr(body,1,length(body)-1)||x'00' AS BLOB) WHERE subject_kind=37",
-            [],
+            // The fact stays well formed: only the grant's expiry is one
+            // second later. Its saved digest no longer matches.
+            "UPDATE durable_journal_facts SET body=CAST(replace(CAST(body AS TEXT),?1,?2) AS BLOB)
+             WHERE subject_kind=37 AND instr(CAST(body AS TEXT),?1)>0",
+            rusqlite::params![
+                format!("\"expires_at\":{}", issued.grant.expires_at),
+                format!("\"expires_at\":{}", issued.grant.expires_at + 1)
+            ],
         )
         .unwrap();
     assert!(changed >= 1, "the grant's fact was not found");
     drop(c);
-    match Store::open_owned_for_test(&copy, Limits::default()) {
-        Err(_) => (),
-        Ok(reopened) => assert!(reopened
-            .authenticate_task_grant(token, &issued.grant.binding)
-            .is_err()),
-    }
+    // The Store refuses to open on it at all, before any token is looked at.
+    assert_eq!(
+        Store::open_owned_for_test(&copy, Limits::default())
+            .err()
+            .map(|e| e.code),
+        Some("storage-unavailable".into())
+    );
 }
 #[test]
 fn cached_handle_rechecks_expiry_and_revocation_before_each_read() {

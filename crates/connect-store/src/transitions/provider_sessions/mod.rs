@@ -11,7 +11,9 @@ mod lifecycle;
 pub use ingress::{
     ProviderIncomingVoiceResolution, ProviderIncomingVoiceResolutionCapture,
     ProviderIncomingVoiceResolutionPreparation, ProviderIncomingVoiceResolutionResult,
-    ProviderVoiceImport, ProviderVoiceIngressPolicy, ProviderVoiceScan, ProviderVoiceScanCapture,
+    ProviderVoiceImport, ProviderVoiceIngressPolicy, ProviderVoiceReach, ProviderVoiceScan,
+    ProviderVoiceScanCapture, PROVIDER_VOICE_LAG_MS, PROVIDER_VOICE_LOOK_BACK_MS,
+    PROVIDER_VOICE_SAVE_SPAN_MS,
 };
 mod ownership;
 mod quarantine;

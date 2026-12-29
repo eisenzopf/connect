@@ -131,7 +131,12 @@ fn removal_and_stale_lease_cannot_fall_back_to_another_eligible_purpose() {
         }
         // The third case: the selected grant's own time has passed. Saved
         // evidence cannot be changed, so the claim is made after its expiry.
+        // The source's lease (90 seconds) is renewed at that later time with
+        // the same evidence, so the grant's expiry is the only thing passed.
         let late = (unavailable == 2).then(|| crate::test_clock::Clock::at(f.now + 120));
+        if unavailable == 2 {
+            refresh(&f, 1, true);
+        }
         assert!(f.store.claim_provider_job().unwrap().is_none());
         assert_eq!(
             decision(&f).1.as_deref(),

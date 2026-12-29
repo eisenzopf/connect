@@ -395,6 +395,8 @@ impl Runtime {
         physical.validate(a, authority)?;
         let proof = authority.peer_guard().ok_or_else(Error::forbidden)?;
         let intent = crate::canonical_native::intent(a.envelope())?;
+        // Before the record is looked up or anything is reserved for it.
+        connect_protocol::replacement_readiness::validate_target_streams(&intent.offer)?;
         let record = intent.offer["replacement_preparation"]["operation_record_id"]
             .as_str()
             .ok_or_else(Error::forbidden)?;

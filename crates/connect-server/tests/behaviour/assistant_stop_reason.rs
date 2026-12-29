@@ -147,3 +147,45 @@ async fn an_assistant_that_leaves_is_told_as_finished() {
     );
     close(r, ai).await;
 }
+
+/// The call was running and the Session ends for everybody. That is an
+/// ordinary end: one line at info with its own word, and no warning at all.
+#[tokio::test]
+async fn a_session_that_ends_is_told_as_ended_and_not_as_a_refusal() {
+    let mut r = room(guest_scope(), vec![]).await;
+    let _call = establish_call(&mut r).await;
+    let a = add_assistant(&mut r, assistant_scope()).await;
+    let host = host_assistant(&r.f, &a);
+    let mut ai = CanonicalClient::open(a.config.clone()).await.unwrap();
+    let status = join(&mut r, &a, &mut ai, &host).await;
+    assert_eq!(status, AssistantVapiStatus::ContextReady);
+    r.host
+        .session_command(Request {
+            operation_id: "session-end".into(),
+            conversation_id: r.cid.clone(),
+            session_id: SESSION.into(),
+            by_participant: None,
+            expected_revision: Some(topology(&r.f, &r.cid).await),
+            action: Action::End {
+                reason_code: 0,
+                reason: "done".into(),
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        stopped(&host, &r.cid, &a, Duration::from_secs(10)).await,
+        None
+    );
+    assert_eq!(a.provider.ends(), 1, "the provider call was closed");
+    let told = lines(&r.cid, "Hosted assistant stopped");
+    assert_eq!(told.len(), 1, "{:?}", logs::of(&r.cid));
+    assert_eq!(field(&told[0], "reason"), "session-ended");
+    assert_eq!(field(&told[0], "level"), "INFO");
+    let warnings = logs::of(&r.cid)
+        .into_iter()
+        .filter(|line| field(line, "level") != "INFO")
+        .collect::<Vec<_>>();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    close(r, ai).await;
+}

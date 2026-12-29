@@ -77,11 +77,12 @@ dev = ["connect-durable", "rusqlite"]
 
 [crate.connect-store]
 normal = ["connect-call-settlement", "connect-connector-api", "connect-durable", "connect-orchestration", "connect-protocol", "rusqlite"]
-dev = ["connect-session-runtime", "connect-store"]
+dev = ["connect-durable", "connect-session-runtime", "connect-store"]
 [crate.connect-store.why]
 "normal:rusqlite" = "Legacy persistence being retired by the migration (D6). Remove with the crate."
 "normal:connect-orchestration" = "exception: run-time use of the chart (transitions/handoff_model.rs); goes when the runtime generates transitions from connect.yaml and the Store handoff path is deleted."
 "normal:connect-durable" = "exception: Store supplies the TransitionJournal and shared write capacity to the durable worker while both own tables in the same file. Remove with Store."
+"dev:connect-durable" = "Tests enable its fault-injection feature to limit the journal writer's own connection (the full-file tests); the same crate is already a normal dependency."
 "dev:connect-session-runtime" = "exception: the replacement runtime_parity test checks the Store and runtime agree during the migration."
 
 [crate.connect-connector-http]

@@ -33,6 +33,7 @@ pub(super) async fn forward(
     socket: &mut Socket,
     native: &mut PublicNativeAudio,
     stop: &CancellationToken,
+    renew: &CancellationToken,
     updates: &mut mpsc::Receiver<UpdateRequest>,
     status: &watch::Sender<AssistantVapiStatus>,
     ended: &mut bool,
@@ -59,6 +60,8 @@ pub(super) async fn forward(
         loop {
             tokio::select! {biased;
                 _=stop.cancelled()=>return Ok(false),
+                // Somebody of this group can be heard only by a new call.
+                _=renew.cancelled()=>return Err(problem_error(RENEWED)),
                 answer=rights.answered()=>answer?,
                 result=async{update.as_mut().expect("guarded").await}, if update.is_some()=>{
                     update=None;

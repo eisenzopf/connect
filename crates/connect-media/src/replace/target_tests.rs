@@ -1184,6 +1184,17 @@ fn the_gate_selects_one_audio_and_at_most_one_mapped_video() {
         None
     );
     assert!(ok(&[stream(Medium::Audio, Direction::Send, "a1")], None).is_err());
+    for second in [Direction::Both, Direction::Send, Direction::Receive] {
+        let other = stream(Medium::Audio, second, "a2");
+        assert!(
+            ok(&[a.clone(), other.clone()], None).is_err(),
+            "a second audio stream after the first, {second:?}"
+        );
+        assert!(
+            ok(&[other, a.clone(), v("v1")], None).is_err(),
+            "a second audio stream before the first, {second:?}"
+        );
+    }
     assert_eq!(
         ok(std::slice::from_ref(&a), None)
             .expect("accepted")

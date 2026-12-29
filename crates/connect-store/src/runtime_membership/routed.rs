@@ -9,10 +9,12 @@ type Handler =
     dyn Fn(String, Request, Option<String>) -> Result<(OperationRecord, SessionView)> + Send + Sync;
 type JoinHandler = dyn Fn(crate::RuntimeConsultationJoin) -> Result<()> + Send + Sync;
 type TaskHandler = dyn Fn(crate::RuntimeTaskSession) -> Result<()> + Send + Sync;
+type CallHandler = dyn Fn(crate::RuntimeRoutedAdmission) -> Result<()> + Send + Sync;
 #[derive(Default)]
 pub(super) struct Routed {
     joins: RwLock<Option<Arc<JoinHandler>>>,
     tasks: RwLock<Option<Arc<TaskHandler>>>,
+    calls: RwLock<Option<Arc<CallHandler>>>,
     handler: RwLock<Option<Arc<Handler>>>,
     hosts: OnceLock<crate::EndpointRuntime>,
 }
@@ -84,6 +86,35 @@ impl Store {
                 Error::new("authority-busy", "Consultation Session host is unavailable")
             })?;
         run(join)
+    }
+
+    /// A routed incoming call needs its invitation and its acceptance in one
+    /// append. Never dispatch the two commands separately.
+    pub fn install_runtime_routed_admissions(
+        &self,
+        command: impl Fn(crate::RuntimeRoutedAdmission) -> Result<()> + Send + Sync + 'static,
+    ) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        *owner
+            .memberships
+            .1
+            .calls
+            .write()
+            .map_err(|_| Error::storage())? = Some(Arc::new(command));
+        Ok(())
+    }
+
+    pub(crate) fn run_routed_admission(&self, call: crate::RuntimeRoutedAdmission) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        let run = owner
+            .memberships
+            .1
+            .calls
+            .read()
+            .map_err(|_| Error::storage())?
+            .clone()
+            .ok_or_else(|| Error::new("authority-busy", "Session host is unavailable"))?;
+        run(call)
     }
 
     /// A task already has a narrower Session admission. Never fall back to

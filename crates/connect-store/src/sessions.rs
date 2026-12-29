@@ -1,8 +1,10 @@
 use crate::{Actor, Store};
 pub(crate) mod commands;
+mod incoming_call;
 mod media_lifetime;
 use connect_protocol::session_control::{Action, Request};
 use connect_protocol::{Error, Result, Session};
+pub use incoming_call::{IncomingCallName, RuntimeRoutedAdmission};
 pub use media_lifetime::{MediaBindingLifetime, MediaProjectionLifetime};
 use rusqlite::Connection;
 
@@ -84,110 +86,6 @@ impl Store {
                 credential_id: actor.credential_id,
                 caller_identity_id: actor.identity_id,
             })
-        })
-    }
-
-    /// Admit one unauthenticated SIP/WebRTC connection through an explicit
-    /// administrator-configured route. The route credential remains the
-    /// authority; signaling metadata and caller ID never select an identity or
-    /// conversation.
-    pub fn admit_routed_inbound_session(
-        &self,
-        route_credential_id: &str,
-        conversation_id: &str,
-        assistant_identity_id: &str,
-    ) -> Result<RoutedInboundSession> {
-        let (actor, assistant) = {
-            let c = self.connection()?;
-            crate::authority_facts::steady(&c, |tx| {
-                let actor = crate::identity::actor_from_connection(tx, route_credential_id)?;
-                actor.require("session_invite")?;
-                let room =
-                    crate::conversations::authorized_conversation(tx, &actor, conversation_id)?;
-                if room.closed
-                    || !room
-                        .participants
-                        .iter()
-                        .any(|id| id == assistant_identity_id)
-                    || !actor.permits_recipient(assistant_identity_id)
-                {
-                    return Err(Error::forbidden());
-                }
-                let assistant = self.routed_assistant(
-                    tx,
-                    conversation_id,
-                    assistant_identity_id,
-                    &actor.identity_id,
-                )?;
-                assistant.require("session.accept")?;
-                if !assistant.permits_recipient(&actor.identity_id) {
-                    return Err(Error::forbidden());
-                }
-                Ok((actor, assistant))
-            })?
-        };
-        let sid = uuid::Uuid::new_v4().to_string();
-        let command = |prefix: &str, action| Request {
-            operation_id: format!("{prefix}-{sid}"),
-            conversation_id: conversation_id.into(),
-            session_id: sid.clone(),
-            by_participant: None,
-            expected_revision: matches!(action, Action::Accept { .. }).then_some(0),
-            action,
-        };
-        let caps = serde_json::json!({"audio":["opus","g.711-mu","g.711-a"]});
-        let owner = self.require_runtime_owner()?;
-        owner.memberships.reserve_route(&sid, route_credential_id)?;
-        if let Err(error) = self.run_routed_session_command(
-            route_credential_id,
-            command(
-                "route-invite",
-                Action::Invite {
-                    participants: vec![assistant_identity_id.into()],
-                    medium: "voice".into(),
-                    intent: "incoming-call".into(),
-                    capabilities: caps.clone(),
-                },
-            ),
-        ) {
-            if !matches!(
-                error.code.as_str(),
-                "storage-unavailable" | "reconciliation-required" | "uncertain"
-            ) {
-                owner.memberships.refused_route(&sid)?;
-            }
-            return Err(error);
-        }
-        let admitted = self
-            .run_routed_session_command(
-                &assistant.credential_id,
-                command("route-accept", Action::Accept { capabilities: caps }),
-            )
-            .and_then(|_| {
-                let session = self
-                    .require_runtime_owner()?
-                    .memberships
-                    .routed_session(&sid)?;
-                if session.conversation_id != conversation_id
-                    || !matches!(session.state.as_str(), "accepted" | "ready" | "active")
-                {
-                    return Err(Error::forbidden());
-                }
-                Ok(session)
-            });
-        let session = match admitted {
-            Ok(session) => session,
-            Err(error) => {
-                // There may be no physical binding. The registered route stays
-                // owned until terminal publication, even if rollback is refused.
-                self.end_routed_inbound_session(&sid, "route-accept-refused")?;
-                return Err(error);
-            }
-        };
-        Ok(RoutedInboundSession {
-            session,
-            credential_id: actor.credential_id,
-            caller_identity_id: actor.identity_id,
         })
     }
 

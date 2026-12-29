@@ -227,6 +227,9 @@ impl SessionMembership {
         source: Arc<InvitationSource>,
         reason: &str,
     ) -> Result<Answer, Refusal> {
+        // Captured before any state changes: a rejection that ends the
+        // Session is still read by everybody who was in it, as an end is.
+        let before = self.audience(Some(&participant));
         self.set_state(&participant, PresenceState::Left);
         let mut releases: Vec<Release> = self.release_of(&participant).into_iter().collect();
         let creator_live = self
@@ -243,7 +246,8 @@ impl SessionMembership {
             (None, Vec::new())
         };
         let epoch = self.presence[&participant].epoch;
-        Ok(self.commit(
+        let ended = ending.is_some();
+        let mut answer = self.commit(
             session,
             command,
             Some(&participant),
@@ -255,6 +259,12 @@ impl SessionMembership {
             },
             effects,
             releases,
-        ))
+        );
+        if let (true, Answer::Applied(decision)) = (ended, &mut answer) {
+            if let Some(intent) = decision.intent.as_mut() {
+                intent.audience = before;
+            }
+        }
+        Ok(answer)
     }
 }
