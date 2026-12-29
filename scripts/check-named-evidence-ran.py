@@ -114,6 +114,10 @@ def main():
     print(f"named programs: {programs}; named tests: {tests}; failing lines: {len(failures)}")
     kinds = collections.Counter(value[0] for value in exceptions.values())
     print("exceptions: " + "; ".join(f"{kinds[kind]} {kind}" for kind in named_evidence.KINDS))
+    out = [key for key, value in exceptions.items() if value[0] == "not-run-since-migration"]
+    print(f"NOT RUN since the migration, by signed lines: {sum(1 for key in out if key[2] == '*')} whole programs and "
+          f"{sum(1 for key in out if key[2] != '*')} single tests. They are not evidence of anything; "
+          f"{named_evidence.NOT_RUN_WORDS}.")
     if failures:
         print("FAIL: named evidence is missing, red or not run")
         return 1

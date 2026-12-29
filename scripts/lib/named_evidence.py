@@ -33,6 +33,20 @@ SIGNERS = ("independent validator", "adversarial validator")
 NOT_RUN_PAGE = "docs/engineering/gate-6-tests-not-ported.md"
 NOT_RUN_SIGNERS = SIGNERS + ("owner",)
 NOT_RUN_WORDS = "not known whether the product still does this"
+# The owner's signature says when and where the owner said it: "owner 2026-12-29 <where>". The bare word
+# would also match "route owner".
+OWNER_SIGNED = re.compile(r'(?:^|; *)owner \d{4}-\d{2}-\d{2} [^;\s][^;]*')
+# Programs the confirming run must run whatever else is decided: one "crate--program" per line. A line that
+# takes one of them out, a line that excuses one of their tests, a missing result file for one, or a missing
+# list fails the check: these programs ran under plain cargo before, where any red test failed the run.
+MUST_RUN = "scripts/fixtures/confirming-run-programs.txt"
+
+
+def must_run(repo):
+    path = os.path.join(repo, MUST_RUN)
+    if not os.path.isfile(path):
+        return None
+    return [tuple(line.strip().split("--", 1)) for line in _read(path).splitlines() if line.strip() and not line.startswith("#")]
 
 
 # What a result file's first line says when the run refused the recording switch
@@ -327,6 +341,8 @@ def read_exceptions(path):
                 raise SystemExit(f"{path}:{number}: {cols[3]} is tracked at {NOT_RUN_PAGE}")
             if not all(s in cols[7].lower() for s in NOT_RUN_SIGNERS):
                 raise SystemExit(f"{path}:{number}: {cols[3]} needs these signatures: {NOT_RUN_SIGNERS}")
+            if not OWNER_SIGNED.search(cols[7].lower()):
+                raise SystemExit(f"{path}:{number}: the owner's signature reads 'owner YYYY-MM-DD <where the owner said it>'")
         elif (cols[3] == "not-evidence") != (cols[2] == "*"):
             raise SystemExit(f"{path}:{number}: not-evidence is for a whole program (*); {cols[3]} names one test, never *")
         if cols[3] == "not-evidence" and not all(s in cols[7].lower() for s in SIGNERS):
@@ -373,7 +389,7 @@ def judge(repo, results, exceptions, exact=None, problems=(), final=False, log_r
     """Lines to print and the failures among them."""
     named_programs, named_tests, unresolved = named(repo, results)
     libraries = named_libs(repo)
-    required = set(named_programs) | {key for key, _ in named_tests} | set(libraries)
+    required = set(named_programs) | {key for key, _ in named_tests} | set(libraries) | (set(must_run(repo) or ()) & set(programs(repo)))
     lines, failures, used = list(problems), list(problems), set()
     by_name = collections.defaultdict(list)
     for key in programs(repo):
@@ -500,6 +516,22 @@ def judge(repo, results, exceptions, exact=None, problems=(), final=False, log_r
                     missing = dedicated_log_shows(_read(log), test, commit, tree)
                     if missing:
                         failures.append(lines[-1] + "\t" + missing)
+    if must_run(repo) is None:
+        lines.append(f"MUST RUN LIST MISSING\t{MUST_RUN}\twithout it nothing guards the programs of the confirming run")
+        failures.append(lines[-1])
+    for crate, program in must_run(repo) or ():
+        for key in sorted(exceptions):
+            if key[:2] == (crate, program) and key[2] != "*" and exceptions[key][0] in ("known-red", "not-run-since-migration", "no-fault-fails-it"):
+                lines.append(f"MUST RUN\t{crate}\t{program}\t{key[2]}\t{MUST_RUN} names the program; a {exceptions[key][0]} line "
+                             "may not excuse a test of it")
+                failures.append(lines[-1])
+        whole = exceptions.get((crate, program, "*"))
+        if whole and whole[0] in ("not-evidence", "not-run-since-migration"):
+            lines.append(f"MUST RUN\t{crate}\t{program}\t{MUST_RUN} names it; a {whole[0]} line may not take it out")
+            failures.append(lines[-1])
+        elif result_of(results, crate, program) is None:
+            lines.append(f"MUST RUN\t{crate}\t{program}\t{MUST_RUN} names it and it has no result file")
+            failures.append(lines[-1])
     for (what, name), sources in sorted(unresolved.items()):
         lines.append(f"NAME UNRESOLVED\t{what}\t{name}\t{sorted(sources)[0]}")
         failures.append(lines[-1])
