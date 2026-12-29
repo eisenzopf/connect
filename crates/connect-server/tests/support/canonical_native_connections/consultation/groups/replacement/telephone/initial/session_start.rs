@@ -487,6 +487,13 @@ async fn a_called_phone_whose_person_was_removed_is_not_in_the_session_start() {
 /// The same while the phone does not confirm the hang-up: the inviter's
 /// sound arrives while the server is still waiting for the phone.
 async fn lost_while_the_hang_up_is_unconfirmed(loss: Loss) {
+    lost_and_then_changed_while_the_hang_up_is_unconfirmed(loss, None).await;
+}
+
+/// The same, and between the decision to end the call and the inviter's
+/// sound the membership changes once more. That change must neither bring
+/// the phone back into the record nor save its departure a second time.
+async fn lost_and_then_changed_while_the_hang_up_is_unconfirmed(loss: Loss, then: Option<Loss>) {
     let mut call = called("start-window-room").await;
     let (_, connections, _) = call.recorded(1).await;
     assert_eq!(connections, vec![call.phone_connection()]);
@@ -497,6 +504,9 @@ async fn lost_while_the_hang_up_is_unconfirmed(loss: Loss) {
     call.lose(loss).await;
     // The server has acted on the loss: its BYE is on the wire, unanswered.
     call.peer.wait_method(Method::Bye).await;
+    if let Some(then) = then {
+        call.lose(then).await;
+    }
     crate::canonical_native_connections::participants::flow(&call.client, handle, 1).await;
     let barrier = call.client.keepalive().await.unwrap();
     loop {
@@ -522,7 +532,7 @@ async fn lost_while_the_hang_up_is_unconfirmed(loss: Loss) {
         !own.retired,
         "{loss:?}: the hang-up was confirmed too early"
     );
-    if loss != Loss::Membership {
+    if loss != Loss::Membership && then != Some(Loss::Membership) {
         assert!(call.is_a_member(&call.phone.clone()).await, "{loss:?}");
     }
     call.client.close();
@@ -785,4 +795,17 @@ async fn a_start_held_back_by_a_writer_on_the_conversation_comes_by_itself() {
     assert!(connections.contains(&call.phone_connection()));
     assert_eq!(call.journal().0, vec![start]);
     call.finish().await;
+}
+
+/// The phone lost its endpoint credential, its hang-up is unconfirmed, and
+/// then its person is removed from the conversation before the inviter's
+/// sound arrives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_membership_change_after_the_decision_to_end_the_call_does_not_bring_the_phone_into_a_start(
+) {
+    lost_and_then_changed_while_the_hang_up_is_unconfirmed(
+        Loss::EndpointCredential,
+        Some(Loss::Membership),
+    )
+    .await;
 }
