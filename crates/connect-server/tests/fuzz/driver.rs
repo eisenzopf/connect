@@ -7,6 +7,7 @@ use connect_fuzz::case::{
     data_stream_name, stream_name, ADMIT, CONNECT, DATA, DROP, FILL, INBOX, KILL, MOVE, PREPARE,
     REVOKE, TALK,
 };
+use connect_fuzz::oracle::{matching_receipt, terminal};
 use connect_fuzz::{Case, Finding, Observation, Outcome, Rev, Rules, Snapshot, Step, Transport};
 use tokio::sync::Mutex;
 
@@ -1639,14 +1640,15 @@ async fn build(case: &Case) -> World {
     }
 }
 
-/// When the case has gone quiet, read every admitted operation as its
-/// submitter until it is closed or the deadline passes.
+/// Read each receipt as its submitter. When a receipt is pending there is
+/// one more observation at the shared settlement deadline. Neither an
+/// unreadable status nor a different record proves completion.
 async fn settle(
     world: &World,
     case: &Case,
     observations: &mut [Observation],
     revoked: &[usize],
-    before: usize,
+    steps: std::ops::Range<usize>,
 ) {
     let quiet = std::env::var("CONNECT_FUZZ_QUIET")
         .ok()
@@ -1655,7 +1657,7 @@ async fn settle(
         .unwrap_or(QUIET_DEADLINE);
     let until = tokio::time::Instant::now() + quiet;
     for seen in observations.iter_mut() {
-        if seen.step >= before || seen.settled.is_some() {
+        if !steps.contains(&seen.step) {
             continue;
         }
         let step = &case.steps[seen.step];
@@ -1675,37 +1677,54 @@ async fn settle(
         }
 
         let member = &world.members[step.actor];
+        let read = || async {
+            let mut client = CanonicalHttpClient::open(world.http(&member.http_token)).await?;
+            client
+                .operation_get(
+                    operation,
+                    CommandScope {
+                        conversation_id: Some(world.cid.clone()),
+                        ..Default::default()
+                    },
+                )
+                .await
+        };
+        let mut final_read = false;
         loop {
-            let read = async {
-                let mut client = CanonicalHttpClient::open(world.http(&member.http_token)).await?;
-                client
-                    .operation_get(
+            let state = match tokio::time::timeout(Duration::from_secs(10), read()).await {
+                Ok(Ok(record)) => {
+                    if !matching_receipt(
                         operation,
-                        CommandScope {
-                            conversation_id: Some(world.cid.clone()),
-                            ..Default::default()
-                        },
-                    )
-                    .await
-            };
-            let state = match tokio::time::timeout(Duration::from_secs(10), read).await {
-                Ok(Ok(record)) => serde_json::to_value(record.state)
-                    .ok()
-                    .and_then(|state| state.as_str().map(str::to_owned)),
+                        &seen.outcome,
+                        record.operation_id.as_str(),
+                        record.record_id.as_ref().map(|id| id.as_str()),
+                    ) {
+                        Some("mismatched-receipt".to_owned())
+                    } else {
+                        serde_json::to_value(record.state)
+                            .ok()
+                            .and_then(|state| state.as_str().map(str::to_owned))
+                    }
+                }
                 _ => None,
             };
-            let open = matches!(
-                state.as_deref(),
-                Some("accepted" | "preparing" | "ready" | "committing")
-            );
-            if !open || tokio::time::Instant::now() >= until {
-                if std::env::var_os("CONNECT_FUZZ_TRACE").is_some() {
-                    eprintln!("fuzz settled step {} {operation}: {state:?}", seen.step);
-                }
-                seen.settled = state;
+            if std::env::var_os("CONNECT_FUZZ_TRACE").is_some() {
+                eprintln!("fuzz settled step {} {operation}: {state:?}", seen.step);
+            }
+            if final_read
+                || state
+                    .as_deref()
+                    .is_none_or(|value| terminal(value) || value == "mismatched-receipt")
+                || tokio::time::Instant::now() >= until
+            {
+                // A first read proved admission even if the original response
+                // was lost. A missing second read cannot erase that evidence.
+                seen.settled = state.or_else(|| seen.settled.take());
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            seen.settled = state;
+            tokio::time::sleep_until(until).await;
+            final_read = true;
         }
     }
 }
@@ -1928,10 +1947,9 @@ pub(super) async fn run(case: &Case) -> Run {
     let last = case.steps.len().saturating_sub(1);
     if observations.last().is_none_or(|seen| seen.alive) {
         // After a kill nothing admitted before it may stay open, whether or
-        // not anybody can still end the Session.
-        // or not anybody ends the Session: the successor owes that by
-        // itself, once the reconnect grace of the lost call has passed.
-        if restarted {
+        // not anybody can still end the Session. Preserve the result of
+        // this check even when the subsequent end changes the record.
+        let after_restart = if restarted {
             let killed = case
                 .steps
                 .iter()
@@ -1939,14 +1957,31 @@ pub(super) async fn run(case: &Case) -> Run {
                 .unwrap_or(0);
             // The command sent into the kill counts as before it.
             let before = killed + 1 + usize::from(case.steps[killed].with_next);
-            settle(&world, case, &mut observations, &revoked, before).await;
-        }
+            settle(&world, case, &mut observations, &revoked, 0..before).await;
+            before
+        } else {
+            0
+        };
         let ended = end_session(&world, &revoked).await;
         if std::env::var_os("CONNECT_FUZZ_TRACE").is_some() {
             eprintln!("fuzz end: Session ended={ended} restarted={restarted}");
         }
         if ended {
-            settle(&world, case, &mut observations, &revoked, usize::MAX).await;
+            settle(
+                &world,
+                case,
+                &mut observations,
+                &revoked,
+                after_restart..case.steps.len(),
+            )
+            .await;
+        } else {
+            findings.push(Finding {
+                check: if restarted { "C7" } else { "C5" }.into(),
+                step: last,
+                what: "the public snapshot did not confirm Session end; settlement is unverified"
+                    .into(),
+            });
         }
     }
     for member in &world.members {

@@ -109,7 +109,63 @@ const MOVEMENTS: [&str; 4] = [
     "session.handoff",
     "connection.replace",
 ];
-const OPEN_STATES: [&str; 4] = ["accepted", "preparing", "ready", "committing"];
+/// Only these states have no outgoing transition to another state in
+/// contracts/connect-operations.md. An interruption can still be resumed.
+pub fn terminal(state: &str) -> bool {
+    matches!(state, "completed" | "cancelled" | "failed" | "unknown")
+}
+
+/// A status lookup must return the named operation and its original durable
+/// identifier. An answer lost on the wire has no prior identifier to compare.
+pub fn matching_receipt(
+    submitted: &str,
+    outcome: &Outcome,
+    operation: &str,
+    record: Option<&str>,
+) -> bool {
+    if submitted != operation {
+        return false;
+    }
+    match outcome {
+        Outcome::Reply {
+            record: Some(expected),
+            ..
+        } => record == Some(expected.as_str()),
+        _ => true,
+    }
+}
+
+fn settlement(step: &Step, seen: &Observation, before_restart: bool) -> Option<Finding> {
+    if step.operation.is_none() || step.kind == "operation.get" || !seen.in_scope {
+        return None;
+    }
+    // A transport ack alone does not establish admission. An uncertain
+    // delivery still owes settlement if status revealed an actual record.
+    let admitted = match &seen.outcome {
+        Outcome::Reply { state, record, .. } if record.is_some() || state != "acked" => {
+            Some(state.as_str())
+        }
+        Outcome::Lost { .. } | Outcome::Timeout | Outcome::Reply { .. }
+            if seen.settled.is_some() =>
+        {
+            None
+        }
+        _ => return None,
+    };
+    let problem = match seen.settled.as_deref() {
+        None => "no matching receipt was readable".to_owned(),
+        Some(state) if !terminal(state) => format!("no terminal receipt, last state {state}"),
+        Some(state) => {
+            let was = admitted.filter(|was| terminal(was) && *was != state)?;
+            format!("terminal state changed from {was} to {state}")
+        }
+    };
+    Some(finding(
+        if before_restart { "C7" } else { "C5" },
+        seen.step,
+        format!("{} operation {:?}: {problem}", step.kind, step.operation),
+    ))
+}
 
 fn finding(check: &str, step: usize, what: String) -> Finding {
     Finding {
@@ -133,6 +189,15 @@ pub fn check(
     let mut findings = Vec::new();
     let by_step: BTreeMap<usize, &Observation> =
         observations.iter().map(|seen| (seen.step, seen)).collect();
+    // Status is checked at the end of the case, possibly after the actor
+    // lost access. Never use this set for admission or media at an earlier step.
+    let revoked_at_end: BTreeSet<_> = observations
+        .iter()
+        .filter_map(|seen| {
+            let step = case.steps.get(seen.step)?;
+            (step.kind == REVOKE && seen.outcome == Outcome::Done).then_some(step.actor)
+        })
+        .collect();
     let mut revoked: BTreeSet<usize> = BTreeSet::new();
     let mut restarted = false;
     for (index, step) in case.steps.iter().enumerate() {
@@ -142,12 +207,20 @@ pub fn check(
         if step.kind == KILL {
             restarted = true;
         }
-        // C1: the server answers, and goes on answering.
-        // (A command sent into a kill may wait for an answer that never
-        // comes: that is the kill, not a hang.)
+        // C5/C7 also apply to device commands outside the wire-command
+        // checks below. A command raced with a kill is checked by C7.
         let into_a_kill = index
             .checked_sub(1)
             .is_some_and(|prior| case.steps[prior].kind == KILL && case.steps[prior].with_next);
+        if !revoked_at_end.contains(&step.actor) {
+            let before_restart = into_a_kill
+                || (!seen.after_restart
+                    && case.steps[index..].iter().any(|later| later.kind == KILL));
+            if let Some(problem) = settlement(step, seen, before_restart) {
+                findings.push(problem);
+            }
+        }
+        // C1: a command sent into a kill may wait for a lost answer.
         if seen.outcome == Outcome::Timeout && !into_a_kill {
             findings.push(finding(
                 "C1",
@@ -464,25 +537,6 @@ pub fn check(
                         format!("{} was admitted ({state}) while the Session was {session}; the chart allows {allowed:?}", step.kind),
                     ));
                 }
-            }
-        }
-        // C5: nothing admitted stays open.
-        if let Some(settled) = &seen.settled {
-            if OPEN_STATES.contains(&settled.as_str()) {
-                let killed_later = case.steps[index..].iter().any(|later| later.kind == KILL);
-                let check = if killed_later && !seen.after_restart {
-                    "C7"
-                } else {
-                    "C5"
-                };
-                findings.push(finding(
-                    check,
-                    index,
-                    format!(
-                        "{} operation {:?} is still {settled} after the Session ended and the case went quiet",
-                        step.kind, step.operation
-                    ),
-                ));
             }
         }
     }
@@ -1025,13 +1079,20 @@ mod tests {
         }
     }
     fn seen(step: usize, outcome: Outcome) -> Observation {
+        // Model a matching final read unless a test plants a missing or
+        // inconsistent receipt.
+        let settled = match &outcome {
+            Outcome::Reply { state, .. } if terminal(state) => Some(state.clone()),
+            Outcome::Reply { .. } => Some("completed".into()),
+            _ => None,
+        };
         Observation {
             step,
             outcome,
             pre: None,
             alive: true,
             in_scope: true,
-            settled: None,
+            settled,
             after_restart: false,
         }
     }
@@ -1153,6 +1214,7 @@ mod tests {
         case.steps[2] = by(0, step("stream.unsubscribe", Some("u")), json!({}));
         let mut gave_up = run.clone();
         gave_up[2].outcome = reply("completed", "r2");
+        gave_up[2].settled = Some("completed".into());
         assert!(checks(&case, &gave_up).is_empty());
     }
     #[test]
@@ -1305,6 +1367,7 @@ mod tests {
         seen_move.outcome = refused("forbidden");
         assert_eq!(checks(&case, &[seen_move.clone()]), vec!["C9"]);
         seen_move.outcome = reply("completed", "r");
+        seen_move.settled = Some("completed".into());
         assert!(checks(&case, &[seen_move.clone()]).is_empty());
         // Not well formed: the call has not started, or the retained
         // connection is gone.
@@ -1556,7 +1619,72 @@ mod tests {
             ),
             ["C7"]
         );
-        open.settled = Some("interrupted".into());
+        for state in ["interrupted", "bad-state"] {
+            open.settled = Some(state.into());
+            assert_eq!(
+                checks(
+                    &case(steps.clone()),
+                    &[open.clone(), seen(1, Outcome::Done)]
+                ),
+                ["C7"]
+            );
+        }
+        open.settled = Some("unknown".into());
         assert!(checks(&case(steps), &[open, seen(1, Outcome::Done)]).is_empty());
+    }
+
+    #[test]
+    fn recovery_must_identify_the_original_operation_and_record() {
+        let accepted = reply("accepted", "r1");
+        assert!(matching_receipt("a", &accepted, "a", Some("r1")));
+        assert!(!matching_receipt("a", &accepted, "b", Some("r1")));
+        assert!(!matching_receipt("a", &accepted, "a", Some("r2")));
+        assert!(!matching_receipt("a", &accepted, "a", None));
+        assert!(matching_receipt("a", &Outcome::Timeout, "a", Some("r1")));
+    }
+
+    #[test]
+    fn settlement_requires_the_admitted_receipt_even_if_already_completed() {
+        let operation = step("connection.end", Some("a"));
+        let mut missing = seen(0, reply("completed", "r"));
+        missing.settled = None;
+        assert_eq!(
+            checks(&case(vec![operation.clone()]), &[missing.clone()]),
+            ["C5"]
+        );
+        let killed = case(vec![operation.clone(), step(KILL, None)]);
+        assert_eq!(
+            checks(&killed, &[missing.clone(), seen(1, Outcome::Done)]),
+            ["C7"]
+        );
+        let mut racing = step(KILL, None);
+        racing.with_next = true;
+        missing.step = 1;
+        assert_eq!(
+            checks(
+                &case(vec![racing, operation.clone()]),
+                &[seen(0, Outcome::Done), missing.clone()]
+            ),
+            ["C7"]
+        );
+        missing.step = 0;
+        missing.settled = Some("failed".into());
+        assert_eq!(checks(&case(vec![operation]), &[missing]), ["C5"]);
+    }
+
+    #[test]
+    fn only_a_successful_revocation_excuses_the_submitters_missing_status() {
+        let revoked = case(vec![step("session.consult", Some("a")), step(REVOKE, None)]);
+        let mut accepted = seen(0, reply("accepted", "r"));
+        accepted.settled = None;
+        assert!(checks(&revoked, &[accepted.clone(), seen(1, Outcome::Done)]).is_empty());
+        assert_eq!(
+            checks(&revoked, &[accepted, seen(1, refused("forbidden"))]),
+            ["C5"]
+        );
+        let read = case(vec![step("operation.get", Some("a"))]);
+        let mut status = seen(0, reply("accepted", "r"));
+        status.settled = None;
+        assert!(checks(&read, &[status]).is_empty());
     }
 }
