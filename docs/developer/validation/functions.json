@@ -7227,20 +7227,28 @@
   }
  },
  "crates/connect-service/src/canonical_media/owner_revocation.rs": {
-  "sha256": "936b609e3619d212a2c51ee75d95d3828d9907e5a12e2e02adaab674654e7b6f",
+  "sha256": "5675194aefa3e7ee2b5c2cd722ec5edb675426af20803abd2ad5cacab46a3879",
   "sites": {
-   "123": [
+   "127": [
     [
-     123,
-     142,
+     127,
+     146,
      "target_loss"
     ],
     []
    ],
-   "167": [
+   "170": [
     [
-     167,
-     262,
+     170,
+     180,
+     "NativeMove::pending_cancelled_start"
+    ],
+    []
+   ],
+   "186": [
+    [
+     186,
+     281,
      "NativeMove::watch_authority"
     ],
     []
@@ -12199,6 +12207,16 @@
     [
      "self.sink.reserve"
     ]
+   ],
+   "204": [
+    [
+     94,
+     212,
+     "ReplaceCarriers<S, M>::durable"
+    ],
+    [
+     "self.finish"
+    ]
    ]
   }
  },
@@ -12220,6 +12238,16 @@
      "Replacer<S, M>::replay_record"
     ],
     []
+   ],
+   "252": [
+    [
+     213,
+     257,
+     "Replacer<S, M>::prepare_cancel"
+    ],
+    [
+     "owner.cancel_record"
+    ]
    ],
    "283": [
     [
@@ -12274,6 +12302,17 @@
     ],
     []
    ],
+   "323": [
+    [
+     292,
+     340,
+     "Replacer<S, M>::cancel_record"
+    ],
+    [
+     "unwrap_or",
+     "session.request_cancel"
+    ]
+   ],
    "522": [
     [
      522,
@@ -12301,7 +12340,7 @@
   }
  },
  "crates/connect-service/src/session_runtime/replace/settlement.rs": {
-  "sha256": "36f37b4209515f9983e1f3ffa571e08b2cb1d2327eb8affab6705368fb3b84c8",
+  "sha256": "7703425e685b1d83b529ca3dabaed672390d0d12d40a43c5666e819c19ea7fe6",
   "sites": {
    "31": [
     [
@@ -12322,43 +12361,54 @@
    "39": [
     [
      39,
-     292,
+     326,
      "ReplaceCarriers<S, M>::write_finish"
     ],
     []
    ],
-   "169": [
+   "78": [
     [
      39,
-     292,
+     326,
+     "ReplaceCarriers<S, M>::write_finish"
+    ],
+    [
+     "and_then",
+     "plan.pending_cancelled_start"
+    ]
+   ],
+   "203": [
+    [
+     39,
+     326,
      "ReplaceCarriers<S, M>::write_finish"
     ],
     [
      "pin.answer"
     ]
    ],
-   "234": [
+   "268": [
     [
      39,
-     292,
+     326,
      "ReplaceCarriers<S, M>::write_finish"
     ],
     [
      "pin.answer"
     ]
    ],
-   "295": [
+   "329": [
     [
-     295,
-     324,
+     329,
+     358,
      "ReplaceCarriers<S, M>::publish_finish"
     ],
     []
    ],
-   "340": [
+   "374": [
     [
-     340,
-     368,
+     374,
+     402,
      "finish_for"
     ],
     []
@@ -13496,6 +13546,39 @@
      "Session::publish"
     ],
     []
+   ]
+  }
+ },
+ "crates/connect-session-runtime/src/session/retirement.rs": {
+  "sha256": "9df0a84f282573d6df42afeda25fc8a378948172695e71173ce18c4ecabf7d64",
+  "sites": {
+   "232": [
+    [
+     232,
+     249,
+     "Session::request_cancel"
+    ],
+    []
+   ],
+   "258": [
+    [
+     252,
+     266,
+     "Session::cancel"
+    ],
+    [
+     "self.abandon"
+    ]
+   ],
+   "364": [
+    [
+     318,
+     372,
+     "Session::cleanup_move"
+    ],
+    [
+     "effects.push"
+    ]
    ]
   }
  },

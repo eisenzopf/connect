@@ -2545,7 +2545,13 @@
           "result": "Passed",
           "source_sha256": "ac9308e43d71e288771fee50d8b685017eb517c540ec3811674490fd74d2f682",
           "run": "L",
-          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact canonical_media::owner_revocation::tests::late_target_loss_cannot_roll_back_an_issued_or_published_cut --include-ignored --test-threads=1 --show-output --color=never"
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact canonical_media::owner_revocation::tests::late_target_loss_cannot_roll_back_an_issued_or_published_cut --include-ignored --test-threads=1 --show-output --color=never",
+          "source_drift": {
+            "current_source_sha256": "5f432017c0f28f7d1e085887aea6ce58d78753f1cde70038175dbfff1580a572",
+            "section_sha256": "ac9308e43d71e288771fee50d8b685017eb517c540ec3811674490fd74d2f682",
+            "change": "bc1a769af",
+            "qualification": "Historical only"
+          }
         },
         {
           "role": "supplemental",
@@ -2555,7 +2561,13 @@
           "result": "Passed",
           "source_sha256": "ac9308e43d71e288771fee50d8b685017eb517c540ec3811674490fd74d2f682",
           "run": "L",
-          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact canonical_media::owner_revocation::tests::target_credential_loss_joins_the_issued_cut_before_any_durable_answer --include-ignored --test-threads=1 --show-output --color=never"
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact canonical_media::owner_revocation::tests::target_credential_loss_joins_the_issued_cut_before_any_durable_answer --include-ignored --test-threads=1 --show-output --color=never",
+          "source_drift": {
+            "current_source_sha256": "5f432017c0f28f7d1e085887aea6ce58d78753f1cde70038175dbfff1580a572",
+            "section_sha256": "ac9308e43d71e288771fee50d8b685017eb517c540ec3811674490fd74d2f682",
+            "change": "bc1a769af",
+            "qualification": "Historical only"
+          }
         },
         {
           "role": "supplemental",
@@ -2637,9 +2649,9 @@
           "run": "T",
           "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::a_listener_who_comes_while_the_phone_rings_stops_the_switch --include-ignored --test-threads=1 --show-output --color=never",
           "source_drift": {
-            "current_source_sha256": "c2b4e8bfb520c60a2f23a0351a656f960aad5d2c54706f6764ab790de86cf3ac",
-            "section_sha256": "8c1ecd65e007890b0f4a541e90be00a5d60865ee608bf2383244cb126de40911",
-            "change": "5e7c70070",
+            "current_source_sha256": "55b54ffa9bedba0fa209fa16133ec1e604842b52c0ee9c26446e8a4d25d659b4",
+            "section_sha256": "81ff73ab11669aa11296749efb6e4fd8ddf39d7be9d7dbc4579a9c96145a1f04",
+            "change": "2cabec2f8",
             "qualification": "Historical only"
           }
         },
@@ -2653,9 +2665,9 @@
           "run": "T",
           "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::a_listener_who_joins_after_admission_prevents_the_first_invite --include-ignored --test-threads=1 --show-output --color=never",
           "source_drift": {
-            "current_source_sha256": "c2b4e8bfb520c60a2f23a0351a656f960aad5d2c54706f6764ab790de86cf3ac",
-            "section_sha256": "8c1ecd65e007890b0f4a541e90be00a5d60865ee608bf2383244cb126de40911",
-            "change": "5e7c70070",
+            "current_source_sha256": "55b54ffa9bedba0fa209fa16133ec1e604842b52c0ee9c26446e8a4d25d659b4",
+            "section_sha256": "81ff73ab11669aa11296749efb6e4fd8ddf39d7be9d7dbc4579a9c96145a1f04",
+            "change": "2cabec2f8",
             "qualification": "Historical only"
           }
         },
@@ -2669,9 +2681,9 @@
           "run": "T",
           "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::no_phone_is_called_for_a_person_who_hears_somebody_else --include-ignored --test-threads=1 --show-output --color=never",
           "source_drift": {
-            "current_source_sha256": "c2b4e8bfb520c60a2f23a0351a656f960aad5d2c54706f6764ab790de86cf3ac",
-            "section_sha256": "8c1ecd65e007890b0f4a541e90be00a5d60865ee608bf2383244cb126de40911",
-            "change": "5e7c70070",
+            "current_source_sha256": "55b54ffa9bedba0fa209fa16133ec1e604842b52c0ee9c26446e8a4d25d659b4",
+            "section_sha256": "81ff73ab11669aa11296749efb6e4fd8ddf39d7be9d7dbc4579a9c96145a1f04",
+            "change": "2cabec2f8",
             "qualification": "Historical only"
           }
         },
@@ -2685,9 +2697,9 @@
           "run": "T",
           "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::no_phone_is_called_for_a_person_whom_somebody_else_hears --include-ignored --test-threads=1 --show-output --color=never",
           "source_drift": {
-            "current_source_sha256": "c2b4e8bfb520c60a2f23a0351a656f960aad5d2c54706f6764ab790de86cf3ac",
-            "section_sha256": "8c1ecd65e007890b0f4a541e90be00a5d60865ee608bf2383244cb126de40911",
-            "change": "5e7c70070",
+            "current_source_sha256": "55b54ffa9bedba0fa209fa16133ec1e604842b52c0ee9c26446e8a4d25d659b4",
+            "section_sha256": "81ff73ab11669aa11296749efb6e4fd8ddf39d7be9d7dbc4579a9c96145a1f04",
+            "change": "2cabec2f8",
             "qualification": "Historical only"
           }
         },
@@ -2701,9 +2713,9 @@
           "run": "T",
           "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::the_phone_hears_and_is_heard_after_a_transfer_with_a_third_person_in_the_call --include-ignored --test-threads=1 --show-output --color=never",
           "source_drift": {
-            "current_source_sha256": "c2b4e8bfb520c60a2f23a0351a656f960aad5d2c54706f6764ab790de86cf3ac",
-            "section_sha256": "8c1ecd65e007890b0f4a541e90be00a5d60865ee608bf2383244cb126de40911",
-            "change": "5e7c70070",
+            "current_source_sha256": "55b54ffa9bedba0fa209fa16133ec1e604842b52c0ee9c26446e8a4d25d659b4",
+            "section_sha256": "81ff73ab11669aa11296749efb6e4fd8ddf39d7be9d7dbc4579a9c96145a1f04",
+            "change": "2cabec2f8",
             "qualification": "Historical only"
           }
         },

@@ -269,6 +269,12 @@ writes per append including trigger work. Exact replay and transient operations 
                                f'<a href="../../{case["path"]}">telephone.rs</a> changed at '
                                f'<code>{drift["change"]}</code>. The five recorded tests are in an unchanged '
                                f'section. Their earlier results do not verify the revised unanswered call checks.</p>')
+            elif drift and case['path'] == evidence.REVOCATION:
+                if case == next(c for c in row['linux_cases'] if c['path'] == evidence.REVOCATION):
+                    out.append(f'<p><strong>Historical results only.</strong> '
+                               f'<a href="../../{case["path"]}">Revocation tests</a> gained a new cancellation '
+                               f'case at <code>{drift["change"]}</code>. The two recorded checks remain '
+                               f'unchanged. Neither exercises the new ordering.</p>')
             elif drift:
                 out.append(f'<p><strong>Historical result only.</strong> '
                            f'<a href="../../{case["path"]}">control.rs</a> changed at '

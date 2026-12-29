@@ -64,7 +64,17 @@ _SETTLED = "c84ccf99c86e8f20feb0d8185cebbdf304a289de"
 _HANDOFF = "crates/connect-service/src/canonical_handoff.rs"
 _BINDING = "crates/connect-service/src/session_runtime/attachments.rs"
 _SHADOW = "crates/connect-service/src/session_runtime/shadow_replace.rs"
-HISTORICAL_HANDOFF = {_LINKED: {_HANDOFF, _BINDING, _SHADOW}, _SETTLED: {_BINDING, _SHADOW}}
+# The original pending-move run predates the public pre-cut cancellation
+# ordering change in bc1a769af. Keep that evidence bound to its source.
+_OBSERVATION = "crates/connect-service/src/canonical_media/owner_revocation.rs"
+_FINISH = "crates/connect-service/src/session_runtime/replace/settlement.rs"
+HISTORICAL_HANDOFF = {_LINKED: {_HANDOFF, _BINDING, _SHADOW}, _SETTLED: {_BINDING, _SHADOW, _OBSERVATION, _FINISH}}
+REVIEWED_DRIFT[_SETTLED, _OBSERVATION] = (
+    "5675194aefa3e7ee2b5c2cd722ec5edb675426af20803abd2ad5cacab46a3879",
+    "review_fuzz + version", "Join only the cancelled native preparation's Start observation")
+REVIEWED_DRIFT[_SETTLED, _FINISH] = (
+    "7703425e685b1d83b529ca3dabaed672390d0d12d40a43c5666e819c19ea7fe6",
+    "review_fuzz + version", "Park pre-cut cancellation without blocking the ordered writer")
 REVIEWED_DRIFT[_LINKED, _HANDOFF] = (
     "2e3862f84598f8708b14fd34940ba4460294fb11da54dccae9eac79beee2a49b",
     "review_fuzz + version", "Post-publication test pause and captured registration")

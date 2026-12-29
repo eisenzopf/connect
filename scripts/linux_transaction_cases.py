@@ -178,13 +178,13 @@ def control_review(item, source):
 
 PHONE = 'crates/connect-server/tests/behaviour/telephone.rs'
 PHONE_BEFORE = 'a2b2b049fc5a136c169080a04232d0755f63a12d747a3164fc7a6ba17689ea39'
-PHONE_AFTER = 'c2b4e8bfb520c60a2f23a0351a656f960aad5d2c54706f6764ab790de86cf3ac'
+PHONE_AFTER = '55b54ffa9bedba0fa209fa16133ec1e604842b52c0ee9c26446e8a4d25d659b4'
 
 
 def phone_tests(source):
     # All five registered TX-009 selectors follow the edited no-answer tests.
-    _, marker, tests = source.partition(b'/// The controller cancels while the phone rings:')
-    require(marker and sha(tests) == '8c1ecd65e007890b0f4a541e90be00a5d60865ee608bf2383244cb126de40911',
+    _, marker, tests = source.partition(b'async fn a_person_who_may_not_dial_cannot_move_a_call_to_a_phone()')
+    require(marker and sha(tests) == '81ff73ab11669aa11296749efb6e4fd8ddf39d7be9d7dbc4579a9c96145a1f04',
             'Changed telephone test section')
     return tests
 
@@ -197,7 +197,25 @@ def phone_review(item, source):
     signature = b'async fn ' + item['selector'].split('::')[-1].encode() + b'() {'
     require(tests.count(signature) == 1, 'Missing telephone selector in unchanged section')
     return dict(current_source_sha256=PHONE_AFTER, section_sha256=sha(tests),
-                change='5e7c70070', qualification='Historical only')
+                change='2cabec2f8', qualification='Historical only')
+
+
+REVOCATION = 'crates/connect-service/src/canonical_media/owner_revocation/tests.rs'
+REVOCATION_BEFORE = 'ac9308e43d71e288771fee50d8b685017eb517c540ec3811674490fd74d2f682'
+REVOCATION_AFTER = '5f432017c0f28f7d1e085887aea6ce58d78753f1cde70038175dbfff1580a572'
+
+
+def revocation_tests(source):
+    if sha(source) == REVOCATION_BEFORE:
+        return source
+    require(sha(source) == REVOCATION_AFTER, 'Review changed revocation tests')
+    # Removing exactly the newly added cancellation test must reproduce
+    # the complete historical file, including all helpers and attributes.
+    start = source.index(b'#[tokio::test(start_paused = true)]\nasync fn pre_cut_cancellation_waits_only_for_its_own_issued_start()')
+    end = source.index(b'\n}\n\n', start) + 4
+    original = source[:start] + source[end:]
+    require(sha(original) == REVOCATION_BEFORE, 'Changed historical revocation test')
+    return original
 
 
 def ledger(rows):
@@ -233,6 +251,12 @@ def ledger(rows):
             drift = control_review(item, source) if item['path'] == CONTROL else None
             if item['path'] == PHONE:
                 drift = phone_review(item, source)
+            if item['path'] == REVOCATION:
+                require((tx, program, run, item['sha256']) == ('TX-009', 'connect_service', 'L', REVOCATION_BEFORE)
+                        and sha(source) == REVOCATION_AFTER, 'Review revocation binding')
+                drift = dict(current_source_sha256=REVOCATION_AFTER,
+                             section_sha256=sha(revocation_tests(source)),
+                             change='bc1a769af', qualification='Historical only')
             if not failed and not drift:
                 require(sha(source) == item['sha256'], 'Check changed selector source ' + item['path'])
             symbol = name.split('::')[-1]
@@ -385,7 +409,7 @@ def verify_raw(register, raw):
                 blob = subprocess.check_output(['git', 'show', commit + ':' + case['path']], cwd=ROOT)
                 require(sha(blob) == case['source_sha256'], 'Test changed since ' + commit)
                 if 'source_drift' in case:
-                    section = {CONTROL: cancel_test, PHONE: phone_tests}[case['path']]
+                    section = {CONTROL: cancel_test, PHONE: phone_tests, REVOCATION: revocation_tests}[case['path']]
                     require(section(blob) == section((ROOT / case['path']).read_bytes()),
                             'Historical test section changed for ' + case['selector'])
                 program = case['program']

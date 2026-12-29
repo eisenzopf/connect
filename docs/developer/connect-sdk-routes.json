@@ -5345,10 +5345,12 @@
         "layer": "service",
         "fn": "ReplaceCarriers::finish",
         "ref": "crates/connect-service/src/session_runtime/replace/settlement.rs:31",
-        "note": "Invalidate obsolete lifecycle snapshots before a completed cut. Retire the original connection in the matching appearance. Wake only observers waiting for this topology revision.",
+        "note": "On pre-cut cancellation, wait for the original native Start observation before settling. Preserve uncertainty if that observation is lost. Invalidate obsolete lifecycle snapshots before a completed cut. Retire the original connection in the matching appearance. Wake only observers waiting for this topology revision.",
         "branch_refs": [
-          "crates/connect-service/src/session_runtime/replace/settlement.rs:169",
-          "crates/connect-service/src/session_runtime/replace/settlement.rs:234",
+          "crates/connect-service/src/session_runtime/replace/settlement.rs:78",
+          "crates/connect-service/src/canonical_media/owner_revocation.rs:170",
+          "crates/connect-service/src/session_runtime/replace/settlement.rs:203",
+          "crates/connect-service/src/session_runtime/replace/settlement.rs:268",
           "crates/connect-service/src/session_runtime/durable_sink.rs:318",
           "crates/connect-service/src/session_runtime/replace/operations.rs:137",
           "crates/connect-service/src/session_runtime/publications.rs:263"
@@ -6327,7 +6329,17 @@
         "layer": "runtime",
         "fn": "Replacer::decide",
         "ref": "crates/connect-service/src/session_runtime/replace/decisions.rs:491",
-        "note": "Derive the decision receipt under the cancellation ID. Append the immutable target link once under the final guard and only then signal a live target."
+        "note": "Derive the decision receipt under the cancellation ID. Append the immutable target link once under the final guard and only then signal a live target. A pre-cut cancellation joins its issued Start. A cut in flight retains its own outcome.",
+        "branch_refs": [
+          "crates/connect-service/src/session_runtime/replace/observation.rs:252",
+          "crates/connect-service/src/session_runtime/replace/operations.rs:323",
+          "crates/connect-session-runtime/src/session/retirement.rs:232",
+          "crates/connect-session-runtime/src/session/retirement.rs:258",
+          "crates/connect-session-runtime/src/session/retirement.rs:364",
+          "crates/connect-service/src/session_runtime/replace/dispatch.rs:204",
+          "crates/connect-service/src/session_runtime/replace/settlement.rs:78",
+          "crates/connect-service/src/canonical_media/owner_revocation.rs:170"
+        ]
       },
       {
         "layer": "store",

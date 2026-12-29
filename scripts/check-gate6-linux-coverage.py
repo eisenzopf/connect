@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Join the approved Gate 6 plan to the reviewed Linux evidence without upgrading any verdict."""
 import argparse
+import hashlib
 import json
 import re
 import runpy
@@ -61,6 +62,41 @@ def load():
     return gate, plan["tasks"], register
 
 
+# The original plan has no evidence links for these tasks. Link the
+# executable checks and review inputs separately from recorded outcomes.
+SUPPLEMENT = {
+    70: ("Installed SDK comparison", ["scripts/check-gate-6-sdks.py", "contracts/sdk-gate-6-api.json"]),
+    74: ("Local browser rehearsal", ["scripts/check-reference-app-stages.mjs", "examples/parley-on-connect/app/assistant.test.mjs"]),
+    75: ("Simulated telephone and text", ["scripts/check-reference-app-contacts.mjs", "examples/parley-on-connect/tests/sip.test.mjs", "examples/parley-on-connect/tests/sms.test.mjs"]),
+    76: ("Private audience and takeover", ["scripts/check-reference-app-stages.mjs", "examples/parley-on-connect/app/consultation.test.mjs"]),
+    77: ("Device movement and refusal", ["scripts/check-reference-app-devices.mjs", "scripts/check-reference-app-journey-move.mjs"]),
+    78: ("Restart rehearsal", ["scripts/check-reference-app-continuity.mjs", "examples/parley-on-connect/app/intents.test.mjs"]),
+    79: ("Installed application review", ["scripts/check-reference-app-installed.mjs", "examples/parley-on-connect/README.md"]),
+    80: ("Human review and live model required", ["examples/parley-on-connect/worker/README.md", "examples/parley-on-connect/worker/model.test.mjs"]),
+    84: ("Tutorial walkthrough required", ["docs/tutorials/parley.html", "examples/parley-on-connect/README.md"]),
+    85: ("Reference review", ["scripts/check-gate6-http-inventory.py", "docs/reference/server-http.html", "docs/reference/sdk.html", "docs/reference/protocol.html"]),
+    86: ("Remote operator review", ["docs/developer/remote-media-configuration.md", "docs/developer/remote-telephone-rehearsal.md", "docs/releases/v0.1.1-carrier-guide.md"]),
+    87: ("Contribution review", ["docs/contributing/connectors.md", "docs/contributing/independent-client.md", "scripts/check-connector-contract.py"]),
+    89: ("Public copy review required", ["README.md", "docs/releases/v0.1.1.md"]),
+    90: ("Examples and reference review", ["scripts/check-examples.py", "scripts/rehearse-reference-examples.py", "docs/reference/index.html"]),
+    91: ("Independent people required", ["docs/tutorials/parley.html", "docs/contributing/connectors.md"]),
+    92: ("Run and adjudicate the inventory", ["scripts/fixtures/confirming-run-commands.txt", "scripts/run-named-evidence.py", "scripts/check-named-evidence-ran.py"]),
+    93: ("Approved endpoints and limits required", ["docs/developer/remote-browser-rehearsal.md", "docs/developer/remote-telephone-rehearsal.md"]),
+    94: ("Independent control and media checks", ["scripts/check-independent-uctp.py", "examples/independent-uctp-client/test_connect2.py", "docs/developer/native-media-rehearsal.md"]),
+    95: ("Transport and remote exercise", ["docs/developer/gate-6-matrix-execution.md", "scripts/check-gate-6-transports.py"]),
+    96: ("Authorization and failure exercises", ["scripts/check-gate6-credential-revocation.py", "scripts/check-gate6-authority-fences.py", "scripts/check-gate6-private-consult.py"]),
+    97: ("Retained behavior and restore", ["scripts/check-named-evidence-ran.py", "scripts/check-linux-installation.py"]),
+    98: ("Load and continuity required", ["docs/developer/connect-load-test.html", "scripts/check-linux-transaction-proof.py"]),
+    99: ("Independent timed walkthrough required", ["docs/tutorials/parley.html", "examples/connector-contribution/README.md"]),
+    100: ("Approved provider trial required", ["docs/developer/remote-telephone-rehearsal.md", "scripts/check-gate6-incoming-calls.py"]),
+    101: ("Reviewers must sign off", ["scripts/check-release-review.py", "docs/releases/v0.1.1-review.md"]),
+    102: ("Build, install and restore", ["scripts/check-linux-package-build.py", "scripts/check-linux-installation.py", "scripts/check-sdk-native-installation.py"]),
+    103: ("Reconcile the candidate evidence", ["scripts/check-top-down-validation.py", "scripts/check-contract-master.py", "docs/gate-6-acceptance.json"]),
+    104: ("Release handoff review required", ["docs/releases/v0.1.1.md", "docs/releases/v0.1.1-carrier-guide.md"]),
+    105: ("Owner disposition required", ["docs/gate-6-acceptance.json", "docs/releases/v0.1.1.md"]),
+}
+
+
 def task_sources(task):
     # The plan mixes filenames and free-form checkpoint notes. Never publish
     # machine-local paths. The source plan retains the full historical record.
@@ -72,13 +108,47 @@ def task_sources(task):
             continue
         if ref.startswith(("scripts/", "contracts/")) or "/tests/" in ref or ref.endswith(".json"):
             refs.add(ref)
-    if not refs:
-        return '<p>No direct test, contract or report file identified in the recorded evidence.</p>'
+    supplemental = SUPPLEMENT.get(int(task['id'][3:]))
+    require(bool(refs) or supplemental, f"Review proof mapping for {task['id']}")
+    if supplemental:
+        label, paths = supplemental
+        require(paths and all((ROOT / ref).is_file() for ref in paths), f"Missing review input for {task['id']}")
+        links = ''.join(f'<li><a href="../../{quote(ref)}">{escape(ref)}</a></li>' for ref in paths)
+        return f'<p>{escape(label)} · Review inputs only</p><ul>{links}</ul>'
     links = ''.join(f'<li><a href="../../{quote(ref)}">{escape(ref)}</a></li>' for ref in sorted(refs))
     return f'<details><summary>Recorded checks, contracts and reports ({len(refs)})</summary><ul>{links}</ul></details>'
 
 
+def journey(directory=None):
+    raw = (OUTPUT.parent / "v0.1.1-journey.json").read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == "79c3fe22896146bfd8c280042224030fb86a038582cdb262936c0f2f0e8cd001", "Review the reference run")
+    data = json.loads(raw)
+    links = {}
+    for name, run in data["results"].items():
+        require(run["passed"] and not run["task_complete"], "Scope change")
+        require((ROOT / run["script"]).is_file(), "Missing journey script")
+        if directory:
+            report = (directory / (name + "-b") / "report.json").read_bytes()
+            require(hashlib.sha256(report).hexdigest() == run["report_sha256"], name)
+            result = json.loads(report)
+            require(result["source_clean"] and result["source_revision"] == data["source"]
+                    and result["binary_sha256"] == data["server_sha256"]
+                    and result["passed"] and not result["task_complete"]
+                    and result["platform"] == "linux" and result["architecture"] == "arm64"
+                    and result["browser_version"] == run["browser"] and result["node"] == run["node"]
+                    and result["stopped"] and all(stop["code"] == 0 for stop in result["stopped"])
+                    and [c["name"] for c in result["checks"]] == run["checks"], name)
+        for task in run["tasks"]:
+            require(run["script"] in SUPPLEMENT[int(task[3:])][1], "Wrong journey binding")
+            links.setdefault(task, []).append(
+                f'<details><summary>{escape(name)} · {len(run["checks"])} checks passed at {data["source"][:9]}</summary>'
+                '<p>Local simulated peers. The full task remains open.</p><ul>'
+                + ''.join(f'<li>{escape(check)}</li>' for check in run["checks"]) + '</ul></details>')
+    return links
+
+
 def render(gate, tasks, register):
+    runs = journey()
     tx = register["transactions"]
     criteria = gate["acceptance"]
     needs = gate["requirements"]
@@ -116,7 +186,8 @@ These results describe the recorded revisions. No criterion has a verified full 
 Approval requires equivalent behavior on the candidate, including applicable refusal and recovery cases.
 The original plan retains historical platforms. This review targets Linux ARM64.</p>
 <p><a href="#requirements">Requirements</a> · <a href="#tasks">Task index</a> ·
-<a href="v0.1.1-linux-transactions.html">Test commands and source digests</a></p>
+<a href="v0.1.1-linux-transactions.html">Test commands and source digests</a> ·
+<a href="v0.1.1-journey.json">Five application reports and 66 check names</a></p>
 <table><thead><tr><th>Criterion and recorded status</th><th>Verification needed</th><th>Implementation tasks</th></tr></thead><tbody>''']
     for item in criteria:
         key = item["id"]
@@ -158,6 +229,7 @@ The original plan retains historical platforms. This review targets Linux ARM64.
             out.append(' '.join(f'<a href="#{k}">{k}</a>' for k in links))
             if title == "Tasks":
                 out.append(task_sources(row))
+                out.extend(runs.get(key, []))
             out.append('</section>')
     return '\n'.join(out) + '\n</html>\n'
 
@@ -165,7 +237,10 @@ The original plan retains historical platforms. This review targets Linux ARM64.
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--write", action="store_true")
+    parser.add_argument("--verify-journey", type=Path, help="Compare the five private Linux reports")
     args = parser.parse_args()
+    if args.verify_journey:
+        journey(args.verify_journey)
     result = render(*load())
     if args.write:
         OUTPUT.write_text(result)

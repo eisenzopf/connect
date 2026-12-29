@@ -156,7 +156,7 @@ phone. The phone can send SIP INFO digits back to an authorized native recipient
 to receive digits does not grant permission to send them. Keep the same operation ID after
 an uncertain send. A second send with a new ID could duplicate the digit.
 
-The [move owner](../../crates/connect-service/src/session_runtime/replace/settlement.rs#L181)
+The [move owner](../../crates/connect-service/src/session_runtime/replace/settlement.rs#L215)
 releases the Session lock after committing the cut. It allows up to three seconds for the
 [line listener](../../crates/connect-service/src/canonical_media/owner_telephone/line.rs#L210)
 to start or stop. The listener has a two-second registration budget. A successful audio move

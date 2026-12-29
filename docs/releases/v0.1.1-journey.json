@@ -1,0 +1,142 @@
+{
+  "scope": "Development runs on Ubuntu 24.04 ARM64 with simulated local peers. No live model, provider or complete gate verdict.",
+  "source": "91970e26bef9e6cf4ab0d8f585b0427ca68f61a9",
+  "server_checkout": "eface1d27defe83c2141c34e336865cec84a00fb",
+  "node_checkout": "86fb0c0803672703ebccf09571775467ccf25971",
+  "server_profile": "Stripped debug binary, test-support and fault-injection",
+  "server_sha256": "aa10dd9e68d8d18be43f93a900d22355a1b636c2623b34903a6fa3bfb6bf3e51",
+  "results": {
+    "stages": {
+      "tasks": [
+        "G6-074",
+        "G6-076"
+      ],
+      "script": "scripts/check-reference-app-stages.mjs",
+      "report_sha256": "8477ff4b000f703dc96d056fee6017458907ea5377940ebb65b63a523b7948d6",
+      "browser": "156.0.8078.4",
+      "node": "v22.16.0",
+      "checks": [
+        "one-command-setup",
+        "organizer-added-as-participant",
+        "typed-message-and-file-reach-only-their-audience",
+        "another-participant-cannot-read-the-file",
+        "browser-and-assistant-hear-each-other",
+        "attributed-outcome-in-the-same-conversation",
+        "a-refused-call-is-shown-and-can-be-followed-by-another",
+        "a-reloaded-browser-continues-the-same-call",
+        "organizer-and-assistant-hear-each-other",
+        "a-declined-private-talk-changes-nothing",
+        "owner-and-assistant-speak-in-private",
+        "the-assistant-gets-the-call-back-on-the-kept-connection",
+        "the-call-moves-only-after-consent",
+        "owner-and-organizer-hear-only-each-other",
+        "a-restarted-app-shows-the-same-conversation",
+        "without-a-voice-assistant-messages-still-work"
+      ],
+      "passed": true,
+      "task_complete": false
+    },
+    "contacts": {
+      "tasks": [
+        "G6-075"
+      ],
+      "script": "scripts/check-reference-app-contacts.mjs",
+      "report_sha256": "413ef62772d7c1f66a75ec6db692012d91da0f2d4e99bb6c16f867cf52eef924",
+      "browser": "156.0.8078.4",
+      "node": "v22.16.0",
+      "checks": [
+        "one-command-setup",
+        "a-delivered-text-is-not-a-reply",
+        "a-text-reply-comes-from-the-organizer-in-the-same-conversation",
+        "a-repeated-report-adds-no-message",
+        "another-participant-sees-nothing-of-the-private-exchange",
+        "an-ambiguous-text-is-given-to-no-conversation",
+        "a-stopped-number-gets-no-text",
+        "a-declined-call-is-told",
+        "an-uncertain-call-is-told-and-not-repeated",
+        "the-phone-hears-the-assistant",
+        "an-early-hang-up-is-told",
+        "a-declined-private-talk-changes-nothing-for-the-phone",
+        "the-phone-hears-nothing-of-the-private-talk",
+        "the-assistant-gets-the-phone-call-back",
+        "connects-own-records-keep-both-connections-and-end-the-private-one",
+        "a-lost-page-gives-the-caller-back-to-the-assistant",
+        "the-owner-takes-over-the-same-phone-call",
+        "connects-own-records-keep-the-phone-and-end-the-assistants-connection",
+        "connect-shows-the-owner",
+        "the-owner-sees-the-organizers-one-phone-connection"
+      ],
+      "passed": true,
+      "task_complete": false
+    },
+    "devices": {
+      "tasks": [
+        "G6-077"
+      ],
+      "script": "scripts/check-reference-app-devices.mjs",
+      "report_sha256": "6d7fe3f956fc9b8eb8d17adc48f81c2476889de43b47165c24fd1473cc82ea34",
+      "browser": "156.0.8078.4",
+      "node": "v22.16.0",
+      "checks": [
+        "one-command-setup",
+        "two-browsers-speak",
+        "a-cancelled-change-stops-the-ringing",
+        "a-declined-phone-changes-nothing",
+        "an-unanswered-phone-changes-nothing",
+        "a-mailbox-or-a-wrong-key-changes-nothing",
+        "the-phone-takes-the-call-and-the-other-person-keeps-theirs",
+        "an-older-page-cannot-take-the-call-back",
+        "back-in-the-browser-in-the-same-call",
+        "the-owner-took-over-from-the-assistant",
+        "a-taken-over-call-offers-no-change-to-the-phone",
+        "a-call-with-three-people-offers-no-change-to-the-phone"
+      ],
+      "passed": true,
+      "task_complete": false
+    },
+    "journey-move": {
+      "tasks": [
+        "G6-077"
+      ],
+      "script": "scripts/check-reference-app-journey-move.mjs",
+      "report_sha256": "9cea17fafc658b6cf63677bfe9532761c657ef0ea3274273ad5ac99605316494",
+      "browser": "156.0.8078.4",
+      "node": "v22.16.0",
+      "checks": [
+        "one-command-setup",
+        "the-owner-took-over-the-organizers-phone-call",
+        "cancelled",
+        "declined",
+        "no-answer",
+        "voicemail-without-a-key",
+        "wrong-key",
+        "the-owners-phone-takes-the-call-beside-the-organizers",
+        "an-older-page-cannot-take-the-call-back",
+        "the-two-phones-keep-speaking",
+        "ending-the-voice-keeps-the-conversation",
+        "the-app-reported-only-the-pages-line-ending-at-the-change"
+      ],
+      "passed": true,
+      "task_complete": false
+    },
+    "continuity": {
+      "tasks": [
+        "G6-078"
+      ],
+      "script": "scripts/check-reference-app-continuity.mjs",
+      "report_sha256": "aedb1cd472617312b75d0bdf5db22ad938ccb91958f94f1713dfda373f61a972",
+      "browser": "156.0.8078.4",
+      "node": "v22.16.0",
+      "checks": [
+        "a-follow-up-quotes-the-result-with-its-author",
+        "nobody-can-quote-what-they-cannot-read",
+        "an-interrupted-call-is-ended-and-told-once",
+        "a-saved-action-is-sent-once-after-the-restart",
+        "a-lost-answer-is-looked-up-under-its-original-id",
+        "a-further-restart-repeats-nothing-and-calls-work"
+      ],
+      "passed": true,
+      "task_complete": false
+    }
+  }
+}
