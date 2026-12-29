@@ -400,14 +400,17 @@ impl Shared {
                         let mut sent=false;
                         let result=tokio::select! { biased;
                             _=stopping.cancelled()=>None,
-                            result=peer.begin_exchange(&command.kind,command.payload,command.scope,&mut sent)=>Some(result)
+                            result=peer.begin_exchange_until(&command.kind,command.payload,command.scope,&mut sent,command.events.as_ref().map(|_| command.expires))=>Some(result)
                         };
                         let Some(result)=result else {
                             interrupted=Some((command.key,command.reply,sent));
                             break ErrorKind::Cancelled;
                         };
                         match result {
-                            Ok(mut exchange)=>{if let Some(inbox)=command.events {exchange.deadline=exchange.deadline.min(command.expires);events.start(exchange,inbox,command.reply,command.slot);continue;}if let Some(key)=command.key.as_ref() {if let Err(error)=reconciliations::issued(&owned_native,key) {break error.kind;}}active.push(InFlight {observe_until:None,exchange,key:command.key,reply:Some(command.reply),native:command.native,control,_slot:command.slot})},
+                            Ok(None)=> {
+                                let _=command.reply.send(Err(Error::request(ErrorKind::Deadline,command.key.as_ref(),false)));
+                            }
+                            Ok(Some(exchange))=>{if let Some(inbox)=command.events {events.start(exchange,inbox,command.reply,command.slot);continue;}if let Some(key)=command.key.as_ref() {if let Err(error)=reconciliations::issued(&owned_native,key) {break error.kind;}}active.push(InFlight {observe_until:None,exchange,key:command.key,reply:Some(command.reply),native:command.native,control,_slot:command.slot})},
                             Err(error)=> {
                                 interrupted=Some((command.key,command.reply,sent));
                                 break Error::transport(error,None).kind;

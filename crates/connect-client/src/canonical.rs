@@ -391,12 +391,21 @@ impl CanonicalClient {
         })
     }
     async fn write(&mut self, value: Value, signed: bool) -> Result<()> {
-        self.write_observed(value, signed, &mut false).await
+        self.write_observed(value, signed, &mut false, None)
+            .await
+            .map(|_| ())
     }
     /// `sent` turns true with the first byte the transport accepts, and stays
     /// so if this write then fails or is dropped. While it is false the peer
-    /// cannot have seen any part of this frame.
-    async fn write_observed(&mut self, value: Value, signed: bool, sent: &mut bool) -> Result<()> {
+    /// cannot have seen any part of this frame. Ok(false) means the lease
+    /// elapsed before any byte was written and the peer is still usable.
+    async fn write_observed(
+        &mut self,
+        value: Value,
+        signed: bool,
+        sent: &mut bool,
+        until: Option<tokio::time::Instant>,
+    ) -> Result<bool> {
         let value = if signed {
             self.signer
                 .sign(&value)
@@ -410,13 +419,29 @@ impl CanonicalClient {
         framed.extend_from_slice(&raw);
         let mut pending = self.pending()?;
         self.native_video.outgoing(checked.original())?;
-        tokio::time::timeout(self.deadline, async {
-            // Only controlled unit fixtures can hold this ORIGINAL write.
-            #[cfg(test)]
-            if let Some(pause) = &self.write_pause {
-                pause.enter().await;
+        let submitted = tokio::time::timeout(self.deadline, async {
+            let first = async {
+                #[cfg(test)]
+                if let Some(pause) = &self.write_pause {
+                    pause.enter().await;
+                }
+                self.writer.write(&framed).await
+            };
+            // Quinn's single write is cancellation safe. Once it accepts
+            // bytes the worker must finish the frame under its transport
+            // deadline, even if the caller's lease ends in the meantime.
+            let accepted = match until {
+                Some(limit) if tokio::time::Instant::now() >= limit => return Ok(false),
+                Some(limit) => tokio::select! {
+                    biased;
+                    _ = tokio::time::sleep_until(limit) => return Ok(false),
+                    result = first => result,
+                },
+                None => first.await,
             }
-            let mut rest = framed.as_slice();
+            .map_err(|_| ClientError::Transport)?;
+            *sent |= accepted > 0;
+            let mut rest = &framed[accepted..];
             while !rest.is_empty() {
                 let accepted = self
                     .writer
@@ -426,12 +451,12 @@ impl CanonicalClient {
                 *sent |= accepted > 0;
                 rest = &rest[accepted..];
             }
-            Ok::<(), ClientError>(())
+            Ok::<bool, ClientError>(true)
         })
         .await
         .map_err(|_| ClientError::Timeout)??;
         pending.complete = true;
-        Ok(())
+        Ok(submitted)
     }
     /// Sends one typed command with a fresh envelope ID/timestamp. Persist the
     /// operation ID and intent before calling; successful send is not acceptance.

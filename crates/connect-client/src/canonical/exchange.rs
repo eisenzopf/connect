@@ -125,11 +125,31 @@ impl CanonicalClient {
         scope: CommandScope,
         sent: &mut bool,
     ) -> Result<Exchange> {
-        let (value, exchange) = self.prepare_exchange(kind, payload, scope, None)?;
-        tokio::time::timeout_at(exchange.deadline, self.write_observed(value, true, sent))
-            .await
-            .map_err(|_| ClientError::Timeout)??;
-        Ok(exchange)
+        self.begin_exchange_until(kind, payload, scope, sent, None)
+            .await?
+            .ok_or(ClientError::Timeout)
+    }
+    /// When a read depends on an existing lease, the lease limits the
+    /// original write as well as the reply. Never mint a new write budget.
+    pub(crate) async fn begin_exchange_until(
+        &mut self,
+        kind: &str,
+        payload: Value,
+        scope: CommandScope,
+        sent: &mut bool,
+        until: Option<tokio::time::Instant>,
+    ) -> Result<Option<Exchange>> {
+        let (value, mut exchange) = self.prepare_exchange(kind, payload, scope, None)?;
+        let submitted = tokio::time::timeout_at(
+            exchange.deadline,
+            self.write_observed(value, true, sent, until),
+        )
+        .await
+        .map_err(|_| ClientError::Timeout)??;
+        if let Some(until) = until {
+            exchange.deadline = exchange.deadline.min(until);
+        }
+        Ok(submitted.then_some(exchange))
     }
     pub(crate) fn accept_exchange_frame(
         &mut self,

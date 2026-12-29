@@ -462,6 +462,34 @@ async fn busy_renewal_never_extends_lease_or_masks_denial_and_repeated_refusal()
 }
 
 #[tokio::test]
+async fn a_stalled_renewal_write_expires_with_the_old_lease_and_wakes_the_reader() {
+    use crate::canonical::tests::sdk_native::isolation::WritePause;
+    let (mut peer, host, _) = controlled(Fault::SdkEvents(Case::Renew)).await;
+    peer.deadline = Duration::from_secs(10);
+    let pause = Arc::new(WritePause::default());
+    peer.write_pause = Some(pause.clone());
+    let client = Client::from_authenticated_peer(peer, "tenant".parse().unwrap()).unwrap();
+    let mut events = stream(&client, Some("base".parse().unwrap()), options());
+    assert_eq!(events.next().await.unwrap().unwrap().event_id, "event-1");
+    pause.arm();
+    tokio::time::timeout(Duration::from_secs(3), pause.held())
+        .await
+        .unwrap();
+    // The write is held before its first byte with at most 500ms left in
+    // the lease. Neither the 3s next() timeout nor the 10s transport limit
+    // may be what wakes this reader.
+    let failure = tokio::time::timeout(Duration::from_secs(2), events.next())
+        .await
+        .expect("the failed write orphaned its inbox")
+        .unwrap_err();
+    assert_eq!(failure.kind, ErrorKind::ResyncRequired);
+    assert_eq!(events.cursor().unwrap().as_str(), "cursor-1");
+    query(&client).await;
+    events.close().await.unwrap();
+    close(client, host).await;
+}
+
+#[tokio::test]
 async fn busy_registration_and_finite_reauthorization_preserve_original_positions() {
     let (client, host, _) = client(Case::BusyReads).await;
     let mut events = stream(&client, Some("base".parse().unwrap()), options());

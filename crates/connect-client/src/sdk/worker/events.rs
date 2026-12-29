@@ -171,6 +171,16 @@ impl Driver {
             retried_busy: false,
         });
     }
+    fn expire(&mut self, index: usize) {
+        let source = self.sources.remove(index);
+        let kind = if source.startup.is_some() {
+            ErrorKind::Deadline
+        } else {
+            ErrorKind::ResyncRequired
+        };
+        self.retire(source, Some(error(kind)));
+    }
+
     pub(super) async fn tick(
         &mut self,
         peer: &mut CanonicalClient,
@@ -179,13 +189,7 @@ impl Driver {
         self.prune();
         for index in (0..self.sources.len()).rev() {
             if Instant::now() >= self.sources[index].deadline {
-                let source = self.sources.remove(index);
-                let kind = if source.startup.is_some() {
-                    ErrorKind::Deadline
-                } else {
-                    ErrorKind::ResyncRequired
-                };
-                self.retire(source, Some(error(kind)));
+                self.expire(index);
             }
         }
         let ready = self
@@ -199,21 +203,28 @@ impl Driver {
             let Some(slot) = wake::renewal_slot(slots) else {
                 return Ok(());
             };
-            let mut source = self.sources.remove(index);
+            // Keep ownership in the driver across the write. A transport
+            // failure or worker shutdown must still reach this inbox via end().
+            let source = &mut self.sources[index];
             let scope = CommandScope {
                 conversation_id: Some(source.inbox.cid.as_str().into()),
                 ..Default::default()
             };
-            let mut exchange = match peer
-                .begin_exchange(
+            let exchange = match peer
+                .begin_exchange_until(
                     "conversation.subscribe",
                     payload(&source.cursor),
                     scope,
                     &mut false,
+                    Some(source.deadline),
                 )
                 .await
             {
-                Ok(exchange) => exchange,
+                Ok(Some(exchange)) => exchange,
+                Ok(None) => {
+                    self.expire(index);
+                    return Ok(());
+                }
                 Err(error) => return Err(Error::transport(error, None)),
             };
             self.retired.push_back((
@@ -222,11 +233,9 @@ impl Driver {
             ));
             // A request ID alone cannot extend an existing grant. Only a
             // verified ACK may establish a later delivery deadline.
-            exchange.deadline = exchange.deadline.min(source.deadline);
             source.deadline = exchange.deadline;
             source.exchange = exchange;
             source.slot = Some(slot);
-            self.sources.push(source);
         }
         Ok(())
     }
@@ -244,6 +253,10 @@ impl Driver {
         let Some(index) = self.sources.iter().position(|s| s.exchange.id == reply) else {
             return Ok(false);
         };
+        if Instant::now() >= self.sources[index].deadline {
+            self.expire(index);
+            return Ok(true);
+        }
         // The busy request already terminated. Ignore any old frames while
         // waiting for a slot to issue its fresh replacement.
         if self.sources[index].retried_busy && self.sources[index].slot.is_none() {
@@ -252,6 +265,7 @@ impl Driver {
         let accepted = peer.accept_exchange_frame(&mut self.sources[index].exchange, frame.clone());
         match accepted {
             Ok(false) => (),
+            Err(crate::ClientError::Timeout) => self.expire(index),
             Err(_) => {
                 tracing::debug!(target:"connect_client::sdk::events",kind=frame.kind(),"Live batch reply scope refused");
                 let source = self.sources.remove(index);
