@@ -43,8 +43,12 @@ def compare(review, audit, ids, journal, owners, inventory, linux):
         text = group['comparison']
         writers = re.findall(r'\bWR-\d+\b', text)
         require(writers and tx in inventory['transactions'], tx + ' missing writer scope')
+        require(len(set(writers)) == len(writers), tx + ' duplicate writer')
         for writer in writers:
             row = owners.get(writer, {})
+            indexed = inventory['owners'].get(writer, {})
+            require(all(row.get(key) == indexed.get(key) for key in ('title', 'storage', 'transactions')),
+                    f'{tx} changed owner metadata for {writer}')
             require(tx in row.get('transactions', []) and row.get('owners')
                     and row.get('storage') in ('Rust and facts', 'Durable journal'),
                     f'{tx} unrelated or legacy writer {writer}')
@@ -98,6 +102,11 @@ def check_examples(linux, budgets):
 
 def self_test(data):
     for fault in (
+        lambda d: d['inventory']['owners']['WR-006'].update(title='unrelated'),
+        lambda d: d['inventory']['owners']['WR-006'].update(transactions=[]),
+        lambda d: d['inventory']['owners']['WR-006'].update(storage='Legacy'),
+        lambda d: d['review']['groups']['invite'].update(
+            comparison=d['review']['groups']['invite']['comparison'] + ' WR-006'),
         lambda d: d.update(linux=d['linux'].replace('zero reads, triggers and trigger body statements', '')),
         lambda d: d['review']['groups']['replace'].update(comparison='WR-034 JRN-066'),
         lambda d: d['review']['groups']['read'].update(comparison='WR-030 JRN-051'),
@@ -117,7 +126,7 @@ def self_test(data):
         except ValueError:
             continue
         raise ValueError('Accepted a damaged TX cost comparison')
-    print('Rejected ten damaged writer, branch, read and measurement comparisons.')
+    print('Rejected fourteen damaged writer, branch, read and measurement comparisons.')
 
 
 if __name__ == '__main__':
