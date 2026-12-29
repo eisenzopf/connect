@@ -208,6 +208,12 @@ impl Dialog {
             && !leg.adapter.is_connection_live(&leg.pair.candidate)
     }
 
+    /// Only after both activation and teardown have joined. Releasing a
+    /// local route alone does not resolve an unanswered INVITE.
+    pub(crate) fn dial_resolved(&self) -> bool {
+        self.writer.close(self.context.confirmed_bye())
+    }
+
     /// Wait for the exact cleanup result of this call's own route, not merely
     /// absence of a public route. Cancellation can hide the route before
     /// cleanup ends, and Core ends the same route when it withdraws the

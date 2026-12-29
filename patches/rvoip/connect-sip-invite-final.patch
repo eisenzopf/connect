@@ -1,0 +1,530 @@
+diff --git a/crates/sip/rvoip-sip/src/adapter/device_replacement/final_route/tests.rs b/crates/sip/rvoip-sip/src/adapter/device_replacement/final_route/tests.rs
+index 82e14a728..67aa78093 100644
+--- a/crates/sip/rvoip-sip/src/adapter/device_replacement/final_route/tests.rs
++++ b/crates/sip/rvoip-sip/src/adapter/device_replacement/final_route/tests.rs
+@@ -54,6 +54,7 @@ fn unbound_route() -> (SipDeviceReplacementContext, Arc<SipOutboundRoute>) {
+         principal,
+         originate: Arc::new(SipOriginateContext::default()),
+         claimed: AtomicBool::new(true),
++        confirmed_bye: Default::default(),
+         lifetime: OnceLock::new(),
+         route: OnceLock::new(),
+         cleanup: OnceLock::new(),
+@@ -156,7 +157,7 @@ impl Fixture {
+         let handle=coordinator.helpers.state_machine.store.create_session(session,crate::state_table::Role::UAC,false).await.unwrap().lifecycle_handle.unwrap();
+         assert_eq!(adapter.promote_outbound_route_if_admitted(&route),Some(handle));
+         let(signals,receiver)=mpsc::channel(SIP_OUTBOUND_EVENT_STAGE_CAPACITY);
+-        let context=SipDeviceReplacementContext {inner:Arc::new(Context {adapter:Arc::downgrade(&adapter),core:Weak::new(),preparation:Weak::new(),pending,endpoint,principal,originate:Arc::new(SipOriginateContext::default()),claimed:AtomicBool::new(true),lifetime:OnceLock::new(),route:OnceLock::new(),cleanup:OnceLock::new(),signals,receiver:StdMutex::new(Some(receiver)),conversation:OnceLock::new(),media_started:AtomicBool::new(false),media:OnceLock::new()})};
++        let context=SipDeviceReplacementContext {inner:Arc::new(Context {adapter:Arc::downgrade(&adapter),core:Weak::new(),preparation:Weak::new(),pending,endpoint,principal,originate:Arc::new(SipOriginateContext::default()),claimed:AtomicBool::new(true),confirmed_bye:Default::default(),lifetime:OnceLock::new(),route:OnceLock::new(),cleanup:OnceLock::new(),signals,receiver:StdMutex::new(Some(receiver)),conversation:OnceLock::new(),media_started:AtomicBool::new(false),media:OnceLock::new()})};
+         context.inner.lifetime.set(CancellationToken::new()).unwrap();context.inner.bind_route(&route).unwrap();
+         assert!(route.replacement.set(context.inner.clone()).is_ok());
+         let record=format!("new-cut-{name}");let scope=SipManagedRouteScope::new((&record,"same-attempt","same-effect"),id,generation,SipManagedRouteRole::ReplacementTarget).unwrap();
+diff --git a/crates/sip/rvoip-sip/src/adapter/device_replacement.rs b/crates/sip/rvoip-sip/src/adapter/device_replacement.rs
+index 85c136c39..39a2b082d 100644
+--- a/crates/sip/rvoip-sip/src/adapter/device_replacement.rs
++++ b/crates/sip/rvoip-sip/src/adapter/device_replacement.rs
+@@ -34,6 +34,7 @@ pub(super) struct Context {
+     principal: AuthenticatedPrincipal,
+     originate: Arc<SipOriginateContext>,
+     claimed: AtomicBool,
++    pub(super) confirmed_bye: Arc<AtomicBool>,
+     lifetime: OnceLock<CancellationToken>,
+     route: OnceLock<Weak<SipOutboundRoute>>,
+     // The route's own cleanup result. It stays readable after the route has
+@@ -116,6 +117,12 @@ impl fmt::Debug for SipDeviceReplacementContext {
+     }
+ }
+ impl SipDeviceReplacementContext {
++    /// Evidence from the exact established hangup, distinct from the local
++    /// route result. A CANCEL, watchdog or forced release never sets this.
++    pub fn confirmed_bye(&self) -> bool {
++        self.inner.confirmed_bye.load(Ordering::Acquire)
++    }
++
+     /// The cleanup result of this replacement's own route, whoever began the
+     /// cleanup, also after the route has left the adapter. A route that is
+     /// absent from the adapter is not thereby released: only this result says
+@@ -442,6 +449,7 @@ impl SipAdapter {
+                 principal,
+                 originate: Arc::new(originate),
+                 claimed: AtomicBool::new(false),
++                confirmed_bye: Default::default(),
+                 lifetime: OnceLock::new(),
+                 route: OnceLock::new(),
+                 cleanup: OnceLock::new(),
+diff --git a/crates/sip/rvoip-sip/src/adapter.rs b/crates/sip/rvoip-sip/src/adapter.rs
+index 493d8c924..c8f3f421b 100644
+--- a/crates/sip/rvoip-sip/src/adapter.rs
++++ b/crates/sip/rvoip-sip/src/adapter.rs
+@@ -4148,7 +4148,11 @@ async fn run_outbound_cleanup(
+                 // teardown request.
+                 let hangup = tokio::time::timeout(
+                     SIP_CONFIRMED_HANGUP_TIMEOUT,
+-                    coordinator.hangup_exact(handle),
++                    coordinator.hangup_observed_exact(
++                        handle,
++                        "Local hangup",
++                        route.replacement.get().map(|context| context.confirmed_bye.clone()),
++                    ),
+                 )
+                 .await;
+                 confirmed_hangup_timed_out = hangup.is_err();
+diff --git a/crates/sip/rvoip-sip/src/api/unified.rs b/crates/sip/rvoip-sip/src/api/unified.rs
+index 38d97beaf..50d6e9cc6 100644
+--- a/crates/sip/rvoip-sip/src/api/unified.rs
++++ b/crates/sip/rvoip-sip/src/api/unified.rs
+@@ -9952,6 +9952,17 @@ impl UnifiedCoordinator {
+         &self,
+         handle: &SessionRegistryHandle,
+         reason: impl Into<String>,
++    ) -> Result<()> {
++        self.hangup_observed_exact(handle, reason, None).await
++    }
++
++    /// Only the retained operation that actually joins this exact established
++    /// BYE may attest it. Setup cancellation and local release cannot.
++    pub(crate) async fn hangup_observed_exact(
++        &self,
++        handle: &SessionRegistryHandle,
++        reason: impl Into<String>,
++        confirmed_bye: Option<Arc<AtomicBool>>,
+     ) -> Result<()> {
+         let reason = reason.into();
+         // One exact SessionStateCell owns one retained hangup operation. The
+@@ -9989,7 +10000,7 @@ impl UnifiedCoordinator {
+         let spawned = hangup_scheduler.spawn_lifecycle_task(async move {
+             let mut completion_guard = completion_guard;
+             let result = match std::panic::AssertUnwindSafe(
+-                coordinator.hangup_serialized_exact(&retained_handle, reason),
++                coordinator.hangup_serialized_exact(&retained_handle, reason, confirmed_bye),
+             )
+             .catch_unwind()
+             .await
+@@ -10016,6 +10027,7 @@ impl UnifiedCoordinator {
+         &self,
+         handle: &SessionRegistryHandle,
+         reason: String,
++        confirmed_bye: Option<Arc<AtomicBool>>,
+     ) -> Result<()> {
+         let _bye_wait_owner = self.dialog_adapter.begin_outgoing_bye_wait_exact(handle)?;
+         let initial_state = self
+@@ -10080,12 +10092,16 @@ impl UnifiedCoordinator {
+         // helper always performs exact local reclamation on any other
+         // timeout/non-2xx while preserving that wire failure for the caller.
+         if matches!(initial_state, Some(CallState::Active)) {
+-            return complete_established_bye_dispatch(
++            complete_established_bye_dispatch(
+                 dispatch,
+                 retained_new_bye,
+                 self.finalize_confirmed_local_bye_exact(handle, reason),
+             )
+-            .await;
++            .await?;
++            if let Some(confirmed) = confirmed_bye {
++                confirmed.store(true, Ordering::Release);
++            }
++            return Ok(());
+         }
+         dispatch?;
+         if self
+diff --git a/crates/sip/sip-dialog/src/transaction/client/data.rs b/crates/sip/sip-dialog/src/transaction/client/data.rs
+index 67170b986..1558de2ff 100644
+--- a/crates/sip/sip-dialog/src/transaction/client/data.rs
++++ b/crates/sip/sip-dialog/src/transaction/client/data.rs
+@@ -491,6 +491,7 @@ impl ClientTransactionData {
+                         transaction: &self.id,
+                         message: &message,
+                         route: &prepared,
++                        owner: self.transaction_admission_owner.get(),
+                     },
+                     io,
+                 )
+diff --git a/crates/sip/sip-dialog/src/transaction/client/invite.rs b/crates/sip/sip-dialog/src/transaction/client/invite.rs
+index 581820317..9646dc13a 100644
+--- a/crates/sip/sip-dialog/src/transaction/client/invite.rs
++++ b/crates/sip/sip-dialog/src/transaction/client/invite.rs
+@@ -492,6 +492,9 @@ impl ClientInviteLogic {
+                     common_logic::send_transport_error_event(tx_id, &data.events_tx).await;
+                     return Err(Error::transport_error(e, "Failed to send ACK"));
+                 }
++                if let Some(owner) = data.transaction_admission_owner.get() {
++                    owner.record_invite_final(request_guard, response);
++                }
+                 Ok(())
+             }
+             Err(e) => {
+@@ -534,6 +537,11 @@ impl ClientInviteLogic {
+         let (is_provisional, is_success, is_failure) =
+             validators::categorize_response_status(&response);
+         let response_source = data.request_route.lock().await.destination;
++        if is_success {
++            if let Some(owner) = data.transaction_admission_owner.get() {
++                owner.record_invite_final(request_guard, &response);
++            }
++        }
+ 
+         if data.state.is_accepting() {
+             if is_success {
+diff --git a/crates/sip/sip-dialog/src/transaction/egress.rs b/crates/sip/sip-dialog/src/transaction/egress.rs
+index 3ef60e27c..ebc5948a5 100644
+--- a/crates/sip/sip-dialog/src/transaction/egress.rs
++++ b/crates/sip/sip-dialog/src/transaction/egress.rs
+@@ -15,7 +15,109 @@ pub struct ClientRequestWriteScope<'a> {
+     pub transaction: &'a TransactionKey,
+     pub message: &'a Message,
+     pub route: &'a TransportRoute,
++    pub(crate) owner: Option<&'a super::manager::TransactionAdmissionOwner>,
+ }
++
++impl ClientRequestWriteScope<'_> {
++    /// Observe just this initial INVITE transaction. An authentication retry
++    /// gets a new witness even if its Call-ID and destination are unchanged.
++    pub fn invite_final(&self) -> Option<InviteFinal> {
++        let Message::Request(request) = self.message else {
++            return None;
++        };
++        if request.method() != rvoip_sip_core::Method::Invite
++            || request.to()?.tag().is_some()
++            || self.transaction.is_server()
++        {
++            return None;
++        }
++        Some(self.owner?.observe_invite())
++    }
++}
++
++/// Read-only evidence. Neither the transaction nor its route or credentials
++/// need to be retained by the observer.
++#[derive(Clone)]
++pub struct InviteFinal(std::sync::Arc<std::sync::Mutex<FinalState>>);
++
++#[derive(Default)]
++enum FinalState {
++    #[default]
++    Pending,
++    Refused(u16),
++    Answered(u16, Box<str>),
++    Ambiguous,
++}
++
++impl InviteFinal {
++    pub(crate) fn pending() -> Self {
++        Self(Default::default())
++    }
++
++    pub fn same_attempt(&self, other: &Self) -> bool {
++        std::sync::Arc::ptr_eq(&self.0, &other.0)
++    }
++
++    /// A received 2xx or an ACKed 300–699. Local errors are never responses.
++    pub fn status(&self) -> Option<u16> {
++        match &*self.0.lock().ok()? {
++            FinalState::Refused(code) | FinalState::Answered(code, _) => Some(*code),
++            FinalState::Pending | FinalState::Ambiguous => None,
++        }
++    }
++
++    // A second dialog or a success crossing an ACKed failure cannot be
++    // released by evidence for the first dialog. The compact/retired path
++    // can veto an earlier result but cannot certify an answer on its own.
++    pub(crate) fn answer(&self, response: &rvoip_sip_core::Response, active: bool) {
++        let Ok(mut state) = self.0.lock() else { return };
++        let tag = response
++            .to()
++            .and_then(|h| h.tag())
++            .filter(|tag| !tag.is_empty());
++        match (&*state, tag) {
++            (FinalState::Pending, Some(tag)) if active => {
++                *state = FinalState::Answered(response.status_code(), tag.into());
++            }
++            (FinalState::Answered(_, previous), Some(tag)) if previous.as_ref() == tag => {}
++            _ => *state = FinalState::Ambiguous,
++        }
++    }
++
++    // Called on the authenticated route. For a refusal the ACK has already
++    // completed on that route, including a late final after retirement.
++    pub(crate) fn record(
++        &self,
++        key: &TransactionKey,
++        request: &rvoip_sip_core::Request,
++        response: &rvoip_sip_core::Response,
++    ) {
++        use rvoip_sip_core::Method;
++        let code = response.status_code();
++        if !(200..=699).contains(&code)
++            || key.method() != &Method::Invite
++            || TransactionKey::from_response(response).as_ref() != Some(key)
++            || request.call_id().is_none()
++            || request.call_id() != response.call_id()
++            || request.cseq().is_none()
++            || request.cseq() != response.cseq()
++            || request.from().and_then(|h| h.tag()).is_none()
++            || request.from().and_then(|h| h.tag()) != response.from().and_then(|h| h.tag())
++        {
++            return;
++        }
++        if code < 300 {
++            self.answer(response, true);
++        } else if let Ok(mut state) = self.0.lock() {
++            match &*state {
++                FinalState::Pending => *state = FinalState::Refused(code),
++                FinalState::Refused(previous) if *previous == code => {}
++                _ => *state = FinalState::Ambiguous,
++            }
++        }
++    }
++}
++
+ impl std::fmt::Debug for ClientRequestWriteScope<'_> {
+     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+         f.write_str("ClientRequestWriteScope(redacted)")
+@@ -190,6 +292,76 @@ mod tests {
+         task::Poll,
+         time::Duration,
+     };
++    #[test]
++    fn invite_final_excludes_cancel_and_an_earlier_auth_challenge() {
++        use rvoip_sip_core::parser::parse_message;
++        let headers = |branch: &str, seq: u32, method: &str| {
++            format!(
++                "Via: SIP/2.0/UDP local.invalid;branch=z9hG4bK-{branch}\r\n\
++                 From: <sip:source@local.invalid>;tag=local\r\n\
++                 To: <sip:phone@example.invalid>\r\n\
++                 Call-ID: same-dial\r\nCSeq: {seq} {method}\r\nContent-Length: 0\r\n\r\n"
++            )
++        };
++        let invite = |branch, seq| {
++            let raw = format!(
++                "INVITE sip:phone@example.invalid SIP/2.0\r\n{}",
++                headers(branch, seq, "INVITE")
++            );
++            let Message::Request(r) = parse_message(raw.as_bytes()).unwrap() else {
++                panic!()
++            };
++            r
++        };
++        let reply = |branch, seq, method, code| {
++            let raw = format!(
++                "SIP/2.0 {code} response\r\n{}",
++                headers(branch, seq, method)
++                    .replace("example.invalid>", "example.invalid>;tag=one")
++            );
++            let Message::Response(r) = parse_message(raw.as_bytes()).unwrap() else {
++                panic!()
++            };
++            r
++        };
++        let first = InviteFinal::pending();
++        let challenge = reply("first", 1, "INVITE", 401);
++        let original = TransactionKey::from_response(&challenge).unwrap();
++        first.record(&original, &invite("first", 1), &challenge);
++        assert_eq!(first.status(), Some(401));
++        let retry = InviteFinal::pending();
++        assert!(!retry.same_attempt(&first));
++        let sent = invite("second", 2);
++        let answer = reply("second", 2, "INVITE", 200);
++        let current = TransactionKey::from_response(&answer).unwrap();
++        retry.record(&current, &sent, &challenge);
++        retry.record(&current, &sent, &reply("second", 1, "INVITE", 487));
++        retry.record(&current, &sent, &reply("second", 2, "CANCEL", 200));
++        assert_eq!(retry.status(), None);
++        retry.record(&current, &sent, &answer);
++        assert_eq!(retry.status(), Some(200));
++        retry.answer(&answer, false); // same-dialog retransmission
++        assert_eq!(retry.status(), Some(200));
++        let fork = format!(
++            "SIP/2.0 200 OK\r\n{}",
++            headers("second", 2, "INVITE").replace("example.invalid>", "example.invalid>;tag=two")
++        );
++        let Message::Response(fork) = parse_message(fork.as_bytes()).unwrap() else {
++            panic!()
++        };
++        retry.answer(&fork, false);
++        assert_eq!(retry.status(), None);
++        // A late 2xx after an ACKed challenge invalidates that earlier attempt.
++        first.record(
++            &original,
++            &invite("first", 1),
++            &reply("first", 1, "INVITE", 200),
++        );
++        assert_eq!(first.status(), None);
++        first.record(&original, &invite("first", 1), &challenge);
++        assert_eq!(first.status(), None);
++    }
++
+     struct Allow;
+     #[async_trait]
+     impl ClientRequestWriteAuthority for Allow {
+@@ -224,6 +396,7 @@ mod tests {
+                 transaction: &transaction,
+                 message: &request,
+                 route: &route,
++                owner: None,
+             };
+             let (owner, authority) = ClientRequestWriteOwner::new(
+                 Arc::new(Allow),
+@@ -293,6 +466,7 @@ mod tests {
+             transaction: &transaction,
+             message: &request,
+             route: &route,
++            owner: None,
+         };
+         let policy = Arc::new(Delayed {
+             ready: tokio::sync::Notify::new(),
+diff --git a/crates/sip/sip-dialog/src/transaction/manager/handlers.rs b/crates/sip/sip-dialog/src/transaction/manager/handlers.rs
+index a0ee367c8..fda283115 100644
+--- a/crates/sip/sip-dialog/src/transaction/manager/handlers.rs
++++ b/crates/sip/sip-dialog/src/transaction/manager/handlers.rs
+@@ -1472,6 +1472,16 @@ impl TransactionManager {
+                 }
+             }
+ 
++            if !processed && key.method() == &Method::Invite && response.status().is_success() {
++                // A late fork can outlive both the ACKed refusal and the
++                // actor. It must invalidate that refusal before TU delivery.
++                if let Some(exact) = self.client_response_route_generation(&key) {
++                    if let Some(receipt) = exact.admission_owner._inner.invite_final.get() {
++                        receipt.answer(&response, false);
++                    }
++                }
++            }
++
+             if !processed {
+                 if compact_invite_match {
+                     if response.status().is_success() {
+@@ -1578,6 +1588,9 @@ impl TransactionManager {
+                                             "Failed retired INVITE terminal ACK",
+                                         )
+                                     })?;
++                                if let Some(owner) = retired.completion.admission_owner() {
++                                    owner.record_invite_final(&request, &response);
++                                }
+                                 drop(retired);
+                             }
+                         }
+diff --git a/crates/sip/sip-dialog/src/transaction/manager/mod.rs b/crates/sip/sip-dialog/src/transaction/manager/mod.rs
+index 59907e6d6..194fa2516 100644
+--- a/crates/sip/sip-dialog/src/transaction/manager/mod.rs
++++ b/crates/sip/sip-dialog/src/transaction/manager/mod.rs
+@@ -1875,6 +1875,7 @@ impl TransactionAdmissionRegistry {
+                         generation,
+                         response_route_owner: AtomicUsize::new(0),
+                         delayed_offer_ack_answers: OnceLock::new(),
++                        invite_final: OnceLock::new(),
+                     }),
+                 })
+             }
+@@ -1888,6 +1889,7 @@ struct TransactionAdmissionOwnerInner {
+     generation: u64,
+     response_route_owner: AtomicUsize,
+     delayed_offer_ack_answers: OnceLock<Arc<DelayedOfferAckAnswers>>,
++    invite_final: OnceLock<super::egress::InviteFinal>,
+ }
+ 
+ impl Drop for TransactionAdmissionOwnerInner {
+@@ -1926,6 +1928,19 @@ pub struct TransactionAdmissionOwner {
+ }
+ 
+ impl TransactionAdmissionOwner {
++    pub(crate) fn observe_invite(&self) -> super::egress::InviteFinal {
++        self._inner
++            .invite_final
++            .get_or_init(super::egress::InviteFinal::pending)
++            .clone()
++    }
++
++    pub(crate) fn record_invite_final(&self, request: &Request, response: &Response) {
++        if let Some(observation) = self._inner.invite_final.get() {
++            observation.record(&self._inner.key, request, response);
++        }
++    }
++
+     pub(crate) fn generation(&self) -> u64 {
+         self._inner.generation
+     }
+diff --git a/crates/sip/sip-dialog/src/transaction/manager/tests.rs b/crates/sip/sip-dialog/src/transaction/manager/tests.rs
+index c83adf572..54b7b9f8a 100644
+--- a/crates/sip/sip-dialog/src/transaction/manager/tests.rs
++++ b/crates/sip/sip-dialog/src/transaction/manager/tests.rs
+@@ -5829,6 +5829,80 @@ mod tests {
+         Ok(())
+     }
+ 
++    #[tokio::test]
++    async fn retired_invite_final_requires_its_own_successful_ack() -> Result<()> {
++        use crate::transaction::egress::*;
++        use rvoip_sip_core::builder::SimpleResponseBuilder;
++        #[derive(Default)]
++        struct Observe(std::sync::OnceLock<InviteFinal>);
++        #[async_trait::async_trait]
++        impl ClientRequestWriteAuthority for Observe {
++            async fn write(
++                &self,
++                scope: &ClientRequestWriteScope<'_>,
++                io: ClientRequestWriteFuture<'_>,
++            ) -> rvoip_sip_transport::Result<TransportRoute> {
++                let receipt = scope.invite_final().expect("initial INVITE");
++                assert!(self.0.get_or_init(|| receipt.clone()).same_attempt(&receipt));
++                io.await
++            }
++        }
++
++        let transport = Arc::new(MockTransport::new("127.0.0.1:5060"));
++        let (_tx, rx) = mpsc::channel(16);
++        let (manager, mut events) =
++            TransactionManager::new(transport.clone(), rx, Some(16)).await?;
++        let peer: SocketAddr = "192.0.2.25:5060".parse().unwrap();
++        let policy = Arc::new(Observe::default());
++        let invite = create_test_invite().unwrap();
++        let (key, _) = manager
++            .create_client_transaction_on_route_with_write_authority(
++                invite.clone(),
++                TransportRoute::new(peer).with_transport_type(TransportType::Udp),
++                policy.clone(),
++            )
++            .await?;
++        manager.send_request(&key).await?;
++        manager.terminate_transaction(&key).await?;
++        while events.try_recv().is_ok() {}
++        let receipt = policy.0.get().expect("original INVITE attempt");
++        assert_eq!(receipt.status(), None);
++        let response = SimpleResponseBuilder::response_from_request(
++            &invite,
++            StatusCode::RequestTerminated,
++            None,
++        )
++        .to("Bob", "sip:bob@example.com", Some("remote"))
++        .build();
++        let late = |from| dispatch_udp_event_from(Message::Response(response.clone()), from);
++        manager
++            .handle_transport_event(late("192.0.2.99:5060".parse().unwrap()))
++            .await?;
++        assert_eq!(receipt.status(), None);
++        transport.set_send_failure(true);
++        assert!(manager.handle_transport_event(late(peer)).await.is_err());
++        assert_eq!(receipt.status(), None);
++        transport.set_send_failure(false);
++        manager.handle_transport_event(late(peer)).await?;
++        assert_eq!(receipt.status(), Some(487));
++        let sent = transport.get_sent_messages().await;
++        assert!(sent.iter().any(|(message, to)| *to == peer
++            && matches!(message, Message::Request(r) if r.method() == Method::Ack
++                && r.call_id() == invite.call_id())));
++        let fork = SimpleResponseBuilder::response_from_request(&invite, StatusCode::Ok, None)
++            .to("Bob", "sip:bob@example.com", Some("other"))
++            .contact("sip:bob@192.0.2.25:5060", None)
++            .build();
++        manager
++            .handle_transport_event(dispatch_udp_event_from(Message::Response(fork), peer))
++            .await?;
++        assert_eq!(receipt.status(), None);
++        manager.handle_transport_event(late(peer)).await?;
++        assert_eq!(receipt.status(), None);
++        manager.shutdown().await;
++        Ok(())
++    }
++
+     #[tokio::test]
+     async fn retired_invite_accepts_only_route_authenticated_late_2xx_and_can_ack() -> Result<()> {
+         use rvoip_sip_core::builder::SimpleResponseBuilder;

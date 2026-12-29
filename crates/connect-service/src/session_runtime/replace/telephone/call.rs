@@ -250,9 +250,12 @@ impl Call {
                 !self.leg.invite_sent()
             }
         };
+        // A 200 to CANCEL and local teardown can both succeed even if
+        // the INVITE final was lost. Join the same dialog's wire evidence.
+        let resolved = self.dialog.as_ref().is_none_or(Dialog::dial_resolved);
         self.joined = self.owner.carriers.telephone_done(
             &self.stamp,
-            if gone {
+            if gone && resolved {
                 Physical::Gone
             } else {
                 Physical::Uncertain

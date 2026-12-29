@@ -4580,6 +4580,12 @@
       "path": "patches/rvoip/connect-presented-sent-alias.patch",
       "sha256": "925d2a1d90eee80b468aa07ed3a0851693664261fa18fd09b03cc23d1dd23fc9",
       "source": "Select only a sent publication for handoff.presented verification. A suppressed retry must not hide the original notice or extend the receive-only drain."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-invite-final.patch",
+      "sha256": "32f1e40c48549c073b699b055cb25142c69946389f99bf0397c277a465e48f8d",
+      "source": "Expose the final SIP response for one initial INVITE transaction to its write policy. A refusal counts only after ACK on the authenticated route, including a retained late 487. CANCEL responses and other dial attempts cannot resolve it. Expose exact established BYE confirmation separately and invalidate conflicting late answers."
     }
   ]
 }
