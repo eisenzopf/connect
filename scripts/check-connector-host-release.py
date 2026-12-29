@@ -7,6 +7,7 @@ has `_for_test`, `test_support` or `fault_injection` in it. `--binary` judges a 
 already built and builds nothing.
 """
 import argparse
+import os
 import re
 import shutil
 import subprocess
@@ -16,7 +17,7 @@ from pathlib import Path
 TOP = Path(__file__).resolve().parent.parent
 MANIFEST = "examples/connector-host/Cargo.toml"
 BUILD = ["cargo", "build", "--release", "--locked", "--offline", "--manifest-path", MANIFEST]
-PROGRAM = TOP / "examples/connector-host/target/release/connect-connector-host"
+PACKAGE = TOP / "examples/connector-host"
 TEST_ONLY = re.compile(r"_for_test|test_support|fault_injection")
 
 
@@ -26,11 +27,18 @@ def test_only_names(symbols):
     return sorted({name for name in names if TEST_ONLY.search(name)})
 
 
+def built_program(environment):
+    """Where cargo puts the program: under CARGO_TARGET_DIR if that is set, else in the package."""
+    target = environment.get("CARGO_TARGET_DIR")
+    folder = (TOP / target) if target else PACKAGE / "target"
+    return folder / "release" / "connect-connector-host"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, help="judge this program and build nothing")
     asked = parser.parse_args()
-    program = asked.binary or PROGRAM
+    program = asked.binary or built_program(os.environ)
     if not asked.binary:
         print(" ".join(BUILD), flush=True)
         if subprocess.run(BUILD, cwd=TOP).returncode != 0:

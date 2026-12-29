@@ -25,6 +25,14 @@ class ConnectorHostRelease(unittest.TestCase):
         self.assertEqual(checker.BUILD, ["cargo", "build", "--release", "--locked", "--offline",
                                          "--manifest-path", "examples/connector-host/Cargo.toml"])
 
+    def test_the_program_is_looked_for_where_cargo_puts_it(self):
+        own = checker.built_program({})
+        self.assertEqual(own, checker.PACKAGE / "target/release/connect-connector-host")
+        elsewhere = checker.built_program({"CARGO_TARGET_DIR": "/somewhere/else"})
+        self.assertEqual(str(elsewhere), "/somewhere/else/release/connect-connector-host")
+        relative = checker.built_program({"CARGO_TARGET_DIR": "out"})
+        self.assertEqual(relative, checker.TOP / "out/release/connect-connector-host")
+
 
 if __name__ == "__main__":
     unittest.main()
