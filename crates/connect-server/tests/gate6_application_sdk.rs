@@ -754,6 +754,17 @@ async fn provisioning_sdk_executes_all_routes_and_projects_current_state_on_repl
     // A device nothing was changed on is at revision zero. No public read
     // gives the number, so the command itself says whether it is current.
     let device_revision = 0;
+    let stale = admin
+        .provision(ProvisioningCommand::RevokeDevice {
+            operation_id: "sdk-revoke-device-stale".into(),
+            device_id: "sdk_key_device".into(),
+            expected_revision: device_revision + 1,
+        })
+        .await;
+    assert!(
+        matches!(stale, Err(connect_client::ClientError::Application(e)) if e.code == "conflict"),
+        "a wrong device revision was not refused"
+    );
     admin
         .provision(ProvisioningCommand::RevokeDevice {
             operation_id: "sdk-revoke-device".into(),
@@ -916,6 +927,24 @@ async fn credential_revocation_sdk_retires_signed_peer_and_native_recovery_share
     // The key the installation made for this agent was never changed.
     let revision = 0;
     let mut enrollment = administrator(&f).await;
+    let stale = enrollment
+        .provision(ProvisioningCommand::SigningKey {
+            operation_id: "sdk-bind-replacement-stale".into(),
+            identity_id: cfg.identity_id.clone(),
+            credential_id: replacement.id.clone(),
+            device_id: cfg.device_id.clone(),
+            key_id: cfg.signing_key_id.clone(),
+            algorithm: facts.algorithm,
+            public_key: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&facts.public_key),
+            not_before: facts.not_before,
+            expires_at: facts.expires_at,
+            expected_revision: Some(revision + 1),
+        })
+        .await;
+    assert!(
+        matches!(stale, Err(connect_client::ClientError::Application(e)) if e.code == "conflict"),
+        "a wrong key revision was not refused"
+    );
     enrollment
         .provision(ProvisioningCommand::SigningKey {
             operation_id: "sdk-bind-replacement-credential".into(),
