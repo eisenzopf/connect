@@ -46,6 +46,19 @@ impl LiveConsultations {
     }
 }
 
+/// A consultant who has not answered yet has no private attachment to
+/// lose. Their departure advances the membership epoch, so the chart
+/// withdraws the invitation without waiting for its preparation deadline.
+fn lost_before_switch(row: &str) -> bool {
+    matches!(
+        row,
+        "ORCH-CONSULT/anyone-gone-reserving"
+            | "ORCH-CONSULT/anyone-gone-preparing"
+            | "ORCH-CONSULT/withdrawn-reserving"
+            | "ORCH-CONSULT/withdrawn-preparing"
+    )
+}
+
 fn refusal(refused: RowRefusal) -> Error {
     match refused {
         RowRefusal::GuardRejected("currentRevision") => {
@@ -257,11 +270,7 @@ impl Runtime {
         if decided.effects.contains(&Command::JournalSettleOriginal) {
             // The original may still be committing. No invitation or caller
             // is required for the Session to record its own decision.
-            let party_gone = matches!(
-                decided.row,
-                "ORCH-CONSULT/anyone-gone-reserving" | "ORCH-CONSULT/anyone-gone-preparing"
-            );
-            self.settle_consultation_row(record, party_gone);
+            self.settle_consultation_row(record, lost_before_switch(decided.row));
         }
         self.run_consultation_row(&decided);
     }
@@ -532,5 +541,75 @@ impl Owner {
             ConsultationCommand::Handoff { .. } => Report::HandoffUnpublished(id),
             _ => Report::ReturnRefused(id),
         })
+    }
+}
+
+/// Seed 8. The public device is still attached when the invited consultant
+/// leaves. Both sides of the admission commit need the unexpired original.
+#[test]
+fn leaving_before_answer_settles_the_withdrawn_original_once() {
+    use connect_session_runtime::Permit;
+
+    for (reserved, expected) in [
+        (false, "ORCH-CONSULT/withdrawn-reserving"),
+        (true, "ORCH-CONSULT/withdrawn-preparing"),
+    ] {
+        let mut session = Session::new(16);
+        let participant = |name: &str| ParticipantId::new(name).unwrap();
+        let connection = |name: &str| LiveId::new(name).unwrap();
+        for name in ["remote", "agent", "consultant"] {
+            let who = participant(name);
+            let _ = session.permit_for_test(
+                &who,
+                Some(Permit {
+                    epoch: 1,
+                    may_send: true,
+                    may_receive: true,
+                }),
+            );
+            session.attach(connection(name), who).unwrap();
+        }
+        let id = original("unanswered").unwrap();
+        let consultant = participant("consultant");
+        let _ = session
+            .begin_consultation(Consult {
+                original: id.clone(),
+                remote: Leg::Attached(connection("remote")),
+                agent: Leg::Attached(connection("agent")),
+                consultant: consultant.clone(),
+                revision: session.topology_revision(),
+                deadline: 100,
+                durable: true,
+                authorized: true,
+                capacity: true,
+            })
+            .unwrap();
+        if reserved {
+            let _ = session.report_consultation(&id, Report::Reserved).unwrap();
+        }
+        assert!(session.consultations_changed().is_empty());
+        let _ = session.permit_for_test(&consultant, None);
+        let work = session.consultations_changed();
+        let [Effect::Consultation {
+            original,
+            row,
+            effects,
+            ..
+        }] = work.as_slice()
+        else {
+            panic!("expected one consultation decision")
+        };
+        assert_eq!(original, &id);
+        assert_eq!(*row, expected);
+        assert!(effects.contains(&Command::JournalSettleOriginal));
+        assert!(lost_before_switch(row));
+        assert!(session.consultations_changed().is_empty());
+    }
+    for other in [
+        "ORCH-CONSULT/prepare-deadline-preparing",
+        "ORCH-CONSULT/cancel-reserving",
+        "ORCH-CONSULT/handoff-revoked-at-cut",
+    ] {
+        assert!(!lost_before_switch(other));
     }
 }
