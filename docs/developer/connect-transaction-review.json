@@ -3669,7 +3669,7 @@
             "crates/connect-store/src/transitions/native_handoffs/owned_journal.rs:214",
             "crates/connect-service/src/canonical_handoff/managed_final.rs:310",
             "crates/connect-service/src/canonical_handoff/managed_final/publication.rs:190",
-            "crates/connect-service/src/canonical_handoff.rs:1171"
+            "crates/connect-service/src/canonical_handoff.rs:1182"
           ]
         },
         {
@@ -3717,7 +3717,7 @@
           ]
         }
       ],
-      "route_sha256": "7f1074a5c9834dd9aac3dcaa97cabb32d3478c6c3ab1d23c484eac29afa411b2"
+      "route_sha256": "88214fbda3d45a16151ec0a3f2a276a7ab2a23c186df11e16fad9f2db1582846"
     },
     "session.update": {
       "stages": [
@@ -4820,7 +4820,7 @@
           ]
         }
       ],
-      "route_sha256": "3a44fe0eb2895ce1cb1d6e92f4182a4cf89e83a723477900f38e1b92e724a8b9"
+      "route_sha256": "fa384d441b719c15bd3fb19315a2fb6195b124e11f0ddf3cccad12864665d0c6"
     },
     "connection.end": {
       "stages": [

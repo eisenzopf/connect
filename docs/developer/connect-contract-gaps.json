@@ -583,7 +583,7 @@
       "crates/connect-service/src/session_runtime/replace/settlement.rs:39",
       "crates/connect-service/src/session_runtime/replace/settlement.rs:35",
       "crates/connect-service/src/session_runtime/replace/observation.rs:123",
-      "crates/connect-service/src/session_runtime.rs:148",
+      "crates/connect-service/src/session_runtime.rs:151",
       "crates/connect-store/src/transitions/handoff_control.rs:239",
       "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1218",
       "crates/connect-store/src/runtime_membership/topology/attempts.rs:357",

@@ -3559,7 +3559,7 @@
       {
         "layer": "service",
         "fn": "Runtime::settle_original_handoff",
-        "ref": "crates/connect-service/src/canonical_handoff.rs:1171",
+        "ref": "crates/connect-service/src/canonical_handoff.rs:1182",
         "note": "Record the applied attempt and request the final operation result."
       },
       {
@@ -5270,7 +5270,7 @@
       {
         "layer": "service",
         "fn": "SessionRuntime::runnable",
-        "ref": "crates/connect-service/src/session_runtime.rs:656",
+        "ref": "crates/connect-service/src/session_runtime.rs:666",
         "note": "Resume on target events. Signed devices confirm preparation, allocation and muted start separately. For a telephone, record the private SIP Call-ID before the INVITE."
       },
       {
