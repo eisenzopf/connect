@@ -1066,7 +1066,7 @@
       "crates/connect-store/src/messages/journal/command.rs:111",
       "crates/connect-store/migrations/024_recipient_receipts.sql:24",
       "crates/connect-store/src/messages/journal/command.rs:262",
-      "crates/connect-store/src/messages/journal/providers.rs:974",
+      "crates/connect-store/src/messages/journal/providers.rs:963",
       "crates/connect-store/src/messages/journal/command.rs:42",
       "crates/connect-store/src/messages/journal/command.rs:111",
       "crates/connect-store/src/messages.rs:15",
@@ -1076,7 +1076,7 @@
       "crates/connect-durable/src/session_journal.rs:1256",
       "crates/connect-durable/src/session_journal.rs:1326",
       "crates/connect-store/src/messages/journal.rs:826",
-      "crates/connect-store/src/messages/journal/providers.rs:974",
+      "crates/connect-store/src/messages/journal/providers.rs:963",
       "crates/connect-store/src/messages/journal/rule.rs:338",
       "crates/connect-store/src/messages/journal/rule.rs:359"
     ],

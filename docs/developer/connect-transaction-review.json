@@ -3889,8 +3889,8 @@
           "why": "Leave and role changes take 41 or 42. Medium and codec changes use 43–44 with different YAML events.",
           "guard": "Self-leave must retain different authority from removal. A role change must not trigger codec work.",
           "refs": [
-            "crates/connect-session-runtime/src/membership/lifecycle/changes.rs:177",
-            "crates/connect-session-runtime/src/membership/lifecycle/changes.rs:216",
+            "crates/connect-session-runtime/src/membership/lifecycle/changes.rs:230",
+            "crates/connect-session-runtime/src/membership/lifecycle/changes.rs:269",
             "crates/connect-session-runtime/src/membership/lifecycle/staging/proposal.rs:141",
             "crates/connect-session-runtime/src/membership/lifecycle/staging/proposal.rs:164"
           ]
@@ -4041,7 +4041,7 @@
           ]
         }
       ],
-      "route_sha256": "6ea5e1d6d77d752186e84f413cd853c7b9fd341db6e5de3582f3ea2a6be40f4e"
+      "route_sha256": "a122d854fa357b600957049eb4d9d7d39664829a57d99800f60b214aa69dbb6e"
     },
     "session.end": {
       "stages": [

@@ -3897,21 +3897,21 @@
       {
         "layer": "runtime",
         "fn": "SessionMembership::leave",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/changes.rs:177",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/changes.rs:230",
         "note": "Select the leave rule for the current engagement and apply the exact epoch withdrawal.",
         "branch_refs": [
-          "crates/connect-session-runtime/src/membership/lifecycle/changes.rs:111",
-          "crates/connect-session-runtime/src/membership/lifecycle/changes.rs:26"
+          "crates/connect-session-runtime/src/membership/lifecycle/changes.rs:150",
+          "crates/connect-session-runtime/src/membership/lifecycle/changes.rs:65"
         ]
       },
       {
         "layer": "runtime",
         "fn": "SessionMembership::set_role",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/changes.rs:216",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/changes.rs:269",
         "note": "Select the role rule for the current engagement and apply the authorized delta to the exact target.",
         "branch_refs": [
-          "crates/connect-session-runtime/src/membership/lifecycle/changes.rs:111",
-          "crates/connect-session-runtime/src/membership/lifecycle/changes.rs:26"
+          "crates/connect-session-runtime/src/membership/lifecycle/changes.rs:150",
+          "crates/connect-session-runtime/src/membership/lifecycle/changes.rs:65"
         ]
       },
       {
@@ -3929,7 +3929,7 @@
         "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging/proposal.rs:171",
         "note": "Use the actual roster engagement for upgrade and codec selection. Negotiation admits policy preparation only. Grace cannot reserve a change.",
         "branch_refs": [
-          "crates/connect-session-runtime/src/membership/lifecycle/changes.rs:97"
+          "crates/connect-session-runtime/src/membership/lifecycle/changes.rs:136"
         ]
       },
       {
