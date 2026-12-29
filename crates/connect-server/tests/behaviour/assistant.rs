@@ -51,6 +51,12 @@ mod group;
 #[path = "assistant_stop_reason.rs"]
 mod stop_reason;
 
+#[path = "assistant_before_sound.rs"]
+mod before_sound;
+
+#[path = "assistant_causes.rs"]
+mod causes;
+
 fn payload(kind: &str, value: Value) -> rvoip_uctp::v2::payloads::Payload {
     serde_json::from_value(json!({"type":kind,"payload":value})).unwrap()
 }

@@ -29,7 +29,36 @@ impl NativeMove {
     }
 }
 
+impl NativeMove {
+    /// Core's private audio preparation for this move was made, is no
+    /// longer current, and the cut has not taken it over. It is made once
+    /// and never becomes current again, so this move cannot become ready.
+    fn outdated(&self) -> bool {
+        self.prepared.get().is_some_and(|handle| !handle.is_committed())
+            && self
+                .audio
+                .get()
+                .and_then(|control| control.audio_preparation(self.original.as_str()))
+                .is_some_and(|audio| !audio.is_current())
+    }
+}
+
 impl Runtime {
+    /// Somebody's stream change was carried out. A move still being prepared
+    /// whose private preparation that change ended is ended here, in the
+    /// turn of the change, instead of waiting for a ready word that can no
+    /// longer be accepted.
+    pub(crate) fn end_outdated_moves(&self) {
+        let Some(owner) = self.replacer.get() else {
+            return;
+        };
+        for root in owner.preparing_native_plans() {
+            if root.outdated() {
+                let _ = root.end_outdated(owner.owner());
+            }
+        }
+    }
+
     pub(crate) fn session_target_ready(
         self: &Arc<Self>,
         command: &AuthorizedEnvelope,
@@ -88,6 +117,14 @@ impl Runtime {
         {
             root.refuse_preparation(owner.owner());
             return Err(Error::forbidden());
+        }
+        // The second place that ends a move whose private preparation a
+        // change in the call ended; the first is the turn of that change.
+        if root.outdated() && root.end_outdated(owner.owner()) {
+            return Err(Error::new(
+                "conflict",
+                "The call changed while the new device was prepared",
+            ));
         }
         let facts = ReadyFacts {
             committed: handle.is_committed(),

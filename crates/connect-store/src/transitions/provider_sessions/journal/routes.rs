@@ -33,6 +33,9 @@ impl Cursor {
 }
 struct EntryState {
     route: Route,
+    /// The cursor of the last saved fact. `route.cursor` may be ahead of it:
+    /// a round that imported nothing moves the cursor in memory only.
+    saved: i64,
     scope: (i64, i64, i64),
     revision: i64,
     digest: [u8; 32],
@@ -99,6 +102,7 @@ impl Routes {
         self.ids.insert(
             p.id.clone(),
             EntryState {
+                saved: route.cursor,
                 route,
                 scope,
                 revision: 1,
@@ -141,7 +145,6 @@ impl Routes {
         let old = self.ids.get(&c.route).ok_or_else(Error::storage)?;
         if old.route.cursor != c.before
             || c.until <= c.before
-            || c.until > c.before.saturating_add(60_000)
             || scope != old.scope
             || old.revision == i64::MAX
         {
@@ -168,7 +171,19 @@ impl Routes {
         old.revision += 1;
         old.digest = digest;
         old.route.cursor = c.until;
+        old.saved = c.until;
         Ok(())
+    }
+    /// A round that imported nothing. Nothing is saved; a restart reads
+    /// the span after the saved cursor again and finds what it found.
+    fn reach(&mut self, c: &Cursor) -> Result<()> {
+        let old = self.ids.get_mut(&c.route).ok_or_else(Error::storage)?;
+        old.route.cursor = c.until;
+        Ok(())
+    }
+    fn unsaved(&self, c: &Cursor) -> Result<i64> {
+        let old = self.ids.get(&c.route).ok_or_else(Error::storage)?;
+        Ok(c.until.saturating_sub(old.saved))
     }
     pub(super) fn replay(&mut self, d: &Decision, body: &[u8]) -> Result<bool> {
         let scope = (d.tenant, d.actor, d.room);
@@ -231,6 +246,17 @@ pub(in crate::transitions::provider_sessions) fn current(
         return Err(Error::forbidden());
     }
     Ok(Some((old.route.since, old.route.cursor)))
+}
+/// The cursor of the route's last saved fact.
+pub(in crate::transitions::provider_sessions) fn saved(
+    c: &Connection,
+    policy: &ProviderVoiceIngressPolicy,
+) -> Result<Option<i64>> {
+    let Some(index) = installed(c) else {
+        return Ok(None);
+    };
+    let rows = index.0.read().map_err(err)?;
+    Ok(rows.routes.ids.get(&policy.id).map(|old| old.saved))
 }
 pub(in crate::transitions::provider_sessions) fn matches(
     c: &Connection,
@@ -314,6 +340,37 @@ pub(in crate::transitions::provider_sessions) fn configure(
         .routes
         .insert(route, (tenant, actor, room), digest, Some(role.id.clone()))
 }
+/// A round without a call whose cursor need not be saved: the cursor moves
+/// in memory and no transaction is opened. False when the cursor is more
+/// than [`PROVIDER_VOICE_SAVE_SPAN_MS`] ahead of the saved one; the caller
+/// then saves it in a transaction, which decides again.
+pub(in crate::transitions::provider_sessions) fn reached(
+    store: &Store,
+    cursor: &Cursor,
+    current: impl Fn() -> bool,
+) -> Result<bool> {
+    let owner = store.require_runtime_owner()?;
+    let writer = owner.session_writer.get().ok_or_else(Error::storage)?;
+    let mut state = writer.voice.0.write().map_err(err)?;
+    let scope = state
+        .routes
+        .ids
+        .get(&cursor.route)
+        .ok_or_else(Error::storage)?
+        .scope;
+    state.routes.require(cursor, scope)?;
+    if state.routes.unsaved(cursor)? > super::super::ingress::PROVIDER_VOICE_SAVE_SPAN_MS {
+        return Ok(false);
+    }
+    if !owner.current() || !current() {
+        return Err(Error::forbidden());
+    }
+    state.routes.reach(cursor)?;
+    Ok(true)
+}
+/// The end of a round that imported nothing and holds nothing new. The
+/// cursor moves in memory. It is saved only once it is more than
+/// [`PROVIDER_VOICE_SAVE_SPAN_MS`] ahead of the saved one.
 pub(super) fn scanned(
     store: &Store,
     tx: rusqlite::Transaction<'_>,
@@ -329,6 +386,13 @@ pub(super) fn scanned(
         .get(&cursor.route)
         .ok_or_else(Error::storage)?;
     state.routes.require(&cursor, old.scope)?;
+    if state.routes.unsaved(&cursor)? <= super::super::ingress::PROVIDER_VOICE_SAVE_SPAN_MS {
+        if !owner.current() || !current() {
+            return Err(Error::forbidden());
+        }
+        tx.commit().map_err(err)?;
+        return state.routes.reach(&cursor);
+    }
     let digest = append(
         store,
         tx,
@@ -399,5 +463,22 @@ impl Routes {
     pub(super) fn test_position(&self, id: &str) -> Result<(i64, i64)> {
         let route = &self.ids.get(id).ok_or_else(Error::storage)?.route;
         Ok((route.since, route.cursor))
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Routes {
+    /// Sets a route's start and both cursors back, as after a quiet time.
+    pub(super) fn test_rewind(&mut self, id: &str, ms: i64) -> Result<()> {
+        let old = self.ids.get_mut(id).ok_or_else(Error::storage)?;
+        old.route.since -= ms / 1000;
+        old.route.cursor -= ms;
+        old.saved -= ms;
+        Ok(())
+    }
+    /// The cursor in memory and the saved cursor.
+    pub(super) fn test_cursors(&self, id: &str) -> Result<(i64, i64)> {
+        let old = self.ids.get(id).ok_or_else(Error::storage)?;
+        Ok((old.route.cursor, old.saved))
     }
 }

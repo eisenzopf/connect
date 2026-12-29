@@ -248,9 +248,18 @@ impl crate::Service {
         if state != OperationState::Completed {
             return;
         }
-        let Some(runtime) = self.canonical_runtime.get() else {
-            return;
-        };
+        if let Some(runtime) = self.canonical_runtime.get() {
+            runtime.queue_session_initialization(credential_id, request);
+        }
+    }
+}
+
+impl crate::canonical_runtime::Runtime {
+    /// A committed Session command reaches every installed host once. The
+    /// Session owner calls this for a routed call's acceptance, which no
+    /// wire command carried.
+    pub(crate) fn queue_session_initialization(&self, credential_id: String, request: Request) {
+        let runtime = self;
         let initializers = runtime.session_initializers.lock().map(|installed| {
             if installed.closed {
                 vec![]
@@ -280,7 +289,7 @@ impl crate::Service {
             return;
         }
         runtime.reap_control_work(&mut work);
-        if work.len() >= self.store.limits().connections {
+        if work.len() >= runtime.media.store.limits().connections {
             return;
         }
         work.spawn(async move {
@@ -301,6 +310,9 @@ impl crate::Service {
             }
         });
     }
+}
+
+impl crate::Service {
     fn close_session_initializers(&self) -> Vec<Arc<dyn SessionInitializer>> {
         self.canonical_runtime
             .get()

@@ -362,6 +362,22 @@ impl Writer {
         // compare. A start, a join and a loss take nothing from anybody.
         let ended = terminal.then(|| host::Loss::new(&self.host, &sid, None));
         let state = self.delivery.events.get().ok_or(Refusal::Unavailable)?;
+        // A start beside a called phone commits only while that phone's
+        // rights stand. Asked once, at the commit, from memory.
+        let rights: Vec<_> = if events
+            .iter()
+            .any(|e| matches!(e.data, JournalData::SessionStarted(_)))
+        {
+            state
+                .lock()
+                .sessions
+                .get(&sid)
+                .map_or_else(Vec::new, |live| {
+                    live.telephone_rights.values().cloned().collect()
+                })
+        } else {
+            Vec::new()
+        };
         let _pending = events
             .iter()
             .any(|e| e.lineage.iter().any(|row| row.state == "ready"))
@@ -386,6 +402,7 @@ impl Writer {
                         && (!joining || authority.provisioning.as_ref().is_none_or(|p| p.current()))
                         && authority.withdrawing.load(MemoryOrder::Acquire) == 0
                         && !authority.propagation_failed.load(MemoryOrder::Acquire)
+                        && rights.iter().all(|rights| rights.current())
                         && (terminal
                             || delivery.events.get().is_some_and(|events| {
                                 events.queue.try_lock().is_ok_and(|q| {

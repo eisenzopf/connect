@@ -122,7 +122,7 @@ impl Window {
                         let body = row.get_ref(2).map_err(err)?.as_blob().map_err(err)?;
                         let when = row.get(3).map_err(err)?;
                         if kind == 23 {
-                            crate::artifacts::journal_event(c, actor, &member, seq, body, 1, when)?
+                            crate::artifacts::recall_reference(c, actor, &member, seq, body, when)?
                         } else {
                             crate::membership::journal::event(
                                 c,

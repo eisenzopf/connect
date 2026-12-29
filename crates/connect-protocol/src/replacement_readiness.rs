@@ -84,6 +84,28 @@ impl Observation {
 fn invalid() -> Error {
     Error::new("invalid-request", "Invalid original replacement readiness")
 }
+/// What a replacement target may offer for sound: exactly one audio stream,
+/// and that one sends and receives (contracts/device-replacement.md). The
+/// allocation offer and the media start offer are both held to it before
+/// anything is allocated for them. A second audio stream is refused, never
+/// ignored, in whatever direction it runs.
+pub fn validate_target_streams(offer: &Value) -> Result<()> {
+    let refused = || {
+        Error::new(
+            "invalid-request",
+            "A replacement target offers exactly one duplex audio stream",
+        )
+    };
+    let streams = offer
+        .get("streams_offered")
+        .and_then(Value::as_array)
+        .ok_or_else(refused)?;
+    let mut audio = streams.iter().filter(|stream| stream["kind"] == "audio");
+    match (audio.next(), audio.next()) {
+        (Some(only), None) if only["direction"] == "sendrecv" => Ok(()),
+        _ => Err(refused()),
+    }
+}
 /// Validate the signed wire shape. Start admission separately requires a
 /// two-field client media marker, so clients cannot inject a server challenge.
 /// A generated server answer/offer may carry the three-field media challenge.
@@ -126,6 +148,48 @@ pub fn validate_marker(value: &Value) -> Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn a_target_offers_exactly_one_duplex_audio_stream() {
+        let stream = |id: &str, kind: &str, direction: &str| json!({"id":id,"kind":kind,"direction":direction});
+        let offer = |streams: Vec<Value>| json!({"substrate":"quic","streams_offered":streams});
+        let voice = stream("voice", "audio", "sendrecv");
+        validate_target_streams(&offer(vec![voice.clone()])).unwrap();
+        validate_target_streams(&offer(vec![
+            stream("camera", "video", "sendrecv"),
+            voice.clone(),
+            stream("screen", "video", "recvonly"),
+        ]))
+        .unwrap();
+        for (case, streams) in [
+            ("no stream", vec![]),
+            ("no audio", vec![stream("camera", "video", "sendrecv")]),
+            (
+                "two duplex",
+                vec![voice.clone(), stream("other", "audio", "sendrecv")],
+            ),
+            ("the same twice", vec![voice.clone(), voice.clone()]),
+            (
+                "a second that only sends",
+                vec![voice.clone(), stream("other", "audio", "sendonly")],
+            ),
+            (
+                "a second that only receives",
+                vec![stream("other", "audio", "recvonly"), voice.clone()],
+            ),
+            ("send only", vec![stream("voice", "audio", "sendonly")]),
+            ("receive only", vec![stream("voice", "audio", "recvonly")]),
+            ("no direction", vec![json!({"id":"voice","kind":"audio"})]),
+        ] {
+            let refused = validate_target_streams(&offer(streams)).expect_err(case);
+            assert_eq!(refused.code, "invalid-request", "{case}");
+        }
+        for malformed in [json!({}), json!({"streams_offered":"voice"}), json!(null)] {
+            assert_eq!(
+                validate_target_streams(&malformed).unwrap_err().code,
+                "invalid-request"
+            );
+        }
+    }
     #[test]
     fn decoder_marker_requires_original_challenge_and_actual_positive_observations() {
         let marker = json!({"profile":"connect-replacement-ready-v1","operation_record_id":"original","readiness":{"nonce":"nonce","source_generation":1,"target_generation":2,"stream_revision":2,"audio":{"stream_id":"audio","decoded_samples":960},"video":{"stream_id":"video","decoded_frames":1,"decoded_keyframes":1,"decoder_startup":"fresh-peer-first-decoded-frame"}}});

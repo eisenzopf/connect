@@ -72,6 +72,26 @@ impl Runtime {
         let handle = Handle::current();
         self.media
             .store
+            .install_runtime_routed_admissions(move |call| {
+                let runtime = weak
+                    .upgrade()
+                    .filter(|r| !r.stop.is_cancelled())
+                    .ok_or_else(Error::forbidden)?;
+                let run = || {
+                    handle.block_on(async move {
+                        runtime.activate_memberships().await?;
+                        runtime
+                            .membership_writer()?
+                            .routed_call(&runtime, call)
+                            .await
+                    })
+                };
+                on_worker(run)
+            })?;
+        let weak = Arc::downgrade(self);
+        let handle = Handle::current();
+        self.media
+            .store
             .install_runtime_task_sessions(move |task| {
                 let runtime = weak
                     .upgrade()

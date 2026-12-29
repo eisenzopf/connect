@@ -178,6 +178,27 @@ fn public_key(bytes: &[u8]) -> Result<Vec<u8>> {
         .map_err(|_| anyhow::anyhow!("Invalid configured assistant signing key"))?;
     Ok(pair.public_key_raw().to_vec())
 }
+/// Every operation the credential of a hosted assistant's own peer needs. The
+/// hosting guide lists the same names.
+pub(crate) const HOST_OPERATIONS: [&str; 8] = [
+    "availability_get",
+    "connection.offer",
+    "context_view",
+    "operation.get",
+    "resolve",
+    "session.accept",
+    "session_accept",
+    "stream.subscribe",
+];
+
+/// The needed operations that a credential does not permit, in list order.
+fn missing_host_operations(permits: impl Fn(&str) -> bool) -> Vec<&'static str> {
+    HOST_OPERATIONS
+        .into_iter()
+        .filter(|operation| !permits(operation))
+        .collect()
+}
+
 impl Loaded {
     /// Read/validate files and selected secrets before installation recovery or
     /// opening listeners. Only references survive; rotation/withdrawal is read
@@ -277,6 +298,15 @@ impl Loaded {
                     && key.device_id == t.peer.device_id
                     && key.public_key == t.public_key,
                 "Configured assistant key is not bound to its current credential/Device"
+            );
+            // A right that is missing is told at start, with the credential's
+            // id and every missing operation, and not by a refused call later.
+            let missing = missing_host_operations(|operation| actor.permits(operation));
+            anyhow::ensure!(
+                missing.is_empty(),
+                "Configured assistant credential {} lacks these operations: {}",
+                actor.credential_id,
+                missing.join(", ")
             );
             let host = AssistantEndpointHost {
                 endpoint_id: t.config.provider_endpoint.clone(),
@@ -383,6 +413,17 @@ impl Prepared {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn every_missing_host_operation_is_named() {
+        assert!(missing_host_operations(|_| true).is_empty());
+        assert_eq!(missing_host_operations(|_| false), HOST_OPERATIONS);
+        assert_eq!(
+            missing_host_operations(|operation| {
+                !matches!(operation, "operation.get" | "stream.subscribe")
+            }),
+            ["operation.get", "stream.subscribe"]
+        );
+    }
     fn target() -> CanonicalPublicVapiTarget {
         CanonicalPublicVapiTarget {
             native_peer: "native.toml".into(),

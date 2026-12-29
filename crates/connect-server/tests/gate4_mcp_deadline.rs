@@ -1,7 +1,7 @@
 //! Whole-request deadlines include admission and body decoding, not only wait_ms.
 #![recursion_limit = "256"]
 #![allow(clippy::unwrap_used)]
-#[path = "support/mcp_fixture.rs"]
+#[path = "support/task_grant_fixture.rs"]
 mod fixture;
 #[path = "support/mcp_client.rs"]
 mod mcp;

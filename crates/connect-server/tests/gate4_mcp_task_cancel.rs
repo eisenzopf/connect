@@ -1,10 +1,10 @@
 //! Task cancellation requires explicit ceilings and never selects another task.
 #![allow(clippy::unwrap_used)]
-#[path = "support/mcp_fixture.rs"]
+#[path = "support/task_grant_fixture.rs"]
 mod fixture;
 #[path = "support/mcp_client.rs"]
 mod mcp;
-use connect_client::{tasks::*, ConnectClient};
+use connect_client::tasks::*;
 use connect_store::Store;
 use rmcp::model::CallToolRequestParams;
 use serde_json::json;
@@ -59,11 +59,7 @@ async fn ordinary_grants_cannot_discover_cancel_or_amplify_the_task_ceiling() {
 #[tokio::test]
 async fn explicit_cancel_affects_only_the_bound_task_and_revokes_its_own_connection() {
     let f = fixture::Fixture::start_permitted(true, vec![TaskPermission::TaskCancel]).await;
-    let mut owner = ConnectClient::open(f.owner.clone()).await.unwrap();
-    owner
-        .negotiate_tasks("connect:agent@local", Some(&f.task.conversation_id))
-        .await
-        .unwrap();
+    let mut owner = f.owner_tasks().await;
     let TaskOutcome::Record(sibling) = owner
         .task(TaskCommand::Create {
             request_id: "sibling-task".into(),
@@ -88,9 +84,7 @@ async fn explicit_cancel_affects_only_the_bound_task_and_revokes_its_own_connect
     assert_eq!(cancel.input_schema["additionalProperties"], false);
     let protected =
         ProtectedTaskGrant::new(f.issued.grant.clone(), f.issued.expose_secret().into());
-    let mut native = ConnectClient::open(f.owner.clone().with_task_grant(&protected).unwrap())
-        .await
-        .unwrap();
+    let mut native = f.grant_tasks(&protected).await;
     native.negotiate_task(&f.task.id).await.unwrap();
     let before = Store::inspect_snapshot(f.server.store.path()).unwrap();
     let Err(connect_client::ClientError::Application(error)) = native
@@ -104,10 +98,10 @@ async fn explicit_cancel_affects_only_the_bound_task_and_revokes_its_own_connect
         panic!("Native grant must remain bound to its original task")
     };
     assert_eq!(error.code, "forbidden");
-    assert!(native
-        .send(
+    assert!(f
+        .send_as(
+            f.application().with_task_grant(&protected).unwrap(),
             "cancel-is-not-send",
-            &f.task.conversation_id,
             "Not delegated."
         )
         .await
@@ -192,23 +186,14 @@ async fn explicit_cancel_affects_only_the_bound_task_and_revokes_its_own_connect
         panic!("sibling")
     };
     assert_eq!(current.state, TaskState::Ready);
-    let mut peer = ConnectClient::open(f.peer.clone()).await.unwrap();
-    peer.send(
+    f.send_as(
+        f.peer_application(),
         "after-task-cancel",
-        &f.task.conversation_id,
         "Conversation continues.",
     )
     .await
     .unwrap();
-    assert_eq!(
-        peer.history(&f.task.conversation_id, None, 100)
-            .await
-            .unwrap()
-            .messages
-            .len(),
-        1
-    );
-    peer.close().await;
+    assert_eq!(f.peer_messages().await.len(), 1);
     owner.close().await;
     client.cancel().await.unwrap();
     f.close().await;
@@ -218,9 +203,7 @@ async fn explicit_cancel_affects_only_the_bound_task_and_revokes_its_own_connect
 async fn explicit_native_cancellation_uses_the_same_scoped_terminal_contract() {
     let f = fixture::Fixture::start_permitted(true, vec![TaskPermission::TaskCancel]).await;
     let grant = ProtectedTaskGrant::new(f.issued.grant.clone(), f.issued.expose_secret().into());
-    let mut client = ConnectClient::open(f.owner.clone().with_task_grant(&grant).unwrap())
-        .await
-        .unwrap();
+    let mut client = f.grant_tasks(&grant).await;
     client.negotiate_task(&f.task.id).await.unwrap();
     let TaskOutcome::Record(cancelled) = client
         .task(TaskCommand::Cancel {

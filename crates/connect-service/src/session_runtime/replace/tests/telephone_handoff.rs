@@ -476,3 +476,6 @@ async fn issued_sip_result_after_end_or_candidate_fence_releases_only_the_origin
         r.stop.cancel();
     }
 }
+
+#[path = "telephone_cut_cancel.rs"]
+mod cut_cancel;

@@ -52,6 +52,19 @@ It never bypasses known offline/busy state, credentials, capability, configurati
 or consent. Unknown alternate Devices do not become fresh reachable failover
 targets. Multiple eligible unknown endpoints still require disambiguation.
 
+One Endpoint is exempt from the reachability policy: a `vapi-voice` Endpoint that
+this server itself hosts for a configured assistant (`[public_vapi]`). The server
+is that Endpoint's far end, so nobody can observe it, and its reachability is
+always `unknown`. When the server admits its own hosted job for that Endpoint, the
+host binding made at startup stands for the missing observation, also under
+`require_fresh`, whether the setting is written or left to its default. The
+exemption covers the missing observation and nothing else: the Endpoint still
+needs its verification, capability, profile, secret reference, route, permission
+and consent, and a known offline or busy state still refuses it. It names that
+one Endpoint by its id; any other Endpoint of the same transport, identity or
+secret reference stays under the policy. The public `participant_route` result
+does not change: it still reports the Endpoint as `unknown`.
+
 Public results contain only endpoint/device IDs, endpoint revision, participant
 epoch, Conversation revision and bounded reachability metadata. They contain no
 phone numbers, URI addresses, provider route IDs, secret references or secret values.

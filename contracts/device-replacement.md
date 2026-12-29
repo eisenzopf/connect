@@ -158,6 +158,11 @@ cannot lend its grant to a revoked old source or extend the original expiry.
 Cancellation, generic worker custody, changed original generations, membership,
 topology and target endpoint revision invalidate the source.
 
+A person other than the one who moves switching a stream of their own off or on
+while the new device is prepared also ends that move: it fails with the problem
+code `conflict`, the old device keeps the call, and the same move asked for
+again under a new operation ID starts from the changed call.
+
 The destination is the original provisioned endpoint, or the endpoint frozen
 with the asserted candidate at admission. It must belong to the same participant
 identity, use a current unrevoked Device, remain verified, support audio and
@@ -1220,3 +1225,11 @@ actual publication, ordinary current admission and its continuous published
 floor/protection own media independently of the expired preparation budget.
 See [the closed wire and HTTP status reference](webrtc-public-video.md). This
 contract does not assert an implemented/qualified matrix cell.
+
+## What viewers of a moving person see
+
+The people who watch the camera of the person who moves hear and see the new
+device from the switch on. Saving the move does not hold either back: a save
+that waits delays neither the sound nor the picture. Between the last picture
+of the old camera and the first of the new one a viewer keeps the last picture
+it decoded. No bound is promised for that time.

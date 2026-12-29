@@ -550,6 +550,27 @@ impl Registry {
 }
 
 impl Store {
+    /// Who in this Session has a published, live connection now, with the
+    /// event of the next publication or end there. A reader of this learns
+    /// participant IDs of a Session it already takes part in and nothing of
+    /// their connections. No SQL, no network, and no lock is kept.
+    pub fn session_sources(&self, cid: &str, sid: &str) -> Result<crate::SessionSources> {
+        let owner = self.require_runtime_owner()?;
+        let (origins, stamp) = owner
+            .session_offers
+            .snapshot(cid, sid)?
+            .ok_or_else(Error::forbidden)?;
+        let participants = origins
+            .iter()
+            .filter(|origin| {
+                origin.session_offer_live() == Some(true)
+                    && check_original_runtime(origin, &owner).is_ok()
+            })
+            .map(|origin| origin.participant_id().to_owned())
+            .collect();
+        Ok(crate::SessionSources::new(participants, stamp))
+    }
+
     pub(crate) fn session_roster(
         &self,
         cid: &str,

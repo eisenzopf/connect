@@ -4,10 +4,11 @@
     python3 scripts/run-named-evidence.py --out DIR --final
 
 For each named program (scripts/lib/named_evidence.py finds them; a program set aside as not-evidence in
-the exceptions file is left out) this builds the program, takes the binary's own listing of its tests,
+the exceptions file is left out, and so is a program that a signed
+not-run-since-migration line takes out as a whole: it is neither built nor run, and is printed as not run) this builds the program, takes the binary's own listing of its tests,
 runs it once with libtest's --logfile, and writes DIR/<crate>--<program>.tsv:
 
-    # crate--program commit <40 hex> tree <40 hex> listed <N> results <sha256> command <the command>
+    # crate--program commit <40 hex> tree <40 hex> listed <N> results <sha256> switch-unset CONNECT_TEST_RECORDS_SILENCE command <the command>
     name<TAB>pass|fail|ignored        one line per listed test
 
 A listed test without a line in libtest's file (the program crashed or ran out of time) is written as
@@ -27,11 +28,17 @@ the run ends with scripts/check-named-evidence-ran.py --final on DIR and exits w
 --only crate--program (may repeat) runs a part, for machines that share the work; the final check is
 then made once over all the directories:  check-named-evidence-ran.py --final --results A --results B.
 --list prints the commands and runs nothing.
+
+--place NAME runs the programs that scripts/fixtures/confirming-run-places.tsv gives to NAME (two Linux
+machines share the last step; the file is committed before the run). Each result file says "place NAME arch
+<machine>". The final check, made once over both directories, refuses a result that is not from its
+program's place and stops on a second result file for one program; a red program is never moved.
 """
 import argparse
 import hashlib
 import json
 import os
+import platform
 import shlex
 import subprocess
 import sys
@@ -39,6 +46,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from lib import named_evidence  # noqa: E402
+from lib.judging_run import refuse_recording  # noqa: E402
 
 # The features each crate's tests are built with. A crate not listed is built without features. For
 # every crate this holds each feature that a test command bound in the orchestration ledger asks for
@@ -62,20 +70,24 @@ def command(crate, program, threads):
             "--", f"--test-threads={threads}"]
 
 
-def result_file(crate, program, commit, tree, listed, states, ran, digest):
+def result_file(crate, program, commit, tree, listed, states, ran, digest, place="one"):
     """The text of one result file. `states` is what libtest's file said; a listed test it does not
     hold did not finish and is a failure."""
-    lines = [f"# {crate}--{program} commit {commit} tree {tree} listed {len(listed)} results {digest} command {ran}"]
+    lines = [f"# {crate}--{program} commit {commit} tree {tree} listed {len(listed)} results {digest} "
+             f"{named_evidence.JUDGED} place {place} arch {platform.machine()} command {ran}"]
     lines += [f"{name}\t{states.get(name, 'fail')}" for name in listed]
     return "\n".join(lines) + "\n"
 
 
 def main():
+    # Every result file says that its tests judged: the header is written only past this line.
+    refuse_recording(stream=sys.stderr)
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--out", help="directory for the result files and logs")
     parser.add_argument("--repo", default=ROOT)
     parser.add_argument("--exceptions", default=os.path.join(ROOT, "scripts", "fixtures", "named-evidence-exceptions.tsv"))
     parser.add_argument("--only", action="append", default=[], help="crate--program; may repeat")
+    parser.add_argument("--place", help="run only the programs that scripts/fixtures/confirming-run-places.tsv gives to this place")
     parser.add_argument("--threads", type=int, default=1)
     parser.add_argument("--time-limit", type=int, default=3600, help="seconds per program")
     parser.add_argument("--before-final", action="append", default=[], help="a command that must exit 0; may repeat")
@@ -89,13 +101,26 @@ def main():
     exceptions = named_evidence.read_exceptions(args.exceptions)
     present = set(named_evidence.programs(args.repo))
     named_programs, named_tests, _ = named_evidence.named(args.repo, {})
-    wanted = sorted(key for key in (set(named_programs) | {key for key, _ in named_tests} | set(named_evidence.named_libs(args.repo))) & present
-                    if exceptions.get(key + ("*",), ("",))[0] != "not-evidence")
+    wanted = sorted(key for key in (set(named_programs) | {key for key, _ in named_tests} | set(named_evidence.named_libs(args.repo)) | set(named_evidence.must_run(args.repo) or ())) & present
+                    if exceptions.get(key + ("*",), ("",))[0] not in ("not-evidence", "not-run-since-migration"))
+    not_run = sorted(key[:2] for key, line in exceptions.items() if key[2] == "*" and line[0] == "not-run-since-migration")
     if args.only:
         unknown = set(args.only) - {f"{crate}--{program}" for crate, program in wanted}
         if unknown:
             parser.error("not a named program: " + ", ".join(sorted(unknown)))
         wanted = [key for key in wanted if f"{key[0]}--{key[1]}" in args.only]
+    for crate, program in ([] if args.only else not_run):
+        print(f"NOT RUN since the migration\t{crate}--{program}\tnot built and not run: taken out by a signed line; the check prints it as not run", flush=True)
+    if args.place:
+        assigned = named_evidence.places(args.repo)
+        if assigned is None:
+            parser.error(f"--place needs {named_evidence.PLACES}")
+        without = [f"{crate}--{program}" for crate, program in wanted if (crate, program) not in assigned]
+        if without:
+            parser.error("no place for: " + ", ".join(without))
+        if args.place not in assigned.values():
+            parser.error(f"no program is given to place {args.place}")
+        wanted = [key for key in wanted if assigned[key] == args.place]
     if args.list:
         for crate, program in wanted:
             print(" ".join([f"{k}={v}" for k, v in ENVIRONMENT.get((crate, program), {}).items()] + [shlex.join(command(crate, program, args.threads))]))
@@ -151,7 +176,7 @@ def main():
         with open(results, "rb") as handle:
             data = handle.read()
         states = named_evidence.read_run_log(data.decode(errors="replace"))
-        text = result_file(crate, program, commit, tree, listed, states, shlex.join(run), hashlib.sha256(data).hexdigest())
+        text = result_file(crate, program, commit, tree, listed, states, shlex.join(run), hashlib.sha256(data).hexdigest(), args.place or "one")
         with open(os.path.join(args.out, name + ".tsv"), "w") as handle:
             handle.write(text)
         counts = {state: sum(1 for test in listed if states.get(test, "fail") == state) for state in named_evidence.STATES}

@@ -615,6 +615,128 @@ async fn a_queued_message_never_reaches_the_provider_after_its_sender_s_key_ende
     program.stop().await;
 }
 
+/// The sender's key runs out while the provider is still answering. The
+/// attempt ends with the key; what is known of it is recorded with the reason,
+/// no answer is delivered, the server goes on, another sender's next message
+/// is answered, and a restart sends nothing again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sender_s_key_that_runs_out_during_the_provider_s_answer_leaves_a_recorded_outcome() {
+    let installation = Installation::new().await;
+    let endpoint = installation.chat_endpoint().await;
+    let settings = installation.chat_settings(&endpoint, ASSISTANT, "\"all\"");
+    let config = installation.state.join("server.toml");
+    std::fs::copy(installation.configured(&settings), &config).unwrap();
+    let mock = chat_stand_in(answer().set_delay(Duration::from_secs(5))).await;
+    let program = Program::serve(&installation.state, Some(&mock.uri())).await;
+    let mut admin = ApplicationClient::open(installation.operator.clone())
+        .await
+        .unwrap();
+    let mut keys = Vec::new();
+    for (name, seconds) in [("sender", 3), ("reader", 600)] {
+        let issued = admin
+            .issue_scoped_credential(CredentialIssueRequest {
+                operation_id: name.into(),
+                identity_id: installation.person.clone(),
+                operations: vec![
+                    "send".into(),
+                    "history".into(),
+                    "context_view".into(),
+                    "provider_status".into(),
+                ],
+                recipients: vec![installation.person.clone(), installation.assistant.clone()],
+                expires_at: chrono::Utc::now().timestamp() + seconds,
+            })
+            .await
+            .unwrap();
+        let mut client = installation.operator.clone();
+        client.credential = issued.credential.clone();
+        keys.push(client);
+    }
+    let assistant = &installation.assistant_participant;
+    CanonicalHttpClient::open(keys[0].clone())
+        .await
+        .unwrap()
+        .send_message(
+            "say-sender",
+            &installation.conversation,
+            "message-sender",
+            MessageDraft::text(
+                MessageAudience::Participants(vec![assistant.clone()]),
+                "Sender question",
+            ),
+        )
+        .await
+        .unwrap();
+    requests(&mock, "/chat", 1).await;
+    // The same person's other key sees the outcome and its reason.
+    let mut reader = ApplicationClient::open(keys[1].clone()).await.unwrap();
+    let mut seen = String::new();
+    let recorded = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let status = Operation::ProviderStatus {
+                conversation_id: installation.conversation.clone(),
+            };
+            let Outcome::ProviderStatus { deliveries } =
+                reader.execute(status.try_into().unwrap()).await.unwrap()
+            else {
+                panic!("provider status")
+            };
+            seen = format!("{deliveries:?}");
+            assert_eq!(deliveries.len(), 1, "{seen}");
+            let delivery = &deliveries[0];
+            if delivery.state != "sending" {
+                return delivery.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("still {seen}"));
+    assert_eq!(recorded.state, "uncertain", "{seen}");
+    assert_eq!(
+        recorded.refusal_code.as_deref(),
+        Some("sender-authority-ended"),
+        "{seen}"
+    );
+    // The server goes on: another sender's next message is accepted. On a
+    // chat route it waits behind the uncertain one until that is reconciled.
+    installation.say("later", assistant, "Later question").await;
+    installation.delivery("pending").await;
+    // No answer was delivered for the first question.
+    let told: Vec<String> = CanonicalHttpClient::open(keys[1].clone())
+        .await
+        .unwrap()
+        .history(
+            &installation.conversation,
+            serde_json::from_value(json!({"limit":100})).unwrap(),
+        )
+        .await
+        .unwrap()
+        .messages
+        .into_iter()
+        .map(|message| message.body)
+        .collect();
+    assert!(
+        told.iter().any(|body| body == "Sender question"),
+        "{told:?}"
+    );
+    assert!(
+        !told.iter().any(|body| body == "Answer from the assistant"),
+        "{told:?}"
+    );
+    // A restart does not send the first question again.
+    program.stop().await;
+    let program = Program::serve(&installation.state, Some(&mock.uri())).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let asked = requests(&mock, "/chat", 1)
+        .await
+        .iter()
+        .filter(|request| request["input"].to_string().contains("Sender question"))
+        .count();
+    assert_eq!(asked, 1);
+    program.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_configured_sms_route_sends_only_with_consent() {
     let installation = Installation::new().await;

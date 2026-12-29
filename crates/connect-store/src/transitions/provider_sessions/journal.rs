@@ -846,6 +846,18 @@ pub(super) fn test_route_position(c: &Connection, id: &str) -> Result<(i64, i64)
     let state = index.0.read().map_err(err)?;
     state.routes.test_position(id)
 }
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn test_route_rewind(c: &Connection, id: &str, ms: i64) -> Result<()> {
+    let index = installed(c).ok_or_else(Error::storage)?;
+    let mut state = index.0.write().map_err(err)?;
+    state.routes.test_rewind(id, ms)
+}
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn test_route_cursors(c: &Connection, id: &str) -> Result<(i64, i64)> {
+    let index = installed(c).ok_or_else(Error::storage)?;
+    let state = index.0.read().map_err(err)?;
+    state.routes.test_cursors(id)
+}
 #[cfg(test)]
 pub(super) fn test_private_reason(c: &Connection, id: &str) -> Result<Option<String>> {
     Ok(get(c, id)?.ok_or_else(Error::storage)?.reason.clone())

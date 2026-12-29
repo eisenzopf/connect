@@ -587,10 +587,12 @@ async fn case(mode: Case, http: bool) {
                 assert!(!mode.started(), "public initialization: {problem:?}");
                 assert_eq!(
                     problem.as_deref(),
-                    Some(if matches!(mode, Case::MissingContext) {
-                        "forbidden"
-                    } else {
-                        "endpoint-unavailable"
+                    Some(match mode {
+                        Case::MissingContext => "forbidden",
+                        // Connect's own policy refused before the provider
+                        // was asked, and the stop says so.
+                        Case::RequireFresh => "reachability-refused",
+                        _ => "endpoint-unavailable",
                     })
                 );
                 assert_eq!(p.creates.load(Ordering::SeqCst), 0);

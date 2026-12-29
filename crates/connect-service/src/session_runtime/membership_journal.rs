@@ -35,6 +35,8 @@ pub(crate) mod projection;
 mod replacement;
 #[path = "membership_journal/routed.rs"]
 mod routed;
+#[path = "membership_journal/routed_call.rs"]
+mod routed_call;
 #[path = "membership_journal/topology.rs"]
 mod topology;
 pub(crate) use catalog::Catalog;

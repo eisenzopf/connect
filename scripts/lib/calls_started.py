@@ -37,3 +37,41 @@ def reads_refused(report):
     own = report.get("refused_reads", 0)
     return (len(own) if isinstance(own, list) else own) + sum(
         reads_refused(value) for key, value in report.items() if key != "refused_reads")
+
+
+def refused_read_records(report):
+    """Every record of a refused read anywhere in the report: which read, why, and how long it was pending."""
+    if isinstance(report, list):
+        return [record for value in report for record in refused_read_records(value)]
+    if not isinstance(report, dict):
+        return []
+    own = report.get("refused_read_records", [])
+    return [record for record in (own if isinstance(own, list) else []) if isinstance(record, dict)] + [
+        record for key, value in report.items() if key != "refused_read_records" for record in refused_read_records(value)]
+
+
+def picture_holes(report):
+    """The picture hole of every move, as the decoded media of each route shows it: the time between the last
+    picture before the cut and the first after. A hole the profile does not accept as a handoff (over one
+    second) is no entry here; it shows as `longest_other_gap_ms` of its route."""
+    out = []
+
+    def walk(value, route=None):
+        if isinstance(value, list):
+            for item in value:
+                walk(item, route)
+        elif isinstance(value, dict):
+            if isinstance(value.get("index"), int) and isinstance(value.get("video"), dict):
+                route = value["index"]
+            coverage = value.get("transition_coverage") if "decoded_window_frames" in value else None
+            if isinstance(coverage, dict):
+                cuts = coverage.get("original_public_cuts") or []
+                seen = {t.get("id"): t for t in coverage.get("transitions") or [] if isinstance(t, dict)}
+                out.append(dict(route=route, moves=[dict(cut=cut.get("id"), cut_ms=cut.get("atMs"),
+                        picture_hole_ms=(seen.get(cut.get("id")) or {}).get("interruption_ms"))
+                    for cut in cuts if isinstance(cut, dict)], longest_other_gap_ms=coverage.get("maximum_clean_gap_ms")))
+            for item in value.values():
+                walk(item, route)
+
+    walk(report)
+    return out

@@ -277,6 +277,10 @@ def evaluate_cell(cell, report, report_sha256, *, environment, revision):
     cell["verifier"] = dict(format="connect/g6-058-cell-verdict/1", required=len(required),
         evaluated=len(outcomes), report_sha256=report_sha256, integrity=integrity,
         producer_outcome=producer)
+    # Read by people, judged by nothing: what each move cost in picture, and every read the server refused.
+    from .calls_started import picture_holes, refused_read_records
+    cell["move_records"] = dict(picture_holes=picture_holes(report), refused_reads=reads_refused(report),
+        refused_read_records=refused_read_records(report))
     failures = [observation.get("failure", {}), *programme.get("failures", [])]
     cell["library_gaps"] = [dict(kind=f.get("kind"), problem=f.get("problem"),
         stage=f.get("stage", "device-replacement"), report_sha256=report_sha256)

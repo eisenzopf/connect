@@ -15,6 +15,8 @@ pub(super) use identities::*;
 mod quiet_streams;
 #[path = "canonical_webtransport_media/ring.rs"]
 mod ring;
+#[path = "canonical_webtransport_media/browser_moves.rs"]
+mod browser_moves;
 #[path = "media_operation_completion.rs"]
 pub(super) mod operation_completion;
 fn scopes(frame: &mut Value, cid: &str, operation: &str, connection: &str) {

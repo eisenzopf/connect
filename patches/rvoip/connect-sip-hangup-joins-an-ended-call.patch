@@ -1,0 +1,811 @@
+diff --git a/crates/sip/rvoip-sip/src/adapter.rs b/crates/sip/rvoip-sip/src/adapter.rs
+index 1d6e428..493d8c9 100644
+--- a/crates/sip/rvoip-sip/src/adapter.rs
++++ b/crates/sip/rvoip-sip/src/adapter.rs
+@@ -3651,6 +3651,28 @@ async fn wait_for_outbound_session_release(
+     }
+ }
+ 
++/// Whether a bounded hang-up left the wire side of the call ended. A
++/// confirmed hang-up did. So did one that found no current exact lifetime:
++/// the other side's BYE released the call between this cleanup's own look at
++/// it and the hang-up, nothing was sent, and nothing is owed. That is the
++/// same fact as finding the call already released before asking. A timeout
++/// and every other error leave the far end uncertain.
++fn outbound_hangup_ended_the_call(
++    hangup: &Result<crate::errors::Result<()>, tokio::time::error::Elapsed>,
++) -> bool {
++    match hangup {
++        Ok(Ok(())) => true,
++        Ok(Err(error)) => {
++            let already_ended = matches!(error, crate::errors::SessionError::SessionNotFound(_));
++            if already_ended {
++                tracing::debug!("SIP outbound hang-up found the exact call already ended");
++            }
++            already_ended
++        }
++        Err(_) => false,
++    }
++}
++
+ fn outbound_force_reclaim_required(finalized: bool, session_released: bool) -> bool {
+     !finalized || !session_released
+ }
+@@ -4130,7 +4152,7 @@ async fn run_outbound_cleanup(
+                 )
+                 .await;
+                 confirmed_hangup_timed_out = hangup.is_err();
+-                wire_teardown_success = matches!(hangup, Ok(Ok(())));
++                wire_teardown_success = outbound_hangup_ended_the_call(&hangup);
+             }
+ 
+             // Early CANCEL returns after dispatch and the coordinator's normal
+@@ -4201,6 +4223,13 @@ async fn run_outbound_cleanup(
+     if let Some(event) = terminal {
+         SipAdapter::deliver_terminal_event_to(&lifecycle, &events, event, source).await;
+     }
++    tracing::debug!(
++        wire_teardown_success,
++        local_release_success,
++        media_success,
++        confirmed_hangup_timed_out,
++        "SIP outbound route cleanup finished"
++    );
+     route.complete_cleanup(wire_teardown_success && local_release_success && media_success);
+ }
+ 
+@@ -7616,6 +7645,443 @@ Signal=5\r\nDuration=160\r\n";
+             .expect("shutdown");
+     }
+ 
++    /// One outbound call answered by a plain UDP socket that stands in for the
++    /// far end, with our ACK already received.
++    struct AnsweredByFarEnd {
++        capture: tokio::net::UdpSocket,
++        target: std::net::SocketAddr,
++        uac: std::net::SocketAddr,
++        invite_text: String,
++        coordinator: Arc<UnifiedCoordinator>,
++        adapter: Arc<SipAdapter>,
++        connection_id: ConnectionId,
++        handle: SessionRegistryHandle,
++    }
++
++    impl AnsweredByFarEnd {
++        async fn start(name: &str) -> Self {
++            use rvoip_sip_core::{parse_message, Message as SipMessage, Method, StatusCode};
++            use rvoip_sip_dialog::transaction::utils::response_builders::create_response;
++
++            let capture = tokio::net::UdpSocket::bind("127.0.0.1:0")
++                .await
++                .expect("capture UAS");
++            let target = capture.local_addr().expect("capture address");
++            let coordinator = UnifiedCoordinator::new(ApiConfig::local(name, 0))
++                .await
++                .expect("coordinator");
++            let adapter = SipAdapter::new(Arc::clone(&coordinator))
++                .await
++                .expect("adapter");
++            let prepared = ConnectionAdapter::originate(
++                adapter.as_ref(),
++                OriginateRequest::new(
++                    CoreSessionId::new(),
++                    ParticipantId::new(),
++                    format!("sip:target@{target}"),
++                    Direction::Outbound,
++                    CapabilityDescriptor::default(),
++                )
++                .with_transport(Transport::Sip),
++            )
++            .await
++            .expect("prepared route");
++            let connection_id = prepared.connection.id.clone();
++            let activation_adapter = Arc::clone(&adapter);
++            let activation_connection = connection_id.clone();
++            let activation = tokio::spawn(async move {
++                ConnectionAdapter::activate_outbound_with_receipt(
++                    activation_adapter.as_ref(),
++                    activation_connection,
++                )
++                .await
++            });
++
++            let mut packet = [0u8; 16_384];
++            let (invite_bytes, uac) =
++                tokio::time::timeout(Duration::from_secs(5), capture.recv_from(&mut packet))
++                    .await
++                    .expect("INVITE deadline")
++                    .expect("INVITE datagram");
++            let invite_text = String::from_utf8_lossy(&packet[..invite_bytes]).into_owned();
++            let SipMessage::Request(invite) =
++                parse_message(&packet[..invite_bytes]).expect("parse INVITE")
++            else {
++                panic!("expected INVITE request")
++            };
++            let mut accepted = create_response(&invite, StatusCode::Ok);
++            if let Some(TypedHeader::To(to)) = accepted
++                .headers
++                .iter_mut()
++                .find(|header| matches!(header, TypedHeader::To(_)))
++            {
++                to.set_tag("far-end-uas");
++            }
++            accepted.headers.push(TypedHeader::Other(
++                HeaderName::Contact,
++                HeaderValue::Raw(format!("<sip:target@{target}>").into_bytes()),
++            ));
++            accepted.headers.push(TypedHeader::ContentType(
++                rvoip_sip_core::types::ContentType::sdp(),
++            ));
++            accepted.body = bytes::Bytes::from(format!(
++                "v=0\r\no=capture 1 1 IN IP4 127.0.0.1\r\ns=far-end\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio {} RTP/AVP 8 101\r\na=rtpmap:8 PCMA/8000\r\na=rtpmap:101 telephone-event/8000\r\na=fmtp:101 0-15\r\na=sendrecv\r\n",
++                target.port()
++            ));
++            accepted
++                .headers
++                .retain(|header| !matches!(header, TypedHeader::ContentLength(_)));
++            accepted.headers.push(TypedHeader::ContentLength(
++                rvoip_sip_core::types::ContentLength::new(accepted.body.len() as u32),
++            ));
++            capture
++                .send_to(&SipMessage::Response(accepted).to_bytes(), uac)
++                .await
++                .expect("accept INVITE");
++            tokio::time::timeout(Duration::from_secs(5), activation)
++                .await
++                .expect("activation deadline")
++                .expect("activation task")
++                .expect("activation receipt");
++            // Our ACK makes a BYE from the far end legal.
++            loop {
++                let (bytes, _) =
++                    tokio::time::timeout(Duration::from_secs(5), capture.recv_from(&mut packet))
++                        .await
++                        .expect("ACK deadline")
++                        .expect("ACK datagram");
++                if let Ok(SipMessage::Request(request)) = parse_message(&packet[..bytes]) {
++                    if request.method() == Method::Ack {
++                        break;
++                    }
++                }
++            }
++            let handle = adapter
++                .outbound_routes
++                .get(&connection_id)
++                .and_then(|route| route.lifecycle_handle())
++                .expect("exact lifetime of the active call");
++            Self {
++                capture,
++                target,
++                uac,
++                invite_text,
++                coordinator,
++                adapter,
++                connection_id,
++                handle,
++            }
++        }
++
++        fn invite_header(&self, name: &str) -> String {
++            let prefix = format!("{}:", name.to_ascii_lowercase());
++            self.invite_text
++                .split("\r\n")
++                .find(|line| line.to_ascii_lowercase().starts_with(&prefix))
++                .and_then(|line| line.split_once(':'))
++                .map(|(_, value)| value.trim().to_string())
++                .unwrap_or_else(|| panic!("INVITE carries {name}"))
++        }
++
++        /// The far end hangs up; returns once our 200 to its BYE is read.
++        async fn far_end_hangs_up(&self) {
++            use rvoip_sip_core::{parse_message, Message as SipMessage};
++
++            let bye = format!(
++                "BYE sip:connect@{uac} SIP/2.0\r\n\
++                 Via: SIP/2.0/UDP {target};branch=z9hG4bK-far-end-bye\r\n\
++                 Max-Forwards: 70\r\n\
++                 From: {to};tag=far-end-uas\r\n\
++                 To: {from}\r\n\
++                 Call-ID: {call_id}\r\n\
++                 CSeq: 1 BYE\r\n\
++                 Content-Length: 0\r\n\r\n",
++                uac = self.uac,
++                target = self.target,
++                to = self.invite_header("To"),
++                from = self.invite_header("From"),
++                call_id = self.invite_header("Call-ID"),
++            );
++            self.capture
++                .send_to(bye.as_bytes(), self.uac)
++                .await
++                .expect("far end BYE");
++            let mut packet = [0u8; 16_384];
++            loop {
++                let (bytes, _) = tokio::time::timeout(
++                    Duration::from_secs(5),
++                    self.capture.recv_from(&mut packet),
++                )
++                .await
++                .expect("answer to the far end's BYE")
++                .expect("BYE answer datagram");
++                if let Ok(SipMessage::Response(response)) = parse_message(&packet[..bytes]) {
++                    assert_eq!(
++                        response.status_code(),
++                        200,
++                        "the far end's BYE is accepted"
++                    );
++                    break;
++                }
++            }
++        }
++
++        /// No BYE of ours may follow into a dialog the far end ended.
++        async fn assert_no_bye_of_ours(&self) {
++            use rvoip_sip_core::{parse_message, Message as SipMessage, Method};
++
++            let mut packet = [0u8; 16_384];
++            while let Ok(Ok((bytes, _))) = tokio::time::timeout(
++                Duration::from_millis(150),
++                self.capture.recv_from(&mut packet),
++            )
++            .await
++            {
++                if let Ok(SipMessage::Request(request)) = parse_message(&packet[..bytes]) {
++                    assert_ne!(
++                        request.method(),
++                        Method::Bye,
++                        "no BYE may be sent into a dialog the far end ended"
++                    );
++                }
++            }
++        }
++
++        async fn stops_cleanly_within_a_second(self) {
++            let stopping = std::time::Instant::now();
++            self.adapter.drain().await.expect("adapter drain");
++            self.coordinator
++                .shutdown_gracefully(Some(Duration::from_secs(1)))
++                .await
++                .expect("nothing is retained, so the coordinator stops cleanly");
++            assert!(
++                stopping.elapsed() < Duration::from_secs(1),
++                "the stop took {:?}",
++                stopping.elapsed()
++            );
++        }
++    }
++
++    /// The far end hangs up right after our ACK, and our own end of the same
++    /// call is asked for while its BYE is still being taken in. Our hang-up
++    /// then finds the call over before it could send a BYE. It has nothing to
++    /// confirm, so it must return at once and leave no task behind: a
++    /// coordinator stopped right afterwards has to stop cleanly.
++    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++    async fn end_joining_a_call_the_far_end_already_ended_returns_at_once_and_retains_nothing() {
++        let call = AnsweredByFarEnd::start("far-end-bye-first").await;
++        let store = Arc::clone(&call.coordinator.helpers.state_machine.store);
++
++        // Fix the order that the fault needs. While this test holds the
++        // call's lane, the far end's BYE is answered by the dialog layer and
++        // queues its state change; our end then reads "active" and queues its
++        // hang-up behind it. Releasing the lane runs them in that order.
++        let lane = store
++            .state_machine_lane_exact(&call.handle)
++            .expect("lane of the active call");
++        let held_lane = lane.lock_owned().await;
++        call.far_end_hangs_up().await;
++        tokio::time::sleep(Duration::from_millis(200)).await;
++        assert!(
++            store
++                .get_session_snapshot_exact(&call.handle)
++                .is_ok_and(|session| session.state().call_state == CallState::Active),
++            "the call must still read active when our end begins"
++        );
++        let end_adapter = Arc::clone(&call.adapter);
++        let end_connection = call.connection_id.clone();
++        let end = tokio::spawn(async move {
++            ConnectionAdapter::end(end_adapter.as_ref(), end_connection, EndReason::Normal).await
++        });
++        tokio::time::sleep(Duration::from_millis(200)).await;
++        drop(held_lane);
++
++        tokio::time::timeout(Duration::from_secs(1), end)
++            .await
++            .expect("our end of a call the far end already ended must not wait for a BYE answer")
++            .expect("end task")
++            .expect("a call the far end ended first is ended, not a failed teardown");
++        assert!(call.coordinator.list_sessions().await.is_empty());
++        assert!(call.adapter.outbound_routes.is_empty());
++        call.assert_no_bye_of_ours().await;
++        call.stops_cleanly_within_a_second().await;
++    }
++
++    #[tokio::test]
++    async fn a_hang_up_that_finds_the_call_already_ended_counts_as_ended() {
++        let elapsed = tokio::time::timeout(Duration::ZERO, std::future::pending::<()>())
++            .await
++            .expect_err("a pending future never finishes");
++        assert!(outbound_hangup_ended_the_call(&Ok(Ok(()))));
++        assert!(outbound_hangup_ended_the_call(&Ok(Err(
++            crate::errors::SessionError::SessionNotFound("released".to_string())
++        ))));
++        // An unanswered or refused BYE, and a hang-up cut by its bound, leave
++        // the far end uncertain.
++        assert!(!outbound_hangup_ended_the_call(&Ok(Err(
++            crate::errors::SessionError::Timeout("SIP BYE final response timed out".to_string())
++        ))));
++        assert!(!outbound_hangup_ended_the_call(&Ok(Err(
++            crate::errors::SessionError::ProtocolError(
++                "SIP BYE received a non-success final response".to_string()
++            )
++        ))));
++        assert!(!outbound_hangup_ended_the_call(&Err(elapsed)));
++    }
++
++    /// Once the far end's hang-up has released the call, our own hang-up of
++    /// that exact call answers "not found": the answer the adapter's cleanup
++    /// reads as "already ended".
++    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++    async fn hang_up_after_the_far_end_released_the_call_answers_not_found() {
++        let call = AnsweredByFarEnd::start("far-end-released-first").await;
++        call.far_end_hangs_up().await;
++        let store = Arc::clone(&call.coordinator.helpers.state_machine.store);
++        let released_by = std::time::Instant::now() + Duration::from_secs(5);
++        while store.get_session_retained_snapshot_exact(&call.handle).is_ok() {
++            assert!(
++                std::time::Instant::now() < released_by,
++                "the far end's hang-up releases the call"
++            );
++            tokio::time::sleep(Duration::from_millis(10)).await;
++        }
++        let error = tokio::time::timeout(
++            Duration::from_secs(1),
++            call.coordinator.hangup_exact(&call.handle),
++        )
++        .await
++        .expect("no wait on a released call")
++        .expect_err("a released call has no hang-up of its own");
++        assert!(
++            matches!(error, crate::errors::SessionError::SessionNotFound(_)),
++            "{error:?}"
++        );
++        assert!(outbound_hangup_ended_the_call(&Ok(Err(error))));
++        let _ = ConnectionAdapter::end(
++            call.adapter.as_ref(),
++            call.connection_id.clone(),
++            EndReason::Normal,
++        )
++        .await;
++        call.assert_no_bye_of_ours().await;
++        call.stops_cleanly_within_a_second().await;
++    }
++
++    /// A confirmation wait that began while the call was up, with no BYE of
++    /// ours dispatched, is woken when the far end ends the call. Nothing else
++    /// would tell it: it holds no transaction whose outcome could arrive.
++    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++    async fn bye_confirmation_wait_without_a_bye_is_woken_when_the_far_end_ends_the_call() {
++        let call = AnsweredByFarEnd::start("far-end-bye-wakes-wait").await;
++        let dialog_adapter = Arc::clone(call.coordinator.dialog_adapter());
++        let wait_owner = dialog_adapter
++            .begin_outgoing_bye_wait_exact(&call.handle)
++            .expect("wait owner while the call is up");
++        let wait_adapter = Arc::clone(&dialog_adapter);
++        let wait_handle = call.handle.clone();
++        let mut wait = tokio::spawn(async move {
++            wait_adapter
++                .wait_for_outgoing_bye_final_response_exact(&wait_handle)
++                .await
++        });
++        assert!(
++            tokio::time::timeout(Duration::from_millis(300), &mut wait)
++                .await
++                .is_err(),
++            "while the call is up the wait must go on: a BYE can still be dispatched"
++        );
++
++        call.far_end_hangs_up().await;
++        tokio::time::timeout(Duration::from_secs(1), wait)
++            .await
++            .expect("the far end's hang-up must wake the wait")
++            .expect("wait task")
++            .expect("no BYE of ours was dispatched, so nothing is owed");
++        drop(wait_owner);
++
++        let _ = ConnectionAdapter::end(
++            call.adapter.as_ref(),
++            call.connection_id.clone(),
++            EndReason::Normal,
++        )
++        .await;
++        call.assert_no_bye_of_ours().await;
++        call.stops_cleanly_within_a_second().await;
++    }
++
++    /// A BYE of ours goes out with nobody waiting for its answer and stays
++    /// unanswered. Cleanup of the call's dialog then drops that BYE's
++    /// transaction. A wait that begins afterwards finds no BYE retained and
++    /// the call over; it must not read that as "nothing was sent": a lost BYE
++    /// is never reported as a confirmed hang-up.
++    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++    async fn a_wait_begun_after_an_unwaited_bye_was_cleaned_up_is_not_answered_with_success() {
++        use rvoip_sip_core::{parse_message, Message as SipMessage, Method};
++
++        let call = AnsweredByFarEnd::start("unwaited-bye-cleaned-up").await;
++        let dialog_adapter = Arc::clone(call.coordinator.dialog_adapter());
++        let store = Arc::clone(&call.coordinator.helpers.state_machine.store);
++
++        call.coordinator
++            .helpers
++            .hangup_exact(&call.handle)
++            .await
++            .expect("our hang-up is dispatched with no confirmation wait");
++        let mut packet = [0u8; 16_384];
++        loop {
++            let (bytes, _) =
++                tokio::time::timeout(Duration::from_secs(5), call.capture.recv_from(&mut packet))
++                    .await
++                    .expect("our BYE deadline")
++                    .expect("our BYE datagram");
++            if let Ok(SipMessage::Request(request)) = parse_message(&packet[..bytes]) {
++                if request.method() == Method::Bye {
++                    break;
++                }
++            }
++        }
++        assert!(
++            dialog_adapter.has_outgoing_bye_after_exact(&call.handle, 0),
++            "our BYE's transaction is retained until something drops it"
++        );
++
++        dialog_adapter
++            .cleanup_session(call.handle.session_id())
++            .await
++            .expect("dialog cleanup of the call");
++        assert!(
++            !dialog_adapter.has_outgoing_bye_after_exact(&call.handle, 0),
++            "cleanup with no waiter drops the unanswered BYE's transaction"
++        );
++
++        let wait_owner = dialog_adapter
++            .begin_outgoing_bye_wait_exact(&call.handle)
++            .expect("the lifetime is still current for a late waiter");
++        store
++            .update_session_exact_now(&call.handle, |session| {
++                session.call_state = CallState::Terminated;
++            })
++            .expect("the call reaches its final state");
++        let outcome = tokio::time::timeout(
++            Duration::from_secs(1),
++            dialog_adapter.wait_for_outgoing_bye_final_response_exact(&call.handle),
++        )
++        .await
++        .expect("a wait on an ended call answers at once");
++        assert!(
++            matches!(outcome, Err(crate::errors::SessionError::Timeout(_))),
++            "an unanswered BYE whose transaction is gone is not a confirmed hang-up: {outcome:?}"
++        );
++        drop(wait_owner);
++
++        let _ = ConnectionAdapter::end(
++            call.adapter.as_ref(),
++            call.connection_id.clone(),
++            EndReason::Normal,
++        )
++        .await;
++    }
++
+     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+     async fn active_outbound_end_reclaims_locally_but_fails_when_bye_is_unanswered() {
+         use rvoip_sip_core::{parse_message, Message as SipMessage, Method, StatusCode};
+diff --git a/crates/sip/rvoip-sip/src/adapters/dialog_adapter.rs b/crates/sip/rvoip-sip/src/adapters/dialog_adapter.rs
+index a62ee76..00c8006 100644
+--- a/crates/sip/rvoip-sip/src/adapters/dialog_adapter.rs
++++ b/crates/sip/rvoip-sip/src/adapters/dialog_adapter.rs
+@@ -286,6 +286,44 @@ struct OutgoingByeWaitIntentState {
+     handle: SessionRegistryHandle,
+     owners: usize,
+     min_after_generation: u64,
++    /// Whether a BYE of this exact lifetime reached the wire while a wait
++    /// owner existed. A confirmation wait that finds the lifetime ended uses
++    /// it to tell "nothing was sent, nothing is owed" from "our BYE was sent
++    /// and its answer was lost to cleanup".
++    bye_dispatched: bool,
++}
++
++/// What a confirmation wait may conclude when no BYE transaction is retained
++/// for its exact lifetime.
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++enum OutgoingByeAbsence {
++    /// The call is still up: a BYE can still be dispatched, so keep waiting.
++    Pending,
++    /// The call ended and this lifetime never dispatched a BYE. The other
++    /// side, or another terminal owner, ended the dialog first; there is no
++    /// answer left to wait for.
++    EndedWithoutBye,
++    /// The call ended after a BYE of this lifetime was dispatched, and that
++    /// transaction is gone without an outcome this waiter can read.
++    EndedAfterBye,
++}
++
++/// Whether a BYE of this lifetime may already have been dispatched when a
++/// confirmation wait owner begins. A retained transaction proves one; a call
++/// that is no longer active may have sent one whose transaction is gone.
++fn outgoing_bye_may_have_been_dispatched_before_wait(
++    transaction_retained: bool,
++    call_is_active: bool,
++) -> bool {
++    transaction_retained || !call_is_active
++}
++
++fn classify_outgoing_bye_absence(lifetime_ended: bool, bye_dispatched: bool) -> OutgoingByeAbsence {
++    match (lifetime_ended, bye_dispatched) {
++        (false, _) => OutgoingByeAbsence::Pending,
++        (true, false) => OutgoingByeAbsence::EndedWithoutBye,
++        (true, true) => OutgoingByeAbsence::EndedAfterBye,
++    }
+ }
+ 
+ impl Drop for OutgoingByeWaitOwner {
+@@ -4088,28 +4126,43 @@ impl DialogAdapter {
+         &self,
+         handle: &SessionRegistryHandle,
+     ) -> Result<OutgoingByeWaitOwner> {
+-        self.store.get_session_snapshot_exact(handle).map_err(|_| {
++        let session = self.store.get_session_snapshot_exact(handle).map_err(|_| {
+             SessionError::SessionNotFound(format!(
+                 "Session {} exact BYE lifetime is unavailable",
+                 handle.session_id().0
+             ))
+         })?;
+-        let after_generation = self
++        let call_is_active = session.state().call_state == crate::types::CallState::Active;
++        let retained_generation = self
+             .outgoing_bye_tx
+             .get(handle)
+             .filter(|transaction| transaction.handle == *handle)
+-            .map_or(0, |transaction| transaction.generation);
++            .map(|transaction| transaction.generation);
++        let after_generation = retained_generation.unwrap_or(0);
++        // The mark on the wait intent sees every BYE dispatched while an
++        // intent exists. A BYE dispatched with no intent registered leaves no
++        // mark, and its transaction can be gone before this owner begins.
++        // Only an active call is known to have sent no BYE of its own yet, so
++        // an owner that begins in any other state is counted as "a BYE may
++        // have gone out": its wait is then never answered with success on the
++        // ground that nothing was sent.
++        let bye_dispatched = outgoing_bye_may_have_been_dispatched_before_wait(
++            retained_generation.is_some(),
++            call_is_active,
++        );
+         self.outgoing_bye_wait_intents
+             .entry(handle.clone())
+             .and_modify(|intent| {
+                 if intent.handle == *handle {
+                     intent.owners = intent.owners.saturating_add(1);
+                     intent.min_after_generation = intent.min_after_generation.min(after_generation);
++                    intent.bye_dispatched |= bye_dispatched;
+                 } else {
+                     *intent = OutgoingByeWaitIntentState {
+                         handle: handle.clone(),
+                         owners: 1,
+                         min_after_generation: after_generation,
++                        bye_dispatched,
+                     };
+                 }
+             })
+@@ -4117,6 +4170,7 @@ impl DialogAdapter {
+                 handle: handle.clone(),
+                 owners: 1,
+                 min_after_generation: after_generation,
++                bye_dispatched,
+             });
+         Ok(OutgoingByeWaitOwner {
+             handle: handle.clone(),
+@@ -4141,6 +4195,15 @@ impl DialogAdapter {
+             completion,
+             request_uri,
+         };
++        // Record the dispatch on the wait intent before the transaction is
++        // published, and without holding any other map entry: a waiter that
++        // later finds the lifetime ended and no transaction must still learn
++        // that a BYE of ours went out.
++        if let Some(mut intent) = self.outgoing_bye_wait_intents.get_mut(handle) {
++            if intent.handle == *handle {
++                intent.bye_dispatched = true;
++            }
++        }
+         self.outgoing_bye_tx
+             .entry(handle.clone())
+             .and_modify(|current| {
+@@ -4287,8 +4350,34 @@ impl DialogAdapter {
+         }
+     }
+ 
++    /// Classify the absence of a retained BYE for one exact lifetime. The
++    /// lifetime has ended when it is no longer current in the store or its
++    /// call state is final; both are facts a late waiter can still read.
++    fn outgoing_bye_absence_exact(&self, handle: &SessionRegistryHandle) -> OutgoingByeAbsence {
++        let lifetime_ended = self
++            .store
++            .get_session_snapshot_exact(handle)
++            .map_or(true, |session| session.state().call_state.is_final());
++        let bye_dispatched = self
++            .outgoing_bye_wait_intents
++            .get(handle)
++            .is_some_and(|intent| intent.handle == *handle && intent.bye_dispatched);
++        classify_outgoing_bye_absence(lifetime_ended, bye_dispatched)
++    }
++
++    /// Wake confirmation waiters of one exact lifetime so they read its state
++    /// again. Exact dialog cleanup calls this: a waiter that holds no BYE
++    /// transaction has nothing else that would tell it the call has ended.
++    fn wake_outgoing_bye_waiters_exact(&self, handle: &SessionRegistryHandle) {
++        if let Some(sender) = self.outgoing_bye_generation_watch.get(handle) {
++            sender.send_modify(|_| {});
++        }
++    }
++
+     /// Wait until the latest BYE attempt reaches an authoritative terminal
+-    /// outcome. A 2xx confirms receipt, while RFC 3261 §15.1.1 defines 481
++    /// outcome. When the exact lifetime ends without any BYE of ours having
++    /// been dispatched, there is no outcome to wait for and the wait returns
++    /// at once: the dialog is over and nothing is owed on the wire. A 2xx confirms receipt, while RFC 3261 §15.1.1 defines 481
+     /// as an already-terminated peer dialog and therefore a graceful BYE
+     /// result. A 401/407 is not terminal: the generic request-auth flow may
+     /// install one newer transaction, which this loop follows. Every other
+@@ -4312,6 +4401,31 @@ impl DialogAdapter {
+                 {
+                     break transaction;
+                 }
++                // No BYE of this lifetime is retained. That is worth waiting
++                // for only while the call is up. Once the exact lifetime has
++                // ended (the other side's BYE, or any other terminal owner,
++                // got there first) no transaction will ever appear, so the
++                // wait ends here instead of sleeping until Timer F. Exact
++                // cleanup wakes this subscription; the subscription was taken
++                // before this read, so an end on either side of it is seen.
++                match self.outgoing_bye_absence_exact(handle) {
++                    OutgoingByeAbsence::Pending => {}
++                    OutgoingByeAbsence::EndedWithoutBye if last_transaction.is_none() => {
++                        tracing::debug!(
++                            session = %handle.session_id(),
++                            "exact dialog ended before a local BYE was dispatched"
++                        );
++                        return Ok(());
++                    }
++                    OutgoingByeAbsence::EndedWithoutBye | OutgoingByeAbsence::EndedAfterBye => {
++                        if let Some(transaction) = last_transaction.as_ref() {
++                            self.clear_outgoing_bye_transaction(transaction);
++                        }
++                        return Err(SessionError::Timeout(
++                            "SIP BYE confirmation ended during exact local cleanup".to_string(),
++                        ));
++                    }
++                }
+                 let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                 if remaining.is_zero() {
+                     if let Some(transaction) = last_transaction.as_ref() {
+@@ -4321,16 +4435,29 @@ impl DialogAdapter {
+                         "SIP BYE transaction was not available before its deadline".to_string(),
+                     ));
+                 }
+-                if !matches!(
+-                    tokio::time::timeout(remaining, generation_changes.changed()).await,
+-                    Ok(Ok(()))
+-                ) {
+-                    if let Some(transaction) = last_transaction.as_ref() {
+-                        self.clear_outgoing_bye_transaction(transaction);
++                match tokio::time::timeout(remaining, generation_changes.changed()).await {
++                    Ok(Ok(())) => {}
++                    Ok(Err(_))
++                        if last_transaction.is_none()
++                            && self
++                            .latest_outgoing_bye_transaction(handle, after_generation)
++                            .is_none()
++                            && self.outgoing_bye_absence_exact(handle)
++                                == OutgoingByeAbsence::EndedWithoutBye =>
++                    {
++                        // The watch was retired by the same cleanup that ended
++                        // the lifetime; nothing was sent and nothing is owed.
++                        return Ok(());
++                    }
++                    _ => {
++                        if let Some(transaction) = last_transaction.as_ref() {
++                            self.clear_outgoing_bye_transaction(transaction);
++                        }
++                        return Err(SessionError::Timeout(
++                            "SIP BYE transaction was not available before its deadline"
++                                .to_string(),
++                        ));
+                     }
+-                    return Err(SessionError::Timeout(
+-                        "SIP BYE transaction was not available before its deadline".to_string(),
+-                    ));
+                 }
+             };
+             last_transaction = Some(transaction.clone());
+@@ -5270,6 +5397,10 @@ impl DialogAdapter {
+                 self.clear_outgoing_bye_transaction(transaction);
+             }
+         }
++        // A confirmation waiter that holds no transaction (no BYE of ours was
++        // dispatched, because the other side ended the call first) is woken
++        // here so it does not sleep until Timer F on a call that is over.
++        self.wake_outgoing_bye_waiters_exact(handle);
+ 
+         // Serialize cleanup with exact-dialog DataMessage dispatch. Holding
+         // this owner through lower cleanup and mapping removal makes queued
+@@ -6528,6 +6659,41 @@ mod tests {
+         ));
+     }
+ 
++    #[test]
++    fn a_missing_bye_is_waited_for_only_while_the_call_is_up() {
++        // Call up: a BYE can still be dispatched, whatever went before.
++        assert_eq!(
++            classify_outgoing_bye_absence(false, false),
++            OutgoingByeAbsence::Pending
++        );
++        assert_eq!(
++            classify_outgoing_bye_absence(false, true),
++            OutgoingByeAbsence::Pending
++        );
++        // Call over and nothing of ours on the wire: nothing is owed.
++        assert_eq!(
++            classify_outgoing_bye_absence(true, false),
++            OutgoingByeAbsence::EndedWithoutBye
++        );
++        // Call over after our BYE went out and its outcome is gone: that is
++        // never reported as a confirmed hang-up.
++        assert_eq!(
++            classify_outgoing_bye_absence(true, true),
++            OutgoingByeAbsence::EndedAfterBye
++        );
++    }
++
++    #[test]
++    fn only_a_wait_begun_on_an_active_call_can_know_that_no_bye_went_out() {
++        // Active and nothing retained: no BYE of ours exists yet.
++        assert!(!outgoing_bye_may_have_been_dispatched_before_wait(false, true));
++        // A retained transaction is a dispatched BYE in any state.
++        assert!(outgoing_bye_may_have_been_dispatched_before_wait(true, true));
++        assert!(outgoing_bye_may_have_been_dispatched_before_wait(true, false));
++        // Any other state may follow a BYE whose transaction is already gone.
++        assert!(outgoing_bye_may_have_been_dispatched_before_wait(false, false));
++    }
++
+     #[test]
+     fn exact_response_transaction_diagnostics_are_bounded_and_redacted() {
+         const SECRET_BRANCH: &str = "z9hG4bK-exact-response-secret-branch";
+diff --git a/crates/sip/rvoip-sip/src/api/unified.rs b/crates/sip/rvoip-sip/src/api/unified.rs
+index 02498e9..946657f 100644
+--- a/crates/sip/rvoip-sip/src/api/unified.rs
++++ b/crates/sip/rvoip-sip/src/api/unified.rs
+@@ -10031,6 +10031,26 @@ impl UnifiedCoordinator {
+             && self
+                 .dialog_adapter
+                 .has_outgoing_bye_after_exact(handle, bye_generation_before_dispatch);
++        if dispatch.is_err()
++            && !self
++                .dialog_adapter
++                .has_outgoing_bye_after_exact(handle, bye_generation_before_dispatch)
++            && self
++                .helpers
++                .state_machine
++                .store
++                .get_session_snapshot_exact(handle)
++                .is_err()
++        {
++            // The exact lifetime ended while this hang-up was on its way to
++            // the state machine, and nothing of ours reached the wire. That
++            // is the same fact as asking a moment later, so it gets the same
++            // typed answer, whatever the refused dispatch said.
++            return Err(SessionError::SessionNotFound(format!(
++                "Session {} exact lifetime ended before its hangup was dispatched",
++                handle.session_id().0
++            )));
++        }
+ 
+         if dispatch.is_ok() || retained_new_bye {
+             // The coordinator/state machine is now the sole protocol teardown

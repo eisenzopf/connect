@@ -31,6 +31,17 @@ pub(crate) fn authorized_job(
     id: &str,
     connector: &str,
 ) -> Result<(ProviderJob, String)> {
+    job_record(c, id, connector, true)
+}
+/// The saved job. With `current` false nothing is asked of the sender's or
+/// the route's present authority: that form only reads what was dispatched,
+/// so that its outcome can be recorded. It authorizes nothing.
+fn job_record(
+    c: &Connection,
+    id: &str,
+    connector: &str,
+    current: bool,
+) -> Result<(ProviderJob, String)> {
     let selected = installed::job(c, id)?;
     let (rid, body, credential, state) = if let Some(j) = &selected {
         (
@@ -49,11 +60,8 @@ pub(crate) fn authorized_job(
     if r.connector != connector {
         return Err(Error::forbidden());
     }
-    authorize_route(c, &r)?;
-    let actor = actor_from_connection(c, &credential)?;
-    actor.require("send")?;
-    if authorized_conversation(c, &actor, &r.conversation_id)?.closed {
-        return Err(Error::forbidden());
+    if current {
+        authorize_route(c, &r)?;
     }
     let message: String = if let Some(j) = &selected {
         j.message.clone()
@@ -65,24 +73,33 @@ pub(crate) fn authorized_job(
         )
         .map_err(|_| Error::storage())?
     };
-    crate::audience::require_original(
-        c,
-        &actor,
-        &r.conversation_id,
-        connect_protocol::membership::ContentKind::Message,
-        &message,
-    )?;
-    let delegate = actor_from_connection(c, &r.credential_id)?;
-    if let Some(j) = &selected {
-        j.require_current(&r, &actor, &delegate)?;
+    if current {
+        let actor = actor_from_connection(c, &credential)?;
+        actor.require("send")?;
+        if authorized_conversation(c, &actor, &r.conversation_id)?.closed {
+            return Err(Error::forbidden());
+        }
+        crate::audience::require_original(
+            c,
+            &actor,
+            &r.conversation_id,
+            connect_protocol::membership::ContentKind::Message,
+            &message,
+        )?;
+        let delegate = actor_from_connection(c, &r.credential_id)?;
+        if let Some(j) = &selected {
+            j.require_current(&r, &actor, &delegate)?;
+        }
+        crate::audience::require_original(
+            c,
+            &delegate,
+            &r.conversation_id,
+            connect_protocol::membership::ContentKind::Message,
+            &message,
+        )?;
+    } else if selected.as_ref().is_none_or(|j| !j.admitted) {
+        return Err(Error::forbidden());
     }
-    crate::audience::require_original(
-        c,
-        &delegate,
-        &r.conversation_id,
-        connect_protocol::membership::ContentKind::Message,
-        &message,
-    )?;
     // This admits an observation/communication about an already dispatched
     // effect, not another task mutation. Task continuation is still checked at
     // claim/dispatch. provider_task_reply verifies the original effect/question
@@ -171,10 +188,23 @@ impl Store {
         receipt: &MessageReceipt,
         sms_digest: Option<String>,
     ) -> Result<Apply> {
-        let (job, current) = authorized_job(tx, &receipt.observation.mutation_id, connector)?;
+        // The outcome of a request that already left is recorded whatever
+        // became of the authority it was sent on. Without that authority the
+        // answer is not delivered and nothing else is done for the job.
+        let (job, current, ended) =
+            match authorized_job(tx, &receipt.observation.mutation_id, connector) {
+                Ok((job, state)) => (job, state, false),
+                Err(error) if matches!(error.code.as_str(), "forbidden" | "unauthorized") => {
+                    let (job, state) =
+                        job_record(tx, &receipt.observation.mutation_id, connector, false)?;
+                    (job, state, true)
+                }
+                Err(error) => return Err(error),
+            };
         let State::Message(observed_state) = receipt.observation.state else {
             return Err(invalid());
         };
+        let reply = receipt.reply.as_ref().filter(|_| !ended);
         let selected = installed::job(tx, &job.id)?;
         let binding: Option<String> = if let Some(j) = &selected {
             j.external.clone()
@@ -216,7 +246,7 @@ impl Store {
         // or lease expiry cannot erase that evidence or authorize another send.
         // A reply can admit communication/fanout, so it still requires current
         // SMS policy before any journal effect (including replay handling).
-        if self.connector(connector)?.sms && receipt.reply.is_some() {
+        if self.connector(connector)?.sms && reply.is_some() {
             let source = job.route.source.as_deref().unwrap_or_default();
             let allowed = match crate::tasks::task_sms_decision(
                 tx,
@@ -250,7 +280,7 @@ impl Store {
         {
             return Err(invalid());
         }
-        if !receipt.reply_sources.is_empty() {
+        if !receipt.reply_sources.is_empty() && !ended {
             let credential: String = if let Some(j) = &selected {
                 j.credential.clone()
             } else {
@@ -328,7 +358,7 @@ impl Store {
                 State::Message(MessageState::Accepted | MessageState::Delivered)
             )
         {
-            if let Some(body) = &receipt.reply {
+            if let Some(body) = reply {
                 if selected.is_some() {
                     accepted_reply = Some(body.as_str());
                 } else {
@@ -373,6 +403,9 @@ impl Store {
         if let Some(j) = &selected {
             let mut progress = j.next(state)?;
             progress.external = projection.external_id.clone();
+            if ended {
+                progress.denied = Some(installed::AUTHORITY_ENDED.into());
+            }
             progress.remember = applied != Apply::Older
                 && state == "completed"
                 && self.connector(connector)?.conversational;

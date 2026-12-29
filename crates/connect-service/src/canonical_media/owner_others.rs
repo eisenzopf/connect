@@ -984,6 +984,19 @@ impl NativeMove {
         let _ = owner.turn(self.slot, |s| ((), s.prepare_refused(&self.original)));
     }
 
+    /// The call changed under this move while it was prepared. End it as a
+    /// conflict: the old device keeps the call and the move can be asked
+    /// for again at once.
+    /// Whether this call ended it.
+    pub(super) fn end_outdated(&self, owner: &SessionRuntime) -> bool {
+        owner
+            .turn(self.slot, |s| {
+                let effects = s.prepare_outdated(&self.original);
+                (!effects.is_empty(), effects)
+            })
+            .unwrap_or(false)
+    }
+
     pub(super) fn reconsider(&self, owner: &SessionRuntime) {
         tracing::debug!(
             stage = "plan-again",

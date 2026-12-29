@@ -38,6 +38,12 @@ Device moves and browser calls
   hold, with its two planted faults.
 - A test that turns red when only the switch question is removed; the fault "alone" at the switch.
 - Coverage by current tests for eleven outdated browser move tests.
+- A stream selection with ephemeral storage while another writer holds the database for longer
+  than the journal worker's busy timeout of five seconds: a test. Shorter holds are tested; the wait
+  there is SQLite's busy handler, which sleeps in 20 ms steps.
+- The older stream worker (`ledger_stream_worker`): a statement, by test or by reading, of which
+  commands still reach it and whether a `stream.subscribe` among them can succeed there; code that
+  nothing reaches is then listed for removal.
 - The move refusal code named in the contract as the code sends it.
 - A test of the settled stream revision when a private candidate is revoked; "selection withdrawn"
   at the last step, one test.
@@ -153,6 +159,8 @@ Store unit tests ported off the old device-move set-up (28 December)
 
 ## Before the release
 
+- A device move while somebody else switches a stream off or on: the move goes on with the changed
+  call instead of ending as a conflict (today it ends and is asked for again).
 - SDK: a busy answer to the renewal of a live subscription is retried inside the lease; an event
   reader does not end for good on a refusal.
 - The durable writer runs the innocent jobs of a returned group again itself, so that no caller needs
@@ -170,6 +178,28 @@ Store unit tests ported off the old device-move set-up (28 December)
 - A warning in the server's status before a phone's route account expires.
 - `connect setup demo` and the documented `connect voice-route` refuse on a current installation.
 - The wording of the release notice; the list of public error codes.
+- Hosted assistant: text written in the conversation during a call reaches the running provider
+  call (today a call gets the text that exists when it is created; the lower-level update exists and
+  has no caller in the server). Two tests of the assistant group stay red and named until then:
+  `the_same_call_goes_on_when_someone_leaves` and `two_people_who_join_together_get_one_new_call`.
+- Hosted assistant: the reason it stopped, readable by an application for the causes that lie
+  before any provider is asked (`assistant-not-assigned`, `reachability-refused`, the host's own
+  credential). Today the word is in the server's log and the host's status; a failure at the
+  provider is in the delivery receipt. The form to build: one reason field in the append that
+  retires the assistant's connection, so that no extra write is made, shown on the connection item
+  of the snapshot. It touches the ledger row (`connect-store`
+  `authority_writer_boundary/phase_ledger/scoped/retirement.rs`), the snapshot's connection item,
+  the contract text, the schemas and the SDK parity rows, and its contract text needs the owner's
+  yes. The word must not tell a member which right somebody lacks.
+- Hosted assistant, two recommendations about the delivery receipt a member reads when the
+  provider fails. Where no request left the server at all (the provider could not be reached) a
+  definite `failed` would let an application try again safely; today the receipt says `uncertain`
+  with the problem `unknown`, as it does when a request may have arrived. And whether a member's
+  application should get the provider's closed word (today only the operator has it, in the log and
+  the host's status), and in which field. Both change the receipt's contract.
+- Hosted assistant: somebody whose sound arrives later is added to the running provider call in
+  place (today the call is renewed, so two people who connect one after the other cost two provider
+  calls).
 
 ## After the gate
 

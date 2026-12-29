@@ -166,6 +166,19 @@ fn bearer_digest(token: &str) -> Result<String> {
 
 impl Store {
     pub fn create_identity(&self, alias: &str) -> Result<Identity> {
+        self.create_identity_in(alias, "tnt_default")
+    }
+    /// Test set-up only: an identity of another tenant, registered with the
+    /// same signed fact as any identity. No command creates a second tenant.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn create_identity_in_tenant_for_test(
+        &self,
+        alias: &str,
+        tenant: &str,
+    ) -> Result<Identity> {
+        self.create_identity_in(alias, tenant)
+    }
+    fn create_identity_in(&self, alias: &str, tenant: &str) -> Result<Identity> {
         let mut connection = self.connection_for_local_mutation()?;
         validate_alias(alias)?;
         if let Some(index) = crate::operations::application::installed(&connection) {
@@ -186,7 +199,7 @@ impl Store {
             let person = index.identities.create(
                 &uuid::Uuid::new_v4().to_string(),
                 alias,
-                "tnt_default",
+                tenant,
                 "human",
                 None,
             )?;
@@ -201,6 +214,9 @@ impl Store {
             return Ok(person.identity());
         }
         directory::require_unmounted(&connection)?;
+        if tenant != "tnt_default" {
+            return Err(Error::forbidden());
+        }
         create_identity_on_connection(&connection, alias)
     }
     /// Protected local provisioning with one atomic creation receipt. Current

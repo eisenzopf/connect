@@ -148,6 +148,14 @@ impl Video {
 
     /// Only the private copy rewrites the receive port to preview A.
     /// The held final plan continues to require the untouched B mapping.
+    /// Whether `stream` is one on which the new device is shown a picture
+    /// before the switch. Its own camera is not, and neither is the stream
+    /// that opens only with the switch.
+    pub(super) fn shows(&self, stream: &StreamId) -> bool {
+        let mut shown = self.private().receivers.into_iter();
+        shown.any(|mapping| mapping.replacement == *stream)
+    }
+
     pub(super) fn private(&self) -> ReplacementVideoRequest {
         let Some(setup) = &self.reserved else {
             return self.mapping.clone();

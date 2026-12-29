@@ -35,6 +35,28 @@ fn private_preview_may_not_rewrite_the_frozen_public_mapping() {
     assert!(echo.validate_mapping("public-B", "preview-A").is_err());
 }
 
+/// A new device is told where a picture begins only for a stream on which
+/// it is shown one before the switch.
+#[test]
+fn a_new_device_is_shown_a_picture_only_on_its_private_receiver() {
+    let stream = |name: &str| StreamId::from_string(name);
+    let native =
+        Video::new(&mapped(), false, false, || panic!("no RTC setup")).expect("ordinary native");
+    assert!(native.shows(&stream("public-B")));
+    // "preview-A" is that device's own camera.
+    assert!(!native.shows(&stream("preview-A")));
+    assert!(!native.shows(&stream("old-camera")));
+    assert!(!native.shows(&stream("somebody-else")));
+
+    let browser = Video::new(&mapped(), true, true, || {
+        Ok(("reservation".into(), "nonce".into()))
+    })
+    .expect("setup");
+    assert!(browser.shows(&stream("preview-A")));
+    // This one opens only with the switch.
+    assert!(!browser.shows(&stream("public-B")));
+}
+
 #[test]
 fn only_a_valid_rtc_pair_can_reserve_public_b() {
     let mut invalid = mapped();

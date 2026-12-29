@@ -80,7 +80,11 @@ impl NativeMove {
         let prepared = runtime
             .core
             .prepare_staged_device_replacement_video_with_held(prepared, &request, &held)
-            .map_err(|_| LiveRefusal::Forbidden)?;
+            .map_err(|error| {
+                tracing::debug!(target: "connect_service::session_runtime::replacement",
+                    %error, "Replacement picture preparation refused");
+                LiveRefusal::Forbidden
+            })?;
         match prepared {
             VideoReplacementPreparationAttempt::MetadataBusy { deadline }
                 if Instant::now() < deadline =>

@@ -126,6 +126,9 @@ pub(crate) struct Leg {
     pub dtmf_registration: OnceLock<String>,
     #[cfg(feature = "test-support")]
     pub(crate) watcher_turns: std::sync::atomic::AtomicU64,
+    /// A test keeps the watcher from looking, to show what holds without it.
+    #[cfg(feature = "test-support")]
+    pub(crate) watcher_held: tokio::sync::watch::Sender<bool>,
 }
 #[derive(Clone)]
 pub(crate) struct DialInvocation {
@@ -642,6 +645,9 @@ pub(crate) struct Ready {
 impl connect_store::InitialTelephoneRuntimeObservation for Ready {
     fn observe(&self) -> connect_protocol::Result<connect_store::InitialTelephoneReadyObservation> {
         self.observe_mode(false, false)
+    }
+    fn rights(&self) -> Option<Arc<dyn connect_store::RuntimeTelephoneRights>> {
+        Some(Arc::new(snapshots::Rights::of(&self.leg)))
     }
 }
 impl connect_store::PrivateInitialTelephoneRuntimeObservation for Ready {

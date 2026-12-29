@@ -143,6 +143,7 @@ export async function deviceMovementWorkload({ workload, controllers, conversati
         assert.ok(Number.isSafeInteger(generation) && generation > 0);
         const sid = workload.routes[sourceIndex].sessionIndex;
         let refusedReads = 0;
+        const refusedReadRecords = [];
         for (;;) {
             // The final handle was created by this exact controller.
             // Read fresh metadata; never borrow another credential's view.
@@ -151,11 +152,13 @@ export async function deviceMovementWorkload({ workload, controllers, conversati
                 { timeoutMs: retirementRemaining(), signal: stop.signal });
             retirementRemaining();
             refusedReads += snapshot.refusedReads;
+            for (const record of snapshot.refusedReadRecords) refusedReadRecords.push({ ...record,
+                at_ms: Math.round(now() - workload.startedAt), step: "retirement-observation" });
             const retired = snapshot.connections[0];
             assert.equal(retired.id, owner.connection.id);
             if (retired.state === "retired" && retired.generation > generation) {
                 return { end, sha256, receipt: { index: sourceIndex, ...end, admitted_generation: generation,
-                    retired_generation: retired.generation, refused_reads: refusedReads, retirement_observed_ms: now() - workload.startedAt - 62000 } };
+                    retired_generation: retired.generation, refused_reads: refusedReads, refused_read_records: refusedReadRecords, retirement_observed_ms: now() - workload.startedAt - 62000 } };
             }
             await sleep(Math.min(50, retirementRemaining()), undefined, { signal: stop.signal });
         }
@@ -201,9 +204,13 @@ export async function deviceMovementWorkload({ workload, controllers, conversati
         let current = connections[sourceIndex].connection, previous, previousDirectory;
         let currentCamera = streamIds[sourceIndex].video;
         for (const step of plan.filter(v => v.sourceIndex === sourceIndex)) {
-            const stage = name => stages.set(sourceIndex, {
-                source_index: sourceIndex, session_index: sid, ordinal: step.ordinal, stage: name,
-            });
+            // A time on every step of the move, from the workload's start.
+            const stageTimes = [];
+            const stage = name => {
+                stageTimes.push({ stage: name, at_ms: Math.round(now() - workload.startedAt) });
+                stages.set(sourceIndex, { source_index: sourceIndex, session_index: sid, ordinal: step.ordinal, stage: name,
+                    stage_times: stageTimes });
+            };
             stage("current-workload");
             assertCurrent();
             stage("scheduled-move");
@@ -263,7 +270,7 @@ export async function deviceMovementWorkload({ workload, controllers, conversati
                 original_retired: owner.movement.retired.includes(original.id),
                 camera_transfer_admitted: false, elapsed_ms: now() - began,
                 scheduled_start_ms: step.scheduled_start_ms, actual_start_ms: began - workload.startedAt,
-                data_exchange_verified: false,
+                data_exchange_verified: false, stage_times: stageTimes,
                 stage_directory: moveDirectory };
             completed.push(observedMove);
             assertCurrent();
@@ -291,6 +298,7 @@ export async function deviceMovementWorkload({ workload, controllers, conversati
                 dataExchanges.push(exchange); observedMove.data_exchange_verified = true;
             }
             observedMove.elapsed_ms = now() - began;
+            stage("move-complete");
         }
         // The actual final peer ends its own admitted Connection at the
         // original62s boundary. Its joined receipt proves the current owner.

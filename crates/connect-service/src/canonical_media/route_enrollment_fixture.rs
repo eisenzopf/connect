@@ -506,6 +506,18 @@ mod tests {
 }
 
 impl Policy {
+    pub(crate) fn hold_initial_sip_watcher_for_test(
+        &self,
+        id: &ConnectionId,
+        held: bool,
+    ) -> connect_protocol::Result<()> {
+        let leg = self
+            .initial_target(id)
+            .map_err(|_| connect_protocol::Error::forbidden())?
+            .ok_or_else(connect_protocol::Error::forbidden)?;
+        leg.watcher_held.send_replace(held);
+        Ok(())
+    }
     pub(crate) fn initial_sip_watcher_turns_for_test(
         &self,
         id: &ConnectionId,
