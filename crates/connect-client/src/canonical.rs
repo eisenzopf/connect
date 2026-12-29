@@ -397,8 +397,8 @@ impl CanonicalClient {
     }
     /// `sent` turns true with the first byte the transport accepts, and stays
     /// so if this write then fails or is dropped. While it is false the peer
-    /// cannot have seen any part of this frame. Ok(false) means the lease
-    /// elapsed before any byte was written and the peer is still usable.
+    /// cannot have seen any part of this frame. Ok(false) means the read
+    /// deadline passed before the first byte and the peer is still usable.
     async fn write_observed(
         &mut self,
         value: Value,

@@ -19,7 +19,7 @@ pub(super) mod session_end;
 mod session_offers;
 mod video_epochs;
 use super::lifetime::Lifetime;
-use crate::canonical::{CanonicalClient, CommandScope, ReplyBatch};
+use crate::canonical::{exchange::ReadDeadline, CanonicalClient, CommandScope, ReplyBatch};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -395,12 +395,21 @@ impl Shared {
                         let control=if command.kind=="session.end" || super::selections::is_command(&command.kind) || command.kind=="connection.update" && (connect_protocol::native_gates::is_gate(&command.payload) || command.payload["action"]=="quality" || command.payload["action"]=="codec-renegotiate") {
                             command.scope.expected_revision.map(|revision|(command.payload.clone(),revision))
                         } else {None};
+                        // A finite journal check has no live inbox, but cannot start
+                        // writing after its original request deadline either.
+                        let deadline = if command.events.is_some() {
+                            Some(ReadDeadline::Lease(command.expires))
+                        } else if command.kind == "conversation.subscribe" {
+                            Some(ReadDeadline::Submit(command.expires))
+                        } else {
+                            None
+                        };
                         // Only explicit close may interrupt a started write. Local caller
                         // cancellation leaves its correlation/limits/deadline owned here.
                         let mut sent=false;
                         let result=tokio::select! { biased;
                             _=stopping.cancelled()=>None,
-                            result=peer.begin_exchange_until(&command.kind,command.payload,command.scope,&mut sent,command.events.as_ref().map(|_| command.expires))=>Some(result)
+                            result=peer.begin_exchange_until(&command.kind,command.payload,command.scope,&mut sent,deadline)=>Some(result)
                         };
                         let Some(result)=result else {
                             interrupted=Some((command.key,command.reply,sent));

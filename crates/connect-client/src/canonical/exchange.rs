@@ -2,6 +2,14 @@
 mod advisory;
 use super::*;
 
+/// At expiry a finite caller stops waiting, but the worker still owns any
+/// submitted correlation. A live lease also bounds acceptance of the ACK.
+#[derive(Clone, Copy)]
+pub(crate) enum ReadDeadline {
+    Submit(tokio::time::Instant),
+    Lease(tokio::time::Instant),
+}
+
 pub(crate) struct Exchange {
     pub(crate) id: String,
     pub(crate) deadline: tokio::time::Instant,
@@ -129,24 +137,27 @@ impl CanonicalClient {
             .await?
             .ok_or(ClientError::Timeout)
     }
-    /// When a read depends on an existing lease, the lease limits the
-    /// original write as well as the reply. Never mint a new write budget.
+    /// Before the first byte a read may expire without disturbing the peer.
+    /// Once submitted, preserve the transport budget for signed correlation.
     pub(crate) async fn begin_exchange_until(
         &mut self,
         kind: &str,
         payload: Value,
         scope: CommandScope,
         sent: &mut bool,
-        until: Option<tokio::time::Instant>,
+        deadline: Option<ReadDeadline>,
     ) -> Result<Option<Exchange>> {
         let (value, mut exchange) = self.prepare_exchange(kind, payload, scope, None)?;
+        let until = deadline.map(|limit| match limit {
+            ReadDeadline::Submit(at) | ReadDeadline::Lease(at) => at,
+        });
         let submitted = tokio::time::timeout_at(
             exchange.deadline,
             self.write_observed(value, true, sent, until),
         )
         .await
         .map_err(|_| ClientError::Timeout)??;
-        if let Some(until) = until {
+        if let Some(ReadDeadline::Lease(until)) = deadline {
             exchange.deadline = exchange.deadline.min(until);
         }
         Ok(submitted.then_some(exchange))

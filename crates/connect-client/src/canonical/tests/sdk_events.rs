@@ -12,6 +12,7 @@ pub(in crate::canonical) enum Case {
     RenewLost,
     RenewRevoked,
     BusyReads,
+    HeldFinite,
     Duplicate,
     ChangedDuplicate,
     WrongScope,
@@ -219,6 +220,10 @@ pub(super) async fn emit(
                 // this finite read does not replace or renew the live source.
                 assert_eq!(request.original()["payload"]["limit"], 1);
                 assert!(request.original()["payload"]["after"].is_string());
+                if matches!(case, Case::HeldFinite) {
+                    assert_eq!(controls, 1, "expired permission check reached the wire");
+                    assert_eq!(request.original()["payload"]["after"], "cursor-1");
+                }
                 if matches!(case, Case::BusyReads) {
                     assert_eq!(request.original()["payload"]["after"], "cursor-1");
                     if let Some(id) = &busy_read {
@@ -485,6 +490,38 @@ async fn a_stalled_renewal_write_expires_with_the_old_lease_and_wakes_the_reader
     assert_eq!(failure.kind, ErrorKind::ResyncRequired);
     assert_eq!(events.cursor().unwrap().as_str(), "cursor-1");
     query(&client).await;
+    events.close().await.unwrap();
+    close(client, host).await;
+}
+
+#[tokio::test]
+async fn a_stalled_finite_check_expires_before_submission_and_retains_the_fact() {
+    use crate::canonical::tests::sdk_native::isolation::WritePause;
+    let (mut peer, host, _) = controlled(Fault::SdkEvents(Case::HeldFinite)).await;
+    peer.deadline = Duration::from_secs(10);
+    let pause = Arc::new(WritePause::default());
+    peer.write_pause = Some(pause.clone());
+    let client = Client::from_authenticated_peer(peer, "tenant".parse().unwrap()).unwrap();
+    let wait = RequestOptions::new(Duration::from_secs(1)).unwrap();
+    let mut events = stream(&client, Some("base".parse().unwrap()), wait);
+    assert!(events.snapshot().await.unwrap().is_none());
+    pause.arm();
+    {
+        let next = events.next();
+        tokio::pin!(next);
+        tokio::select! {
+            biased;
+            _ = pause.held() => (),
+            result = &mut next => panic!("expected a held permission check: {result:?}"),
+        }
+        assert_eq!(next.await.unwrap_err().kind, ErrorKind::Deadline);
+    }
+    assert_eq!(events.cursor().unwrap().as_str(), "base");
+    // Without releasing the stalled writer, the control must be the very
+    // next frame. Only a fresh permission check may release the same fact.
+    query(&client).await;
+    assert_eq!(events.next().await.unwrap().unwrap().event_id, "event-1");
+    assert_eq!(events.cursor().unwrap().as_str(), "cursor-1");
     events.close().await.unwrap();
     close(client, host).await;
 }

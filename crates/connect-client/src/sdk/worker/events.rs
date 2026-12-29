@@ -216,7 +216,7 @@ impl Driver {
                     payload(&source.cursor),
                     scope,
                     &mut false,
-                    Some(source.deadline),
+                    Some(ReadDeadline::Lease(source.deadline)),
                 )
                 .await
             {
