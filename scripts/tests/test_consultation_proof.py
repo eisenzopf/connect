@@ -109,20 +109,20 @@ class ConsultationProof(unittest.TestCase):
                          f"crates/connect-server/tests/{suite}.rs#{selector}")
         live = collector["LINKED_ROWS"]
         a, b, end = (collector[key] for key in ("DURABLE", "PHYSICAL", "PUBLISHED"))
-        setup = sorted(live - {a, b, end})
+        setup = collector["LINKED_SETUP"]
         template = LOG.splitlines()[6]
 
-        def read(*tail, other=False, asked=False):
+        def read(*tail, other=False, asked=None, prefix=setup):
             def trace(row):
                 line = template.replace(ROW, row)
                 if row == b:
                     if other:
                         line = line.replace("original=consult", "original=other")
-                    if not asked:
-                        line = line.replace("asked=true", "asked=false")
+                if row != asked:
+                    line = line.replace("asked=true", "asked=false")
                 return line
 
-            block = "\n".join(map(trace, [*setup, *tail]))
+            block = "\n".join(map(trace, [*prefix, *tail]))
             raw = LOG.replace("example", selector).replace(template, block)
             return collector["decisions"](raw, selector, live | {ROW}, linked=True)
 
@@ -133,8 +133,18 @@ class ConsultationProof(unittest.TestCase):
                 read(*bad)
         with self.assertRaisesRegex(ValueError, "one consultation original"):
             read(a, b, end, other=True)
-        with self.assertRaisesRegex(ValueError, "Unexpected physical"):
-            read(a, b, end, asked=True)
+        for row in live:
+            with self.subTest(asked=row), self.assertRaisesRegex(ValueError, "Unexpected request"):
+                read(a, b, end, asked=row)
+        for i in range(len(setup) - 1):
+            shuffled = list(setup)
+            shuffled[i], shuffled[i + 1] = shuffled[i + 1], shuffled[i]
+            with self.subTest(swapped=i), self.assertRaises(ValueError):
+                read(a, b, end, prefix=shuffled)
+        with self.assertRaises(ValueError):
+            read(a, b, end, setup[-1], prefix=setup[:-1])
+        with self.assertRaises(ValueError):
+            read(a, setup[-1], b, end, prefix=setup[:-1])
 
     def test_another_module_cannot_supply_a_nested_test(self):
         suite = "behaviour_private_consultation"
@@ -275,7 +285,8 @@ class ReviewedConsultationProof(unittest.TestCase):
         source = collector["binding"](suite, selector, cases)
         paths = self.checker["LINKED_CALLERS"] | {source.split("#")[0]}
         target = collector["PHYSICAL"]
-        rows = {key: [i] for i, key in enumerate(sorted(collector["LINKED_ROWS"]), 1)}
+        order = (*collector["LINKED_SETUP"], collector["DURABLE"], target)
+        rows = {key: [i] for i, key in enumerate(order, 1)}
         rows[collector["PUBLISHED"]] = [20]
         run = dict(suite=suite, selector=selector, source=source, decision_lines=rows)
         linux = dict(self.proof["linux"], case_set="linked", runs=[run], binaries={suite: "0" * 64},

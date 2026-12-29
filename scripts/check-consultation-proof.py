@@ -69,6 +69,11 @@ ADDITIONAL_CALLERS = CALLERS | {
 # The signed linked case exercises both admissions, exact membership
 # confirmation, status and replay. Pin those callers only in this receipt.
 LINKED_CALLERS = CALLERS | {
+    "crates/connect-client/src/canonical.rs",
+    "crates/connect-client/src/canonical/http.rs",
+    "crates/connect-service/src/canonical_handoff/managed_final.rs",
+    "crates/connect-service/src/session_runtime/attachments.rs",
+    "crates/connect-store/src/peer_authority/connection_media/handoff/session_owner/admission.rs",
     "crates/connect-client/src/canonical/calls.rs",
     "crates/connect-server/tests/behaviour/replace_support.rs",
     "crates/connect-server/tests/support/canonical_listener_fixture.rs",

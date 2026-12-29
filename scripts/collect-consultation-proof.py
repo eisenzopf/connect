@@ -84,11 +84,11 @@ LINKED = {
 PHYSICAL = "ORCH-HANDOFF/begin-linked-ephemeral-heard"
 DURABLE = "ORCH-HANDOFF/begin-linked-heard"
 PUBLISHED = "ORCH-CONSULT/handoff-published"
-LINKED_ROWS = {
+LINKED_SETUP = (
     "ORCH-CONSULT/session.consult-durable", "ORCH-CONSULT/consult.reserved",
     "ORCH-CONSULT/consult.prepared", "ORCH-CONSULT/applied-parties-present",
-    DURABLE, PHYSICAL, PUBLISHED,
-}
+)
+LINKED_ROWS = {*LINKED_SETUP, DURABLE, PHYSICAL, PUBLISHED}
 MODULES = {
     ("behaviour_private_consultation", "private_switch_faults"): "behaviour/private_switch_faults.rs",
     ("behaviour_consultation_reservation", "reservation_loss"): "behaviour/reservation_loss.rs",
@@ -167,6 +167,7 @@ def linked_lines(found):
             or any(not isinstance(lines, list) or len(lines) != 1
                    or type(lines[0]) is not int or lines[0] < 1 for lines in found.values())
             or len({lines[0] for lines in found.values()}) != len(LINKED_ROWS)
+            or sorted(found, key=lambda row: found[row][0])[:len(LINKED_SETUP)] != list(LINKED_SETUP)
             or max(found[DURABLE][0], found[PHYSICAL][0]) >= found[PUBLISHED][0]):
         raise ValueError("Expected one linked consultation and two admissions before publication")
 
@@ -207,8 +208,8 @@ def decisions(raw, selector, live, *, linked=False):
                 or not match or match[2] not in live):
             raise ValueError(f"Unexpected server decision on line {number}")
         original, row, asked = match.groups()
-        if linked and row == PHYSICAL and asked != "false":
-            raise ValueError("Unexpected physical admission request")
+        if linked and asked != "false":
+            raise ValueError("Unexpected request during linked handoff")
         originals.add(original)
         found.setdefault(row, []).append(number)
     if linked:
