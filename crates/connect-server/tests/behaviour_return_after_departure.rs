@@ -187,3 +187,199 @@ async fn a_return_admitted_before_the_agents_device_ends_leaves_the_caller_alone
     let _ = call.retained.shutdown().await;
     call.f.server.shutdown().await.unwrap();
 }
+
+#[derive(Clone, Copy)]
+enum Departure {
+    ConsultantDuringSwitch,
+    ConsultantDuringReturn,
+    BothDuringReturn,
+}
+
+/// Deliver a real signed hang-up and wait independently for the corresponding
+/// operation. Sending alone would race the deferred Core answer.
+async fn hang_up(
+    call: &Fixture,
+    cid: &str,
+    endpoint: &mut CanonicalClient,
+    credential: &str,
+    identity: &str,
+    connection: &str,
+    operation: &str,
+) {
+    let mut reader = http_as(call, credential).await;
+    endpoint
+        .send_value(
+            "connection.end",
+            json!({"reason_code":1000,"reason":"finished"}),
+            scope(cid, Some(connection), Some(operation)),
+        )
+        .await
+        .unwrap();
+    wait_state(
+        (call, identity),
+        &mut reader,
+        cid,
+        Some(connection),
+        operation,
+        &["completed"],
+        Duration::from_secs(10),
+    )
+    .await;
+}
+
+/// Keep the actual Core answer until the Session has processed a departure.
+/// A successful switch still completes its own original. Only the Session can
+/// decide whether a call remains and who must be isolated first.
+async fn after_switch(which: Departure) {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_test_writer()
+        .try_init();
+    let mut call = replace_support::call().await;
+    let (mut desk, mut consultant) = Desk::new(&mut call).await;
+    let service = &call.f.server.service;
+    let store = call.f.server.store.clone();
+    let observer = store
+        .issue(
+            &call.f.peer.identity_id,
+            Scope::communications(vec!["*".into()]),
+            chrono::Utc::now().timestamp() + 600,
+        )
+        .unwrap();
+    let returning = !matches!(which, Departure::ConsultantDuringSwitch);
+    let epoch = Instant::now() + Duration::from_millis(20);
+    let caller = AtomicU8::new(0x33);
+    let agent = AtomicU8::new(0x11);
+    let private = AtomicU8::new(0x44);
+    let prepare = async {
+        let offered = desk
+            .offer(&call, &mut consultant, "consult", "consulted")
+            .await;
+        let pause = service
+            .pause_consultation_report_for_test(&offered.record, returning)
+            .unwrap();
+        let leg = desk.join(&call, &mut consultant, offered).await;
+        let at_cut = async {
+            let record = if returning {
+                desk.settled(&call, "consult").await;
+                let command = desk.return_command(&call, &leg, "return").await;
+                let admitted = desk.controller.transition(command).await.unwrap();
+                serde_json::to_value(admitted).unwrap()["record_id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            } else {
+                leg.record.clone()
+            };
+            tokio::time::timeout(Duration::from_secs(15), pause.entered())
+                .await
+                .expect("no real Core answer to delay");
+            record
+        };
+        let record = tokio::select! {
+            record = at_cut => record,
+            () = speaker(&consultant, leg.handle, &private, epoch) => unreachable!(),
+        };
+        (leg, pause, record)
+    };
+    let (leg, pause, record) = tokio::select! {
+        result = prepare => result,
+        () = speaker(&call.retained, call.retained_handle, &caller, epoch) => unreachable!(),
+        () = speaker(&call.old, call.old_handle, &agent, epoch) => unreachable!(),
+    };
+    let phase = || {
+        service
+            .live_consultation_for_test(SESSION, &leg.record)
+            .unwrap()
+            .map(|(state, _)| state)
+    };
+    let waiting = Some(if returning { "restoring" } else { "publishing" });
+    assert_eq!(phase(), waiting);
+    let mut decisions = service
+        .switch_faults_for_test()
+        .unwrap()
+        .watch_consultations();
+    hang_up(
+        &call.f,
+        &call.cid,
+        &mut consultant,
+        &desk.config.credential,
+        &desk.identity,
+        &leg.connection,
+        "consultant-ends",
+    )
+    .await;
+    let both = matches!(which, Departure::BothDuringReturn);
+    if both {
+        hang_up(
+            &call.f,
+            &call.cid,
+            &mut call.old,
+            &call.f.client.credential,
+            &call.f.client.identity_id,
+            PRIMARY,
+            "agent-ends",
+        )
+        .await;
+    }
+    assert_eq!(phase(), waiting, "loss alone must not guess Core's result");
+    pause.release();
+    let expected: &[&str] = match which {
+        Departure::ConsultantDuringSwitch => &[
+            "ORCH-CONSULT/applied-party-gone",
+            "ORCH-CONSULT/candidate-isolated",
+            "ORCH-CONSULT/hold-ended",
+        ],
+        Departure::ConsultantDuringReturn => &["ORCH-RETURN/restored-with-agent-consultant-gone"],
+        Departure::BothDuringReturn => &["ORCH-RETURN/restored-remote-alone-consultant-gone"],
+    };
+    tokio::time::timeout(Duration::from_secs(20), async {
+        pause.left().await;
+        for &row in expected {
+            let (original, observed) = decisions.recv().await.expect("consultation decision");
+            assert_eq!(original, leg.record);
+            assert_eq!(observed, row);
+        }
+    })
+    .await
+    .expect("missing Session decision after real Core answer");
+
+    let operation = if returning { "return" } else { "consult" };
+    let done = desk.ended(&call, operation, "completed").await;
+    assert_eq!(done["record_id"], record);
+    assert_eq!(phase(), None);
+    let alone = store
+        .session_presence(&observer.id, &call.cid, SESSION)
+        .unwrap()
+        .into_iter()
+        .filter(|p| p.alone)
+        .map(|p| p.participant_id)
+        .collect::<Vec<_>>();
+    if both {
+        assert_eq!(alone, [call.peer_participant.clone()]);
+    } else {
+        assert!(alone.is_empty(), "the agent is still connected");
+    }
+    assert!(store
+        .held_origin_for_test(SESSION, &leg.connection)
+        .is_err_and(|e| e.code == "forbidden"));
+    let _ = consultant.shutdown().await;
+    let _ = call.old.shutdown().await;
+    let _ = call.retained.shutdown().await;
+    call.f.server.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn private_switch_report_after_consultant_departure() {
+    after_switch(Departure::ConsultantDuringSwitch).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restore_report_after_consultant_departure() {
+    after_switch(Departure::ConsultantDuringReturn).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restore_report_after_both_departures() {
+    after_switch(Departure::BothDuringReturn).await;
+}

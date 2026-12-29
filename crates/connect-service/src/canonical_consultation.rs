@@ -696,12 +696,15 @@ impl Runtime {
         // answer at once that somebody was lost, so what a restore needs is
         // kept first.
         #[cfg(feature = "test-support")]
-        let told = !self.media.switch_faults.untold();
+        let pending = if self.media.switch_faults.untold() {
+            None
+        } else {
+            self.media.hold_report_for_test(&record, false, || {
+                self.tell_session(sid.as_str(), &record, Report::Applied);
+            })
+        };
         #[cfg(not(feature = "test-support"))]
-        let told = true;
-        if told {
-            self.tell_session(sid.as_str(), &record, Report::Applied);
-        }
+        self.tell_session(sid.as_str(), &record, Report::Applied);
 
         // The sealed Core commit pins the exact unchanged native ports. This
         // carries confirmation; it is not another negotiation/readiness claim.
@@ -716,6 +719,10 @@ impl Runtime {
             applied.confirmation_carried = !carry_failed;
         }
         drop(invocation);
+        #[cfg(feature = "test-support")]
+        if let Some(report) = pending {
+            report.after_readers_drop(&self.stop).await;
+        }
         self.settle_consultation(origin.record_id()).await
     }
     /// Core changed nothing for this attempt. The caller is heard again and the

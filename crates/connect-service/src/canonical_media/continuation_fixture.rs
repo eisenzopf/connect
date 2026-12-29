@@ -5,6 +5,15 @@ use rvoip_core::{ids::ConversationId, staged_streams::MediaParticipantSource};
 use tokio_util::sync::CancellationToken;
 
 impl crate::Service {
+    /// Hold only this original's successful consultation or restore report.
+    pub fn pause_consultation_report_for_test(
+        &self,
+        original: &str,
+        returning: bool,
+    ) -> connect_protocol::Result<ReplacementProjectionPause> {
+        self.pause_canonical_replacement_projection_for_test(&report_key(original, returning))
+    }
+
     /// Check the already issued private packet epoch, without admitting new
     /// media or keeping the replacement or either connection alive.
     pub fn private_preroll_epoch_for_test(
@@ -382,7 +391,63 @@ impl Drop for Leaving {
         self.0.left.cancel();
     }
 }
+
+fn report_key(original: &str, returning: bool) -> String {
+    format!("consultation-report:{returning}:{original}")
+}
+
+/// Keep the actual report, never a reader, an invocation or an authority
+/// guard. An early error or cancellation must still deliver Core's answer.
+pub(crate) struct HeldReport<F: FnOnce()> {
+    pause: Arc<Pause>,
+    deliver: Option<F>,
+}
+
+impl<F: FnOnce()> Drop for HeldReport<F> {
+    fn drop(&mut self) {
+        if let Some(deliver) = self.deliver.take() {
+            deliver();
+        }
+        self.pause.left.cancel();
+    }
+}
+
+impl<F: FnOnce()> HeldReport<F> {
+    pub(crate) async fn after_readers_drop(self, stop: &CancellationToken) {
+        self.pause.entered.cancel();
+        tokio::select! {
+            _ = stop.cancelled() => (),
+            _ = tokio::time::sleep(std::time::Duration::from_secs(30)) => (),
+            _ = self.pause.release.cancelled() => (),
+        }
+        drop(self);
+    }
+}
+
 impl Policy {
+    /// An unarmed report runs inline, at exactly the normal call site.
+    pub(crate) fn hold_report_for_test<F: FnOnce()>(
+        &self,
+        original: &str,
+        returning: bool,
+        deliver: F,
+    ) -> Option<HeldReport<F>> {
+        let pause = self
+            .replacement_projection_pauses
+            .lock()
+            .unwrap()
+            .remove(&report_key(original, returning));
+        if let Some(pause) = pause {
+            Some(HeldReport {
+                pause,
+                deliver: Some(deliver),
+            })
+        } else {
+            deliver();
+            None
+        }
+    }
+
     /// Observe the actual installed pending policy at the paused boundary.
     /// This performs no packet IO and returns no authority capability. The
     /// fixture independently checks actual Core ownership, then exercises both

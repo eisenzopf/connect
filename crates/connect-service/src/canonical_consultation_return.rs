@@ -507,11 +507,22 @@ impl Runtime {
             }
         };
         // Core has restored the call. A failed record cannot undo that.
+        #[cfg(not(feature = "test-support"))]
         self.tell_session(
             sid.as_str(),
             origin.consultation_record_id(),
             Report::ReturnApplied(id),
         );
+        #[cfg(feature = "test-support")]
+        let pending =
+            self.media
+                .hold_report_for_test(origin.consultation_record_id(), true, || {
+                    self.tell_session(
+                        sid.as_str(),
+                        origin.consultation_record_id(),
+                        Report::ReturnApplied(id),
+                    );
+                });
         let observation = outcome_record(&outcome);
         let receipt = AppliedReturn {
             receipt: Arc::new(attempt.applied(
@@ -530,6 +541,10 @@ impl Runtime {
             ReturnCapture::ConfirmationLost
         };
         drop(invocation);
+        #[cfg(feature = "test-support")]
+        if let Some(report) = pending {
+            report.after_readers_drop(&self.stop).await;
+        }
         #[cfg(feature = "test-support")]
         self.media
             .await_replacement_projection_for_test(
