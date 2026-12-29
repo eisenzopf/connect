@@ -1543,14 +1543,14 @@ async fn strict_replace_allocation_is_accepted_as_soon_as_status_says_preparing(
     }
 }
 
-/// Ruling: a cancel is acknowledged only as "cancel requested"; the client
-/// learns the outcome from the original's finish record, which is
-/// `cancelled` when the move was cancelled before the cut. f3caf222 replies
-/// with a completed cancel operation carrying a decision
-/// (`reconciliation_required`, `state_at_decision`) and finishes the replace
-/// as `unknown`.
+/// Acknowledge the cancel request while preparation is still in flight.
+/// The original operation must then confirm cancellation before the cut.
+/// Check its record ID so a different operation cannot supply the result.
+///
+/// ORCH-REPLACE/move.cancel-preparing keeps the incumbent route alive.
+/// The topology revision must remain unchanged and the old device must
+/// still receive newly transmitted audio after the decision.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "strict replacement finish remains unqualified. Decision receipt updated for shared SDK revision 6"]
 async fn strict_replace_cancel_replies_only_requested_and_finishes_cancelled() {
     let host = Host::start("EdDSA").await;
     let mut call = establish_call(&host).await;
@@ -1595,6 +1595,8 @@ async fn strict_replace_cancel_replies_only_requested_and_finishes_cancelled() {
     assert_eq!(result["disposition"], "cancel_requested");
     assert_eq!(result["state_at_decision"], "preparing");
     let done = wait_terminal(&mut controller, &command).await;
+    assert!(prepared.record_id.is_some());
+    assert_eq!(done.record_id, prepared.record_id);
     assert_eq!(
         state_of(&done),
         "cancelled",
