@@ -838,6 +838,17 @@ impl Runtime {
             &record,
             context.consultation_record_id.as_deref(),
         );
+        #[cfg(feature = "test-support")]
+        if let (Some(consultation), Some(row)) = (
+            context.consultation_record_id.as_deref(),
+            owner_shadow
+                .as_ref()
+                .and_then(|shadow| shadow.linked_admission),
+        ) {
+            self.media
+                .switch_faults
+                .consultation_decided(consultation, row);
+        }
         *stage = HandoffStage::Publication;
         let until = self.managed_publication_cutoff(
             &record,

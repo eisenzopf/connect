@@ -77,6 +77,8 @@ pub(crate) enum Kind {
 /// One followed move. Dropping it without a Store outcome counts as a
 /// Store abandonment.
 pub(crate) struct ShadowReplace {
+    #[cfg(feature = "test-support")]
+    pub(crate) linked_admission: Option<&'static str>,
     owner: crate::back_reference::BackRef<SessionRuntime>,
     slot: SlotRef,
     original: OriginalId,
@@ -279,13 +281,22 @@ impl ShadowReplace {
         } else {
             owner.admit(slot, request)
         };
-        match admission {
-            Ok(Ok(Admitted::Accepted)) => {}
+        let _linked_admission = match admission {
+            Ok(Ok(Admitted::Accepted)) => None,
+            Ok(Ok(Admitted::Linked(row))) => {
+                if let Some(consultation) = link {
+                    tracing::debug!(target: "connect_service::canonical_consultation",
+                        original = %consultation, row, asked = false, "The Session decided");
+                }
+                Some(row)
+            }
             Ok(Ok(Admitted::Replay(_))) => return Err("replayed"),
             Ok(Err(_)) => return Err("owner-refused-admission"),
             Err(_) => return Err("stale-slot"),
-        }
+        };
         Ok(Self {
+            #[cfg(feature = "test-support")]
+            linked_admission: _linked_admission,
             owner: Arc::downgrade(owner).into(),
             slot,
             original,

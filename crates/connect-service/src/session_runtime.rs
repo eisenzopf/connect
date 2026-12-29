@@ -51,6 +51,9 @@ pub(crate) enum DurableOutcome {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Admitted {
     Accepted,
+    /// Admission row selected by the owner for a reserved consultation
+    /// transfer, captured in the admission turn before readiness advances it.
+    Linked(&'static str),
     /// The same original with the same intent: its current receipt.
     Replay(Receipt),
 }
@@ -556,12 +559,19 @@ impl SessionRuntime {
         link: Option<&OriginalId>,
     ) -> Result<Result<Admitted, MoveError>, RuntimeError> {
         self.turn(slot, |s| {
+            let linked = link.map(|_| request.original.clone());
             let result = match link {
                 Some(consultation) => s.follow_consultation_transfer(request, consultation),
                 None => s.admit(request),
             };
             match result {
-                Ok(AdmitOutcome::Accepted(effects)) => (Ok(Admitted::Accepted), effects),
+                Ok(AdmitOutcome::Accepted(effects)) => {
+                    let answer = linked
+                        .as_ref()
+                        .and_then(|id| s.move_transition(id))
+                        .map_or(Admitted::Accepted, Admitted::Linked);
+                    (Ok(answer), effects)
+                }
                 Ok(AdmitOutcome::Replay(receipt)) => (Ok(Admitted::Replay(receipt)), Vec::new()),
                 Err(error) => (Err(error), Vec::new()),
             }
