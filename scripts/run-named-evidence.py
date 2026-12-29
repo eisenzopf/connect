@@ -4,7 +4,8 @@
     python3 scripts/run-named-evidence.py --out DIR --final
 
 For each named program (scripts/lib/named_evidence.py finds them; a program set aside as not-evidence in
-the exceptions file is left out) this builds the program, takes the binary's own listing of its tests,
+the exceptions file is left out, and so is a program that a signed
+not-run-since-migration line takes out as a whole: it is neither built nor run, and is printed as not run) this builds the program, takes the binary's own listing of its tests,
 runs it once with libtest's --logfile, and writes DIR/<crate>--<program>.tsv:
 
     # crate--program commit <40 hex> tree <40 hex> listed <N> results <sha256> switch-unset CONNECT_TEST_RECORDS_SILENCE command <the command>
@@ -94,12 +95,15 @@ def main():
     present = set(named_evidence.programs(args.repo))
     named_programs, named_tests, _ = named_evidence.named(args.repo, {})
     wanted = sorted(key for key in (set(named_programs) | {key for key, _ in named_tests} | set(named_evidence.named_libs(args.repo))) & present
-                    if exceptions.get(key + ("*",), ("",))[0] != "not-evidence")
+                    if exceptions.get(key + ("*",), ("",))[0] not in ("not-evidence", "not-run-since-migration"))
+    not_run = sorted(key[:2] for key, line in exceptions.items() if key[2] == "*" and line[0] == "not-run-since-migration")
     if args.only:
         unknown = set(args.only) - {f"{crate}--{program}" for crate, program in wanted}
         if unknown:
             parser.error("not a named program: " + ", ".join(sorted(unknown)))
         wanted = [key for key in wanted if f"{key[0]}--{key[1]}" in args.only]
+    for crate, program in ([] if args.only else not_run):
+        print(f"NOT RUN since the migration\t{crate}--{program}\tnot built and not run: taken out by a signed line; the check prints it as not run", flush=True)
     if args.list:
         for crate, program in wanted:
             print(" ".join([f"{k}={v}" for k, v in ENVIRONMENT.get((crate, program), {}).items()] + [shlex.join(command(crate, program, args.threads))]))

@@ -68,6 +68,83 @@ class NamedEvidence(unittest.TestCase):
         self.assertEqual(len(failures), 1)
         self.assertIn("never passes the final run", failures[0])
 
+    def taken_out(self, results, exceptions, page, final=True):
+        root, read = self.tree(NAMED, results)
+        if page is not None:
+            (root / "docs" / "engineering").mkdir(parents=True)
+            (root / named_evidence.NOT_RUN_PAGE).write_text(page)
+        return named_evidence.judge(str(root), read, exceptions, exact=self.exact, final=final)[:2]
+
+    def test_what_the_owner_took_out_reads_not_run_and_never_passed(self):
+        signed = "owner 2026-12-29; independent validator; adversarial validator"
+        page = named_evidence.NOT_RUN_PAGE
+        words = named_evidence.NOT_RUN_WORDS
+        whole = {PROGRAM + ("*",): ("not-run-since-migration", "old proof", "nobody", page, signed)}
+        text = f"Each entry: {words}.\n- `gate9_sample_program`\n"
+        # A whole program: no result file is needed, the line says NOT RUN, also in the final run.
+        lines, failures = self.taken_out(None, whole, text)
+        self.assertEqual(failures, [])
+        self.assertEqual([line.split("\t")[0] for line in lines], ["PROGRAM NOT RUN since the migration"])
+        self.assertFalse(any("pass" in line.split("\t")[0].lower() for line in lines))
+        # The page must name it and must hold the sentence.
+        for bad in (None, f"{words}\n- `another_program`\n", "- `gate9_sample_program`\n"):
+            _, failures = self.taken_out(None, whole, bad)
+            self.assertEqual([line.split("\t")[0] for line in failures], ["EXCEPTION NOT ON THE PAGE"])
+        # One test: red or ignored it reads NOT RUN; when it passes the line must go.
+        one = {PROGRAM + (LONG,): ("not-run-since-migration", "old proof", "nobody", page, signed)}
+        text = f"{words}\n- `gate9_sample_program` `{LONG}`\n"
+        lines, failures = self.taken_out(f"{LONG}\tfail\nother_case\tpass\n", one, text)
+        self.assertEqual(failures, [])
+        self.assertTrue(any(line.startswith("EVIDENCE NOT RUN since the migration") and "red here" in line for line in lines))
+        _, failures = self.taken_out(f"{LONG}\tpass\nother_case\tpass\n", one, text)
+        self.assertTrue(any("BUT EXCEPTED AS not-run-since-migration" in line for line in failures))
+        # Another red test of the same program still fails.
+        _, failures = self.taken_out(f"{LONG}\tfail\nother_case\tfail\n", one, text)
+        self.assertEqual([line.split("\t")[3] for line in failures], ["other_case"])
+
+    def test_the_runner_neither_builds_nor_runs_a_program_the_owner_took_out(self):
+        import subprocess
+        runner = str(SCRIPTS / "run-named-evidence.py")
+        env = {k: v for k, v in os.environ.items() if k != "CONNECT_TEST_RECORDS_SILENCE"}
+        before = subprocess.run([sys.executable, runner, "--list"], capture_output=True, text=True, env=env).stdout
+        self.assertIn("-p connect-client --features test-support --test sdk_contract ", before)
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "exceptions.tsv")
+            with open(path, "w") as handle:
+                handle.write("connect-client\tsdk_contract\t*\tnot-run-since-migration\told proof\tnobody\t"
+                             + named_evidence.NOT_RUN_PAGE + "\towner 2026-12-29; independent validator; adversarial validator\n")
+            after = subprocess.run([sys.executable, runner, "--list", "--exceptions", path], capture_output=True, text=True, env=env).stdout
+        self.assertNotIn("--test sdk_contract ", after)
+        self.assertIn("NOT RUN since the migration\tconnect-client--sdk_contract", after)
+        self.assertEqual(len(after.splitlines()), len(before.splitlines()))  # one command less, one line that says so
+
+    def test_a_test_no_fault_can_fail_is_printed_as_not_evidence(self):
+        signed = "owner; independent validator; adversarial validator"
+        page = named_evidence.NOT_RUN_PAGE
+        one = {PROGRAM + (LONG,): ("no-fault-fails-it", "four plants, none red", "nobody", page, signed)}
+        text = f"{named_evidence.NOT_RUN_WORDS}\n- `gate9_sample_program` `{LONG}`\n"
+        lines, failures = self.taken_out(f"{LONG}\tpass\nother_case\tpass\n", one, text)
+        self.assertEqual(failures, [])
+        self.assertTrue(any(line.startswith("PASS, NOT EVIDENCE") for line in lines))
+        self.assertFalse(any(line.startswith("EVIDENCE pass") and LONG in line for line in lines))
+        _, failures = self.taken_out(f"{LONG}\tfail\nother_case\tpass\n", one, text)
+        self.assertEqual(len(failures), 1)
+
+    def test_the_two_owner_kinds_need_the_page_and_three_signatures(self):
+        path = Path(tempfile.mkdtemp()) / "exceptions.tsv"
+        row = "connect-server\tgate9_sample_program\t{}\t{}\twhy\towner\t{}\t{}\n"
+        page, signed = named_evidence.NOT_RUN_PAGE, "owner; independent validator; adversarial validator"
+        path.write_text(row.format("*", "not-run-since-migration", page, signed)
+                        + row.format(LONG, "no-fault-fails-it", page, signed))
+        self.assertEqual(len(named_evidence.read_exceptions(str(path))), 2)
+        for bad in (row.format("*", "not-run-since-migration", "another page", signed),
+                    row.format("*", "not-run-since-migration", page, "independent validator; adversarial validator"),
+                    row.format(LONG, "not-run-since-migration", page, "owner; adversarial validator"),
+                    row.format("*", "no-fault-fails-it", page, signed)):
+            path.write_text(bad)
+            with self.assertRaises(SystemExit):
+                named_evidence.read_exceptions(str(path))
+
     def test_a_new_red_test_beside_an_excepted_one_still_fails(self):
         _, failures, _, _ = self.judge(NAMED, f"{LONG}\tfail\nother_case\tfail\n", red())
         self.assertEqual([line.split("\t")[3] for line in failures], ["other_case"])
