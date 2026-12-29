@@ -28,7 +28,7 @@ fn command(call: &Call, operation: &str) -> CommandScope {
 
 // A commit can wake this before the desired sibling has finished. Arm the
 // generation before inspecting, then wait only for another actual commit.
-async fn settled_sibling(store: &Store, operation: &str) -> Vec<Value> {
+pub(super) async fn settled_sibling(store: &Store, operation: &str) -> Vec<Value> {
     let progress = store.signal_progress_for_test();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {

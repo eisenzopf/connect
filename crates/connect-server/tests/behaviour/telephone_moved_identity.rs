@@ -69,9 +69,9 @@ async fn deliver<T>(
         // An unrelated writer commit would invalidate digest attribution.
         assert_eq!(progress.generation(), start + 1);
         drop(settling);
-        tokio::time::timeout(Duration::from_secs(5), progress.after(start + 1))
-            .await
-            .expect("settlement commit");
+        // Other Sessions can also advance this installation's writer.
+        // Require the sealed outcome of this operation before reading status.
+        super::moved_recovery::settled_sibling(store, id).await;
         (before, issued)
     };
     let (accepted, (before, issued)) = tokio::join!(send, capture);
