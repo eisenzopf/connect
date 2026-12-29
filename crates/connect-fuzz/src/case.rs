@@ -12,6 +12,15 @@ pub const CONNECT: &str = "@connect";
 pub const PREPARE: &str = "@prepare";
 pub const REVOKE: &str = "@revoke";
 pub const KILL: &str = "@kill";
+/// The actors listed under `speakers` send audible audio from every ready
+/// connection for `ms` milliseconds while every actor listens. The outcome
+/// names who heard something. All speakers at once is how a call starts; one
+/// speaker alone is an audience probe (check C6).
+pub const TALK: &str = "@talk";
+/// The host invites this consultant into the Session and the consultant
+/// accepts. Consultants are in the conversation from the start, but outside
+/// the Session until this step.
+pub const ADMIT: &str = "@admit";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -74,15 +83,27 @@ pub struct Case {
     pub seed: u64,
     /// Members beside host and guest.
     pub extras: usize,
+    /// People added with the role "consultant" after the room was made; they
+    /// are the last actors. Each joins the Session by an `@admit` step.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub consultants: usize,
     /// Actors whose credential lacks the movement commands.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unscoped: Vec<usize>,
     pub steps: Vec<Step>,
 }
 
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
 impl Case {
     pub fn actors(&self) -> usize {
-        2 + self.extras
+        2 + self.extras + self.consultants
+    }
+    /// True for the actors added as consultants.
+    pub fn is_consultant(&self, actor: usize) -> bool {
+        actor >= 2 + self.extras
     }
     pub fn to_json(&self) -> String {
         let mut text = serde_json::to_string_pretty(self).unwrap_or_default();

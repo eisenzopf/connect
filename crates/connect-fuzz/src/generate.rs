@@ -5,7 +5,8 @@
 //! movements before anybody is connected, other people's connections, and
 //! two commands sent together.
 use crate::case::{
-    connection_name, stream_name, Case, Rev, Step, Transport, CONNECT, FORMAT, PREPARE, REVOKE,
+    connection_name, stream_name, Case, Rev, Step, Transport, ADMIT, CONNECT, FORMAT, KILL,
+    PREPARE, REVOKE, TALK,
 };
 use crate::rng::Rng;
 use serde_json::{json, Value};
@@ -18,6 +19,17 @@ pub struct Profile {
     pub early_movements: usize,
     /// Allow revoking a credential (ends that actor's part in the case).
     pub revocation: bool,
+    /// Kill the server process once at a seeded step, restart it, and go on:
+    /// used operation IDs again, reads, new connections, further commands.
+    /// (Revocation is left out of these cases: the driver revokes through
+    /// the Store, which a server running as its own process holds.)
+    pub kill: bool,
+    /// Percent of cases that start the call properly: everybody connects,
+    /// subscribes to everybody else and talks, so the Session becomes active.
+    pub live_call: usize,
+    /// Percent of cases with a consultant who is admitted, prepares a
+    /// connection and is handed the call by a well-formed handoff.
+    pub floor: usize,
 }
 
 impl Default for Profile {
@@ -27,6 +39,9 @@ impl Default for Profile {
             max_extras: 2,
             early_movements: 35,
             revocation: true,
+            kill: false,
+            live_call: 75,
+            floor: 40,
         }
     }
 }
@@ -38,6 +53,8 @@ struct Picture {
     /// still outside the call.
     present: usize,
     planned: usize,
+    /// Members of the room proper; the actors after them are consultants.
+    ordinary: usize,
     /// Connections each actor has asked for.
     connections: Vec<Vec<String>>,
     /// (actor, operation ID, index of the step that first used it).
@@ -118,6 +135,112 @@ impl Picture {
     }
     fn connect(&mut self, actor: usize) {
         self.open(actor, CONNECT);
+    }
+    fn driver(&mut self, actor: usize, kind: &str, payload: Value, operation: Option<String>) {
+        self.steps.push(Step {
+            actor,
+            transport: Transport::Signed,
+            kind: kind.into(),
+            payload,
+            connection: None,
+            operation,
+            revision: Rev::None,
+            with_next: false,
+        });
+    }
+    /// Audible audio from these actors while everybody listens.
+    fn talk(&mut self, speakers: &[usize], ms: u64) {
+        self.driver(0, TALK, json!({"speakers": speakers, "ms": ms}), None);
+    }
+    /// One speaker alone: who hears it?
+    fn probe(&mut self) {
+        let speaker = self.rng.below(self.actors);
+        self.talk(&[speaker], 700);
+    }
+    /// Hear every other ordinary member, on the actor's first connection.
+    fn subscribe_to_all(&mut self, actor: usize) {
+        let Some(own) = self.connections[actor].last().cloned() else {
+            return;
+        };
+        let heard: Vec<Value> = (0..self.ordinary)
+            .filter(|other| *other != actor)
+            .filter_map(|other| self.connections[other].last())
+            .map(|name| json!({"strm_id": stream_name(name)}))
+            .collect();
+        if heard.is_empty() {
+            return;
+        }
+        let operation = self.operation(actor);
+        self.steps.push(Step {
+            actor,
+            transport: Transport::Signed,
+            kind: "stream.subscribe".into(),
+            payload: json!({"subscriptions": heard}),
+            connection: Some(own),
+            operation: Some(operation),
+            revision: Rev::Current,
+            with_next: false,
+        });
+    }
+    /// The call as the product means it: everybody connected, hearing each
+    /// other, and audio flowing from every device.
+    fn start_call(&mut self, talk: bool) {
+        for actor in 0..self.ordinary {
+            self.connect(actor);
+        }
+        for actor in 0..self.ordinary {
+            self.subscribe_to_all(actor);
+        }
+        if talk {
+            let everybody: Vec<usize> = (0..self.ordinary).collect();
+            self.talk(&everybody, 2500);
+        }
+    }
+    /// A consultant joins, prepares a device, and `source` hands it the call
+    /// with everything a handoff needs.
+    fn hand_over(&mut self, source: usize, consultant: usize) {
+        let operation = self.operation(0);
+        self.driver(consultant, ADMIT, Value::Null, Some(operation));
+        self.prepare(consultant);
+        let Some((_, candidate, preparation)) = self
+            .prepared
+            .iter()
+            .rev()
+            .find(|entry| entry.0 == consultant)
+            .cloned()
+        else {
+            return;
+        };
+        let caller = (source + 1 + self.rng.below(self.ordinary - 1)) % self.ordinary;
+        let (Some(own), Some(retained)) = (
+            self.connections[source].first().cloned(),
+            self.connections[caller].first().cloned(),
+        ) else {
+            return;
+        };
+        let outgoing = if self.rng.chance(50) {
+            "observe"
+        } else {
+            "leave"
+        };
+        let operation = self.operation(source);
+        self.steps.push(Step {
+            actor: source,
+            transport: Transport::Http,
+            kind: "session.handoff".into(),
+            payload: json!({"source_participant": format!("$p{source}"), "target_participant": format!("$p{consultant}"), "retained_connid": retained, "candidate_connid": candidate, "outgoing": outgoing, "role_scope": "session", "policy_ref": format!("$record:{preparation}")}),
+            connection: Some(own),
+            operation: Some(operation),
+            revision: Rev::Current,
+            with_next: false,
+        });
+        // The consultant's device proves its audio; then who hears whom.
+        let mut everybody: Vec<usize> = (0..self.ordinary).collect();
+        everybody.push(consultant);
+        self.talk(&everybody, 2500);
+        self.talk(&[caller], 700);
+        self.talk(&[consultant], 700);
+        self.talk(&[source], 700);
     }
     /// A prepared connection is not in the call: only a handoff names it.
     fn prepare(&mut self, actor: usize) {
@@ -403,6 +526,65 @@ impl Picture {
             );
         }
     }
+    /// The kill, half the time while the next command is in flight, and what
+    /// the task asks of the successor: every used ID read again, some sent
+    /// again exactly as before, and everybody connecting anew.
+    fn kill(&mut self) {
+        let racing = self.rng.chance(50);
+        let after_ms = if racing { self.rng.below(250) } else { 0 };
+        if let Some(prior) = self.steps.last_mut() {
+            prior.with_next = false;
+        }
+        self.steps.push(Step {
+            actor: 0,
+            transport: Transport::Http,
+            kind: KILL.into(),
+            payload: json!({"after_ms": after_ms}),
+            connection: None,
+            operation: None,
+            revision: Rev::None,
+            with_next: racing,
+        });
+        if racing {
+            let actor = self.rng.below(self.actors);
+            if self.rng.chance(70) {
+                self.movement(actor);
+            } else {
+                self.control(actor);
+            }
+            if let Some(raced) = self.steps.last_mut() {
+                raced.with_next = false;
+            }
+        }
+        let used = self.operations.clone();
+        for (owner, name, first) in used {
+            let Some(original) = self.steps.get(first).cloned() else {
+                continue;
+            };
+            if !original.is_wire() {
+                continue;
+            }
+            match self.rng.below(3) {
+                0 => self.steps.push(Step {
+                    with_next: false,
+                    ..original
+                }),
+                1 => self.push(
+                    owner,
+                    Transport::Http,
+                    "operation.get",
+                    json!({"operation_id": name}),
+                    None,
+                    None,
+                    Rev::None,
+                ),
+                _ => {}
+            }
+        }
+        // The call again from nothing, as the people would redial it.
+        self.start_call(true);
+        self.probe();
+    }
     /// A used operation ID again: the very same step, or another command.
     fn reuse(&mut self, actor: usize) {
         let Some((owner, name, first)) = self.rng.pick(&self.operations).cloned() else {
@@ -447,9 +629,13 @@ pub fn generate(seed: u64, profile: &Profile) -> Case {
     } else {
         rng.below(profile.max_extras + 1)
     };
-    let actors = 2 + extras;
-    let unscoped = if actors > 2 && !early && rng.chance(25) {
-        vec![actors - 1]
+    let floor = !early && rng.chance(profile.floor);
+    let live = !early && (floor || rng.chance(profile.live_call));
+    let consultants = usize::from(floor);
+    let ordinary = 2 + extras;
+    let actors = ordinary + consultants;
+    let unscoped = if ordinary > 2 && !early && !floor && rng.chance(25) {
+        vec![ordinary - 1]
     } else {
         vec![]
     };
@@ -458,6 +644,7 @@ pub fn generate(seed: u64, profile: &Profile) -> Case {
         actors,
         present: actors,
         planned: profile.steps,
+        ordinary,
         connections: vec![Vec::new(); actors],
         operations: Vec::new(),
         consults: Vec::new(),
@@ -483,8 +670,16 @@ pub fn generate(seed: u64, profile: &Profile) -> Case {
         }
         picture.present = actors;
         picture.connect(actors - 1);
+    } else if live {
+        // In one floor case out of four nobody talks before the handoff:
+        // everybody is connected, yet the Session has not started.
+        let talk = !(floor && picture.rng.chance(25));
+        picture.start_call(talk);
+        if floor {
+            let source = picture.rng.below(ordinary);
+            picture.hand_over(source, ordinary);
+        }
     } else {
-        // Most cases bring a call up first, so later steps meet a live call.
         for actor in 0..actors {
             if picture.rng.chance(85) {
                 picture.connect(actor);
@@ -492,7 +687,7 @@ pub fn generate(seed: u64, profile: &Profile) -> Case {
         }
     }
     for actor in 0..actors {
-        if picture.rng.chance(70) && !picture.connections[actor].is_empty() {
+        if !live && picture.rng.chance(70) && !picture.connections[actor].is_empty() {
             let own = picture.connections[actor][0].clone();
             let speaker = picture.other(actor);
             if let Some(heard) = picture.connections[speaker].first().cloned() {
@@ -510,14 +705,26 @@ pub fn generate(seed: u64, profile: &Profile) -> Case {
             }
         }
     }
+    // The kill falls in the middle third, so there is a call to lose and
+    // room to look at what the successor makes of it.
+    let kill_at = profile.kill.then(|| {
+        picture.steps.len().max(profile.steps / 3) + picture.rng.below(profile.steps / 3 + 1)
+    });
+    let mut killed = false;
     while picture.steps.len() < profile.steps {
+        if kill_at.is_some_and(|at| picture.steps.len() >= at) && !killed {
+            killed = true;
+            picture.kill();
+            continue;
+        }
         let actor = picture.actor();
-        let revoke = if profile.revocation && picture.revoked.len() + 1 < actors {
+        let revoke = if profile.revocation && !profile.kill && picture.revoked.len() + 1 < actors {
             2
         } else {
             0
         };
-        match picture.rng.weighted(&[10, 26, 22, 5, 10, 16, revoke, 8]) {
+        match picture.rng.weighted(&[10, 26, 22, 5, 10, 16, revoke, 8, 8]) {
+            8 => picture.probe(),
             7 => picture.prepare(actor),
             0 => picture.connect(actor),
             1 => picture.movement(actor),
@@ -540,9 +747,15 @@ pub fn generate(seed: u64, profile: &Profile) -> Case {
                         revision: Rev::None,
                         with_next: false,
                     });
+                    // Does the revoked person still hear the others?
+                    let speaker = (actor + 1) % actors;
+                    picture.talk(&[speaker], 700);
                 }
             }
         }
+    }
+    if profile.kill && !killed {
+        picture.kill();
     }
     if let Some(last) = picture.steps.last_mut() {
         last.with_next = false;
@@ -551,6 +764,7 @@ pub fn generate(seed: u64, profile: &Profile) -> Case {
         format: FORMAT,
         seed,
         extras,
+        consultants,
         unscoped,
         steps: picture.steps,
     }
@@ -559,6 +773,37 @@ pub fn generate(seed: u64, profile: &Profile) -> Case {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_kill_case_kills_once_and_then_asks_again() {
+        let profile = Profile {
+            kill: true,
+            ..Profile::default()
+        };
+        let (mut raced, mut replayed) = (0, 0);
+        for seed in 0..50 {
+            let case = generate(seed, &profile);
+            let kills: Vec<usize> = case
+                .steps
+                .iter()
+                .enumerate()
+                .filter_map(|(at, step)| (step.kind == KILL).then_some(at))
+                .collect();
+            assert_eq!(kills.len(), 1, "seed {seed}");
+            assert!(case.steps.iter().all(|step| step.kind != REVOKE));
+            let after = &case.steps[kills[0] + 1..];
+            assert!(after.iter().filter(|step| step.kind == CONNECT).count() >= 2 + case.extras);
+            raced += usize::from(case.steps[kills[0]].with_next);
+            replayed += usize::from(after.iter().any(|step| {
+                step.is_wire()
+                    && step.kind != "operation.get"
+                    && case.steps[..kills[0]]
+                        .iter()
+                        .any(|prior| prior.operation == step.operation && prior.same_intent(step))
+            }));
+        }
+        assert!(raced > 10 && raced < 40, "{raced}");
+        assert!(replayed > 25, "{replayed}");
+    }
     #[test]
     fn one_seed_gives_one_case_and_seeds_differ() {
         let profile = Profile::default();

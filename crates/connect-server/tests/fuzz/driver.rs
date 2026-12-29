@@ -3,7 +3,7 @@
 //! clients; credentials are issued and revoked through the fixture's Store
 //! handle exactly as the behaviour tests do.
 use super::*;
-use connect_fuzz::case::{stream_name, CONNECT, PREPARE, REVOKE};
+use connect_fuzz::case::{stream_name, ADMIT, CONNECT, KILL, PREPARE, REVOKE, TALK};
 use connect_fuzz::{Case, Finding, Observation, Outcome, Rev, Rules, Snapshot, Step, Transport};
 use tokio::sync::Mutex;
 
@@ -30,11 +30,10 @@ pub(super) fn rules() -> Rules {
     }
     Rules {
         codes,
-        // Handoff, device move and return are refused `forbidden` in every
-        // state for the commands this driver builds so far (they need the
-        // full preparation protocol). Until the driver can get one admitted,
-        // a denial of them proves nothing about the state.
-        admissible_movements: vec!["session.consult".into()],
+        // The driver gets a consultation and a handoff admitted on a started
+        // call. A device move and a return still need more of their protocol
+        // than it speaks, so a denial of those proves nothing yet.
+        admissible_movements: vec!["session.consult".into(), "session.handoff".into()],
     }
 }
 
@@ -57,16 +56,86 @@ struct Member {
     http_token: String,
     http_scope: Scope,
     signed: Mutex<Option<CanonicalClient>>,
+    /// Added with the role "consultant"; in the Session only after `@admit`.
+    consultant: bool,
 }
 
 struct World {
-    f: Fixture,
+    /// Keeps the installation's directory for the length of the case.
+    temp: tempfile::TempDir,
+    config: CanonicalServerConfig,
+    admin: String,
+    http_address: std::net::SocketAddr,
+    /// The server inside this test process; `None` while a `connect serve`
+    /// child runs the installation (cases with a kill, until the kill).
+    server: Option<RunningCanonicalServer>,
+    child: Option<tokio::process::Child>,
     cid: String,
     members: Vec<Member>,
     records: std::sync::Mutex<BTreeMap<String, String>>,
     stream_revisions: std::sync::Mutex<BTreeMap<String, u64>>,
+    /// Connection -> (actor, the handle its audio stream was given).
+    handles: std::sync::Mutex<BTreeMap<String, (usize, u16)>>,
+    /// Handoff preparations whose offer completed. The host's snapshot does
+    /// not list them while they wait.
+    prepared: std::sync::Mutex<std::collections::BTreeSet<String>>,
     /// Somebody left or was revoked: who must be ready is no longer known.
     disturbed: std::sync::atomic::AtomicBool,
+}
+
+impl World {
+    fn http(&self, credential: &str) -> connect_client::application::ApplicationClientConfig {
+        connect_client::application::ApplicationClientConfig {
+            endpoint: self.http_address,
+            credential: credential.into(),
+            expires_at: chrono::Utc::now() + chrono::Duration::minutes(10),
+            timeout_ms: 10_000,
+        }
+    }
+    fn log(&self) -> String {
+        let text =
+            std::fs::read_to_string(self.temp.path().join("fuzz-server.log")).unwrap_or_default();
+        let tail: Vec<&str> = text.lines().rev().take(12).collect();
+        tail.into_iter().rev().collect::<Vec<_>>().join(" | ")
+    }
+}
+
+/// The installation as its own `connect serve` process, so it can be killed.
+async fn serve(
+    temp: &Path,
+    config: &CanonicalServerConfig,
+) -> Result<tokio::process::Child, String> {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let path = temp.join("fuzz-server.toml");
+    let log = temp.join("fuzz-server.log");
+    std::fs::write(&path, toml::to_string(config).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_connect"))
+        .args(["serve", "--config"])
+        .arg(&path)
+        .kill_on_drop(true)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::fs::File::create(&log).map_err(|e| e.to_string())?)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let ready = tokio::time::timeout(Duration::from_secs(60), async {
+        while let Ok(Some(line)) = lines.next_line().await {
+            if line.starts_with("http_json=") {
+                return true;
+            }
+        }
+        false
+    })
+    .await;
+    if !matches!(ready, Ok(true)) {
+        return Err(format!(
+            "the server process did not become ready: {ready:?}"
+        ));
+    }
+    // Keep draining, so the process can never block on this pipe.
+    tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+    Ok(child)
 }
 
 fn permits(scope: &Scope, kind: &str) -> bool {
@@ -176,7 +245,7 @@ fn resolve(world: &World, value: &Value) -> Value {
 /// The public snapshot as the host reads it, and the Session's revision.
 async fn snapshot(world: &World) -> Option<(Snapshot, u64)> {
     let host = &world.members[0];
-    let mut client = CanonicalHttpClient::open(http_config(&world.f, &host.http_token))
+    let mut client = CanonicalHttpClient::open(world.http(&host.http_token))
         .await
         .ok()?;
     let page = tokio::time::timeout(
@@ -206,27 +275,35 @@ async fn snapshot(world: &World) -> Option<(Snapshot, u64)> {
             _ => {}
         }
     }
-    // The snapshot shows the Session's invitation phase, not the chart's
-    // `Session.engagement`. Name only what the snapshot proves: ended; active
-    // while every member has a ready connection (the chart's
-    // `allAcceptedReady`); negotiating while an accepted member has never
-    // offered one and nobody has left or been revoked; otherwise unknown.
+    for name in world.prepared.lock().unwrap().iter() {
+        seen.connections
+            .entry(name.clone())
+            .or_insert_with(|| "prepared".into());
+    }
+    // The public state is "accepted" until audio flows both ways for
+    // everybody, then "active". "active" is claimed for the chart only while
+    // every member of the room proper still has a ready connection: a member
+    // who dropped puts the Session into its reconnect grace, which the
+    // snapshot does not show. Nothing is claimed after somebody left or was
+    // revoked while the call had not started.
     let of = |actor: usize| {
         let prefix = format!("a{actor}-");
         seen.connections
             .iter()
             .filter(move |(name, _)| name.starts_with(&prefix))
     };
-    let everyone = 0..world.members.len();
-    let all_ready = everyone
-        .clone()
-        .all(|actor| of(actor).any(|(_, state)| state == "ready"));
-    let somebody_never_came = everyone.clone().any(|actor| of(actor).next().is_none());
+    let all_ready = world
+        .members
+        .iter()
+        .enumerate()
+        .filter(|(_, member)| !member.consultant)
+        .all(|(actor, _)| of(actor).any(|(_, state)| state == "ready"));
+    drop(of);
     let disturbed = world.disturbed.load(std::sync::atomic::Ordering::Relaxed);
     seen.session = match public.as_deref() {
         Some("ended") => Some("ended".into()),
-        Some("accepted") if all_ready => Some("active".into()),
-        Some("accepted") if somebody_never_came && !disturbed => Some("negotiating".into()),
+        Some("active") if all_ready => Some("active".into()),
+        Some("accepted" | "ready") if !disturbed => Some("negotiating".into()),
         _ => None,
     };
     Some((seen, revision))
@@ -236,7 +313,7 @@ async fn snapshot(world: &World) -> Option<(Snapshot, u64)> {
 async fn alive(world: &World) -> bool {
     let host = &world.members[0];
     let read = async {
-        let mut client = CanonicalHttpClient::open(http_config(&world.f, &host.http_token)).await?;
+        let mut client = CanonicalHttpClient::open(world.http(&host.http_token)).await?;
         client
             .conversation_snapshot(&world.cid, serde_json::from_value(json!({})).unwrap())
             .await
@@ -342,6 +419,23 @@ async fn connect(world: &World, member: &Member, step: &Step) -> Outcome {
         let wire = frame.original();
         let ours = wire["in_reply_to"] == request.as_str();
         match frame.kind() {
+            "connection.answer" if ours => {
+                let handle = wire["payload"]["substrate_setup"]["streams"][0]["stream_local_id"]
+                    .as_u64()
+                    .and_then(|handle| u16::try_from(handle).ok());
+                if let Some(handle) = handle {
+                    let actor = world
+                        .members
+                        .iter()
+                        .position(|other| std::ptr::eq(other, member))
+                        .unwrap_or(0);
+                    world
+                        .handles
+                        .lock()
+                        .unwrap()
+                        .insert(connection.clone(), (actor, handle));
+                }
+            }
             "connection.offer" if wire["connid"] == connection.as_str() => {
                 let answered = client
                     .answer_connection_offer(&frame, callback_answer(&frame), &scope)
@@ -382,8 +476,7 @@ async fn offered(world: &World, member: &Member, operation: &str) -> Outcome {
     let until = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         let read = async {
-            let mut client =
-                CanonicalHttpClient::open(http_config(&world.f, &member.http_token)).await?;
+            let mut client = CanonicalHttpClient::open(world.http(&member.http_token)).await?;
             client
                 .operation_get(
                     operation,
@@ -407,9 +500,269 @@ async fn offered(world: &World, member: &Member, operation: &str) -> Outcome {
     }
 }
 
+/// A connection-scoped command over the signed peer, seen through: the
+/// server may ask the device for new media parameters before it finishes,
+/// and the device answers as a real one does.
+async fn control(
+    world: &World,
+    member: &Member,
+    step: &Step,
+    payload: Value,
+    scope: CommandScope,
+) -> Outcome {
+    let (Some(connection), Some(operation)) = (&step.connection, &step.operation) else {
+        return Outcome::NotSent {
+            why: "a connection command needs names".into(),
+        };
+    };
+    let mut slot = member.signed.lock().await;
+    let client = match signed_client(member, &mut slot).await {
+        Ok(client) => client,
+        Err(outcome) => return outcome,
+    };
+    let request = match client.send_value(&step.kind, payload, scope.clone()).await {
+        Ok(id) => id,
+        Err(error) => {
+            if !matches!(error, ClientError::Application(_) | ClientError::Protocol) {
+                retire(&mut slot);
+            }
+            return client_error(error);
+        }
+    };
+    let until = tokio::time::Instant::now() + STEP_DEADLINE;
+    let mut last = None;
+    let mut acked = false;
+    loop {
+        let terminal = matches!(&last, Some(Outcome::Reply { state, .. }) if !matches!(state.as_str(), "accepted" | "preparing" | "ready" | "committing"));
+        if acked && (terminal || last.is_none()) {
+            return last.unwrap_or(Outcome::Reply {
+                state: "acked".into(),
+                record: None,
+                problem: None,
+            });
+        }
+        let frame = match tokio::time::timeout_at(until, client.receive()).await {
+            Ok(Ok(frame)) => frame,
+            Ok(Err(error)) => {
+                retire(&mut slot);
+                return client_error(error);
+            }
+            Err(_) => {
+                retire(&mut slot);
+                return last.unwrap_or(Outcome::Timeout);
+            }
+        };
+        let wire = frame.original();
+        let ours = wire["in_reply_to"] == request.as_str();
+        match frame.kind() {
+            "connection.offer" if wire["connid"] == connection.as_str() => {
+                let answered = client
+                    .answer_connection_offer(&frame, callback_answer(&frame), &scope)
+                    .await;
+                if let Err(error) = answered {
+                    retire(&mut slot);
+                    return client_error(error);
+                }
+            }
+            "error" if ours => return refusal(&wire["payload"]),
+            "operation.updated" if wire["payload"]["operation_id"] == operation.as_str() => {
+                if let Some(revision) = wire["payload"]["result"]["stream_revision"].as_u64() {
+                    world
+                        .stream_revisions
+                        .lock()
+                        .unwrap()
+                        .insert(connection.clone(), revision);
+                }
+                last = Some(reply(&wire["payload"]));
+            }
+            "ack" if ours => acked = true,
+            _ => {}
+        }
+    }
+}
+
+fn audio(handle: u16, sequence: u32, ssrc: u32) -> Vec<u8> {
+    use rvoip_uctp::substrate::{pack_rtp_datagram, RtpDatagram, RtpMediaPayload};
+    pack_rtp_datagram(&RtpDatagram {
+        flags: 0,
+        stream_local_id: handle,
+        seq: sequence,
+        rtp: RtpMediaPayload {
+            payload: (0..160)
+                .map(|n| if n % 16 < 8 { 0x80 } else { 0x00 })
+                .collect::<Vec<u8>>()
+                .into(),
+            payload_type: 0,
+            sequence_number: sequence as u16,
+            timestamp: sequence.wrapping_mul(160),
+            ssrc,
+        },
+    })
+    .map(|bytes| bytes.to_vec())
+    .unwrap_or_default()
+}
+
+fn audible(bytes: &[u8]) -> bool {
+    rvoip_uctp::substrate::unpack_rtp_datagram(bytes).is_ok_and(|packet| {
+        packet.rtp.payload_type == 0 && !packet.rtp.payload.iter().all(|v| *v == 0xff || *v == 0x7f)
+    })
+}
+
+/// The speakers send audible audio on every ready connection of theirs while
+/// every actor with an open peer listens. Who heard at least a fifth of a
+/// second of it?
+async fn talk(world: &World, step: &Step, pre: Option<&Snapshot>) -> Outcome {
+    let speakers: Vec<usize> = step.payload["speakers"]
+        .as_array()
+        .map(|all| {
+            all.iter()
+                .filter_map(|n| n.as_u64().map(|n| n as usize))
+                .collect()
+        })
+        .unwrap_or_default();
+    let length = Duration::from_millis(step.payload["ms"].as_u64().unwrap_or(700).min(10_000));
+    let ready = |name: &str| {
+        // A prepared connection is not "ready" in the call, yet its device
+        // sends: that is how it proves its audio before a handoff.
+        // (The host's snapshot does not list it at all while it waits.)
+        pre.is_some_and(|seen| {
+            seen.connections.get(name).is_none_or(|state| {
+                !matches!(state.as_str(), "retired" | "ended" | "failed" | "closed")
+            })
+        })
+    };
+    if std::env::var_os("CONNECT_FUZZ_TRACE").is_some() {
+        eprintln!("fuzz talk sees {:?}", pre.map(|seen| &seen.connections));
+    }
+    let sending: Vec<(usize, u16)> = world
+        .handles
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(name, (actor, _))| speakers.contains(actor) && ready(name))
+        .map(|(_, entry)| *entry)
+        .collect();
+    let mut slots = Vec::new();
+    for member in &world.members {
+        slots.push(member.signed.lock().await);
+    }
+    let mut readers = Vec::new();
+    for (actor, slot) in slots.iter().enumerate() {
+        if let Some(reader) = slot.as_ref().and_then(|c| c.claim_native_datagrams().ok()) {
+            readers.push((actor, reader));
+        }
+    }
+    let until = tokio::time::Instant::now() + length;
+    let send = async {
+        let mut tick = tokio::time::interval(Duration::from_millis(20));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut sequence = 1u32;
+        while tokio::time::Instant::now() < until {
+            tick.tick().await;
+            for (actor, handle) in &sending {
+                if let Some(client) = slots[*actor].as_ref() {
+                    let packet = audio(*handle, sequence, 0x4736_0b00 + *actor as u32);
+                    let _ = client.send_native_media_datagram(&packet);
+                }
+            }
+            sequence = sequence.wrapping_add(1);
+        }
+    };
+    let listen = futures_util::future::join_all(readers.iter_mut().map(|(actor, reader)| {
+        let actor = *actor;
+        async move {
+            let mut heard = 0usize;
+            while let Ok(Ok(bytes)) = tokio::time::timeout_at(until, reader.receive()).await {
+                heard += usize::from(audible(&bytes));
+            }
+            (actor, heard)
+        }
+    }));
+    let ((), counts) = futures_util::future::join(send, listen).await;
+    let mut sent: Vec<usize> = sending.iter().map(|entry| entry.0).collect();
+    sent.dedup();
+    Outcome::Heard {
+        listening: counts.iter().map(|(actor, _)| *actor).collect(),
+        listeners: counts
+            .into_iter()
+            .filter(|(_, heard)| *heard >= 10)
+            .map(|(actor, _)| actor)
+            .collect(),
+        sent,
+    }
+}
+
+/// The host invites a consultant into the Session and the consultant
+/// accepts, both over their signed peers as the handoff tests do.
+async fn admit(world: &World, member: &Member, step: &Step) -> Outcome {
+    let operation = step.operation.clone().unwrap_or_else(|| "admit".into());
+    let capabilities = json!({"audio":["g.711-mu"]});
+    let request = |operation_id: String, revision: u64, action: Action| Request {
+        operation_id,
+        conversation_id: world.cid.clone(),
+        session_id: SESSION.into(),
+        by_participant: None,
+        expected_revision: Some(revision),
+        action,
+    };
+    let host = &world.members[0];
+    for (who, invite) in [(host, true), (member, false)] {
+        let Some((_, revision)) = snapshot(world).await else {
+            return Outcome::Timeout;
+        };
+        let command = if invite {
+            request(
+                operation.clone(),
+                revision,
+                Action::Invite {
+                    participants: vec![member.participant.clone()],
+                    medium: "voice".into(),
+                    intent: "conference".into(),
+                    capabilities: capabilities.clone(),
+                },
+            )
+        } else {
+            request(
+                format!("{operation}-accept"),
+                revision,
+                Action::Accept {
+                    capabilities: capabilities.clone(),
+                },
+            )
+        };
+        let mut slot = who.signed.lock().await;
+        let client = match signed_client(who, &mut slot).await {
+            Ok(client) => client,
+            Err(outcome) => return outcome,
+        };
+        match tokio::time::timeout(STEP_DEADLINE, client.session_command(command)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => {
+                if !matches!(error, ClientError::Application(_)) {
+                    retire(&mut slot);
+                }
+                return client_error(error);
+            }
+            Err(_) => {
+                retire(&mut slot);
+                return Outcome::Timeout;
+            }
+        }
+    }
+    Outcome::Done
+}
+
 async fn wire(world: &World, member: &Member, step: &Step, topology: u64) -> Outcome {
     let payload = resolve(world, &step.payload);
     let mut scope = scope_for(world, step, topology);
+    if step.transport == Transport::Signed
+        && matches!(
+            step.kind.as_str(),
+            "stream.subscribe" | "stream.unsubscribe" | "connection.update"
+        )
+    {
+        return control(world, member, step, payload, scope).await;
+    }
     if step.kind == "operation.get" {
         scope.session_id = None;
     }
@@ -420,8 +773,7 @@ async fn wire(world: &World, member: &Member, step: &Step, topology: u64) -> Out
     let result = match step.transport {
         Transport::Http => {
             let work = async {
-                let mut client =
-                    CanonicalHttpClient::open(http_config(&world.f, &member.http_token)).await?;
+                let mut client = CanonicalHttpClient::open(world.http(&member.http_token)).await?;
                 client.request_value(&step.kind, payload, scope).await
             };
             match tokio::time::timeout(STEP_DEADLINE, work).await {
@@ -457,6 +809,11 @@ async fn wire(world: &World, member: &Member, step: &Step, topology: u64) -> Out
     };
     match result {
         Ok(batch) => {
+            if step.kind == "operation.get" && std::env::var_os("CONNECT_FUZZ_TRACE").is_some() {
+                for frame in &batch.frames {
+                    eprintln!("fuzz record {}", frame.original()["payload"]);
+                }
+            }
             let outcome = batch_outcome(&batch.frames, operation.as_deref());
             if let Some(update) = batch
                 .frames
@@ -482,8 +839,13 @@ async fn wire(world: &World, member: &Member, step: &Step, topology: u64) -> Out
 }
 
 async fn revoke(world: &World, member: &Member) -> Outcome {
-    let store = world.f.server.store.clone();
-    let admin_token = world.f.admin.clone();
+    let Some(server) = &world.server else {
+        return Outcome::NotSent {
+            why: "no revocation while the server is its own process".into(),
+        };
+    };
+    let store = server.store.clone();
+    let admin_token = world.admin.clone();
     let tokens = [member.http_token.clone(), member.config.credential.clone()];
     let done = tokio::task::spawn_blocking(move || {
         let admin = store.authenticate(&admin_token)?;
@@ -518,6 +880,8 @@ async fn step(
     };
     let outcome = match step.kind.as_str() {
         CONNECT | PREPARE => connect(world, member, step).await,
+        TALK => talk(world, step, pre.as_ref().map(|seen| &seen.0)).await,
+        ADMIT => admit(world, member, step).await,
         REVOKE => revoke(world, member).await,
         kind if kind.starts_with('@') => Outcome::NotSent {
             why: format!("{kind} is not for this driver"),
@@ -538,6 +902,13 @@ async fn step(
             .unwrap()
             .entry(operation.clone())
             .or_insert_with(|| record.clone());
+    }
+    if step.kind == PREPARE
+        && matches!(&outcome, Outcome::Reply { state, .. } if state == "completed")
+    {
+        if let Some(connection) = &step.connection {
+            world.prepared.lock().unwrap().insert(connection.clone());
+        }
     }
     if matches!(step.kind.as_str(), "session.update" | REVOKE)
         && matches!(outcome, Outcome::Reply { .. } | Outcome::Done)
@@ -569,12 +940,70 @@ async fn step(
 }
 
 async fn build(case: &Case) -> World {
-    let scopes: Vec<Scope> = (0..case.actors())
+    let ordinary = 2 + case.extras;
+    let mut scopes: Vec<Scope> = (0..ordinary)
         .map(|actor| full_scope(!case.unscoped.contains(&actor)))
         .collect();
-    let r = room(scopes[1].clone(), scopes[2..].to_vec()).await;
+    let mut r = room(scopes[1].clone(), scopes[2..].to_vec()).await;
     let store = r.f.server.store.clone();
     let expires = chrono::Utc::now().timestamp() + 3600;
+    let mut participants = r.participants.clone();
+    let mut late = Vec::new();
+    for index in 0..case.consultants {
+        // As the handoff tests add an agent: a person with the role
+        // "consultant", whose device may subscribe and hand the call on.
+        let name = format!("fuzz-consultant-{index}");
+        let admin = store.authenticate(&r.f.admin).unwrap().credential_id;
+        let ProvisioningOutcome::Identity { identity_id, .. } = store
+            .execute_provisioning(
+                &admin,
+                ProvisioningCommand::Identity {
+                    operation_id: format!("{name}-identity"),
+                    alias: name.clone(),
+                    kind: IdentityKind::Human,
+                    display_name: None,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("identity outcome")
+        };
+        let rooms = r.host.list_conversations(Default::default()).await.unwrap();
+        let revision = rooms
+            .conversations
+            .into_iter()
+            .find(|room| room.id == r.cid)
+            .unwrap()
+            .revision;
+        let added = r
+            .host
+            .participant_change(
+                &r.cid,
+                &format!("add-{name}"),
+                Some(revision),
+                serde_json::from_value(json!({"type":"conversation.participant.add",
+                    "payload":{"identity_id":identity_id,"kind":"human","role":"consultant"}}))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        let connect_client::membership::MembershipOutcome::Participant { participant, .. } = added
+        else {
+            panic!("membership outcome")
+        };
+        participants.insert(identity_id.clone(), participant.participant_id);
+        let scope = full_scope(true);
+        let config = identities::party_with_scope(
+            &r.f,
+            &identity_id,
+            120 + index,
+            vec!["audio".into()],
+            scope.clone(),
+        );
+        let client = CanonicalClient::open(config.clone()).await.unwrap();
+        scopes.push(scope);
+        late.push((identity_id, config, client));
+    }
     let mut parts = vec![
         (r.f.client.identity_id.clone(), r.f.client.clone(), r.host),
         (r.f.peer.identity_id.clone(), r.guest_config, r.guest),
@@ -582,6 +1011,7 @@ async fn build(case: &Case) -> World {
     for (client, config, identity) in r.extras {
         parts.push((identity, config, client));
     }
+    parts.extend(late);
     let mut members = Vec::new();
     for (actor, (identity, config, client)) in parts.into_iter().enumerate() {
         let http_scope = scopes[actor].clone();
@@ -591,28 +1021,43 @@ async fn build(case: &Case) -> World {
             .token;
         let signed_scope = store.authenticate(&config.credential).unwrap().scope;
         members.push(Member {
-            participant: r.participants[&identity].clone(),
+            participant: participants[&identity].clone(),
             identity,
             config,
             signed_scope,
             http_token,
             http_scope,
             signed: Mutex::new(Some(client)),
+            consultant: actor >= ordinary,
         });
     }
+    let f = r.f;
     World {
-        f: r.f,
+        temp: f.temp,
+        config: f.config,
+        admin: f.admin,
+        http_address: f.server.http_address.unwrap(),
+        server: Some(f.server),
+        child: None,
         cid: r.cid,
         members,
         records: Default::default(),
         stream_revisions: Default::default(),
+        handles: Default::default(),
+        prepared: Default::default(),
         disturbed: Default::default(),
     }
 }
 
 /// When the case has gone quiet, read every admitted operation as its
 /// submitter until it is closed or the deadline passes.
-async fn settle(world: &World, case: &Case, observations: &mut [Observation], revoked: &[usize]) {
+async fn settle(
+    world: &World,
+    case: &Case,
+    observations: &mut [Observation],
+    revoked: &[usize],
+    before: usize,
+) {
     let quiet = std::env::var("CONNECT_FUZZ_QUIET")
         .ok()
         .and_then(|text| text.parse().ok())
@@ -620,18 +1065,27 @@ async fn settle(world: &World, case: &Case, observations: &mut [Observation], re
         .unwrap_or(QUIET_DEADLINE);
     let until = tokio::time::Instant::now() + quiet;
     for seen in observations.iter_mut() {
+        if seen.step >= before || seen.settled.is_some() {
+            continue;
+        }
         let step = &case.steps[seen.step];
-        let (Some(operation), Outcome::Reply { .. }) = (&step.operation, &seen.outcome) else {
+        // An answer lost in a kill proves nothing either way: the record,
+        // when there is one, is judged like an admitted operation's.
+        let lost = matches!(seen.outcome, Outcome::Lost { .. } | Outcome::Timeout);
+        let (Some(operation), true) = (
+            &step.operation,
+            matches!(seen.outcome, Outcome::Reply { .. }) || lost,
+        ) else {
             continue;
         };
         if revoked.contains(&step.actor) || (step.is_wire() && step.kind == "operation.get") {
             continue;
         }
+
         let member = &world.members[step.actor];
         loop {
             let read = async {
-                let mut client =
-                    CanonicalHttpClient::open(http_config(&world.f, &member.http_token)).await?;
+                let mut client = CanonicalHttpClient::open(world.http(&member.http_token)).await?;
                 client
                     .operation_get(
                         operation,
@@ -653,6 +1107,9 @@ async fn settle(world: &World, case: &Case, observations: &mut [Observation], re
                 Some("accepted" | "preparing" | "ready" | "committing")
             );
             if !open || tokio::time::Instant::now() >= until {
+                if std::env::var_os("CONNECT_FUZZ_TRACE").is_some() {
+                    eprintln!("fuzz settled step {} {operation}: {state:?}", seen.step);
+                }
                 seen.settled = state;
                 break;
             }
@@ -676,8 +1133,7 @@ async fn end_session(world: &World, revoked: &[usize]) -> bool {
             continue;
         }
         let work = async {
-            let mut client =
-                CanonicalHttpClient::open(http_config(&world.f, &member.http_token)).await?;
+            let mut client = CanonicalHttpClient::open(world.http(&member.http_token)).await?;
             client
                 .request_value(
                     "session.end",
@@ -699,16 +1155,139 @@ async fn end_session(world: &World, revoked: &[usize]) -> bool {
         .is_some_and(|(seen, _)| seen.session.as_deref() == Some("ended"))
 }
 
+/// Hand the installation to a `connect serve` child, on the same addresses.
+async fn hand_to_a_process(world: &mut World) -> Result<(), String> {
+    for member in &world.members {
+        retire(&mut *member.signed.lock().await);
+    }
+    let server = world.server.take().ok_or("no server to hand over")?;
+    world.config.bind = server.address;
+    world.config.http_bind = Some(world.http_address);
+    // Short, so that a case can wait for the lost call's grace to pass.
+    world.config.session_reconnect_grace_seconds = 3;
+    server.shutdown().await.map_err(|e| format!("{e:?}"))?;
+    world.child = Some(serve(world.temp.path(), &world.config).await?);
+    Ok(())
+}
+
+/// Kill the server process after `delay`, without any warning to it.
+async fn kill(child: &mut tokio::process::Child, delay: Duration) -> Result<(), String> {
+    tokio::time::sleep(delay).await;
+    if let Ok(Some(status)) = child.try_wait() {
+        return Err(format!(
+            "the server process had already stopped by itself: {status}"
+        ));
+    }
+    child.kill().await.map_err(|e| e.to_string())
+}
+
 pub(super) async fn run(case: &Case) -> Run {
-    let world = build(case).await;
+    let mut world = build(case).await;
     let mut observations: Vec<Observation> = Vec::new();
     let mut findings = Vec::new();
     let mut revoked = Vec::new();
+    let mut restarted = false;
     let mut index = 0;
+    if case.steps.iter().any(|step| step.kind == KILL) {
+        if let Err(why) = hand_to_a_process(&mut world).await {
+            findings.push(Finding {
+                check: "C1".into(),
+                step: 0,
+                what: format!("{why}: {}", world.log()),
+            });
+            return Run {
+                observations,
+                findings,
+            };
+        }
+    }
     while index < case.steps.len() {
         let first = &case.steps[index];
         let together = first.with_next && index + 1 < case.steps.len();
         let pre = snapshot(&world).await;
+        if first.kind == KILL {
+            let Some(mut child) = world.child.take() else {
+                // A second kill in one case: the server is in this process.
+                observations.push(Observation {
+                    step: index,
+                    outcome: Outcome::NotSent {
+                        why: "one kill per case".into(),
+                    },
+                    pre: pre.map(|seen| seen.0),
+                    alive: alive(&world).await,
+                    settled: None,
+                    in_scope: true,
+                    after_restart: restarted,
+                });
+                index += 1;
+                continue;
+            };
+            let delay = Duration::from_millis(first.payload["after_ms"].as_u64().unwrap_or(0));
+            let (killed, raced) = if together {
+                let second = &case.steps[index + 1];
+                let (killed, raced) = futures_util::future::join(
+                    kill(&mut child, delay),
+                    step(&world, index + 1, second, pre.clone()),
+                )
+                .await;
+                (killed, Some(raced))
+            } else {
+                (kill(&mut child, delay).await, None)
+            };
+            for member in &world.members {
+                retire(&mut *member.signed.lock().await);
+            }
+            if let Err(why) = &killed {
+                findings.push(Finding {
+                    check: "C1".into(),
+                    step: index,
+                    what: format!("{why}: {}", world.log()),
+                });
+            }
+            let started = tokio::time::timeout(
+                Duration::from_secs(90),
+                RunningCanonicalServer::start(world.config.clone()),
+            )
+            .await;
+            let outcome = match started {
+                Ok(Ok(server)) => {
+                    world.server = Some(server);
+                    Outcome::Done
+                }
+                Ok(Err(error)) => Outcome::Lost {
+                    why: format!("the successor did not open the killed server's state: {error:?}"),
+                },
+                Err(_) => Outcome::Timeout,
+            };
+            restarted = true;
+            let answers = world.server.is_some() && alive(&world).await;
+            if let Outcome::Lost { why } = &outcome {
+                findings.push(Finding {
+                    check: "C7".into(),
+                    step: index,
+                    what: why.clone(),
+                });
+            }
+            observations.push(Observation {
+                step: index,
+                outcome,
+                pre: pre.map(|seen| seen.0),
+                alive: answers,
+                settled: None,
+                in_scope: true,
+                after_restart: false,
+            });
+            index += 1;
+            if let Some(mut raced) = raced {
+                raced.alive = answers;
+                observations.push(raced);
+                index += 1;
+            }
+            if !answers {
+                break;
+            }
+            continue;
+        }
         let mut batch = if together {
             let second = &case.steps[index + 1];
             let (a, b) = futures_util::future::join(
@@ -724,23 +1303,61 @@ pub(super) async fn run(case: &Case) -> Run {
         let answers = alive(&world).await;
         for seen in &mut batch {
             seen.alive = answers;
+            seen.after_restart = restarted;
             if case.steps[seen.step].kind == REVOKE && seen.outcome == Outcome::Done {
                 revoked.push(case.steps[seen.step].actor);
             }
         }
         observations.extend(batch);
         if !answers {
+            if world.child.is_some() {
+                findings.push(Finding {
+                    check: "C1".into(),
+                    step: index - 1,
+                    what: format!("server process log: {}", world.log()),
+                });
+            }
             break;
         }
     }
     let last = case.steps.len().saturating_sub(1);
-    if observations.last().is_none_or(|seen| seen.alive) && end_session(&world, &revoked).await {
-        settle(&world, case, &mut observations, &revoked).await;
+    if observations.last().is_none_or(|seen| seen.alive) {
+        // After a kill nothing admitted before it may stay open, whether or
+        // not anybody can still end the Session.
+        // or not anybody ends the Session: the successor owes that by
+        // itself, once the reconnect grace of the lost call has passed.
+        if restarted {
+            let killed = case
+                .steps
+                .iter()
+                .position(|step| step.kind == KILL)
+                .unwrap_or(0);
+            // The command sent into the kill counts as before it.
+            let before = killed + 1 + usize::from(case.steps[killed].with_next);
+            settle(&world, case, &mut observations, &revoked, before).await;
+        }
+        let ended = end_session(&world, &revoked).await;
+        if std::env::var_os("CONNECT_FUZZ_TRACE").is_some() {
+            eprintln!("fuzz end: Session ended={ended} restarted={restarted}");
+        }
+        if ended {
+            settle(&world, case, &mut observations, &revoked, usize::MAX).await;
+        }
     }
     for member in &world.members {
         retire(&mut *member.signed.lock().await);
     }
-    match tokio::time::timeout(Duration::from_secs(60), world.f.server.shutdown()).await {
+    if let Some(mut child) = world.child.take() {
+        // A case whose kill step was never reached.
+        let _ = child.kill().await;
+    }
+    let Some(server) = world.server.take() else {
+        return Run {
+            observations,
+            findings,
+        };
+    };
+    match tokio::time::timeout(Duration::from_secs(60), server.shutdown()).await {
         Ok(Ok(())) => {}
         Ok(Err(error)) => findings.push(Finding {
             check: "C1".into(),

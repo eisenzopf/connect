@@ -4,7 +4,7 @@
 //! C1 alive, C2 known code, C3 right class of answer, C4 chart admission,
 //! C5 every admitted operation finishes. C7 (restart) reuses C3 and C5 on the
 //! observations made after the restart.
-use crate::case::{Case, Rev, Step, Transport, KILL, REVOKE};
+use crate::case::{stream_name, Case, Rev, Step, Transport, KILL, REVOKE, TALK};
 use crate::chart::Chart;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,6 +36,16 @@ pub enum Outcome {
     Lost { why: String },
     /// A driver action that worked.
     Done,
+    /// After `@talk`: the actors who received audible audio.
+    Heard {
+        listeners: Vec<usize>,
+        /// Actors whose device was open and reading while the others spoke.
+        #[serde(default)]
+        listening: Vec<usize>,
+        /// Speakers that had a connection to send on.
+        #[serde(default)]
+        sent: Vec<usize>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -131,7 +141,12 @@ pub fn check(
             restarted = true;
         }
         // C1: the server answers, and goes on answering.
-        if seen.outcome == Outcome::Timeout {
+        // (A command sent into a kill may wait for an answer that never
+        // comes: that is the kill, not a hang.)
+        let into_a_kill = index
+            .checked_sub(1)
+            .is_some_and(|prior| case.steps[prior].kind == KILL && case.steps[prior].with_next);
+        if seen.outcome == Outcome::Timeout && !into_a_kill {
             findings.push(finding(
                 "C1",
                 index,
@@ -150,6 +165,10 @@ pub fn check(
         }
         if step.kind == REVOKE && seen.outcome == Outcome::Done {
             revoked.insert(step.actor);
+            continue;
+        }
+        if step.kind == TALK {
+            audience(&mut findings, case, &by_step, index, step, seen, &revoked);
             continue;
         }
         if !step.is_wire() {
@@ -317,6 +336,207 @@ pub fn check(
     findings
 }
 
+/// C6: sound reaches only its audience. Judged for one speaker at a time,
+/// because mixed audio does not say whose it is. A listener is outside the
+/// audience when its credential was revoked, when it never had an admitted
+/// subscription to a stream of the speaker and was never the target of an
+/// admitted handoff, or when the speaker is in a private consultation that
+/// completed and has not been returned, handed off or ended, and the listener
+/// is not one of its private participants.
+fn audience(
+    findings: &mut Vec<Finding>,
+    case: &Case,
+    by_step: &BTreeMap<usize, &Observation>,
+    index: usize,
+    step: &Step,
+    seen: &Observation,
+    revoked: &BTreeSet<usize>,
+) {
+    let Outcome::Heard {
+        listeners,
+        listening,
+        sent,
+    } = &seen.outcome
+    else {
+        return;
+    };
+    let speakers: Vec<usize> = step.payload["speakers"]
+        .as_array()
+        .map(|all| {
+            all.iter()
+                .filter_map(|n| n.as_u64().map(|n| n as usize))
+                .collect()
+        })
+        .unwrap_or_default();
+    let [speaker] = speakers[..] else {
+        return;
+    };
+    let admitted = |at: usize| matches!(by_step.get(&at).map(|seen| &seen.outcome), Some(Outcome::Reply { state, .. }) if state != "failed" && state != "cancelled");
+    let completed = |at: usize| matches!(by_step.get(&at).map(|seen| &seen.outcome), Some(Outcome::Reply { state, .. }) if state == "completed");
+    let prior = || case.steps[..index].iter().enumerate();
+    let person = |actor: usize| format!("$p{actor}");
+    // The last private consultation of the speaker that is still standing.
+    let mut private: Option<Vec<String>> = None;
+    for (at, earlier) in prior() {
+        match earlier.kind.as_str() {
+            "session.consult" if completed(at) => {
+                let people: Vec<String> = earlier.payload["private_participants"]
+                    .as_array()
+                    .map(|all| {
+                        all.iter()
+                            .filter_map(|v| v.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if people.contains(&person(speaker)) {
+                    private = Some(people);
+                }
+            }
+            "session.consult.return" | "session.handoff" | "session.end" | KILL
+                if admitted(at) || earlier.kind == KILL =>
+            {
+                private = None;
+            }
+            _ => {}
+        }
+    }
+    for listener in listeners.iter().copied().filter(|l| *l != speaker) {
+        let why = if revoked.contains(&listener) {
+            Some("its credential was revoked".to_owned())
+        } else if private
+            .as_ref()
+            .is_some_and(|people| !people.contains(&person(listener)))
+        {
+            Some("the speaker is in a private consultation without it".to_owned())
+        } else {
+            // After a handoff the target stands where the source stood: who
+            // heard the source hears the target.
+            let mut voices = vec![speaker];
+            for (at, earlier) in prior() {
+                if earlier.kind == "session.handoff"
+                    && admitted(at)
+                    && earlier.payload["target_participant"] == person(speaker).as_str()
+                {
+                    voices.push(earlier.actor);
+                }
+            }
+            let subscribed = prior().any(|(at, earlier)| {
+                earlier.actor == listener
+                    && earlier.kind == "stream.subscribe"
+                    && admitted(at)
+                    && earlier.payload["subscriptions"]
+                        .as_array()
+                        .is_some_and(|all| {
+                            all.iter().any(|entry| {
+                                entry["strm_id"].as_str().is_some_and(|stream| {
+                                    owner(stream).is_some_and(|who| voices.contains(&who))
+                                        && stream.ends_with(&stream_name("")[..])
+                                })
+                            })
+                        })
+            });
+            let moved_in = prior().any(|(at, earlier)| {
+                matches!(earlier.kind.as_str(), "session.handoff" | "session.consult")
+                    && admitted(at)
+                    && (earlier.payload["target_participant"] == person(listener).as_str()
+                        // Who hands a call on and stays to observe goes on
+                        // hearing it.
+                        || (earlier.actor == listener && earlier.payload["outgoing"] == "observe")
+                        || earlier.payload["private_participants"]
+                            .as_array()
+                            .is_some_and(|all| all.iter().any(|v| v == person(listener).as_str())))
+            });
+            (!subscribed && !moved_in).then(|| {
+                "it never subscribed to the speaker and no handoff or consultation brought it in"
+                    .to_owned()
+            })
+        };
+        if let Some(why) = why {
+            findings.push(finding(
+                "C6",
+                index,
+                format!("actor {listener} heard actor {speaker}, but {why}"),
+            ));
+        }
+    } // C8: nobody loses sound through other people's commands. A listener
+      // who heard this speaker before, whose device is still open on a ready
+      // connection, who subscribed and never unsubscribed, and who is no party
+      // to any movement, still hears a speaker who is not muted, not handed
+      // away and not in a private consultation.
+    if !sent.contains(&speaker) || private.is_some() {
+        return;
+    }
+    let touched = |actor: usize, kinds: &[&str]| {
+        prior().any(|(at, earlier)| {
+            earlier.actor == actor && kinds.contains(&earlier.kind.as_str()) && admitted(at)
+        })
+    };
+    let ended = prior().any(|(at, earlier)| {
+        earlier.kind == KILL
+            || (matches!(earlier.kind.as_str(), "session.end" | "session.update") && admitted(at))
+    });
+    let speaker_quiet = touched(
+        speaker,
+        &[
+            "connection.update",
+            "connection.end",
+            "session.handoff",
+            "connection.replace",
+        ],
+    );
+    if ended || speaker_quiet || revoked.contains(&speaker) {
+        return;
+    }
+    let ready = |actor: usize| {
+        seen.pre.as_ref().is_some_and(|pre| {
+            pre.connections
+                .iter()
+                .any(|(name, state)| owner(name) == Some(actor) && state == "ready")
+        })
+    };
+    for listener in listening.iter().copied() {
+        if listener == speaker
+            || listeners.contains(&listener)
+            || revoked.contains(&listener)
+            || !ready(listener)
+            || touched(
+                listener,
+                &[
+                    "stream.unsubscribe",
+                    "connection.end",
+                    "connection.update",
+                    "session.handoff",
+                    "session.consult",
+                    "connection.replace",
+                ],
+            )
+        {
+            continue;
+        }
+        let heard_before = prior().any(|(at, earlier)| {
+            earlier.kind == TALK
+                && earlier.payload["speakers"]
+                    .as_array()
+                    .is_some_and(|all| all.iter().any(|n| n.as_u64() == Some(speaker as u64)))
+                && matches!(by_step.get(&at).map(|seen| &seen.outcome), Some(Outcome::Heard { listeners, .. }) if listeners.contains(&listener))
+        });
+        let in_private = prior().any(|(at, earlier)| {
+            earlier.kind == "session.consult"
+                && admitted(at)
+                && earlier.payload["private_participants"]
+                    .as_array()
+                    .is_some_and(|all| all.iter().any(|v| v == person(listener).as_str()))
+        });
+        if heard_before && !in_private {
+            findings.push(finding(
+                "C8",
+                index,
+                format!("actor {listener} heard actor {speaker} before and no longer does, though neither gave a command that ends it"),
+            ));
+        }
+    }
+}
+
 /// The actor of a connection named by the generator's convention `a<N>-c<K>`.
 fn owner(connection: &str) -> Option<usize> {
     connection
@@ -352,10 +572,16 @@ fn holds_the_right(step: &Step, seen: &Observation, rules: &Rules) -> bool {
             return false;
         }
     }
-    let connected = |actor: usize| {
+    // A consultant waits with a prepared connection: that is its presence.
+    let prepared = |name: &str| {
         pre.connections
-            .iter()
-            .any(|(name, state)| owner(name) == Some(actor) && state == "ready")
+            .get(name)
+            .is_some_and(|state| state == "prepared")
+    };
+    let connected = |actor: usize| {
+        pre.connections.iter().any(|(name, state)| {
+            owner(name) == Some(actor) && (state == "ready" || state == "prepared")
+        })
     };
     fn names(value: &serde_json::Value, out: &mut Vec<(String, String)>, key: &str) {
         match value {
@@ -375,6 +601,8 @@ fn holds_the_right(step: &Step, seen: &Observation, rules: &Rules) -> bool {
             .and_then(|n| n.parse::<usize>().ok())
         {
             connected(actor)
+        } else if key == "candidate_connid" && step.kind == "session.handoff" {
+            prepared(text)
         } else if key.ends_with("connid") {
             ready(text)
         } else {
@@ -417,6 +645,8 @@ fn reuse(
             Outcome::Refused { code } if busy(code) => {}
             // Validation comes before the digest is compared.
             Outcome::Refused { code } if rules.status(code) == Some(400) => {}
+            // So does a transport that does not carry the command at all.
+            Outcome::Refused { code } if code == "unsupported-command" => {}
             Outcome::Refused { code } if signed_revision && denies(code) => {}
             Outcome::NotSent { .. } | Outcome::Lost { .. } | Outcome::Timeout => {}
             other => findings.push(finding(
@@ -453,7 +683,8 @@ mod tests {
         Case {
             format: FORMAT,
             seed: 0,
-            extras: 0,
+            extras: 1,
+            consultants: 0,
             unscoped: vec![],
             steps,
         }
@@ -502,6 +733,126 @@ mod tests {
             session: Some(state.into()),
             connections: BTreeMap::new(),
         })
+    }
+
+    fn talk(speaker: usize) -> Step {
+        Step {
+            payload: json!({"speakers": [speaker], "ms": 600}),
+            ..step(TALK, None)
+        }
+    }
+    fn by(actor: usize, mut step: Step, payload: serde_json::Value) -> Step {
+        step.actor = actor;
+        step.payload = payload;
+        step
+    }
+    fn heard(listeners: &[usize]) -> Outcome {
+        Outcome::Heard {
+            listeners: listeners.to_vec(),
+            listening: vec![0, 1, 2],
+            sent: vec![0, 1, 2],
+        }
+    }
+
+    #[test]
+    fn c6_sound_reaches_only_subscribers_and_never_the_revoked() {
+        let subscribe = json!({"subscriptions": [{"strm_id": "a0-c0-voice"}]});
+        let case = case(vec![
+            by(1, step("stream.subscribe", Some("s1")), subscribe.clone()),
+            talk(0),
+            by(1, step(REVOKE, None), json!(null)),
+            talk(0),
+        ]);
+        // Actor 1 subscribed: hearing is right. Actor 2 never did.
+        let run = [
+            seen(0, reply("completed", "r1")),
+            seen(1, heard(&[1, 2])),
+            seen(2, Outcome::Done),
+            seen(3, heard(&[1])),
+        ];
+        let found = check(&case, &run, &rules(), &Chart::load().expect("chart"));
+        let told: Vec<(String, usize)> = found.iter().map(|f| (f.check.clone(), f.step)).collect();
+        assert_eq!(
+            told,
+            vec![("C6".to_owned(), 1), ("C6".to_owned(), 3)],
+            "{found:?}"
+        );
+        // Nobody outside the audience heard: clean.
+        let run = [
+            seen(0, reply("completed", "r1")),
+            seen(1, heard(&[1])),
+            seen(2, Outcome::Done),
+            seen(3, heard(&[])),
+        ];
+        assert!(checks(&case, &run).is_empty());
+    }
+    #[test]
+    fn c8_a_bystander_who_stops_hearing_is_found() {
+        let hears = |stream: &str| json!({"subscriptions": [{"strm_id": stream}]});
+        let handoff = json!({"target_participant": "$p9", "outgoing": "leave"});
+        let mut case = case(vec![
+            by(
+                0,
+                step("stream.subscribe", Some("s0")),
+                hears("a2-c0-voice"),
+            ),
+            talk(2),
+            by(1, step("session.handoff", Some("h")), handoff),
+            talk(2),
+        ]);
+        case.extras = 1;
+        let mut after = seen(3, heard(&[]));
+        after.pre = Some(Snapshot {
+            session: Some("active".into()),
+            connections: [("a0-c0".to_owned(), "ready".to_owned())].into(),
+        });
+        let run = [
+            seen(0, reply("completed", "r1")),
+            seen(1, heard(&[0])),
+            seen(2, reply("completed", "r2")),
+            after.clone(),
+        ];
+        assert_eq!(checks(&case, &run), vec!["C8"]);
+        // Still heard: clean. Gave up the subscription itself: clean.
+        let mut still = run.clone();
+        still[3].outcome = heard(&[0]);
+        assert!(checks(&case, &still).is_empty());
+        case.steps[2] = by(0, step("stream.unsubscribe", Some("u")), json!({}));
+        assert!(checks(&case, &run).is_empty());
+    }
+    #[test]
+    fn c6_a_private_consultation_is_not_heard_by_the_held_caller() {
+        let hears = |stream: &str| json!({"subscriptions": [{"strm_id": stream}]});
+        let consult = json!({"retained_connid": "a1-c0", "private_participants": ["$p0", "$p2"]});
+        let case = case(vec![
+            by(
+                1,
+                step("stream.subscribe", Some("s1")),
+                hears("a0-c0-voice"),
+            ),
+            by(
+                2,
+                step("stream.subscribe", Some("s2")),
+                hears("a0-c0-voice"),
+            ),
+            by(0, step("session.consult", Some("c")), consult),
+            talk(0),
+            by(0, step("session.consult.return", Some("r")), json!({})),
+            talk(0),
+        ]);
+        let run = |state: &str| {
+            [
+                seen(0, reply("completed", "r1")),
+                seen(1, reply("completed", "r2")),
+                seen(2, reply(state, "r3")),
+                seen(3, heard(&[1, 2])),
+                seen(4, reply("completed", "r4")),
+                seen(5, heard(&[1, 2])),
+            ]
+        };
+        assert_eq!(checks(&case, &run("completed")), vec!["C6"]);
+        // A consultation that is only accepted has isolated nobody yet.
+        assert!(checks(&case, &run("accepted")).is_empty());
     }
 
     #[test]
