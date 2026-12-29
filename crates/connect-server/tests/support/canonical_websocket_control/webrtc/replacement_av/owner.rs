@@ -8,20 +8,20 @@ use tokio::time::{timeout, Instant};
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "explicit local VP8 decoder and fixture set"]
 async fn a_signed_owner_decodes_private_and_public_video() {
-    scenario(false, false, None).await;
+    scenario(false, false, None, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "explicit local VP8 decoder and fixture set"]
 async fn a_signed_owner_bridges_the_same_receiver_across_the_cut() {
-    scenario(true, false, None).await;
+    scenario(true, false, None, false).await;
 }
 
 #[cfg(feature = "test-support")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "explicit local VP8 decoder and fixture set"]
 async fn a_signed_owner_cancels_after_old_video_seal_and_resumes_the_same_receivers() {
-    scenario(false, true, None).await;
+    scenario(false, true, None, false).await;
 }
 
 #[cfg(feature = "test-support")]
@@ -42,21 +42,36 @@ mod pre_cut;
 mod receipt;
 #[path = "owner/restart.rs"]
 mod restart;
+#[cfg(feature = "test-support")]
+#[path = "owner/revoked.rs"]
+mod revoked;
+
+/// The new device says it is ready while the conversation is in use, and
+/// its credential is really revoked before the conversation is free again.
+/// It is never told that it is ready, it is signed off, nothing is switched,
+/// the old device and the person who stays keep sound and picture, and the
+/// move ends as failed.
+#[cfg(feature = "test-support")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit local VP8 decoder and fixture set"]
+async fn a_signed_owner_revoked_at_a_busy_ready_never_takes_the_call() {
+    scenario(false, false, None, true).await;
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "explicit local VP8 decoder and fixture set"]
 async fn a_signed_owner_ends_only_the_adopted_webrtc_successor() {
-    scenario(false, false, Some(end::Release::Joined)).await;
+    scenario(false, false, Some(end::Release::Joined), false).await;
 }
 
 #[cfg(feature = "test-support")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "explicit local VP8 decoder and fixture set"]
 async fn a_signed_owner_cannot_confirm_end_after_losing_the_driver_join() {
-    scenario(false, false, Some(end::Release::Lost)).await;
+    scenario(false, false, Some(end::Release::Lost), false).await;
 }
 
-async fn scenario(bridge: bool, cancel: bool, release: Option<end::Release>) {
+async fn scenario(bridge: bool, cancel: bool, release: Option<end::Release>, revoke: bool) {
     let pair::Pair {
         f,
         host,
@@ -180,15 +195,20 @@ async fn scenario(bridge: bool, cancel: bool, release: Option<end::Release>) {
     if cancel {
         retained_marker.as_ref().unwrap().pause().await;
     }
-    let response = submit_original_ready(
-        &mut target_peer,
-        public_ready.clone(),
-        &cid,
-        operation,
-        &record,
-    )
-    .await;
-    if let Some(problem) = response {
+    let response = if revoke {
+        None
+    } else {
+        submit_original_ready(
+            &mut target_peer,
+            public_ready.clone(),
+            &cid,
+            operation,
+            &record,
+        )
+        .await
+    };
+    if revoke {
+    } else if let Some(problem) = response {
         eprintln!(
             "public Ready response uncertain, code={} reason={}",
             problem.code, problem.reason
@@ -196,7 +216,29 @@ async fn scenario(bridge: bool, cancel: bool, release: Option<end::Release>) {
     } else {
         eprintln!("signed public Ready received the original correlated ACK");
     }
-    if cancel {
+    if revoke {
+        #[cfg(feature = "test-support")]
+        revoked::at_a_busy_ready(
+            &f,
+            &host,
+            &mut controller,
+            &cid,
+            operation,
+            &record,
+            &mut target_peer,
+            &target_config,
+            &mut first,
+            &initiator,
+            revision,
+            public_ready.clone(),
+            &mut a,
+            &mut b,
+            &red,
+            &blue,
+            &directory,
+        )
+        .await;
+    } else if cancel {
         #[cfg(feature = "test-support")]
         cancellation::after_seal(
             &f,
@@ -337,7 +379,12 @@ async fn scenario(bridge: bool, cancel: bool, release: Option<end::Release>) {
     replacement.close().await.unwrap();
     first.socket.close(None).await.unwrap();
     second.socket.close(None).await.unwrap();
-    target_peer.socket.close(None).await.unwrap();
+    if revoke {
+        // The server may already have closed a revoked device's socket.
+        let _ = target_peer.socket.close(None).await;
+    } else {
+        target_peer.socket.close(None).await.unwrap();
+    }
     drop((first, second, target_peer));
     let shutdown = f.server.shutdown().await;
     if release.is_some_and(end::Release::lost) {
