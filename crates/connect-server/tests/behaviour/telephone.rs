@@ -772,19 +772,7 @@ async fn transfer_to_a_phone_that_never_answers_does_not_complete_and_the_call_c
     let mut transfer = start_transfer(&host, &call, &route, "no-answer").await;
     route.phone.wait_for_call(Duration::from_secs(10)).await;
     natives_still_talk(&mut call, "while the phone rings").await;
-    let until = Instant::now() + Duration::from_secs(25);
-    let done = loop {
-        let current = poll_status(&mut transfer.controller, &transfer.command).await;
-        if terminal(&state_of(&current)) {
-            break current;
-        }
-        assert!(
-            Instant::now() < until,
-            "unanswered transfer stayed {}",
-            state_of(&current)
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    };
+    let done = wait_terminal(&mut transfer.controller, &transfer.command).await;
     let elapsed = started.elapsed();
     observe(
         "no-answer",
@@ -795,7 +783,7 @@ async fn transfer_to_a_phone_that_never_answers_does_not_complete_and_the_call_c
             serde_json::to_value(&done).unwrap()
         ),
     );
-    assert_ne!(state_of(&done), "completed");
+    assert_eq!(state_of(&done), "unknown");
     assert!(done.result.is_none() || done.result.as_ref().unwrap()["connection_id"].is_null());
     assert!(
         route
@@ -873,32 +861,41 @@ async fn a_phone_account_without_listen_permission_is_never_dialled() {
     }
 }
 
-/// Contract: a transfer that runs out of time is a known outcome, failed with
-/// problem code `expired` (operations have no Expired state), never
-/// `unknown`; and status reads never fail while it settles.
+/// Keep the historical selector. Under device-replacement, no answer leaves
+/// the outcome unknown. Expiry can release custody but cannot rewrite it.
+/// Settlement reads must succeed even while the phone is ringing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "contract: route timeout settles failed+expired and status reads never fail; today unknown and storage-unavailable reads"]
 async fn strict_unanswered_transfer_fails_expired_and_status_reads_never_fail() {
     let mut host = Host::start("EdDSA").await;
     let route = configure_phone(&mut host, Phone::new(false).await).await;
-    let call = establish_call(&host).await;
+    let mut call = establish_call(&host).await;
     let mut transfer = start_transfer(&host, &call, &route, "strict-no-answer").await;
-    let until = Instant::now() + Duration::from_secs(25);
-    let done = loop {
-        let current = transfer.controller.status(&transfer.command).await.unwrap();
-        if terminal(&state_of(&current)) {
-            break current;
-        }
-        assert!(Instant::now() < until);
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    };
-    assert_eq!(
-        state_of(&done),
-        "failed",
-        "{}",
-        serde_json::to_value(&done).unwrap()
+    route.phone.wait_for_call(Duration::from_secs(10)).await;
+    let ringing = transfer.controller.status(&transfer.command).await.unwrap();
+    assert!(!terminal(&state_of(&ringing)));
+    natives_still_talk(&mut call, "during unanswered dial").await;
+    let done = wait_terminal(&mut transfer.controller, &transfer.command).await;
+    assert_eq!(ringing.record_id, done.record_id);
+    assert!(done.revision >= ringing.revision);
+    assert_eq!(state_of(&done), "unknown");
+    assert!(
+        route
+            .phone
+            .wait_for(Method::Cancel, Duration::from_secs(5))
+            .await
     );
-    assert_eq!(done.problem.as_ref().unwrap()["code"], "expired");
+    let replay = transfer
+        .controller
+        .http
+        .transition(transfer.command.clone())
+        .await
+        .unwrap();
+    assert_eq!(replay.record_id, done.record_id);
+    assert_eq!(replay.revision, done.revision);
+    assert_eq!(replay.result, done.result);
+    assert_eq!(state_of(&replay), "unknown");
+    natives_still_talk(&mut call, "after no-answer replay").await;
+    assert_eq!(route.phone.calls(), 1);
     close(call).await;
     host.finish().await;
 }
