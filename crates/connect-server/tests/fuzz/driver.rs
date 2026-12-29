@@ -11,6 +11,8 @@ use connect_fuzz::oracle::{matching_receipt, terminal};
 use connect_fuzz::{Case, Finding, Observation, Outcome, Rev, Rules, Snapshot, Step, Transport};
 use tokio::sync::Mutex;
 
+#[path = "capacity.rs"]
+mod capacity;
 #[path = "data.rs"]
 mod data;
 #[path = "wake.rs"]
@@ -1632,6 +1634,7 @@ async fn settle(
         .map(Duration::from_secs)
         .unwrap_or(QUIET_DEADLINE);
     let until = tokio::time::Instant::now() + quiet;
+    let submitted = observations.to_vec();
     for seen in observations.iter_mut() {
         if !steps.contains(&seen.step) {
             continue;
@@ -1669,7 +1672,18 @@ async fn settle(
         loop {
             let state = match tokio::time::timeout(Duration::from_secs(10), read()).await {
                 Ok(Ok(record)) => {
-                    if !matching_receipt(
+                    if matches!(&seen.outcome, Outcome::Refused { code } if code == "capacity-exceeded")
+                        && record.operation_id.as_str() == operation
+                        && capacity::later_receipt(
+                            case,
+                            &submitted,
+                            seen.step,
+                            operation,
+                            record.record_id.as_ref().map(|id| id.as_str()),
+                        )
+                    {
+                        None
+                    } else if !matching_receipt(
                         operation,
                         &seen.outcome,
                         record.operation_id.as_str(),
@@ -1919,6 +1933,9 @@ pub(super) async fn run(case: &Case, replay: Option<&std::path::Path>) -> Run {
                 revoked.push(case.steps[seen.step].actor);
             }
         }
+        for seen in &batch {
+            capacity::check_refusal(&world, case, seen, &mut findings).await;
+        }
         observations.extend(batch);
         if !answers {
             if world.child.is_some() {
@@ -1987,35 +2004,6 @@ pub(super) async fn run(case: &Case, replay: Option<&std::path::Path>) -> Run {
                 } else if std::env::var_os("CONNECT_FUZZ_TRACE").is_some() {
                     eprintln!("fuzz withdrawal settled before Session cleanup");
                 }
-            }
-        }
-        // A transport failure cannot prove absence. Check the original
-        // caller's view before cleanup, alongside the durable no-row test.
-        if replay.and_then(|p| p.file_name()).and_then(|n| n.to_str())
-            == Some("offer-at-full-journal.json")
-        {
-            let offer = &case.steps[1];
-            let read = async {
-                let member = &world.members[offer.actor];
-                let mut client = CanonicalHttpClient::open(world.http(&member.http_token)).await?;
-                client
-                    .operation_get(
-                        offer.operation.as_deref().unwrap(),
-                        CommandScope {
-                            conversation_id: Some(world.cid.clone()),
-                            ..Default::default()
-                        },
-                    )
-                    .await
-            };
-            let result = tokio::time::timeout(STEP_DEADLINE, read).await;
-            if !matches!(&result, Ok(Err(ClientError::Application(error))) if error.code == "forbidden")
-            {
-                findings.push(Finding {
-                    check: "C11".into(),
-                    step: 1,
-                    what: format!("expected a non-disclosing refusal for the unadmitted offer, got {result:?}"),
-                });
             }
         }
         let ended = end_session(&world, &revoked).await;
@@ -2128,7 +2116,17 @@ pub(super) fn verify_replay(
                 return Err(format!("C5: expected an admitted consultation, completed departure and failed original, got {consult:?}, {leave:?}"));
             }
         }
-        Some("offer-at-full-journal.json") => {
+        Some("offer-at-full-journal.json" | "reuse-after-refused-offer.json") => {
+            if case.steps.len() == 3 {
+                let leave = observation(2, "session.update")?;
+                if !matches!(&leave.outcome, Outcome::Reply {state, record: Some(_), ..} if state == "completed")
+                    || leave.settled.as_deref() != Some("completed")
+                {
+                    return Err(
+                        "C11: reuse must complete the participant leave on its own receipt".into(),
+                    );
+                }
+            }
             let fill = observation(0, FILL)?;
             let offer = observation(1, CONNECT)?;
             if fill.outcome != Outcome::Done
