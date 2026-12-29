@@ -15,8 +15,8 @@ PREFIX = ROOT / 'docs/releases/v0.1.1-linux-transactions'
 SELECTORS = Path(str(PREFIX) + '.selectors.tsv')
 REPORTS = Path(str(PREFIX) + '.runs.json')
 # Review the selector, role, source and report together before changing either digest.
-SELECTOR_SHA = '1e04c31de320ad0797f45c4933344cbaa6125b190e317d4b1882496a82516e04'
-REPORT_SHA = 'c62373634384def0dfcab9f7c4726f55ca631a5d89db91b49f3c1ee508aa2575'
+SELECTOR_SHA = '9d070a24309f0f220f63983f39f4450a957cdcab74484a64e90e5fb0ceac0813'
+REPORT_SHA = '94fa7b1f6379393c3a2cd54f94f8e9d116f81a2bb0910befab19c441878b7789'
 ROLES = ['positive', 'refusal', 'recovery']
 TRACE = {'device_trace': ('JRN-011', [2, 1, 2]), 'movement_trace': ('JRN-066', [1] * 8 + [2])}
 
@@ -43,32 +43,38 @@ def command(package, program, selector):
 # inherit a result from either failed attempt or supersede the legacy ID.
 SIGNALS = {
     'current_rights_refuse_queued_work_but_captured_outcome_survives': (
-        ['a_moved_phone_without_send_permission_cannot_publish_a_tone',
+        ['submitted_info_survives_route_revocation_but_the_next_tone_is_refused',
+         'a_moved_phone_without_send_permission_cannot_publish_a_tone',
          'a_sender_revoked_after_preparation_sends_no_tone',
          'a_recipient_removed_while_the_write_waits_gets_no_tone',
          'recovery_keeps_confirmed_sibling_and_marks_only_the_unanswered_attempt_unknown'],
-        'Check the already captured SIP outcome after authority withdrawal.'),
+        'The gateway kept the captured submission after route withdrawal. A subsequent tone was refused.'),
     'failed_reservation_rolls_back_and_retries_original_schedule_only': (
-        ['a_device_and_a_phone_each_get_one_tone_when_the_call_record_was_busy',
+        ['rolled_back_phone_attempt_retries_only_the_original_frame_before_io',
+         'a_device_and_a_phone_each_get_one_tone_when_the_call_record_was_busy',
          'a_call_record_that_stays_busy_ends_both_tones_as_not_started'],
-        'Inject a failed reservation commit and verify only the original schedule is eligible.'),
+        'A precommit veto left no attempted delivery. The original schedule could be reserved again and a changed frame was refused. No automatic retry is inferred.'),
     'freezes_actual_committed_generation_without_initial_or_native_surrogate': (
-        ['moved_phone_recovers_only_the_reserved_generation_and_never_reissues_a_tone',
+        ['one_info_uses_the_published_phone_generation_and_dialog',
+         'moved_phone_recovers_only_the_reserved_generation_and_never_reissues_a_tone',
          'tones_keyed_on_the_phone_reach_the_other_person_after_the_move',
          'tones_reach_the_phone_after_the_call_moved_to_it',
          'a_tone_goes_to_the_old_device_and_not_to_a_phone_still_being_added'],
-        'Correlate the installed gateway generation with the actual delivery attempt.'),
+        'The sealed target matched the installed phone, actual generation, route credential and observed SIP dialog.'),
     'recovery_preserves_original_reserved_uncertainty_and_never_replays': (
-        ['moved_phone_recovers_only_the_reserved_generation_and_never_reissues_a_tone',
+        ['reserved_phone_and_confirmed_device_replay_after_restart_without_a_second_send',
+         'moved_phone_recovers_only_the_reserved_generation_and_never_reissues_a_tone',
          'a_tone_of_unknown_outcome_is_not_reported_as_busy_and_is_never_sent_later'],
-        'Count physical dispatches across a real restart between the two recipients.'),
+        'After interrupting the delivery worker and restarting the server, only the phone result was unknown. The journal remained unchanged and no second INFO reached the phone.'),
     'schema_refuses_wrong_call_generation_route_or_borrowed_native_facts': (
-        ['moved_phone_recovery_refuses_a_native_attempt_and_changed_route_or_dialog',
+        ['crossed_phone_and_native_registrations_refuse_only_the_mismatched_recipient',
+         'moved_phone_recovery_refuses_a_native_attempt_and_changed_route_or_dialog',
          'recovery_rejects_cross_target_settlement_and_unissued_work_is_interrupted'],
-        'Changed sealed facts and crossed targets do not exercise live route substitution.'),
+        'Crossed live phone and native registrations failed independently while the matching sibling succeeded. This does not isolate every field of a registration.'),
     'snapshot_digest_includes_recipient_only_reservation': (
-        ['moved_phone_recovery_refuses_a_native_attempt_and_changed_route_or_dialog'],
-        'The sealed journal test does not compare backup digests before and after the reservation.'),
+        ['the_phone_reservation_alone_changes_the_backup_and_recovers_as_unknown',
+         'moved_phone_recovery_refuses_a_native_attempt_and_changed_route_or_dialog'],
+        'Copies across one writer advance had different digests. Startup recovered the same original as interrupted before the attempt and unknown afterward.'),
 }
 
 
@@ -85,11 +91,11 @@ def legacy_signals(cases):
             found.add(key)
             current, needed = SIGNALS[key]
             case['coverage'] = [names[n]['selector'] for n in current]
-            case['remaining'] = needed
+            case['evidence_scope'] = needed
     require(found == set(SIGNALS), 'Incomplete migration review for gateway tests')
 
 
-# Preserve a reviewed source relocation in passing case sources. The reservation
+# This is the single reviewed drift in passing case sources. The reservation
 # test hook changes Pending::commit, outside the entire unchanged test module.
 # Preserve the old SHA in the manifest and require both digests in raw audits.
 CONTROL = 'crates/connect-store/src/runtime_membership/topology/attempts/control.rs'
@@ -114,27 +120,6 @@ def control_review(item, source):
             and sha(source) == CONTROL_AFTER, 'Review changed control source or binding')
     return dict(current_source_sha256=CONTROL_AFTER, test_sha256=sha(cancel_test(source)),
                 change='750ccafc7', qualification='Historical only')
-
-
-# The two fixture parents only added modules and widened the visibility of
-# two test helpers. Require both reviewed digests. No other run is eligible.
-PHONE_PARENTS = {
-    'crates/connect-server/tests/behaviour/telephone_after_move.rs': (
-        'd824d7e8570a0b4928dda1d61cff0d11511dd0c08b05e0f1c27a4731bc24f256',
-        '55f0eb7fd6143f906301a22cf2e99377d34a0dd01d95c66d136e9cb408ad746d', '3600d2600'),
-    'crates/connect-server/tests/behaviour/telephone_two_receivers.rs': (
-        '88bf00629303762348bc5b793673ccb9580c5cc34cf2d6d29a6c0c1da49086c2',
-        'd180abed4cbca76c5f55d30bba1e92f4d93b2d79056b6d1ce6047768f112e923', '25086a810'),
-}
-
-
-def phone_review(item, source, commit):
-    before, after, change = PHONE_PARENTS[item['path']]
-    require((item['transaction'], item['program'], item['run'], item['sha256'], sha(source), commit)
-            == ('TX-019', 'behaviour_telephone', 'T', before, after, 'd4abcc9dc562ea3c1dade9584005865e4c0b4fa2'),
-            'Review the historical moved telephone binding')
-    return dict(current_source_sha256=after, change=change, qualification='Historical only',
-                reviewers=['review_fuzz', 'version'])
 
 
 def ledger(rows):
@@ -164,8 +149,6 @@ def ledger(rows):
             source = path.read_bytes()
             failed = name in runs.get(run, {}).get('failed', [])
             drift = control_review(item, source) if item['path'] == CONTROL else None
-            if run == 'T' and item['path'] in PHONE_PARENTS:
-                drift = phone_review(item, source, runs[run]['commit'])
             if not failed and not drift:
                 require(sha(source) == item['sha256'], 'Check changed selector source ' + item['path'])
             symbol = name.split('::')[-1]
@@ -298,7 +281,7 @@ def verify_raw(register, raw):
                     continue
                 blob = subprocess.check_output(['git', 'show', commit + ':' + case['path']], cwd=ROOT)
                 require(sha(blob) == case['source_sha256'], 'Test changed since ' + commit)
-                if 'source_drift' in case and case['path'] == CONTROL:
+                if 'source_drift' in case:
                     require(cancel_test(blob) == cancel_test((ROOT / case['path']).read_bytes()),
                             'Historical cancellation selector changed')
                 program = case['program']
@@ -341,7 +324,7 @@ SCOPE = {
     'file': 'Upload verification, deletion races and orphan cleanup were exercised. Still interrupt at each object installation and publication boundary.',
     'chunk': 'The current uploader stages owned ranges. The mutable BLOB finding described the older implementation. Still trace the link and direct paths through torn staging and count journal writes.',
     'decision': 'Private decisions were exercised under refusal, restart and retry. Still compare target and decision references across every public recovery path.',
-    'signal': 'The six legacy cases stopped at gateway setup. Twelve loopback cases exercised delivery to the moved phone, mixed recipients, revocation and busy writers. Trace protected intent in the journal, passive quality reports and a crash between sends.',
+    'signal': 'Six mounted cases now exercise the signal assertions that legacy setup never reached. Full transaction measurements, passive quality reports and process loss between sends remain separate.',
     'read': 'Live movement lookup and original authority were exercised. Measure both repeated resident reads through HTTP, including admission, and compare cold activation.',
     'history': 'Mixed Session and message pages resumed in installation order after restart. Still trace a mounted page for legacy reads, retention loss and changed audience.',
     'notice': 'A grace fence woke delivery before join and duplicate fences stayed quiet. Still meter idle clients, lost hints and reconnect through the actual SDK.',
@@ -385,17 +368,3 @@ def self_test():
             continue
         raise AssertionError('Accepted an unreviewed selector or revision')
     print('Rejected 5 changes to the historical cancellation binding or reviewed source.')
-
-    for path, (before, _, _) in PHONE_PARENTS.items():
-        source = (ROOT / path).read_bytes()
-        commit = 'd4abcc9dc562ea3c1dade9584005865e4c0b4fa2'
-        item = dict(path=path, transaction='TX-019', program='behaviour_telephone', run='T', sha256=before)
-        phone_review(item, source, commit)
-        for edits, raw, revision in [({'run': 'T2'}, source, commit), ({}, source + b' ', commit),
-                                     ({'sha256': sha(source)}, source, commit), ({}, source, '0' * 40)]:
-            try:
-                phone_review({**item, **edits}, raw, revision)
-            except ValueError:
-                continue
-            raise AssertionError('Accepted a mismatched telephone receipt')
-    print('Rejected 8 changes to the historical telephone inputs.')

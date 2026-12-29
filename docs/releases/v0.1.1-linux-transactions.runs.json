@@ -209,5 +209,12 @@
     "commit": "5863f152f9533c97e26ef02fff86cbfdd6827a77",
     "tree": "1bcb03405b839611bf15f978e94053c5a8d96d55",
     "scope": "Linux ARM64 connect_service, 60 passed. Membership confirmation identity, single settlement owner, physical retirement and cancellation."
+  },
+  "T2": {
+    "file": "phones-2aa2.log",
+    "sha256": "5c8224bffec9555ca0f5e0725ae477d471bd595196646073c9e09e44c11b1f57",
+    "commit": "2aa20eb2d7135c4d677cada100e082472986cfef",
+    "tree": "000ad84f67b8b26f62a60d7c7a1869d4e42dee06",
+    "scope": "Linux ARM64 behaviour_telephone, 27 passed. Mounted post-move controls including six new signal assertions. Excludes the separately ignored hold and take-back proposal."
   }
 }

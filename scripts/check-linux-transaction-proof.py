@@ -261,18 +261,9 @@ writes per append including trigger work. Exact replay and transient operations 
                    f'</small><h2>{tx} · {escape(row["title"])}</h2><p>{escape(row["owner"])}</p>'
                    f'<h3>Audit challenge</h3><p>{escape(row["audit_challenge"])}</p>'
                    f'<h3>Linux scope</h3><p>{escape(row["linux_scope"])}</p>')
-        shown = set()
         for case in row['linux_cases']:
             drift = case.get('source_drift')
-            if drift and case['path'] not in shown:
-                shown.add(case['path'])
-                if case['path'] in evidence.PHONE_PARENTS:
-                    out.append(f'<p><strong>Historical result only.</strong> '
-                               f'<a href="../../{case["path"]}">{Path(case["path"]).name}</a> gained new '
-                               f'test modules in <code>{drift["change"]}</code>. The old selectors and '
-                               f'test bodies at <code>d4abcc9dc</code> are unchanged. The original run '
-                               f'cannot qualify the new cases.</p>')
-                    continue
+            if drift:
                 out.append(f'<p><strong>Historical result only.</strong> '
                            f'<a href="../../{case["path"]}">control.rs</a> changed at '
                            f'<code>{drift["change"]}</code> to add the reservation rollback hook. '
@@ -296,7 +287,7 @@ writes per append including trigger work. Exact replay and transient operations 
                            f'<a href="../../{c["path"]}"><code>{c["selector"].split("::")[-1]}</code></a></p>')
                 current = ' · '.join(f'<a href="#{name}"><code>{name.split("::")[-1]}</code></a>'
                                      for name in c['coverage'])
-                out.append(f'<p>Related checks · {current}</p><p>{escape(c["remaining"])}</p>')
+                out.append(f'<p>Related checks · {current}</p><p>{escape(c["evidence_scope"])}</p>')
                 continue
             style = ' class="failure"' if label == 'Failed' else ''
             anchor = f' id="{c["selector"]}"' if tx == 'TX-019' else ''
