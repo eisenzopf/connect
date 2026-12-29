@@ -1292,3 +1292,5 @@ fn denied_group_check_is_not_a_rollback_witness_for_a_reserved_update() {
         Err(Refusal::Unavailable)
     ));
 }
+
+mod fence;

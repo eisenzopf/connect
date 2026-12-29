@@ -908,11 +908,13 @@ impl Session {
         if !self.attachments.contains_key(connection) {
             return Vec::new();
         }
-        if !self.cut_in_flight(connection) {
-            return self.detach(connection);
+        // Membership must see the last public device disappear in this turn.
+        // A later physical disconnect can only observe an already closed flow.
+        let in_flight = self.cut_in_flight(connection);
+        let mut effects = self.detach_device(connection);
+        if in_flight {
+            effects.extend(self.fence_receive_in_cut(connection));
         }
-        let mut effects = self.detach(connection);
-        effects.extend(self.fence_receive_in_cut(connection));
         effects
     }
 

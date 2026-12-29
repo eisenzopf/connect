@@ -281,6 +281,16 @@ impl Session {
         self.with_membership(|owner, s| owner.live.detach(s, connection))
             .unwrap_or_else(|_| self.detach(connection))
     }
+
+    /// A revoked publication retires the incumbent as part of the adapter
+    /// cut. Do not detach it a second time or emit duplicate route fences.
+    pub(crate) fn retired_by_revoked_cut(&mut self, connection: &ConnectionId, had_public: bool) {
+        let _ = self.with_membership(|owner, s| {
+            owner.live.device_lost(s, connection, had_public);
+            Ok(())
+        });
+    }
+
     pub fn member_public_flow(
         &mut self,
         connection: &ConnectionId,

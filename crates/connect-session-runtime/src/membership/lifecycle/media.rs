@@ -56,16 +56,25 @@ impl SessionMembership {
         connection: &ConnectionId,
     ) -> Result<Vec<Effect>, Refusal> {
         self.require_routes(session)?;
+        let had_public = session.public_participants() != 0;
+        let effects = session.detach(connection);
+        self.device_lost(session, connection, had_public);
+        Ok(effects)
+    }
+
+    pub(super) fn device_lost(
+        &mut self,
+        session: &Session,
+        connection: &ConnectionId,
+        had_public: bool,
+    ) {
         if let Some(p) = self.connections.remove(connection) {
             if let Some(presence) = self.presence.get_mut(&p) {
                 presence.connections.remove(connection);
             }
         }
-        let before = session.public_participants();
-        let effects = session.detach(connection);
-        if before > 0 && session.public_participants() == 0 {
+        if had_public && session.public_participants() == 0 {
             self.lost_last(session, true);
         }
-        Ok(effects)
     }
 }

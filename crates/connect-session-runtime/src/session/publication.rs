@@ -293,7 +293,12 @@ impl Session {
         };
         let g_inc = self.generation();
         let g_suc = self.generation();
+        let had_public = self.public_participants() != 0;
+        let retired = incumbent_state == AttachmentState::Retired;
         self.set_attachment(&incumbent, g_inc, false, incumbent_state);
+        if retired {
+            self.retired_by_revoked_cut(&incumbent, had_public);
+        }
         let successor_state = if self.ended {
             AttachmentState::Retired
         } else {
