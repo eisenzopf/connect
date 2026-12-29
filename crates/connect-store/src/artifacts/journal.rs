@@ -713,8 +713,38 @@ pub(crate) fn journal_event(
     projection: i64,
     observed_ms: i64,
 ) -> Result<Option<JournalEvent>> {
-    if projection != 1 || !actor.permits("artifact_get") || actor.identity_id != member.identity_id
-    {
+    if !actor.permits("artifact_get") {
+        return Ok(None);
+    }
+    addressed_event(c, actor, member, seq, body, projection, observed_ms)
+}
+/// The same entry as a source of a task's recall. A file's metadata is
+/// conversation context under history or context-view authority; its bytes
+/// separately need `artifact_get`, which this does not ask and does not give.
+/// Every other check of the event is made unchanged.
+pub(crate) fn recall_reference(
+    c: &Connection,
+    actor: &Actor,
+    member: &MemberView,
+    seq: i64,
+    body: &[u8],
+    observed_ms: i64,
+) -> Result<Option<JournalEvent>> {
+    if !actor.permits("history") && !actor.permits("context_view") {
+        return Ok(None);
+    }
+    addressed_event(c, actor, member, seq, body, 1, observed_ms)
+}
+fn addressed_event(
+    c: &Connection,
+    actor: &Actor,
+    member: &MemberView,
+    seq: i64,
+    body: &[u8],
+    projection: i64,
+    observed_ms: i64,
+) -> Result<Option<JournalEvent>> {
+    if projection != 1 || actor.identity_id != member.identity_id {
         return Ok(None);
     }
     let d = unpack(body, None)?;

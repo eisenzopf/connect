@@ -269,6 +269,8 @@ pub struct Session {
     // physical outcome. Independent cuts may proceed in the same Session.
     publishing: BTreeSet<OriginalId>,
     cut_waiters: HashMap<OriginalId, OriginalId>,
+    /// A move being ended in this turn because the call changed under it.
+    outdated: Option<OriginalId>,
     ended: bool,
     /// Holds the fenced incarnation until its terminal journal commit.
     pub(crate) interrupted_end: bool,
@@ -344,6 +346,7 @@ impl Session {
             next_cut: 0,
             publishing: BTreeSet::new(),
             cut_waiters: HashMap::new(),
+            outdated: None,
             ended: false,
             interrupted_end: false,
             terminal_commit: None,
