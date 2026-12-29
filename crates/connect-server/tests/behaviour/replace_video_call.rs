@@ -5,6 +5,8 @@ use super::*;
 
 #[path = "replace_video_changes.rs"]
 mod changes;
+#[path = "video_call_revoked.rs"]
+mod revoked;
 use connect_client::{
     canonical::{
         CanonicalHttpClient, NativeDecodedVideoReadiness, NativeReplacementReady,
