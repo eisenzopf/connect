@@ -1,2 +1,5 @@
 # Patch context includes significant single-space blank lines; preserve digests.
 *.patch -whitespace
+
+# SIP wire seeds must retain CRLF and the empty line that terminates the headers.
+fuzz/rvoip/seeds/sip/*.sip -text whitespace=cr-at-eol,-blank-at-eof
