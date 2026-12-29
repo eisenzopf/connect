@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Collect Linux server consultation traces for independent review.
+"""Collect Linux aarch64 server consultation traces for independent review.
 
 After scripts/prepare-dependencies.sh, run python3 scripts/collect-consultation-proof.py
 in a clean checkout. Exit 0 means the selected tests produced attributable traces,
@@ -111,8 +111,15 @@ def decisions(raw, selector, live):
                 r"test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; \d+ filtered out; finished in [\d.]+s",
                 results[0])):
         raise ValueError("Expected one exact passing libtest case with captured output")
+    # --show-output prints two "successes:" headings. The second one
+    # introduces the list of passing names, outside the captured stdout.
+    sections = [i for i, line in enumerate(lines) if line == "successes:"]
+    start, result = lines.index(header), lines.index(results[0])
+    if (len(sections) != 2 or not sections[0] < start < sections[1] < result
+            or [line for line in lines[sections[1] + 1:result] if line] != [f"    {selector}"]):
+        raise ValueError("Expected libtest output and exact success footer")
+    end = sections[1]
     found = {}
-    start, end = lines.index(header), lines.index(results[0])
     trace = re.compile(
         rf"(?:\d{{4}}-\S+\s+)?DEBUG\s+{re.escape(TARGET)}:\s+The Session decided\s+"
         r'original=\S+\s+row="([^"]+)"\s+asked=(?:true|false)\s*')
@@ -189,8 +196,8 @@ def collect(directory, report):
 
 
 def main():
-    if platform.system() != "Linux":
-        raise SystemExit("Linux required")
+    if (platform.system(), platform.machine()) != ("Linux", "aarch64"):
+        raise SystemExit("Linux aarch64 required")
     base = ROOT / ".local"
     base.mkdir(exist_ok=True)
     directory = Path(tempfile.mkdtemp(dir=base, prefix="consultation-proof-"))
