@@ -16,31 +16,6 @@ struct Route {
     admitting: bool,
 }
 
-/// Select the owner's shutdown obligation before issuing a routed command.
-/// A public Session.End reason never enters this path. The admitted End (or
-/// invitation cancellation) still owns the fence, join and terminal receipt.
-fn select_shutdown(state: &str, reconnecting: bool, correlated: bool) -> Result<()> {
-    use connect_orchestration::typed::{
-        connection_selection::{Event, GuardValues},
-        presence::{grace, Engagement, GraceChange},
-    };
-    let from = match state {
-        "invited" => Engagement::Inviting,
-        "accepted" | "ready" => Engagement::Negotiating,
-        "active" if reconnecting => Engagement::Grace,
-        "active" => Engagement::Active,
-        _ => return Err(Error::storage()),
-    };
-    let facts = GuardValues {
-        event_custody_matches_fact_custody: correlated,
-        ..Default::default()
-    };
-    match grace(from, Event::Shutdown, &facts) {
-        Ok(GraceChange::FenceAndJoin) => Ok(()),
-        _ => Err(Error::storage()),
-    }
-}
-
 /// What a call's name already stands for when it is claimed.
 pub(crate) enum RouteClaim {
     /// Nothing yet. The caller now holds the name and one place.
@@ -270,10 +245,7 @@ impl Index {
     pub(crate) fn routed_end(&self, sid: &str, reason: &str) -> Result<Option<(String, Request)>> {
         let index = self.0.get().ok_or_else(Error::forbidden)?;
         let mut entries = index.directory.write().map_err(|_| Error::storage())?;
-        let session = entries.attached(sid)?;
-        let reconnecting = session.reconnect_deadline.is_some();
-        let view = session.view.clone();
-        let correlated = session.id.as_ref() == sid && view.session.id == sid;
+        let view = entries.attached(sid)?.view.clone();
         if terminal(&view.session.state) {
             return Ok(None);
         }
@@ -282,12 +254,6 @@ impl Index {
             .routes
             .get_mut(sid)
             .ok_or_else(Error::forbidden)?;
-        // The live installation and route are both keyed by the same
-        // immutable Session ID under this lock. A retry must keep the first
-        // original, including a leg end which won a race with shutdown.
-        if route.end.is_none() && reason == "server-shutdown" {
-            select_shutdown(&view.session.state, reconnecting, correlated)?;
-        }
         let request = route.end.get_or_insert_with(|| {
             Box::new(Request {
                 operation_id: format!("route-end-{sid}"),
@@ -309,6 +275,31 @@ impl Index {
             })
         });
         Ok(Some((route.credential.clone(), request.as_ref().clone())))
+    }
+
+    /// A caller-provided reason is insufficient. Only the original server
+    /// route can supply a shutdown, while its exact projection is current.
+    pub(crate) fn routed_shutdown(
+        &self,
+        credential: &str,
+        request: &Request,
+        generation: &Generation,
+    ) -> Result<bool> {
+        if !matches!(&request.action, Action::End { reason, .. } if reason == "server-shutdown") {
+            return Ok(false);
+        }
+        let index = self.0.get().ok_or_else(Error::forbidden)?;
+        let entries = index.directory.read().map_err(|_| Error::storage())?;
+        let sid = &request.session_id;
+        let session = entries.attached(sid)?;
+        if !generation.same(&session.generation) {
+            return Err(Error::forbidden());
+        }
+        Ok(entries
+            .bindings
+            .routes
+            .get(sid)
+            .is_some_and(|r| r.credential == credential && r.end.as_deref() == Some(request)))
     }
 
     /// A writer can suspend a live projection while applying an observation.
@@ -485,21 +476,4 @@ fn route_capacity_is_reserved_before_admission_and_a_refusal_releases_only_its_o
     assert_eq!(claim("first", "issuer"), Ok(true));
     owner.memberships.settle_route("first").unwrap();
     store.require_routed_inbound_drain().unwrap();
-}
-
-#[test]
-fn routed_shutdown_requires_a_live_correlated_engagement() {
-    for (state, reconnecting) in [
-        ("invited", false),
-        ("accepted", false),
-        ("ready", false),
-        ("active", false),
-        ("active", true),
-    ] {
-        select_shutdown(state, reconnecting, true).unwrap();
-        assert!(select_shutdown(state, reconnecting, false).is_err());
-    }
-    for state in ["ended", "cancelled", "failed", "rejected", "reserved"] {
-        assert!(select_shutdown(state, false, true).is_err());
-    }
 }

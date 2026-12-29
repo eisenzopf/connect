@@ -89,7 +89,31 @@ impl TerminalFence {
     }
 }
 
+impl EndFrom {
+    fn engagement(self) -> Engagement {
+        match self {
+            Self::Inviting => Engagement::Inviting,
+            Self::Negotiating => Engagement::Negotiating,
+            Self::Active => Engagement::Active,
+            Self::Grace => Engagement::Grace,
+        }
+    }
+}
+
 impl crate::RuntimeModel {
+    /// The owner has already admitted the original routed End. Only its
+    /// issued physical effect can take the shutdown branch.
+    pub fn routed_shutdown(self, from: EndFrom, correlated: bool) -> Result<EndTurn, Refusal> {
+        let facts = GuardValues {
+            event_custody_matches_fact_custody: correlated,
+            ..Default::default()
+        };
+        match grace(from.engagement(), Event::Shutdown, &facts) {
+            Ok(GraceChange::FenceAndJoin) => Ok(EndTurn(())),
+            _ => Err(Refusal::WrongState),
+        }
+    }
+
     pub fn session_end(
         self,
         from: EndFrom,
@@ -97,12 +121,7 @@ impl crate::RuntimeModel {
         expected: Option<u64>,
         revision: u64,
     ) -> Result<EndTurn, Refusal> {
-        let engagement = match from {
-            EndFrom::Inviting => Engagement::Inviting,
-            EndFrom::Negotiating => Engagement::Negotiating,
-            EndFrom::Active => Engagement::Active,
-            EndFrom::Grace => Engagement::Grace,
-        };
+        let engagement = from.engagement();
         let inputs = GuardValues {
             fact_current_authority: authorized,
             event_revision: expected,

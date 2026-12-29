@@ -128,18 +128,22 @@ impl Runtime {
         Ok(())
     }
 
-    pub(super) fn end_turn(&self, grant: &RuntimeSessionEnd) -> Result<EndTurn> {
+    fn end_from(grant: &RuntimeSessionEnd) -> Result<EndFrom> {
         let view = grant.session();
-        let from = match view.state.as_str() {
+        Ok(match view.state.as_str() {
             "invited" => EndFrom::Inviting,
             "accepted" | "ready" => EndFrom::Negotiating,
             "active" if grant.reconnecting() => EndFrom::Grace,
             "active" => EndFrom::Active,
             _ => return Err(stale()),
-        };
+        })
+    }
+
+    pub(super) fn end_turn(&self, grant: &RuntimeSessionEnd) -> Result<EndTurn> {
+        let view = grant.session();
         self.model
             .session_end(
-                from,
+                Self::end_from(grant)?,
                 grant.current(),
                 grant.request().expected_revision,
                 view.topology_revision,
@@ -160,14 +164,27 @@ impl Runtime {
             return Err(stale());
         }
         grant.verify_original(handle).map_err(|_| stale())?;
-        let turn = self.end_turn(&grant)?;
         let view = grant.session();
         let conversation = view.conversation_id.clone();
         let sid = SessionId::from_string(view.id.clone());
         let owner = self.session_owner.get().ok_or_else(Error::storage)?;
-        if !issued.matches(&owner.end_holds, &view.id, handle.op()) {
-            return Err(stale());
-        }
+        let correlated = issued.matches(&owner.end_holds, &view.id, handle.op());
+        let turn = if grant.routed_shutdown() {
+            // verify_original and permits_session_end above bind the durable
+            // attempt. The issued hold binds this owner and exact Session.
+            if !grant.current() || grant.request().expected_revision != Some(view.topology_revision)
+            {
+                return Err(stale());
+            }
+            self.model
+                .routed_shutdown(Self::end_from(&grant)?, correlated)
+                .map_err(|_| stale())?
+        } else {
+            if !correlated {
+                return Err(stale());
+            }
+            self.end_turn(&grant)?
+        };
         let key = self.end_key(&view.id)?;
         let core = self.core.session(&sid);
         let vacant = match &core {
