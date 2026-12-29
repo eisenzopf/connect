@@ -109,6 +109,10 @@ impl Drop for SignalingHost {
     }
 }
 struct Owned(Peer, bool);
+#[cfg(test)]
+pub(super) fn owned_for_test(peer: Peer) -> impl Attempt {
+    Owned(peer, false)
+}
 impl Host for SignalingHost {
     fn adapter(&self) -> Arc<rvoip_webrtc::canonical::CanonicalWebRtcAdapter> {
         self.adapter.clone()

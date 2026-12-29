@@ -4572,7 +4572,7 @@
     {
       "target": "rvoip",
       "path": "patches/rvoip/connect-rtc-driver-loss.patch",
-      "sha256": "37d0aa1c3bde8c7bd07b89e8c4aeefe562069a6b1e5d29aaea378592e259d6f5",
+      "sha256": "7de836619bbbd364ac348feb4fdb571111de3da1830eee180c82c2926e625889",
       "source": "Expose terminal transport loss only for the current original RTC peer, excluding local close intent and owner cancellation."
     }
   ]

@@ -26,6 +26,13 @@ diff --git a/crates/webrtc/rvoip-webrtc/src/peer/session.rs b/crates/webrtc/rvoi
 +        self.local_close_started.store(true, Ordering::Release);
          self.video_exposure.retire();
          self.source_clock.retire();
+@@ -1632,5 +1641,5 @@
+     /// adapter's production failure watcher and terminal delivery path.
+     #[cfg(feature = "test-hooks")]
+-    pub(crate) fn inject_failure_for_test(&self) {
++    pub fn inject_failure_for_test(&self) {
+         self.failed_flag.store(true, Ordering::Release);
+         self.connected_flag.store(false, Ordering::Release);
 diff --git a/crates/webrtc/rvoip-webrtc/src/canonical/signaling_control.rs b/crates/webrtc/rvoip-webrtc/src/canonical/signaling_control.rs
 --- a/crates/webrtc/rvoip-webrtc/src/canonical/signaling_control.rs
 +++ b/crates/webrtc/rvoip-webrtc/src/canonical/signaling_control.rs
