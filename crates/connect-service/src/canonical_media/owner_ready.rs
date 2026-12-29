@@ -34,9 +34,7 @@ impl NativeMove {
     /// longer current, and the cut has not taken it over. It is made once
     /// and never becomes current again, so this move cannot become ready.
     fn outdated(&self) -> bool {
-        self.prepared
-            .get()
-            .is_some_and(|handle| !handle.is_committed())
+        self.prepared.get().is_some_and(|handle| !handle.is_committed())
             && self
                 .audio
                 .get()
@@ -46,21 +44,16 @@ impl NativeMove {
 }
 
 impl Runtime {
-    /// Somebody's stream change was carried out. A move of the same Session
-    /// still being prepared whose private preparation the change ended is
-    /// ended here, in the turn of the change, instead of waiting for a ready
-    /// word that can no longer be accepted.
-    pub(crate) fn outdated_moves(&self, change: &crate::canonical_native_streams::control::Armed) {
-        let origin = change.prepared.origin();
+    /// Somebody's stream change was carried out. A move still being prepared
+    /// whose private preparation that change ended is ended here, in the
+    /// turn of the change, instead of waiting for a ready word that can no
+    /// longer be accepted.
+    pub(crate) fn end_outdated_moves(&self) {
         let Some(owner) = self.replacer.get() else {
             return;
         };
         for root in owner.preparing_native_plans() {
-            let moving = &root.source.origin;
-            if moving.conversation_id() == origin.conversation_id()
-                && moving.session_id() == origin.session_id()
-                && root.outdated()
-            {
+            if root.outdated() {
                 let _ = root.end_outdated(owner.owner());
             }
         }
