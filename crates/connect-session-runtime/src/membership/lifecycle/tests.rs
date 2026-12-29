@@ -719,8 +719,9 @@ fn reject_by_the_last_invitee_ends_as_rejected_cancel_ends_as_cancelled() {
         Fact::InvitationRejected { ending: None, .. }
     ));
     let d = applied(m.reject(&mut s, &orig("r2"), &a("carol"), None, "busy"));
+    let intent = d.intent.unwrap();
     assert!(matches!(
-        d.intent.unwrap().fact,
+        intent.fact,
         Fact::InvitationRejected {
             ending: Some(Ending {
                 kind: EndKind::Rejected,
@@ -729,6 +730,8 @@ fn reject_by_the_last_invitee_ends_as_rejected_cancel_ends_as_cancelled() {
             ..
         }
     ));
+    // The rejection that ends the Session is addressed to the inviter too.
+    assert_eq!(intent.audience, [a("alice").identity, a("carol").identity]);
     assert_eq!(d.releases.len(), 2, "carol and the creator released");
 
     let (mut m, mut s, _) = opened("alice", &["bob"]);
