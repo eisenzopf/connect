@@ -444,7 +444,19 @@ fn counts(h: &Hosted) -> (u64, u64, u64, u64) {
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
-    c.query_row("SELECT (SELECT COUNT(*) FROM credentials),(SELECT COUNT(*) FROM devices),(SELECT COUNT(*) FROM endpoints),(SELECT COUNT(*) FROM peer_signing_keys)",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap()
+    // What completed enrolments saved: one journal fact each, naming the
+    // credential, the device, the endpoint and the key it made.
+    c.query_row(
+        "SELECT COUNT(json_extract(b,'$.enrollment.decision.completed.credential')),
+                COUNT(json_extract(b,'$.enrollment.decision.completed.device')),
+                COUNT(CASE WHEN json_extract(b,'$.enrollment.decision.completed.credential') IS NOT NULL
+                           THEN json_extract(b,'$.enrollment.endpoint') END),
+                COUNT(json_extract(b,'$.enrollment.decision.completed.key'))
+         FROM (SELECT CAST(body AS TEXT) AS b FROM durable_journal_facts WHERE subject_kind=28)",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )
+    .unwrap()
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn https_enrollment_admits_real_proofs_all_profiles_and_recovers_after_restart() {
@@ -758,17 +770,38 @@ async fn enrollment_bounds_body_deadline_and_recovers_a_committed_lost_response(
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
-    let receipt: String = c
+    // The saved completion names the credential by its id. The credential
+    // itself, the secret, is in no saved fact.
+    let saved: String = c
         .query_row(
-            "SELECT result_json FROM operations WHERE operation_id=?1",
+            "SELECT json_extract(CAST(body AS TEXT),'$.enrollment.decision.completed.credential')
+             FROM durable_journal_facts WHERE subject_kind=28
+             AND json_extract(CAST(body AS TEXT),'$.enrollment.completion')=?1
+             AND json_extract(CAST(body AS TEXT),'$.enrollment.decision.completed.credential') IS NOT NULL",
             [&request.completion_operation_id],
             |r| r.get(0),
         )
         .unwrap();
-    let receipt: Value = serde_json::from_str(&receipt).unwrap();
-    assert_eq!(receipt["credential_id"], issued.credential.credential_id);
-    assert!(receipt.get("credential").is_none());
-    assert!(receipt.get("challenge").is_none());
+    assert_eq!(saved, issued.credential.credential_id);
+    let leaked: u64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM durable_journal_facts WHERE instr(CAST(body AS TEXT),?1)>0",
+            [&issued.credential.credential],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(leaked, 0);
+    // Nor is the challenge kept in the saved completion.
+    let challenge: u64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM durable_journal_facts WHERE subject_kind=28
+             AND json_extract(CAST(body AS TEXT),'$.enrollment.decision.completed.credential') IS NOT NULL
+             AND instr(CAST(body AS TEXT),?1)>0",
+            [&claim.challenge],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(challenge, 0);
     drop(c);
     h.f.server.shutdown().await.unwrap();
 }
