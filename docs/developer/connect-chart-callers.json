@@ -32,9 +32,6 @@
     "membership.rollback:absent": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
     "membership.rollback:active": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
     "membership.rollback:removed": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
-    "provider.submitted": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
-    "provider.uncertain": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
-    "provider.no-delivery": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
     "membership.identity-revoked": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
     "session.permit": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
     "session.permit-withdrawn": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart."
