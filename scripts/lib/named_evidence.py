@@ -29,6 +29,11 @@ KINDS = ("known-red", "ignored-by-design", "ignored-not-evidence", "not-evidence
 SIGNERS = ("independent validator", "adversarial validator")
 
 
+# What a result file's first line says when the run refused the recording switch
+# (scripts/lib/judging_run.py). It stands before "command", whose text is free.
+JUDGED = "switch-unset CONNECT_TEST_RECORDS_SILENCE"
+
+
 def _read(path):
     with open(path, errors="replace") as handle:
         return handle.read()
@@ -111,6 +116,8 @@ def read_results(directories, commit=None, tree=None, not_before=None, problems=
                     wrong = "RESULT WITHOUT ITS COMMAND"
                 elif not_before is not None and os.path.getmtime(path) < not_before:
                     wrong = "RESULT OLDER THAN THE COMMIT"
+                if not wrong and with_logs and JUDGED not in head.split(" command ", 1)[0]:
+                    wrong = "RESULT DOES NOT SAY THAT THE RECORDING SWITCH WAS UNSET"
                 if not wrong and with_logs:
                     log = os.path.join(os.path.dirname(path), "logs", os.path.basename(path)[:-4] + ".libtest.log")
                     carried = re.search(r'\bresults ([0-9a-f]{64})\b', head)
