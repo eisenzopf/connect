@@ -33,6 +33,9 @@ then made once over all the directories:  check-named-evidence-ran.py --final --
 machines share the last step; the file is committed before the run). Each result file says "place NAME arch
 <machine>". The final check, made once over both directories, refuses a result that is not from its
 program's place and stops on a second result file for one program; a red program is never moved.
+
+--single-guest runs every assigned program on one local Ubuntu 24.04 ARM64 guest, in a fresh
+folder. No --place or --only. Use --final or check the same folder with --single-guest --final.
 """
 import argparse
 import hashlib
@@ -45,7 +48,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
-from lib import named_evidence  # noqa: E402
+from lib import named_evidence, single_guest  # noqa: E402
 from lib.judging_run import refuse_recording  # noqa: E402
 
 # The features each crate's tests are built with. A crate not listed is built without features. For
@@ -92,11 +95,12 @@ def command(crate, program, threads):
             "--", f"--test-threads={threads}"]
 
 
-def result_file(crate, program, commit, tree, listed, states, ran, digest, place="one"):
+def result_file(crate, program, commit, tree, listed, states, ran, digest, place="one", guest_run=None):
     """The text of one result file. `states` is what libtest's file said; a listed test it does not
     hold did not finish and is a failure."""
+    location = single_guest.stamp(guest_run) if guest_run else f"place {place} arch {platform.machine()}"
     lines = [f"# {crate}--{program} commit {commit} tree {tree} listed {len(listed)} results {digest} "
-             f"{named_evidence.JUDGED} place {place} arch {platform.machine()} command {ran}"]
+             f"{named_evidence.JUDGED} {location} command {ran}"]
     lines += [f"{name}\t{states.get(name, 'fail')}" for name in listed]
     return "\n".join(lines) + "\n"
 
@@ -109,6 +113,7 @@ def main():
     parser.add_argument("--repo", default=ROOT)
     parser.add_argument("--exceptions", default=os.path.join(ROOT, "scripts", "fixtures", "named-evidence-exceptions.tsv"))
     parser.add_argument("--only", action="append", default=[], help="crate--program; may repeat")
+    parser.add_argument("--single-guest", action="store_true", help="run all assigned programs together on the local Ubuntu 24.04 ARM64 guest")
     parser.add_argument("--place", help="run only the programs that scripts/fixtures/confirming-run-places.tsv gives to this place")
     parser.add_argument("--threads", type=int, default=1)
     parser.add_argument("--time-limit", type=int, default=3600, help="seconds per program")
@@ -116,6 +121,10 @@ def main():
     parser.add_argument("--final", action="store_true", help="end with check-named-evidence-ran.py --final")
     parser.add_argument("--list", action="store_true", help="print the commands and run nothing")
     args = parser.parse_args()
+    if args.single_guest:
+        single_guest.require_exceptions(args.repo, args.exceptions)
+    if args.single_guest and (args.only or args.place is not None or args.threads != 1 or args.time_limit != 3600):
+        parser.error("--single-guest requires the full run with the committed thread count and time limits")
 
     def git(*what):
         return subprocess.run(["git", "-C", args.repo, *what], check=True, capture_output=True, text=True).stdout.strip()
@@ -143,6 +152,8 @@ def main():
         if args.place not in assigned.values():
             parser.error(f"no program is given to place {args.place}")
         wanted = [key for key in wanted if assigned[key] == args.place]
+    if args.single_guest and set(wanted) != set(named_evidence.places(args.repo) or {}):
+        parser.error("--single-guest requires the complete committed assignment")
     if args.list:
         for crate, program in wanted:
             print(" ".join([f"{k}={v}" for k, v in ENVIRONMENT.get((crate, program), {}).items()] + [shlex.join(command(crate, program, args.threads))]))
@@ -155,6 +166,10 @@ def main():
         return 1
     commit, tree = git("rev-parse", "HEAD"), git("rev-parse", "HEAD^{tree}")
     args.out = os.path.abspath(args.out)  # cargo runs a test binary in its crate's folder
+    guest_run = single_guest.start(args.out) if args.single_guest else None
+    if not guest_run and os.path.exists(os.path.join(args.out, single_guest.RECEIPT)):
+        parser.error("cannot rerun individual programs in a single-guest folder")
+    files = {}
     os.makedirs(os.path.join(args.out, "logs"), exist_ok=True)
     bad = 0
     limits = time_limits(args.repo)
@@ -200,9 +215,11 @@ def main():
         with open(results, "rb") as handle:
             data = handle.read()
         states = named_evidence.read_run_log(data.decode(errors="replace"))
-        text = result_file(crate, program, commit, tree, listed, states, shlex.join(run), hashlib.sha256(data).hexdigest(), args.place or "one")
+        text = result_file(crate, program, commit, tree, listed, states, shlex.join(run), hashlib.sha256(data).hexdigest(), args.place or "one", guest_run)
         with open(os.path.join(args.out, name + ".tsv"), "w") as handle:
             handle.write(text)
+        if guest_run:
+            files[name + ".tsv"] = hashlib.sha256(text.encode()).hexdigest()
         counts = {state: sum(1 for test in listed if states.get(test, "fail") == state) for state in named_evidence.STATES}
         print(f"RAN\t{name}\texit {code}\t" + "\t".join(f"{counts[state]} {state}" for state in named_evidence.STATES), flush=True)
         bad += bool(counts["fail"]) or code != 0
@@ -213,9 +230,11 @@ def main():
     if (git("rev-parse", "HEAD"), git("status", "--porcelain")) != (commit, ""):
         print("FAIL: the commit or a file that is not ignored changed while the programs ran")
         return 1
+    if guest_run:
+        single_guest.finish(args.out, guest_run, files, not bad)
     if args.final:
         check = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "check-named-evidence-ran.py"), "--repo", args.repo,
-                                "--results", args.out, "--exceptions", args.exceptions, "--final", "--quiet"]).returncode
+                                "--results", args.out, "--exceptions", args.exceptions, "--final", "--quiet", *(["--single-guest"] if guest_run else [])]).returncode
         if bad and not check:
             print("FAIL: a program was red, was not built, or a command before the final check did not exit 0")
         return 1 if check or bad else 0

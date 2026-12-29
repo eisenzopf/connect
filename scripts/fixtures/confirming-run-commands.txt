@@ -25,6 +25,10 @@ node --test sdk/tests/
 #     python3 scripts/run-named-evidence.py --place cloud --out .local/gate-6/named-evidence-cloud
 # Its whole folder (result files and logs/) is copied here unchanged before the final check. Each program
 # runs in exactly one place; a red one is never moved; the check refuses a result that is not from its place.
+# For one local Ubuntu 24.04 ARM64 guest, select this mode before starting. Keep every preceding command
+# and the final clean-tree check. Replace only the next two named-evidence commands with this one:
+#   python3 scripts/run-named-evidence.py --single-guest --out .local/gate-6/named-evidence-single --before-final 'python3 scripts/check-gate6-incoming-calls.py --carried-by G6-100 --refusal-only' --final
+# Use a fresh folder for each whole run. Never combine it with split results or rerun an individual program.
 # G6-100 is a label the incoming-call check copies into its report; it decides nothing. The check has no
 # Gate 6 row of its own yet; when it has one, this line changes by a patch.
 python3 scripts/run-named-evidence.py --place guest --out .local/gate-6/named-evidence --before-final 'python3 scripts/check-gate6-incoming-calls.py --carried-by G6-100 --refusal-only'

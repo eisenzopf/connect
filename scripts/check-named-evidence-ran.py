@@ -58,7 +58,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from lib import named_evidence
+from lib import named_evidence, single_guest
 from lib.judging_run import refuse_recording
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -69,6 +69,7 @@ def main():
     parser.add_argument("--results", action="append", default=[], help="directory of result files; may repeat")
     parser.add_argument("--exceptions", default=os.path.join(ROOT, "scripts", "fixtures", "named-evidence-exceptions.tsv"))
     parser.add_argument("--repo", default=ROOT)
+    parser.add_argument("--single-guest", action="store_true", help="check one complete local Ubuntu 24.04 ARM64 run")
     parser.add_argument("--final", action="store_true", help="the confirming run: known-red fails, each dedicated log must show its test passing on this commit, the tree must be clean")
     parser.add_argument("--log-root", help="where the dedicated logs of ignored-by-design tests are looked for")
     parser.add_argument("--commit", help="the commit the results must carry; default HEAD of --repo")
@@ -77,6 +78,10 @@ def main():
     parser.add_argument("--draft-ignored", action="store_true", help="print candidate ignored-not-evidence lines, then stop")
     parser.add_argument("--list-naming", action="store_true", help="print the naming files and what each names, then stop")
     args = parser.parse_args()
+    if args.single_guest:
+        single_guest.require_exceptions(args.repo, args.exceptions)
+    if args.single_guest and (not args.final or len(args.results) != 1 or args.list_naming or args.draft_ignored or args.commit or args.tree):
+        parser.error("--single-guest requires --final on the current checkout with exactly one --results folder")
     if bool(args.commit) != bool(args.tree):
         parser.error("give --commit and --tree together")
     if args.final:
@@ -105,6 +110,13 @@ def main():
             problems.append(f"TREE NOT CLEAN\t{len(changed.splitlines())} files differ from {commit} or are untracked and not ignored\tthe final run reads a committed tree only")
     # The committed assignment binds the final run, however many directories it reads.
     assigned = named_evidence.places(args.repo) if args.final else None
+    if args.single_guest:
+        if not assigned:
+            parser.error("--single-guest requires the complete committed assignment")
+        assigned = single_guest.verify(args.results[0], assigned)
+        print("Checking one local Ubuntu 24.04 Linux aarch64 guest run")
+    elif args.final and any(os.path.exists(os.path.join(folder, single_guest.RECEIPT)) for folder in args.results):
+        parser.error("single-guest results cannot be used in a split run")
     if args.final and len(args.results) > 1 and assigned is None:
         problems.append(f"PLACES MISSING\t{named_evidence.PLACES}\tresults from more than one directory need the committed assignment")
     results = named_evidence.read_results(args.results, commit, tree, made, problems, with_logs=args.final, assigned=assigned)
