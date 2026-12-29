@@ -4,7 +4,7 @@
 //! C1 alive, C2 known code, C3 right class of answer, C4 chart admission,
 //! C5 every admitted operation finishes. C7 (restart) reuses C3 and C5 on the
 //! observations made after the restart.
-use crate::case::{stream_name, Case, Rev, Step, Transport, INBOX, KILL, MOVE, REVOKE, TALK};
+use crate::case::{stream_name, Case, Rev, Step, Transport, FILL, INBOX, KILL, MOVE, REVOKE, TALK};
 use crate::chart::Chart;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -173,6 +173,72 @@ pub fn check(
             audience(&mut findings, case, &by_step, index, step, seen, &revoked);
             continue;
         }
+        // C11: a full journal. What is refused for room leaves nothing
+        // behind, and nobody is refused an end or a leave for room.
+        if matches!(&seen.outcome, Outcome::Refused { code } if code == "capacity-exceeded") {
+            let ending = matches!(step.kind.as_str(), "session.end" | "connection.end")
+                || (step.kind == "session.update" && step.payload["kind"] == "participant-leave");
+            if ending {
+                findings.push(finding(
+                    "C11",
+                    index,
+                    format!("{} was refused for lack of room; an end or a leave is never refused for room", step.kind),
+                ));
+            }
+            let first_use = !case.steps[..index]
+                .iter()
+                .any(|earlier| earlier.actor == step.actor && earlier.operation == step.operation);
+            if let (true, Some(state)) = (first_use && step.operation.is_some(), &seen.settled) {
+                findings.push(finding(
+                    "C11",
+                    index,
+                    format!(
+                        "{} was refused for lack of room, yet its operation {:?} has a record in state {state}",
+                        step.kind, step.operation
+                    ),
+                ));
+            }
+            continue;
+        }
+        if step.kind == FILL {
+            continue;
+        }
+        // At a full journal waiting brings no room, so "busy, ask again" and
+        // "storage unavailable" are wrong answers, and an answer the client
+        // library cannot read is no answer.
+        let filled = case.steps[..index].iter().enumerate().any(|(at, earlier)| {
+            earlier.kind == FILL
+                && matches!(
+                    by_step.get(&at).map(|seen| &seen.outcome),
+                    Some(Outcome::Done)
+                )
+        }) && !case.steps[..index]
+            .iter()
+            .any(|earlier| earlier.kind == KILL);
+        if filled {
+            let wrong = match &seen.outcome {
+                Outcome::Refused { code }
+                    if matches!(code.as_str(), "authority-busy" | "storage-unavailable") =>
+                {
+                    Some(format!("was answered {code}"))
+                }
+                Outcome::NotSent { why } if why.contains("violates the negotiated contract") => {
+                    Some("got an answer the client library refuses as outside the contract".into())
+                }
+                _ => None,
+            };
+            if let Some(wrong) = wrong {
+                findings.push(finding(
+                    "C11",
+                    index,
+                    format!(
+                        "at a full journal {} {wrong}; the contract's answer for no room is capacity-exceeded, and an end is never refused",
+                        step.kind
+                    ),
+                ));
+                continue;
+            }
+        }
         // C10: a data message the server accepted for a reader of the
         // sender's data stream arrives there, once. A message reaches nobody
         // it was not sent to.
@@ -233,6 +299,8 @@ pub fn check(
             };
             let single = retained.and_then(owner).is_some_and(one) && one(step.actor);
             if ready(own)
+                && seen.in_scope
+                && !filled
                 && quiet
                 && single
                 && ready(retained)
@@ -951,6 +1019,7 @@ mod tests {
             extras: 1,
             consultants: 0,
             unscoped: vec![],
+            journal: None,
             data: false,
             steps,
         }
@@ -1186,6 +1255,33 @@ mod tests {
         // A recorded failure or a refusal owes no arrival.
         assert!(run(reply("failed", "q"), got(&[]), got(&[])).is_empty());
         assert!(run(refused("forbidden"), got(&[]), got(&[])).is_empty());
+    }
+    #[test]
+    fn c11_a_refusal_for_room_leaves_nothing_and_never_meets_an_end() {
+        let mut consult = step("session.consult", Some("c"));
+        consult.connection = Some("a0-c0".into());
+        let end = step("session.end", Some("e"));
+        let case = case(vec![step(FILL, None), consult, end]);
+        let full = || refused("capacity-exceeded");
+        let mut saved = seen(1, full());
+        assert!(checks(&case, &[seen(0, Outcome::Done), saved.clone()]).is_empty());
+        saved.settled = Some("accepted".into());
+        assert_eq!(checks(&case, &[seen(0, Outcome::Done), saved]), vec!["C11"]);
+        assert_eq!(
+            checks(&case, &[seen(0, Outcome::Done), seen(2, full())]),
+            vec!["C11"]
+        );
+        // Waiting brings no room: "busy" is a wrong answer once it is full.
+        assert_eq!(
+            checks(
+                &case,
+                &[seen(0, Outcome::Done), seen(2, refused("authority-busy"))]
+            ),
+            vec!["C11"]
+        );
+        assert!(checks(&case, &[seen(2, refused("authority-busy"))])
+            .iter()
+            .all(|check| *check != "C11"));
     }
     #[test]
     fn c9_a_well_formed_move_that_does_not_complete_is_found() {

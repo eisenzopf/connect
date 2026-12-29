@@ -4,7 +4,8 @@
 //! handle exactly as the behaviour tests do.
 use super::*;
 use connect_fuzz::case::{
-    data_stream_name, stream_name, ADMIT, CONNECT, DATA, INBOX, KILL, MOVE, PREPARE, REVOKE, TALK,
+    data_stream_name, stream_name, ADMIT, CONNECT, DATA, FILL, INBOX, KILL, MOVE, PREPARE, REVOKE,
+    TALK,
 };
 use connect_fuzz::{Case, Finding, Observation, Outcome, Rev, Rules, Snapshot, Step, Transport};
 use tokio::sync::Mutex;
@@ -264,17 +265,31 @@ async fn snapshot(world: &World) -> Option<(Snapshot, u64)> {
     let mut client = CanonicalHttpClient::open(world.http(&host.http_token))
         .await
         .ok()?;
-    let page = tokio::time::timeout(
-        Duration::from_secs(10),
-        client.conversation_snapshot(&world.cid, serde_json::from_value(json!({})).ok()?),
-    )
-    .await
-    .ok()?
-    .ok()?;
+    // The room may hold more than one page (a filled journal does).
+    let mut items = Vec::new();
+    let mut next = None::<String>;
+    for _ in 0..64 {
+        let query = match &next {
+            Some(page) => json!({"page": page}),
+            None => json!({}),
+        };
+        let page = tokio::time::timeout(
+            Duration::from_secs(10),
+            client.conversation_snapshot(&world.cid, serde_json::from_value(query).ok()?),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        items.extend(page.items);
+        match (page.has_more, page.next_page) {
+            (true, Some(page)) => next = Some(page),
+            _ => break,
+        }
+    }
     let mut seen = Snapshot::default();
     let mut revision = 0;
     let mut public = None;
-    for item in &page.items {
+    for item in &items {
         match item["kind"].as_str() {
             Some("session") if item["data"]["id"] == SESSION => {
                 public = item["data"]["state"].as_str().map(str::to_owned);
@@ -521,6 +536,66 @@ async fn inbox(world: &World, member: &Member, step: &Step) -> Outcome {
             return Outcome::Inbox { messages };
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// The actor sends chat messages until the installation says that its
+/// journal has no room for another one.
+async fn fill(world: &World, member: &Member) -> Outcome {
+    for n in 0..1500 {
+        let name = format!("fuzz-fill-{n}");
+        let work = async {
+            let mut client = CanonicalHttpClient::open(world.http(&member.http_token)).await?;
+            let mut draft = connect_client::MessageDraft::text_all(&name);
+            draft.msg_id = Some(name.clone());
+            client
+                .send_message(&format!("send-{name}"), &world.cid, &name, draft)
+                .await
+        };
+        match tokio::time::timeout(STEP_DEADLINE, work).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(ClientError::Application(error))) if error.code == "capacity-exceeded" => {
+                if std::env::var_os("CONNECT_FUZZ_TRACE").is_some() {
+                    eprintln!("fuzz journal full after {n} messages");
+                }
+                return Outcome::Done;
+            }
+            Ok(Err(error)) => return client_error(error),
+            Err(_) => return Outcome::Timeout,
+        }
+    }
+    Outcome::NotSent {
+        why: "the journal limit was never reached".into(),
+    }
+}
+
+/// Close the installation and open it again with a small journal limit. The
+/// room and its accepted invitation are in the journal; nobody is connected.
+async fn limit_the_journal(world: &mut World, limit: u64) -> Result<(), String> {
+    for member in &world.members {
+        retire(&mut *member.signed.lock().await);
+    }
+    let server = world.server.take().ok_or("no server to restart")?;
+    world.config.bind = server.address;
+    world.config.http_bind = Some(world.http_address);
+    world.config.limits.journal_events = limit as _;
+    server.shutdown().await.map_err(|e| format!("{e:?}"))?;
+    let started = tokio::time::timeout(
+        Duration::from_secs(90),
+        RunningCanonicalServer::start(world.config.clone()),
+    )
+    .await;
+    match started {
+        Ok(Ok(server)) => {
+            world.server = Some(server);
+            Ok(())
+        }
+        Ok(Err(error)) => Err(format!(
+            "no start with a journal limit of {limit}: {error:?}"
+        )),
+        Err(_) => Err(format!(
+            "no start within 90 s with a journal limit of {limit}"
+        )),
     }
 }
 
@@ -1343,6 +1418,7 @@ async fn step(
         MOVE => relocate(world, member, step, topology).await,
         DATA => upgrade(world, member, step, topology).await,
         INBOX => inbox(world, member, step).await,
+        FILL => fill(world, member).await,
         REVOKE => revoke(world, member).await,
         kind if kind.starts_with('@') => Outcome::NotSent {
             why: format!("{kind} is not for this driver"),
@@ -1581,7 +1657,9 @@ async fn settle(
         let lost = matches!(seen.outcome, Outcome::Lost { .. } | Outcome::Timeout);
         let (Some(operation), true) = (
             &step.operation,
-            matches!(seen.outcome, Outcome::Reply { .. }) || lost,
+            matches!(seen.outcome, Outcome::Reply { .. })
+                || lost
+                || matches!(&seen.outcome, Outcome::Refused { code } if code == "capacity-exceeded"),
         ) else {
             continue;
         };
@@ -1695,6 +1773,19 @@ pub(super) async fn run(case: &Case) -> Run {
     let mut revoked = Vec::new();
     let mut restarted = false;
     let mut index = 0;
+    if let Some(limit) = case.journal {
+        if let Err(why) = limit_the_journal(&mut world, limit).await {
+            findings.push(Finding {
+                check: "C1".into(),
+                step: 0,
+                what: why,
+            });
+            return Run {
+                observations,
+                findings,
+            };
+        }
+    }
     if case.steps.iter().any(|step| step.kind == KILL) {
         if let Err(why) = hand_to_a_process(&mut world).await {
             findings.push(Finding {

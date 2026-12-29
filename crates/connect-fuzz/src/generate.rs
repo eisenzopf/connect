@@ -5,8 +5,8 @@
 //! movements before anybody is connected, other people's connections, and
 //! two commands sent together.
 use crate::case::{
-    connection_name, stream_name, Case, Rev, Step, Transport, ADMIT, CONNECT, DATA, FORMAT, INBOX,
-    KILL, MOVE, PREPARE, REVOKE, TALK,
+    connection_name, stream_name, Case, Rev, Step, Transport, ADMIT, CONNECT, DATA, FILL, FORMAT,
+    INBOX, KILL, MOVE, PREPARE, REVOKE, TALK,
 };
 use crate::rng::Rng;
 use serde_json::{json, Value};
@@ -36,6 +36,9 @@ pub struct Profile {
     /// Percent of the other started calls that carry data messages, before
     /// and after a device move.
     pub data: usize,
+    /// Percent of all cases that run at a full journal: the installation is
+    /// restarted with a small limit and filled, before the call or in it.
+    pub full: usize,
 }
 
 impl Default for Profile {
@@ -50,6 +53,7 @@ impl Default for Profile {
             floor: 40,
             moves: 45,
             data: 35,
+            full: 0,
         }
     }
 }
@@ -850,6 +854,27 @@ pub fn generate(seed: u64, profile: &Profile) -> Case {
         picture.steps.len().max(profile.steps / 3) + picture.rng.below(profile.steps / 3 + 1)
     });
     let mut killed = false;
+    // A full journal: filled before anybody connects, or in the started call.
+    let journal =
+        (profile.full > 0 && !profile.kill && picture.rng.chance(profile.full)).then_some(600);
+    if journal.is_some() {
+        let at = if picture.rng.chance(50) {
+            0
+        } else {
+            picture.steps.len()
+        };
+        let fill = Step {
+            actor: 0,
+            transport: Transport::Http,
+            kind: FILL.into(),
+            payload: Value::Null,
+            connection: None,
+            operation: None,
+            revision: Rev::None,
+            with_next: false,
+        };
+        picture.steps.insert(at, fill);
+    }
     while picture.steps.len() < profile.steps {
         if kill_at.is_some_and(|at| picture.steps.len() >= at) && !killed {
             killed = true;
@@ -911,6 +936,7 @@ pub fn generate(seed: u64, profile: &Profile) -> Case {
         consultants,
         unscoped,
         data,
+        journal,
         steps: picture.steps,
     }
 }

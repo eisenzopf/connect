@@ -33,6 +33,9 @@ pub const DATA: &str = "@data";
 /// lists message names it waits for, at most `ms`. The outcome lists every
 /// message that reached any device of this actor since the case began.
 pub const INBOX: &str = "@inbox";
+/// The host sends chat messages until the installation answers that its
+/// journal is full. Only in a case with `journal`.
+pub const FILL: &str = "@fill";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -106,6 +109,10 @@ pub struct Case {
     /// beside its voice.
     #[serde(default, skip_serializing_if = "is_false")]
     pub data: bool,
+    /// The installation is restarted with this journal limit before the
+    /// first step (the room and its accepted invitation exist by then).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journal: Option<u64>,
     pub steps: Vec<Step>,
 }
 

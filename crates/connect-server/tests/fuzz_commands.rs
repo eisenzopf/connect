@@ -18,6 +18,8 @@
 //!   `CONNECT_FUZZ_KILL=1` every case runs the installation as its own
 //!   `connect serve` process, kills it at a seeded step (half the time with a
 //!   command in flight), starts the successor in this process and goes on,
+//!   `CONNECT_FUZZ_FULL` percent of the cases that run at a full journal
+//!   (default 0),
 //!   `CONNECT_FUZZ_QUIET` seconds to wait for open operations to close
 //!   (default 20), `CONNECT_FUZZ_TRACE=1` prints every step.
 #![allow(dead_code)]
@@ -155,6 +157,7 @@ async fn explore() {
         let profile = Profile {
             steps: env_number("CONNECT_FUZZ_STEPS", 24) as usize,
             kill: env_number("CONNECT_FUZZ_KILL", 0) == 1,
+            full: env_number("CONNECT_FUZZ_FULL", 0) as usize,
             ..Profile::default()
         };
         for seed in first..first + env_number("CONNECT_FUZZ_CASES", 10) {
