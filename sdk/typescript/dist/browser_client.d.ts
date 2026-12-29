@@ -3,6 +3,8 @@ import { ConnectError } from "./errors.js";
 import { type JsonObject } from "./uctp_json.js";
 import { type ServerTrust, type SigningIdentity } from "./uctp_signing.js";
 import { type Envelope, type Scope } from "./uctp_wire.js";
+/** @internal Consumed once by the typed conversation reader. */
+export declare function takeBusyRead(error: unknown): boolean;
 /** @internal Called synchronously by the original renderer after validating the signed scope and floor. */
 export declare function rememberAcceptedVideoRelease(client: BrowserClient, frame: Envelope): void;
 export interface BrowserClientOptions {
