@@ -1,0 +1,861 @@
+# Tests not run since the migration
+
+Tests and test programs that failed after the migration to the Session runtime and are not ported,
+by the decision recorded in [gate-6-refocus-decision.md](gate-6-refocus-decision.md).
+
+How to read this page:
+
+- "Not run since the migration" means exactly that. No entry here is a passing test, and no entry
+  is evidence for a gate.
+- An entry leaves the page with the commit that ports the test, replaces it by a test that passes,
+  or deletes it with the owner's word.
+- A test that is the one proof of a product repair is ported with that repair and does not belong
+  here.
+- The page lists names only. Why each test fails is in the working notes of the threads, not here.
+
+## Unit tests of the storage library (`connect-store`, library tests)
+
+Source: one run of the whole library through the named-evidence runner on integration commit
+`19b36c80f` (28 December 2026): 2632 passed, 381 failed, 14 ignored. The 381 that failed are listed
+below by module. Tests that have been repaired or ported since that run are still in this list
+until the next whole run renews it; the renewing run is part of the pre-run pass at the freeze.
+
+| module | tests |
+|---|---|
+| `authority_writer_boundary::session_owner_changes::tests` | 1 |
+| `authority_writer_boundary::tests::parent_birth` | 1 |
+| `connection_control::tests` | 2 |
+| `connection_control::tests::handoff_custody` | 1 |
+| `connection_control::tests::handoff_custody::status_poll` | 1 |
+| `connection_control::tests::handoff_custody::status_poll::post_prepare` | 1 |
+| `connection_control::tests::handoff_order::private_tones` | 1 |
+| `connection_control::tests::handoff_roles` | 1 |
+| `connection_control::tests::media_authority` | 1 |
+| `connection_control::tests::media_authority::packet_reads` | 1 |
+| `connection_control::tests::native_rejection` | 3 |
+| `connection_control::tests::native_stream_authority::flow_facts::moved_out` | 1 |
+| `connection_control::tests::native_wire` | 6 |
+| `connection_control::tests::native_wire::offer_delivery` | 1 |
+| `connection_control::tests::native_wire::offer_delivery::first_flow::journal` | 2 |
+| `connection_control::tests::native_wire::offer_delivery::first_flow::journal::grants` | 1 |
+| `connection_control::tests::native_wire::offer_delivery::history` | 1 |
+| `connection_control::tests::native_wire::webrtc_continuation` | 1 |
+| `connection_control::tests::replacement_sources` | 3 |
+| `connection_control::tests::replacement_sources::allocation` | 1 |
+| `connection_control::tests::replacement_sources::allocation::resource_begin` | 2 |
+| `connection_control::tests::replacement_sources::allocation::stopped` | 1 |
+| `connection_control::tests::replacement_sources::commit` | 3 |
+| `connection_control::tests::replacement_sources::commit::activation` | 2 |
+| `connection_control::tests::replacement_sources::commit::activation_barrier` | 5 |
+| `connection_control::tests::replacement_sources::commit::continuation` | 6 |
+| `connection_control::tests::replacement_sources::commit::diagnostics` | 3 |
+| `connection_control::tests::replacement_sources::commit::in_memory` | 5 |
+| `connection_control::tests::replacement_sources::commit::not_submitted` | 5 |
+| `connection_control::tests::replacement_sources::commit::positive_capture::commit_sql` | 4 |
+| `connection_control::tests::replacement_sources::commit::positive_capture::source_retirement` | 2 |
+| `connection_control::tests::replacement_sources::commit::private_successor` | 2 |
+| `connection_control::tests::replacement_sources::commit::publication_sql` | 2 |
+| `connection_control::tests::replacement_sources::commit::scene_unary` | 19 |
+| `connection_control::tests::replacement_sources::commit::scene_unary::custody` | 4 |
+| `connection_control::tests::replacement_sources::commit::scene_unary::custody::packet_subset` | 2 |
+| `connection_control::tests::replacement_sources::commit::scene_unary::final_admission` | 2 |
+| `connection_control::tests::replacement_sources::commit::scene_unary::runtime_parity` | 1 |
+| `connection_control::tests::replacement_sources::commit::scoped_handoff` | 4 |
+| `connection_control::tests::replacement_sources::commit::scoped_handoff::continuation_audio` | 3 |
+| `connection_control::tests::replacement_sources::commit::scoped_handoff::negatives` | 5 |
+| `connection_control::tests::replacement_sources::commit::scoped_handoff::snapshot_reader_controls` | 2 |
+| `connection_control::tests::replacement_sources::commit::scoped_handoff::sql_ready_controls` | 3 |
+| `connection_control::tests::replacement_sources::commit::snapshot_binding` | 5 |
+| `connection_control::tests::replacement_sources::commit::statement_budget` | 5 |
+| `connection_control::tests::replacement_sources::commit::terminal_retirement::fair_admission` | 2 |
+| `connection_control::tests::replacement_sources::commit::transaction_diagnostics` | 1 |
+| `connection_control::tests::replacement_sources::commit::writer_boundary` | 6 |
+| `connection_control::tests::replacement_sources::custody` | 1 |
+| `connection_control::tests::replacement_sources::public_video_ledger` | 8 |
+| `connection_control::tests::replacement_sources::public_video_ledger::atomic_prepare` | 4 |
+| `connection_control::tests::replacement_sources::public_video_ledger::bridge_journal` | 1 |
+| `connection_control::tests::replacement_sources::public_video_ledger::runtime_issuer::uncertain_start` | 1 |
+| `connection_control::tests::replacement_sources::start` | 14 |
+| `connection_control::tests::replacement_sources::start::initial_read` | 4 |
+| `connection_control::tests::replacement_sources::start::mixed_authority` | 8 |
+| `connection_control::tests::replacement_sources::start::receiver_epoch` | 3 |
+| `connection_control::tests::replacement_sources::start::scene_snapshot::positive_ledger` | 8 |
+| `connection_control::tests::replacement_sources::start::scene_snapshot::positive_ledger::candidate_activation` | 4 |
+| `connection_control::tests::replacement_sources::telephone::runtime::control_chain` | 4 |
+| `connection_control::tests::replacement_sources::telephone::runtime::control_read` | 4 |
+| `connection_control::tests::replacement_sources::telephone::runtime::media` | 7 |
+| `connection_control::tests::replacement_sources::telephone::runtime::media::continuation` | 6 |
+| `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit` | 3 |
+| `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::control_chain` | 2 |
+| `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::final_admission` | 2 |
+| `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::final_admission::record_fence` | 6 |
+| `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::return_lineage` | 1 |
+| `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal` | 5 |
+| `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience` | 5 |
+| `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::private_primary` | 12 |
+| `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::retained` | 3 |
+| `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways` | 6 |
+| `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::received` | 6 |
+| `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::received::refresh` | 2 |
+| `connection_control::tests::telephone_route` | 1 |
+| `connection_control::tests::telephone_route::scope` | 1 |
+| `credential_issuance::tests` | 1 |
+| `identity_durable_keys::tests` | 1 |
+| `provider_message_endpoints::tests` | 3 |
+| `runtime_sql_indexes::schedule_tests` | 1 |
+| `session_control::tests` | 18 |
+| `session_control::tests::assistant_join` | 2 |
+| `session_control::tests::end_capacity` | 1 |
+| `session_control::tests::end_fence` | 1 |
+| `session_control::tests::end_journal` | 1 |
+| `session_control::tests::end_projection` | 2 |
+| `session_control::tests::end_scope` | 1 |
+| `sessions::lifetime_tests` | 1 |
+| `tasks::tests::effect_questions` | 1 |
+| `tasks::tests::grant_boundaries` | 1 |
+| `tasks::tests::grants` | 2 |
+| `tasks::tests::lifecycle` | 1 |
+| `tasks::tests::local_access` | 2 |
+| `tasks::tests::native_reply` | 1 |
+| `tasks::tests::recall` | 1 |
+| `tasks::tests::recall_authority` | 1 |
+| `tasks::tests::recall_sources` | 2 |
+| `tasks::tests::reply_races` | 1 |
+| `tasks::tests::retained_inspection` | 2 |
+| `tasks::tests::sms_policy` | 3 |
+| `tests` | 2 |
+| `transitions::initial_telephone::tests` | 7 |
+| `transitions::initial_telephone::tests::signal` | 2 |
+| `transitions::native_recovery::pending::deadlines` | 1 |
+| `transitions::native_recovery::pending::tests` | 1 |
+| `transitions::provider_sessions::tests` | 15 |
+| `transitions::tests` | 17 |
+| `transitions::tests::authority_rows` | 5 |
+| `transitions::tests::authority_tests` | 7 |
+| `transitions::tests::operation_namespace` | 3 |
+| `transitions::tests::peer_operations::intent_birth` | 1 |
+
+Total: 381 tests in 112 modules.
+
+### `authority_writer_boundary::session_owner_changes::tests`
+
+- `native_session_owner_change_set_is_selective_and_records_the_competing_original`
+
+### `authority_writer_boundary::tests::parent_birth`
+
+- `public_invited_provider_session_and_pending_call_preserve_original_read_and_replay`
+
+### `connection_control::tests`
+
+- `native_connection_projection_rechecks_slot_generation_instead_of_replaying_receipt_facts`
+- `six_durable_slots_for_four_members_replay_one_offer_and_stable_core_mapping_without_readiness`
+
+### `connection_control::tests::handoff_custody`
+
+- `handoff_custody_sql_keeps_attempt_source_plan_and_applied_history_immutable`
+
+### `connection_control::tests::handoff_custody::status_poll`
+
+- `accepted_handoff_get_and_planner_share_readers_and_get_uses_no_sql_writer`
+
+### `connection_control::tests::handoff_custody::status_poll::post_prepare`
+
+- `prepared_and_submitting_get_crossing_lease_expiry_requires_original_recovery_writer`
+
+### `connection_control::tests::handoff_order::private_tones`
+
+- `key_tones_in_a_talk_after_a_handoff_stay_between_its_two_people`
+
+### `connection_control::tests::handoff_roles`
+
+- `handoff_captured_projection_rolls_back_roles_result_and_events_on_capacity_failure`
+
+### `connection_control::tests::media_authority`
+
+- `native_media_origin_cannot_renew_an_accepted_sources_deadline_with_a_fresh_proof`
+
+### `connection_control::tests::media_authority::packet_reads`
+
+- `native_packet_source_custody_rederives_mutated_facts_and_refuses_retirement`
+
+### `connection_control::tests::native_rejection`
+
+- `conflicting_native_creation_does_not_bind_a_failure_to_another_participants_existing_slot`
+- `preflight_refusal_plan_rechecks_cancellation_and_credential_after_read_release`
+- `trusted_native_planner_can_refuse_only_an_unattempted_offer_and_rolls_back_failed_fanout`
+
+### `connection_control::tests::native_stream_authority::flow_facts::moved_out`
+
+- `reconnect_expiry_storage_failure_rolls_back_terminal_state_and_retry_keeps_one_fact`
+
+### `connection_control::tests::native_wire`
+
+- `native_endpoint_replay_preserves_saved_selection_instead_of_switching_to_another_profile`
+- `native_wire_cancel_before_effect_retires_only_dormant_slot_but_attempted_cancel_remains_unknown`
+- `native_wire_concurrent_claims_issue_one_attempt_and_one_stable_effect`
+- `native_wire_replay_conflict_and_binding_proof_cannot_start_or_replace_an_attempt`
+- `native_wire_restart_after_attempt_marks_unknown_and_never_issues_another_attempt`
+- `native_wire_source_expiry_before_effect_fails_without_extending_replay_or_allocating_media`
+
+### `connection_control::tests::native_wire::offer_delivery`
+
+- `guest_facts_are_atomic_and_scoped_to_the_original_participants_and_current_grants`
+
+### `connection_control::tests::native_wire::offer_delivery::first_flow::journal`
+
+- `restart_reconciles_a_joined_offer_that_lost_the_physical_retirement_callback`
+- `rollback_keeps_first_observation_retryable_and_each_delivered_fact_immutable`
+
+### `connection_control::tests::native_wire::offer_delivery::first_flow::journal::grants`
+
+- `failed_join_keeps_the_same_signed_catalog_and_snapshot`
+
+### `connection_control::tests::native_wire::offer_delivery::history`
+
+- `restart_after_commit_without_a_release_never_reconstitutes_a_live_offer`
+
+### `connection_control::tests::native_wire::webrtc_continuation`
+
+- `restart_settles_an_unrecorded_retirement_of_an_unconfirmed_offer`
+
+### `connection_control::tests::replacement_sources`
+
+- `replacement_candidate_metadata_is_pinned_to_its_original_endpoint_and_does_not_prove_media`
+- `replacement_metadata_preserves_an_observer_role_without_promoting_or_changing_defaults`
+- `replacement_source_refuses_same_foreign_unverified_and_non_audio_endpoint_selection`
+
+### `connection_control::tests::replacement_sources::allocation`
+
+- `replacement_target_rejects_non_duplex_audio_unsupported_media_and_unprovisioned_video_without_effects`
+
+### `connection_control::tests::replacement_sources::allocation::resource_begin`
+
+- `signed_allocation_read_begin_preserves_original_snapshot_epoch_and_live_io`
+- `signed_start_read_begin_preserves_original_snapshot_epoch_and_live_io`
+
+### `connection_control::tests::replacement_sources::allocation::stopped`
+
+- `allocation_only_stop_preserves_the_original_sibling_media_generation`
+
+### `connection_control::tests::replacement_sources::commit`
+
+- `candidate_adoption_successor_recovery_never_reconstructs_old_offer_from_new_mapping`
+- `replacement_established_stream_commands_use_candidate_parent_and_independent_target_permission`
+- `replacement_scene_pairs_use_independent_candidate_and_existing_receiver_permissions`
+
+### `connection_control::tests::replacement_sources::commit::activation`
+
+- `reserved_activation_metadata_is_inactive_until_exact_durable_completion_and_rechecks_revocation`
+- `uncertain_commit_metadata_cannot_activate_a_route_or_reserve_data`
+
+### `connection_control::tests::replacement_sources::commit::activation_barrier`
+
+- `final_publication_callback_refusal_rolls_back_without_ready_and_original_retry_commits_once`
+- `installation_custody_survives_until_the_ready_transaction_is_visible`
+- `only_known_current_pending_activation_is_temporary_and_revocation_remains_permanent`
+- `readiness_requires_exact_installation_before_and_at_commit_and_failed_final_write_rolls_back`
+- `stopped_before_activation_preserves_known_move_without_ready_or_retained_route_retirement`
+
+### `connection_control::tests::replacement_sources::commit::continuation`
+
+- `exact_started_commit_can_read_current_public_pair_before_journal_projection`
+- `pending_continuation_keeps_phase_source_and_expiry_across_clock_steps`
+- `pending_continuation_reacquires_current_authority_on_every_observer`
+- `pending_continuation_separates_phase_source_and_observes_external_commits`
+- `pending_pair_refuses_foreign_worker_attempt_and_current_authority_loss`
+- `pending_receiver_metadata_observes_subscribe_withdrawal_on_the_same_actor`
+
+### `connection_control::tests::replacement_sources::commit::diagnostics`
+
+- `captured_projection_drains_brief_primary_sql_exclusion_within_original_admission_budget`
+- `initial_projection_sql_wait_keeps_refusals_effect_free_and_current_installation_required`
+- `projection_diagnostics_distinguish_sql_mutex_authority_and_transaction_refusals`
+
+### `connection_control::tests::replacement_sources::commit::in_memory`
+
+- `a_stop_during_setup_loses_the_replace_and_the_same_operation_id_retries`
+- `admission_and_capture_write_nothing_and_the_switch_over_writes_the_setup_once`
+- `revocation_after_the_switch_over_ends_the_moved_connection`
+- `revocation_before_the_cut_is_refused_at_commit_admission`
+- `revocation_between_admission_and_projection_is_refused_at_the_switch_over`
+
+### `connection_control::tests::replacement_sources::commit::not_submitted`
+
+- `live_negative_capture_resolves_unknown_metadata_without_crossing_runtime_ownership`
+- `original_not_submitted_requires_its_own_record_writer_without_fencing_unrelated_media`
+- `original_not_submitted_scoped_metadata_refuses_wrong_row_deltas_while_retained_media_remains_live`
+- `pre_core_cleanup_exception_never_settles_unknown_or_confirmed_movement`
+- `pre_core_refusal_retains_one_attempt_and_allows_only_exact_candidate_cleanup`
+
+### `connection_control::tests::replacement_sources::commit::positive_capture::commit_sql`
+
+- `commit_begin_sql_body_error_is_terminal_and_rolls_back_original_attempt`
+- `commit_begin_sql_reacquire_defers_without_parking_full_scene_writer`
+- `commit_sql_busy_after_scene_derive_preserves_unaffected_audio_io_and_original_epoch`
+- `read_only_commit_refusal_cannot_masquerade_as_definite_sql_deferral`
+
+### `connection_control::tests::replacement_sources::commit::positive_capture::source_retirement`
+
+- `known_commit_after_real_old_retirement_preserves_fresh_healthy_audio_epoch_without_old_io`
+- `known_commit_after_real_replacement_origin_retirement_preserves_new_healthy_epoch`
+
+### `connection_control::tests::replacement_sources::commit::private_successor`
+
+- `private_successor_new_target_still_requires_original_private_recipient_and_subscription_scope`
+- `private_successor_restart_cannot_reopen_the_previous_runtime_or_public_fallback`
+
+### `connection_control::tests::replacement_sources::commit::publication_sql`
+
+- `public_activation_completed_writer_keeps_primary_sql_through_publication`
+- `public_activation_immediate_writer_releases_sql_on_real_reader_busy_and_progresses_after_drain`
+
+### `connection_control::tests::replacement_sources::commit::scene_unary`
+
+- `completed_packet_capture_does_not_reuse_operator_endpoint_key_or_cancel_authority`
+- `consolidated_scene_refuses_duplicate_missing_and_foreign_originals_without_effects`
+- `current_replacement_reads_separate_purpose_order_source_subset_and_actual_held_packet`
+- `current_replacement_rechecks_independent_commit_revocation_expiry_and_writer`
+- `current_replacement_rederives_on_each_original_observer_with_fresh_authority_and_equal_facts`
+- `current_replacement_scene_retains_no_original_source_arcs_or_weak_keys`
+- `invocation_local_scene_owner_keeps_current_credentials_and_earliest_nested_expiry`
+- `invocation_local_scene_owner_keeps_six_fences_around_fresh_three_source_derivation`
+- `invocation_local_scene_owner_rejects_foreign_and_dead_origins_at_every_source_position`
+- `invocation_local_scene_owner_revalidates_physical_identity_and_retirement_before_return`
+- `next_scene_call_observes_target_permission_withdrawal_and_restoration_without_old_positive_facts`
+- `packet_capture_retained_receiver_permission_changes_are_fresh_without_replaying_effects`
+- `packet_capture_source_context_matches_independent_generic_media_read_without_publication`
+- `packet_plan_context_matches_independent_resolution_and_refuses_another_original`
+- `packet_scene_actor_reuse_cannot_outlive_original_credential_expiry_at_clock_reseal`
+- `packet_scene_actor_reuse_cannot_publish_facts_across_external_recipient_change`
+- `scene_consolidation_does_not_bypass_original_receiver_epoch_commit_phase_guard`
+- `three_source_scene_reads_preserve_exact_bindings_pairs_on_repeated_same_root_capture`
+- `three_source_scene_rechecks_nonretained_generation_revocation_and_original_cancel`
+
+### `connection_control::tests::replacement_sources::commit::scene_unary::custody`
+
+- `full_four_plus_two_scene_reuses_exact_live_packet_interval_behind_actual_writer_without_effects`
+- `full_scene_under_preserves_actual_original_source_expiry_and_refuses_renewed_source_after_it`
+- `full_scene_under_rechecks_selected_unrelated_operator_and_target_permission_without_cached_facts`
+- `full_scene_under_refuses_foreign_wrong_source_and_new_uncovered_scope_without_fresh_fallback`
+
+### `connection_control::tests::replacement_sources::commit::scene_unary::custody::packet_subset`
+
+- `one_private_packet_ignores_only_unrelated_origin_and_rechecks_selected_operator_and_root`
+- `one_private_packet_keeps_original_owners_and_actual_third_source_under_queued_writer`
+
+### `connection_control::tests::replacement_sources::commit::scene_unary::final_admission`
+
+- `native_commit_prepared_facts_do_not_survive_actual_permission_withdrawal_or_scene_change`
+- `native_commit_same_attempt_readmission_refuses_changed_ledger_identity_currentness_and_foreign_scene`
+
+### `connection_control::tests::replacement_sources::commit::scene_unary::runtime_parity`
+
+- `the_owner_cut_touches_exactly_the_store_replacement_audience`
+
+### `connection_control::tests::replacement_sources::commit::scoped_handoff`
+
+- `adopted_return_cleanup_preserves_current_pending_handoff_presence_and_unaffected_av_epoch`
+- `original_custodian_cleanup_preserves_current_pending_handoff_presence_and_unaffected_av_epoch`
+- `physical_commit_writer_preserves_unaffected_original_av_pair_epoch_and_stamp`
+- `public_ready_writer_preserves_unaffected_original_av_pair_epoch_and_stamp`
+
+### `connection_control::tests::replacement_sources::commit::scoped_handoff::continuation_audio`
+
+- `failed_final_ready_keeps_original_candidate_pcm_under_registered_continuation`
+- `genuine_candidate_writer_still_fences_original_continuation_pcm`
+- `genuine_revocation_and_changed_binding_still_refuse_original_candidate_pcm`
+
+### `connection_control::tests::replacement_sources::commit::scoped_handoff::negatives`
+
+- `bounded_replacement_claim_never_creates_an_unobserved_joined_appearance`
+- `expired_cancelled_and_terminal_claims_cannot_preserve_ghost_joined_presence`
+- `foreign_store_cannot_use_original_handoff_or_media_read_as_authority`
+- `real_last_owner_pending_presence_expires_or_cancels_without_renewing_session_grace`
+- `true_conversation_and_identity_writers_still_fence_original_av_epochs_without_restore`
+
+### `connection_control::tests::replacement_sources::commit::scoped_handoff::snapshot_reader_controls`
+
+- `scoped_original_retirement_honors_wait_for_affected_reader`
+- `snapshot_read_transaction_does_not_reserve_cleanup_writer_but_affected_reader_still_fences`
+
+### `connection_control::tests::replacement_sources::commit::scoped_handoff::sql_ready_controls`
+
+- `actual_ready_publisher_cannot_commit_after_original_short_operator_expiry`
+- `scoped_final_ready_closed_inputs_preserve_unit_expiry_and_exact_capture_validation`
+- `scoped_final_ready_constructor_rejects_forged_future_rows_under_actual_current_witness`
+
+### `connection_control::tests::replacement_sources::commit::snapshot_binding`
+
+- `original_presence_lifetime_snapshot_observes_without_sql_and_rejects_foreign_origin`
+- `retained_lifetime_metadata_releases_retired_installation_only_after_actual_io_drains`
+- `unary_snapshot_cannot_bind_a_different_real_source_origin`
+- `unary_snapshot_preserves_exact_original_source_epoch_and_earliest_expiry`
+- `unary_snapshot_refuses_expired_original_without_renewing_live_publication`
+
+### `connection_control::tests::replacement_sources::commit::statement_budget`
+
+- `a_change_to_one_operation_keeps_what_is_known_of_the_others`
+- `a_replacement_stays_within_its_statement_budget`
+- `a_replacement_with_its_trigger_bodies_stays_within_budget`
+- `a_running_replacement_drops_only_what_its_own_rows_can_change`
+- `replace_vm_steps`
+
+### `connection_control::tests::replacement_sources::commit::terminal_retirement::fair_admission`
+
+- `replacement_cleanup_fair_admission_drains_continuously_overlapping_short_readers`
+- `replacement_cleanup_long_reader_releases_short_reservation_without_changing_facts`
+
+### `connection_control::tests::replacement_sources::commit::transaction_diagnostics`
+
+- `transaction_diagnostics_separate_begin_body_commit_and_unchanged_replay`
+
+### `connection_control::tests::replacement_sources::commit::writer_boundary`
+
+- `first_known_commit_capture_still_requires_writer_and_records_once_after_io_drains`
+- `freeze_scene_read_preserves_original_and_fresh_packet_readers_but_cannot_commit`
+- `public_replacement_commit_refuses_read_only_scene_without_starting_an_effect`
+- `public_replacement_write_drains_old_readers_then_rederives_and_commits_once`
+- `public_replacement_writer_keeps_original_expiry_and_rejects_foreign_scene`
+- `recorded_commit_replay_preserves_actual_media_read_and_original_queued_epoch`
+
+### `connection_control::tests::replacement_sources::custody`
+
+- `replacement_reserved_candidate_refuses_ordinary_native_preparation_before_and_after_cancel`
+
+### `connection_control::tests::replacement_sources::public_video_ledger`
+
+- `public_video_intent_is_original_preoffer_once_and_exact_signed_offer_echo_without_epoch_change`
+- `public_video_intent_rejects_actual_private_preparation_before_missing_video_mapping`
+- `public_video_intent_rejects_ambiguous_saved_mapping_without_new_ids_or_effects`
+- `public_video_known_unpublished_cleanup_refuses_actual_original_commit_unknown_even_after_cancel_without_metadata_change`
+- `public_video_known_unpublished_cleanup_survives_original_expiry_cancel_and_revocation_without_target_grant`
+- `public_video_operation_projection_never_waits_on_sql_after_its_actual_read_admission`
+- `public_video_phase_kernel_is_monotonic_immutable_and_never_upgrades_incomplete_commit`
+- `public_video_sql_guards_reject_registered_raw_replace_update_delete_and_keep_packet_readers_current`
+
+### `connection_control::tests::replacement_sources::public_video_ledger::atomic_prepare`
+
+- `public_video_atomic_failure_after_both_kernels_rolls_back_every_fact_then_retries_same_original_capture`
+- `public_video_atomic_first_confirmation_exposes_intent_with_same_original_record_and_replay_under_compatible_source_read`
+- `public_video_atomic_optin_refuses_legacy_confirmation_cancelled_unknown_expiry_and_ambiguous_mapping_without_mint`
+- `public_video_eligibility_is_cold_same_original_read_exact_profile_and_preserves_busy_foreign_expired_errors`
+
+### `connection_control::tests::replacement_sources::public_video_ledger::bridge_journal`
+
+- `signed_bridge_journal_requires_original_opt_in_real_unit_exact_b_timestamp_and_original_cutoff`
+
+### `connection_control::tests::replacement_sources::public_video_ledger::runtime_issuer::uncertain_start`
+
+- `uncertain_start_exact_retirement_unblocks_only_historical_public_cleanup_without_commit`
+
+### `connection_control::tests::replacement_sources::start`
+
+- `positive_start_capture_preserves_original_queued_epoch_and_replay`
+- `replacement_begin_returns_exact_start_origin_without_an_authority_or_sql_alias`
+- `replacement_full_scene_read_uses_one_complete_interval_for_target_and_existing_routes`
+- `replacement_media_origin_busy_reread_preserves_started_capture_and_refuses_revocation`
+- `replacement_private_media_phases_are_ordered_once_only_and_capture_without_projection`
+- `replacement_start_begin_writes_nothing_so_a_refused_step_insert_cannot_refuse_it`
+- `replacement_start_has_separate_once_only_effect_and_fresh_provisional_generation_two_reads`
+- `replacement_start_refuses_changed_parameters_and_unknown_never_repeats`
+- `replacement_start_rejects_ready_assertion_and_cleanup_after_a_possible_commit`
+- `replacement_start_sql_not_acquired_releases_writer_then_begins_same_original_once`
+- `replacement_start_typed_deferral_never_accepts_expired_or_wrong_original_authority`
+- `signed_start_capture_and_replay_do_not_park_writer_on_primary_sql`
+- `uncertain_native_resource_start_needs_exact_local_retirement_and_cannot_settle_commit`
+- `uncertain_private_attach_does_not_reexecute_and_exact_native_retirement_settles_only_local_resources`
+
+### `connection_control::tests::replacement_sources::start::initial_read`
+
+- `replacement_initial_read_cancellation_and_expiry_join_without_start_effect`
+- `replacement_initial_read_rechecks_source_withdrawal_after_sql_wait_without_start`
+- `replacement_initial_read_sql_and_policy_errors_are_terminal_without_effect`
+- `replacement_initial_read_waits_for_primary_sql_then_reads_same_original_without_effect`
+
+### `connection_control::tests::replacement_sources::start::mixed_authority`
+
+- `dormant_start_activation_keeps_live_io_and_drains_real_revocation_before_uncertain_capture`
+- `dormant_start_activation_preserves_queued_old_source_epoch`
+- `dormant_start_projection_observer_refusal_retains_no_extra_reader_or_effect`
+- `dormant_start_projection_rejects_foreign_proof_without_fallback_or_new_effect`
+- `dormant_start_projection_uses_query_only_observer_under_primary_sql_custody`
+- `replacement_start_coexists_with_conversation_reader_and_still_excludes_real_writer`
+- `replacement_start_keeps_identity_readers_and_records_with_exact_current_read`
+- `replacement_start_rechecks_current_credential_and_original_root_binding`
+
+### `connection_control::tests::replacement_sources::start::receiver_epoch`
+
+- `private_receiver_epoch_eligibility_ends_when_the_same_movement_commit_starts`
+- `private_receiver_epoch_eligibility_observes_current_authority_and_original_root`
+- `private_receiver_epoch_eligibility_requires_activation_but_not_decoded_ready`
+
+### `connection_control::tests::replacement_sources::start::scene_snapshot::positive_ledger`
+
+- `expired_complete_scene_refuses_ledger_begin_without_renewing_original_cutoff`
+- `late_positive_unknown_or_cancelled_capture_cannot_use_read_or_revive_io`
+- `ledger_nonce_is_transaction_bound_and_cannot_replace_unique_victim`
+- `phase_step_collisions_and_wrong_attempt_do_not_consume_original_binding`
+- `raw_read_wrong_phase_and_foreign_manager_cannot_borrow_ledger_permit`
+- `scene_positive_attach_preserves_actual_io_and_original_queued_epoch_once`
+- `scene_positive_readiness_preserves_io_but_activate_and_current_writer_still_exclude`
+- `uncertain_capture_retains_writer_and_drains_actual_io_before_unknown`
+
+### `connection_control::tests::replacement_sources::start::scene_snapshot::positive_ledger::candidate_activation`
+
+- `candidate_activation_requires_confirmed_attach_and_same_complete_current_scene`
+- `candidate_only_activation_preserves_original_io_stamp_and_connection_revisions`
+- `candidate_only_revision_capture_rejects_outside_change_missing_extra_and_wrong_before`
+- `uncertain_candidate_activation_retains_writer_and_real_io_drain`
+
+### `connection_control::tests::replacement_sources::telephone::runtime::control_chain`
+
+- `allocation_control_begin_excludes_only_an_original_record_reader`
+- `expired_initial_submission_cap_never_renews_but_current_physical_write_is_independent`
+- `submission_control_cancel_revocation_and_post_dml_error_are_terminal_not_deferral`
+- `submission_control_waits_for_sql_and_same_attempt_write_remains_current_and_once_only`
+
+### `connection_control::tests::replacement_sources::telephone::runtime::control_read`
+
+- `allocation_control_first_fact_expiry_survives_failed_file_admission_without_renewal`
+- `allocation_control_read_cancel_and_original_expiry_never_begin_effects`
+- `allocation_control_read_rechecks_original_route_credential_after_actual_writer`
+- `allocation_control_read_waits_for_actual_sql_after_file_admission_and_preserves_cutoff`
+
+### `connection_control::tests::replacement_sources::telephone::runtime::media`
+
+- `telephone_abandon_drains_original_media_read_and_records_after_revocation_without_new_io`
+- `telephone_media_known_activation_has_current_independent_route_not_native_target_or_readiness`
+- `telephone_media_resource_begin_once_and_exact_muted_codec_capture_cannot_claim_duplex`
+- `telephone_media_resource_failure_preserves_unknown_and_late_knowledge_without_reexecution`
+- `telephone_media_resource_recording_failure_rolls_back_then_only_same_capture_retries`
+- `telephone_media_revocation_refuses_new_resource_read_but_known_submission_can_be_abandoned`
+- `telephone_resource_reservation_drains_original_read_then_keeps_one_attempt_across_fresh_busy`
+
+### `connection_control::tests::replacement_sources::telephone::runtime::media::continuation`
+
+- `telephone_private_begun_phase_revocation_refuses_fresh_io_but_records_original_uncertainty`
+- `telephone_private_capture_rollback_retries_same_fact_and_immutable_phase_is_retained`
+- `telephone_private_phase_returns_original_custody_before_fresh_read_and_historical_writer`
+- `telephone_private_phases_are_ordered_once_and_actual_audience_revisions_are_required`
+- `telephone_private_scene_requires_all_native_origins_and_fences_route_writer_without_fake_peer`
+- `telephone_private_unknown_then_late_capture_preserves_knowledge_without_restarting`
+
+### `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit`
+
+- `telephone_established_pair_requires_independent_named_subscribe_and_both_recipient_ceilings`
+- `telephone_source_native_replacement_uses_independent_current_origin_and_generation_three`
+- `telephone_stream_pair_uses_exact_signed_attempt_and_independent_receive_permissions`
+
+### `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::control_chain`
+
+- `commit_control_wait_releases_old_read_before_sql_and_returns_one_fenced_cut`
+- `resources_and_phase_control_admissions_preserve_original_custody_on_reader_contention`
+
+### `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::final_admission`
+
+- `telephone_cold_planning_recovers_from_actual_sql_busy_without_starting_a_second_attempt`
+- `telephone_commit_preparation_and_same_attempt_readmission_keep_no_idle_writer_and_never_renew`
+
+### `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::final_admission::record_fence`
+
+- `original_sip_programme_final_scene_coexists_with_staged_successor_and_rejects_revocation`
+- `original_sip_record_fences_asserted_get_recovery`
+- `original_sip_record_fences_due_get_recovery`
+- `original_sip_record_fences_first_and_readmitted_cut`
+- `original_sip_record_fences_public_cancel`
+- `original_sip_record_fences_worker_recovery`
+
+### `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::return_lineage`
+
+- `unrecorded_successor_cannot_reuse_a_retired_phone_lifetime`
+
+### `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal`
+
+- `established_signal_pair_holds_one_bounded_interval_and_refuses_fresh_read_after_route_revocation`
+- `established_signal_pair_rejects_same_participant_native_connection`
+- `established_signal_pair_requires_opposite_native_direction_and_both_recipient_ceilings`
+- `established_signal_rechecks_actual_call_route_device_and_membership_lifetime`
+- `established_signal_requires_independent_named_directions_without_codec_or_media_permission`
+
+### `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience`
+
+- `established_sip_audience_captured_revision_never_rebinds_call_or_rewrites_later_state`
+- `established_sip_audience_requires_complete_current_nonduplicated_scene`
+- `established_sip_audience_uses_current_route_without_retired_native_credentials`
+- `established_sip_captured_origin_keeps_route_authority_separate_and_owns_no_idle_reader`
+- `established_sip_captured_origin_refuses_foreign_dialog_and_retired_generation`
+
+### `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::private_primary`
+
+- `sip_primary_captured_audience_records_its_generation_and_establishes_current_typed_context`
+- `sip_primary_fresh_packet_pair_grants_only_its_current_registered_native_connection`
+- `sip_primary_plan_cannot_activate_the_phone_or_give_private_audio_to_the_retained_remote`
+- `sip_primary_private_dtmf_does_not_require_offer_subscribe_or_codec_permissions`
+- `sip_primary_private_dtmf_pairs_use_only_the_exact_registered_consultant`
+- `sip_primary_private_dtmf_rechecks_independent_current_named_signal_permissions`
+- `sip_primary_private_grants_cannot_be_borrowed_by_a_public_sibling_of_the_consultant`
+- `sip_primary_read_owns_only_typed_private_edges_and_releases_all_idle_readers`
+- `sip_primary_read_refuses_incomplete_duplicated_and_borrowed_private_sets`
+- `sip_primary_read_requires_current_named_receive_and_reciprocal_participant_ceilings`
+- `sip_primary_received_private_dtmf_freezes_only_its_physical_partner_and_rechecks_on_write`
+- `sip_primary_return_grants_restore_only_the_original_call_and_exclude_the_consultant`
+
+### `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::retained`
+
+- `retained_established_sip_return_completion_keeps_original_call_and_replays_once`
+- `retained_established_sip_return_completion_uses_phone_identity_and_current_route_recipient_ceiling`
+- `retained_established_sip_scene_records_its_own_revision_and_current_private_lifetime`
+
+### `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways`
+
+- `established_gateway_dtmf_current_rights_refuse_queued_work_but_captured_outcome_survives`
+- `established_gateway_dtmf_failed_reservation_rolls_back_and_retries_original_schedule_only`
+- `established_gateway_dtmf_freezes_actual_committed_generation_without_initial_or_native_surrogate`
+- `established_gateway_dtmf_recovery_preserves_original_reserved_uncertainty_and_never_replays`
+- `established_gateway_dtmf_schema_refuses_wrong_call_generation_route_or_borrowed_native_facts`
+- `established_gateway_dtmf_snapshot_digest_includes_recipient_only_reservation`
+
+### `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::received`
+
+- `established_received_dtmf_directions_are_independent_and_known_output_survives_route_revocation`
+- `established_received_dtmf_original_input_replay_rechecks_route_ceiling_without_recapturing_audience`
+- `established_received_dtmf_owns_logical_member_and_real_call_without_borrowing_retired_credentials`
+- `established_received_dtmf_single_current_interval_blocks_revocation_without_queued_readers`
+- `established_received_dtmf_snapshot_detects_recipient_reservation_and_sql_origin_kind_is_immutable`
+- `established_received_dtmf_successor_preserves_reserved_unknown_and_never_replays_input`
+
+### `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::received::refresh`
+
+- `dtmf_refresh_native_source_and_native_recipient_use_applied_epoch_without_changing_lineage`
+- `dtmf_refresh_received_queued_recipient_keeps_original_epoch_and_fresh_input_uses_current_view`
+
+### `connection_control::tests::telephone_route`
+
+- `a_dtmf_only_reduction_preserves_the_admitted_sip_route_under_the_held_writer`
+
+### `connection_control::tests::telephone_route::scope`
+
+- `a_broader_credential_change_always_wins_in_one_transaction`
+
+### `credential_issuance::tests`
+
+- `admission_refuses_escalation_tenant_expiry_and_unknown_authority_fields_atomically`
+
+### `identity_durable_keys::tests`
+
+- `keys_are_recorded_once_and_read_with_the_credential_facts`
+
+### `provider_message_endpoints::tests`
+
+- `binding_registration_is_atomic_exact_and_immutable`
+- `endpoint_or_account_change_after_claim_refuses_before_io`
+- `scoped_claim_skips_older_unmounted_routes_without_consuming_their_jobs`
+
+### `runtime_sql_indexes::schedule_tests`
+
+- `scheduling_partial_indexes_keep_one_statement_and_bounded_write_cost`
+
+### `session_control::tests`
+
+- `camera_mismatch_stale_revision_spoof_and_changed_intent_preserve_existing_session`
+- `cancellation_requires_unaccepted_session_and_preserves_pending_invitees_after_acceptance`
+- `canonical_session_context_delivery_validates_the_exact_historical_journal_body`
+- `canonical_session_context_filters_both_principals_before_limits_and_omissions`
+- `canonical_session_context_retains_observed_outcomes_and_source_attribution`
+- `current_session_participant_can_end_with_only_named_permission_and_replay_requires_current_rights`
+- `existing_session_invitation_adds_only_explicit_participants_and_reject_does_not_end_others`
+- `identity_invitation_resolves_current_participants_without_rewriting_original_intent`
+- `invitation_or_departed_session_presence_does_not_grant_whole_session_end`
+- `journal_fanout_keeps_recipient_order_correlation_and_atomicity`
+- `mixed_session_can_accept_explicit_screen_without_claiming_audio_or_camera_support`
+- `ordinary_session_context_keeps_invite_accept_history_and_admits_its_exact_delivery`
+- `parallel_sessions_keep_main_identity_and_roles_while_unconnected_capabilities_change`
+- `public_session_invite_accept_leave_role_and_end_keep_general_presence_and_main_id`
+- `screen_upgrade_requires_original_offer_and_own_explicit_acceptance`
+- `solo_session_keeps_one_original_participant_and_can_grow_without_rewriting_replay`
+- `terminal_record_intent_preserves_each_explicit_numeric_reason_code`
+- `terminal_session_journal_keeps_original_metadata_for_each_authorized_recipient`
+
+### `session_control::tests::assistant_join`
+
+- `assistant_join_is_never_reconstructed_from_a_historical_accept`
+- `assistant_join_is_single_use_and_old_appearances_cannot_claim_a_rejoin`
+
+### `session_control::tests::end_capacity`
+
+- `acceptance_requires_history_and_both_operation_events_before_dispatch`
+
+### `session_control::tests::end_fence`
+
+- `a_held_end_prevents_a_new_accept_but_preserves_replay_and_unrelated_sessions`
+
+### `session_control::tests::end_journal`
+
+- `the_terminal_operation_uses_the_original_actor_epoch_and_recipient_ceiling`
+
+### `session_control::tests::end_projection`
+
+- `failed_terminal_append_rolls_back_the_actual_store_and_same_signal_can_retry`
+- `fresh_end_after_activation_distinguishes_authorized_conflict_from_denial`
+
+### `session_control::tests::end_scope`
+
+- `a_stale_or_rolled_back_end_never_consumes_the_live_roster`
+
+### `sessions::lifetime_tests`
+
+- `lost_membership_unknown_and_storage_failure_never_classify_as_terminal`
+
+### `tasks::tests::effect_questions`
+
+- `another_task_can_answer_the_verified_initiating_question_under_its_own_grant`
+
+### `tasks::tests::grant_boundaries`
+
+- `lost_membership_and_removed_issuer_operations_deny_previous_authority`
+
+### `tasks::tests::grants`
+
+- `forged_signature_unknown_grant_wrong_origin_and_changed_metadata_are_denied`
+- `issuance_retry_after_restart_regenerates_secret_without_extending_expiry_or_leaking_it`
+
+### `tasks::tests::lifecycle`
+
+- `valid_origin_and_failed_terminal_state_are_retained`
+
+### `tasks::tests::local_access`
+
+- `grant_write_failure_rolls_back_registration_and_original_intent_recovers`
+- `local_install_replay_and_conflicting_intent_preserve_one_binding_and_secret`
+
+### `tasks::tests::native_reply`
+
+- `unknown_wrong_conversation_undelivered_and_ambiguous_questions_do_not_mutate`
+
+### `tasks::tests::recall`
+
+- `old_required_fact_outside_initial_context_is_recalled_without_other_conversation_leakage`
+
+### `tasks::tests::recall_authority`
+
+- `current_grant_and_backing_authority_apply_to_every_continuation_page`
+
+### `tasks::tests::recall_sources`
+
+- `missing_message_source_is_explicit_and_does_not_prevent_later_recall`
+- `session_recall_has_recorded_timestamp_and_current_ended_leg_metadata`
+
+### `tasks::tests::reply_races`
+
+- `concurrent_assignment_to_two_tasks_commits_exactly_one_route`
+
+### `tasks::tests::retained_inspection`
+
+- `retained_inspection_still_requires_current_reader_scope_owner_membership_and_lifetime`
+- `terminal_tasks_and_closed_conversations_retain_authorized_owner_journal_and_sources`
+
+### `tasks::tests::sms_policy`
+
+- `removal_and_stale_lease_cannot_fall_back_to_another_eligible_purpose`
+- `sms_storage_failure_preserves_pending_job_without_dispatch_ack`
+- `task_dispatch_uses_its_selected_purpose_for_owner_and_invocation`
+
+### `tests`
+
+- `actual_sqlite_full_rolls_back_without_acceptance`
+- `ephemeral_sqlite_full_rolls_back_without_acceptance`
+
+### `transitions::initial_telephone::tests`
+
+- `answer_accepts_only_own_invited_participant_without_publishing_readiness`
+- `initial_confirmed_cleanup_retires_an_already_fenced_session_end_without_another_generation`
+- `initial_ready_activation_rechecks_endpoint_route_generation_runtime_and_membership`
+- `initial_ready_activation_storage_failure_retries_metadata_without_new_media_or_operation_effects`
+- `initial_ready_phone_waits_for_other_accepted_participants_and_rows_cannot_rebuild_origin_custody`
+- `initial_recovery_without_signaling_can_retire_dormant_but_submission_stays_unknown`
+- `unsupported_answer_codec_keeps_fact_and_rolls_back_own_acceptance`
+
+### `transitions::initial_telephone::tests::signal`
+
+- `initial_signal_rechecks_physical_endpoint_route_and_participant_lifetime`
+- `initial_sip_audience_captured_revision_never_revives_retired_or_overwrites_newer_observation`
+
+### `transitions::native_recovery::pending::deadlines`
+
+- `deadlines_follow_live_lease_expiry_and_queue_not_history_or_uncertain_outcomes`
+
+### `transitions::native_recovery::pending::tests`
+
+- `no_work_uses_both_existing_indexes_and_no_history_steps`
+
+### `transitions::provider_sessions::tests`
+
+- `active_provider_refuses_unprojectable_role_change_before_session_mutation`
+- `captured_response_releases_transport_fence_and_survives_command_revocation_without_acceptance`
+- `competing_resolution_captures_cannot_retarget_or_reopen_the_first_confirmed_resource`
+- `correlated_resource_collision_quarantines_and_a_stale_lookup_cannot_overwrite_that_conflict`
+- `correlation_requires_declared_capability_and_a_settled_unknown_submission`
+- `established_provider_stops_on_observer_membership_or_conversation_close`
+- `established_provider_uses_own_credentials_and_current_assistant_endpoint`
+- `failed_resolution_commit_rolls_back_proof_effect_projection_and_journal_before_read_only_replay`
+- `immutable_sql_bindings_prevent_retarget_reset_and_retained_identity_deletion`
+- `missing_uncorrelated_or_still_claimed_resolution_proofs_leave_the_original_quarantine_unchanged`
+- `resolution_schema_refuses_implicit_binding_unverified_proof_or_mutable_resolution_history`
+- `role_change_preserves_historical_visibility_without_reusing_old_dispatch_authority`
+- `terminal_quarantine_resolution_confirms_absence_without_end_and_redacts_retained_private_ids`
+- `typed_quarantine_resolution_after_restart_retains_original_conflict_and_owns_only_the_distinct_resource`
+- `uncertain_creation_correlation_after_restart_keeps_original_binding_and_cleans_after_revocation`
+
+### `transitions::tests`
+
+- `administration_child_cannot_adopt_live_transition_worker`
+- `authority_is_rechecked_after_commit_callback_and_invalid_local_scope_rolls_back`
+- `backup_after_submit_is_unknown_reserved_and_never_automatically_submitted_again`
+- `cancellation_before_commit_fences_late_worker_and_new_controller_can_reserve`
+- `completion_storage_failure_rolls_back_local_role_change_and_same_worker_recovers`
+- `concurrent_workers_and_duplicate_submission_have_one_external_attempt`
+- `confirmed_creation_requires_explicit_compensation_before_cancel_reconciliation`
+- `conversation_role_revision_race_prevents_an_incompatible_handoff_commit`
+- `expired_unclaimed_work_settles_without_dispatch_and_tombstones_never_reuse_ids`
+- `full_effect_budget_keeps_a_separate_bounded_compensation_lane`
+- `full_journal_cannot_keep_an_old_worker_authorized_and_explicit_repair_uses_terminal_room`
+- `local_decision_and_completion_are_atomic_and_cancel_after_commit_cannot_undo_it`
+- `process_crashes_cover_durable_boundaries_without_duplicate_callbacks_or_partial_local_commit`
+- `protected_graph_commit_and_reconciliation_wait_for_current_delivery`
+- `shared_capacity_keeps_room_for_a_terminal_cancel_decision_and_its_causal_event`
+- `stable_owner_replay_conflict_current_scope_and_connection_epoch_are_enforced`
+- `stale_lease_and_membership_readmission_cannot_restore_old_execution_authority`
+
+### `transitions::tests::authority_rows`
+
+- `authority_rows_do_not_render_the_public_journal_page`
+- `authority_rows_preserve_effects_uncertainty_and_full_public_status`
+- `authority_rows_still_refuse_current_scope_and_connection_epoch_changes`
+- `decision_source_authorization_omits_history_but_preserves_current_permission`
+- `source_scope_admission_does_not_render_status_history_or_relax_claims`
+
+### `transitions::tests::authority_tests`
+
+- `administration_recovery_skips_live_foreign_workers_and_rechecks_exact_batch_ids`
+- `bounded_worker_batches_drain_large_valid_state_on_open_and_preserve_unknown_effects`
+- `changed_decision_target_conflicts_without_borrowing_another_conversation_fence`
+- `model_quarantine_does_not_starve_later_work_in_a_one_item_recovery_batch`
+- `operation_admission_leases_effects_cancel_and_reconcile_wait_for_delivery`
+- `operation_get_and_admission_replay_fence_lazy_recovery_without_resubmission`
+- `purge_batches_skip_unsettled_old_rows_and_wait_for_current_delivery`
+
+### `transitions::tests::operation_namespace`
+
+- `a_racing_control_and_runtime_admission_have_one_owner`
+- `stored_end_blocks_unswitched_transition_and_control_even_after_restart`
+- `stored_transition_blocks_the_same_principals_end_but_allows_another_issuer`
+
+### `transitions::tests::peer_operations::intent_birth`
+
+- `intent_birth_permit_rejects_foreign_unit_forged_rows_and_unique_victims`
+
+## Test programs of earlier gates
+
+To be filled from the lists of the threads that stop their ports (one line for each program: crate,
+program, how many tests, the interface it entered through). Until a program is listed here it
+counts as owed, not as dropped.
