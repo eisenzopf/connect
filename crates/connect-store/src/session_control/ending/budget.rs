@@ -424,6 +424,31 @@ impl durable::TransitionCapacity for Limits {
             .expect("owned delivery debit");
     }
 
+    fn reserve_connection_end(
+        &self,
+        op: durable::OpKey,
+        accepted_revision: u64,
+    ) -> durable::Result<()> {
+        let _owner = self.owner()?;
+        let mut t = self.book.lock()?;
+        if t.reserved(op) {
+            return Err(durable::Error::Conflict("duplicate connection reservation"));
+        }
+        // One owner finish, no new physical lifetime. Its acceptance row
+        // is counted by the same device fold as an ordinary control. Any
+        // unused ordinary permits must be recalculated after this charge.
+        t.charged = t.charged.checked_add(1).ok_or(durable::Error::Storage)?;
+        t.ordinary = Default::default();
+        t.offers.insert(
+            op,
+            offers::Offer::Pending {
+                accepted_revision,
+                reserve: 1,
+            },
+        );
+        Ok(())
+    }
+
     fn reserve_offer(
         &self,
         c: &Connection,

@@ -52,6 +52,8 @@ pub(crate) struct Admission {
     source: durable::OperationSource,
     ready: Option<ready::Scope>,
     parent: Option<Arc<connect_store::ControlBinding>>,
+    /// Only a revision-matching end, under the live control slot.
+    pub(crate) current_end: bool,
     subjects: Vec<String>,
     audience: Option<Arc<connect_store::OfferAudience>>,
     conversation: i64,
@@ -209,27 +211,29 @@ impl Admission {
                 if self.until <= chrono::Utc::now().timestamp_millis() {
                     return Err(durable::Error::Forbidden("expired before offer acceptance"));
                 }
-                let answer = tx.accept_device_with_source(
-                    durable::AcceptIntent {
-                        owner: self.owner,
-                        operation_id: self.operation.as_bytes(),
-                        command,
-                        digest: &digest,
-                        session: None,
-                        terminal_reserve: reserve,
-                        expires_at: Some(self.until),
-                        journal: Some(self.conversation),
-                    },
-                    &self.source,
-                    durable::device_ledger::Scope {
-                        target: recipients
-                            .as_ref()
-                            .and_then(|_| self.ready.as_ref().map(ready::Scope::target)),
-                        request_digest: &self.digest,
-                        subjects: &self.subjects,
-                        recipients: recipients.as_deref(),
-                    },
-                )?;
+                let intent = durable::AcceptIntent {
+                    owner: self.owner,
+                    operation_id: self.operation.as_bytes(),
+                    command,
+                    digest: &digest,
+                    session: None,
+                    terminal_reserve: reserve,
+                    expires_at: Some(self.until),
+                    journal: Some(self.conversation),
+                };
+                let scope = durable::device_ledger::Scope {
+                    target: recipients
+                        .as_ref()
+                        .and_then(|_| self.ready.as_ref().map(ready::Scope::target)),
+                    request_digest: &self.digest,
+                    subjects: &self.subjects,
+                    recipients: recipients.as_deref(),
+                };
+                let answer = if self.current_end {
+                    tx.accept_current_connection_end(intent, &self.source, scope)?
+                } else {
+                    tx.accept_device_with_source(intent, &self.source, scope)?
+                };
                 if let durable::Accept::New(handle) = &answer {
                     let id = ids.encode(handle.op());
                     let row = Fact {

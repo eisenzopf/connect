@@ -271,6 +271,7 @@ fn inputs(world: &TestStore) -> (Admission, Request) {
         digest: [1; 32],
         ready: Some(ready::Scope::fixture()),
         parent: None,
+        current_end: false,
         source: durable::OperationSource {
             conversation_id: world.conversation.clone(),
             session_id: "session".into(),

@@ -120,10 +120,14 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
                         self.release_terminal(original);
                         DurableOutcome::Refused
                     }
-                    Ok(Accept::Conflict) => {
+                    Ok(reason @ (Accept::Conflict | Accept::Capacity)) => {
                         self.capacity().release(original);
                         if let Some(entry) = self.lock().get_mut(original) {
-                            entry.settle_accept(Some(ReplaceRefusal::Conflict));
+                            entry.settle_accept(Some(if reason == Accept::Capacity {
+                                ReplaceRefusal::Capacity
+                            } else {
+                                ReplaceRefusal::Conflict
+                            }));
                         }
                         self.release_terminal(original);
                         DurableOutcome::Refused

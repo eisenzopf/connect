@@ -106,6 +106,7 @@ fn rejected(error: durable::Error) -> Error {
             Error::new("conflict", "Operation ID already names a different control")
         }
         durable::Error::Busy => Error::new("authority-busy", "Control writer is busy"),
+        durable::Error::Capacity => Error::new("capacity-exceeded", "Control journal is full"),
         durable::Error::Forbidden(_) => Error::forbidden(),
         _ => Error::storage(),
     }
@@ -414,7 +415,8 @@ impl Runtime {
             keys: DurableKeys { tenant, principal },
         };
         let request = Admission::control(&prepared)?;
-        let mut capacity = service.reserve_control(request.original()?, tenant)?;
+        let mut capacity =
+            service.reserve_control(request.original()?, tenant, request.current_end)?;
         let mut lost = 0;
         let reservation = loop {
             #[cfg(feature = "test-support")]

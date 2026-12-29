@@ -50,6 +50,7 @@ pub(super) fn error(error: durable::Error) -> DurableError {
         durable::Error::Invalid(_)
         | durable::Error::Forbidden(_)
         | durable::Error::Stale { .. }
+        | durable::Error::Capacity
         | durable::Error::Busy
         | durable::Error::Closed => DurableError::Refused,
     }

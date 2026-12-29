@@ -57,6 +57,7 @@ async fn dispatched(
             authority: Some(OperationAuthority::Offer(actor.clone())),
         },
         parent: None,
+        current_end: false,
         subjects: vec!["idn".into()],
         audience: None,
         ready: None,

@@ -17,6 +17,7 @@ impl ServiceReplacer {
         self: &Arc<Self>,
         original: OriginalId,
         tenant: i64,
+        current_end: bool,
     ) -> Result<StreamHold> {
         let tenant = capacity_tenant(tenant).ok_or_else(Error::forbidden)?;
         let (journal, receipts) = self.carriers.budgets.budgets(&tenant);
@@ -27,8 +28,12 @@ impl ServiceReplacer {
                 "Earlier operation still owns this reservation",
             ));
         }
-        ledger
-            .admit_kind(
+        // Retirement of an admitted physical connection is already owed.
+        // Hold its exact key like recovered work, even at the limit.
+        if current_end {
+            ledger.rehold(original.clone(), tenant, Kind::stream())
+        } else {
+            ledger.admit_kind(
                 original.clone(),
                 tenant.clone(),
                 Kind::stream(),
@@ -40,7 +45,8 @@ impl ServiceReplacer {
                 journal,
                 receipts,
             )
-            .map_err(|_| Error::new("capacity-exceeded", "Stream admission capacity exhausted"))?;
+        }
+        .map_err(|_| Error::new("capacity-exceeded", "Stream admission capacity exhausted"))?;
         Ok(StreamHold {
             service: self.clone(),
             original,

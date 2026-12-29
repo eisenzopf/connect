@@ -751,3 +751,38 @@ async fn only_a_registered_unknown_retains_addressed_retirement_across_restart()
         assert_addressed(&f, 2, u64::from(registered));
     }
 }
+
+#[test]
+fn a_full_installation_only_owes_the_live_end_and_rollback_releases_its_hold() {
+    let mut f = Fixture::new(0);
+    let b = &f.limits;
+    let tx = f.writer.transaction_with_behavior(Immediate).unwrap();
+    let op = OpKey::from_raw(1);
+    // No space for an ordinary control or for a fresh replacement.
+    assert!(matches!(
+        b.reserve_offer(&tx, op, 1, 1, 1),
+        Err(Error::Busy)
+    ));
+    assert!(matches!(
+        b.reserve_replace(&tx, op, 1, 1, 1),
+        Err(Error::Busy)
+    ));
+    assert_eq!(b.book.totals().charged, 0);
+
+    // Exactly one finish belongs to this end. It cannot fund ordinary
+    // events or another command under the same key.
+    b.reserve_connection_end(op, 1).unwrap();
+    assert_eq!(b.book.totals().charged, 1);
+    assert!(matches!(
+        b.reserve_connection_end(op, 1),
+        Err(Error::Conflict(_))
+    ));
+    assert!(matches!(b.append(&tx, 1, &[], None), Err(Error::Busy)));
+    b.rolled_back(0, None);
+    b.release(op);
+    assert_eq!(b.book.totals().charged, 0);
+    assert!(matches!(
+        b.reserve_offer(&tx, op, 1, 1, 1),
+        Err(Error::Busy)
+    ));
+}

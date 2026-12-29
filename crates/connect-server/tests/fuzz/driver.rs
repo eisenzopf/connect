@@ -2015,3 +2015,40 @@ pub(super) async fn run(case: &Case) -> Run {
         findings,
     }
 }
+
+/// Exercise real signed controls and HTTP replacement without the replay
+/// harness's list of expected findings. A local payload error proves nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn full_journal_refuses_new_controls_but_ends_the_live_connection() {
+    let mut case =
+        Case::from_json(include_str!("regressions/full-journal-in-a-call.json")).unwrap();
+    let mute = case
+        .steps
+        .iter_mut()
+        .find(|step| step.kind == "connection.update")
+        .unwrap();
+    mute.payload = json!({"action":"mute","streams":["a1-c0-voice"]});
+    let result = run(&case).await;
+    assert!(result.findings.is_empty(), "{:?}", result.findings);
+    let observed = |kind: &str| {
+        result
+            .observations
+            .iter()
+            .find(|seen| case.steps[seen.step].kind == kind)
+            .unwrap_or_else(|| panic!("no observation for {kind}"))
+    };
+    assert_eq!(observed(FILL).outcome, Outcome::Done);
+    for kind in [MOVE, "connection.update"] {
+        let refusal = observed(kind);
+        assert_eq!(
+            refusal.outcome,
+            Outcome::Refused {
+                code: "capacity-exceeded".into()
+            },
+            "{kind}"
+        );
+        assert_eq!(refusal.settled, None, "{kind} left a receipt");
+    }
+    let end = observed("connection.end");
+    assert_eq!(end.settled.as_deref(), Some("completed"), "{end:?}");
+}
