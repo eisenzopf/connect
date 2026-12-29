@@ -20,14 +20,14 @@ index 82e14a728..67aa78093 100644
          assert!(route.replacement.set(context.inner.clone()).is_ok());
          let record=format!("new-cut-{name}");let scope=SipManagedRouteScope::new((&record,"same-attempt","same-effect"),id,generation,SipManagedRouteRole::ReplacementTarget).unwrap();
 diff --git a/crates/sip/rvoip-sip/src/adapter/device_replacement.rs b/crates/sip/rvoip-sip/src/adapter/device_replacement.rs
-index 85c136c39..39a2b082d 100644
+index 85c136c39..888ff240c 100644
 --- a/crates/sip/rvoip-sip/src/adapter/device_replacement.rs
 +++ b/crates/sip/rvoip-sip/src/adapter/device_replacement.rs
 @@ -34,6 +34,7 @@ pub(super) struct Context {
      principal: AuthenticatedPrincipal,
      originate: Arc<SipOriginateContext>,
      claimed: AtomicBool,
-+    pub(super) confirmed_bye: Arc<AtomicBool>,
++    pub(super) confirmed_bye: OnceLock<Arc<crate::session_store::state::SessionHangupControl>>,
      lifetime: OnceLock<CancellationToken>,
      route: OnceLock<Weak<SipOutboundRoute>>,
      // The route's own cleanup result. It stays readable after the route has
@@ -35,10 +35,10 @@ index 85c136c39..39a2b082d 100644
      }
  }
  impl SipDeviceReplacementContext {
-+    /// Evidence from the exact established hangup, distinct from the local
-+    /// route result. A CANCEL, watchdog or forced release never sets this.
++    /// A committed inbound BYE or a confirmed outgoing BYE on this exact
++    /// lifetime. A CANCEL, watchdog or forced release never sets this.
 +    pub fn confirmed_bye(&self) -> bool {
-+        self.inner.confirmed_bye.load(Ordering::Acquire)
++        self.inner.confirmed_bye.get().is_some_and(|control| control.confirmed_bye())
 +    }
 +
      /// The cleanup result of this replacement's own route, whoever began the
@@ -53,62 +53,72 @@ index 85c136c39..39a2b082d 100644
                  route: OnceLock::new(),
                  cleanup: OnceLock::new(),
 diff --git a/crates/sip/rvoip-sip/src/adapter.rs b/crates/sip/rvoip-sip/src/adapter.rs
-index 493d8c924..c8f3f421b 100644
+index 493d8c924..f36dd66b2 100644
 --- a/crates/sip/rvoip-sip/src/adapter.rs
 +++ b/crates/sip/rvoip-sip/src/adapter.rs
-@@ -4148,7 +4148,11 @@ async fn run_outbound_cleanup(
-                 // teardown request.
-                 let hangup = tokio::time::timeout(
-                     SIP_CONFIRMED_HANGUP_TIMEOUT,
--                    coordinator.hangup_exact(handle),
-+                    coordinator.hangup_observed_exact(
-+                        handle,
-+                        "Local hangup",
-+                        route.replacement.get().map(|context| context.confirmed_bye.clone()),
-+                    ),
-                 )
-                 .await;
-                 confirmed_hangup_timed_out = hangup.is_err();
+@@ -2059,6 +2059,12 @@ impl SipAdapter {
+                 if !route.attach_lifecycle_handle(handle.clone()) {
+                     return None;
+                 }
++                if let Some(context) = route.replacement.get() {
++                    let store = &self.coordinator.helpers.state_machine.store;
++                    if let Some(control) = store.hangup_control_exact(&handle) {
++                        let _ = context.confirmed_bye.set(control);
++                    }
++                }
+                 let owner = SipRouteBindingOwner::Admitted(handle.clone());
+                 self.by_session.insert(
+                     epoch.session_id.clone(),
+diff --git a/crates/sip/rvoip-sip/src/adapters/session_event_handler.rs b/crates/sip/rvoip-sip/src/adapters/session_event_handler.rs
+index e0eb15c4e..993b2c87e 100644
+--- a/crates/sip/rvoip-sip/src/adapters/session_event_handler.rs
++++ b/crates/sip/rvoip-sip/src/adapters/session_event_handler.rs
+@@ -5997,6 +5997,8 @@ impl SessionCrossCrateEventHandler {
+             }
+         };
+ 
++        // Keep only the exact lifetime's receipt across transition and release.
++        let hangup = self.state_machine.store.hangup_control_exact(handle);
+         rvoip_sip_dialog::diagnostics::record_bye_cleanup_delivered();
+         let bye_guard = cleanup_diag::stage_guard(CleanupStage::ByeReceivedHandling, &session_id.0);
+         let result = process_event_exact_on_fresh_task(
+@@ -6012,6 +6014,9 @@ impl SessionCrossCrateEventHandler {
+             ))
+         })?;
+         committed_bye_termination(&session_id, &result)?;
++        if let Some(control) = hangup {
++            control.confirm_bye();
++        }
+         let api_event = crate::api::events::Event::CallEnded {
+             call_id: session_id.clone(),
+             reason: "BYE received".to_string(),
 diff --git a/crates/sip/rvoip-sip/src/api/unified.rs b/crates/sip/rvoip-sip/src/api/unified.rs
-index 38d97beaf..50d6e9cc6 100644
+index 38d97beaf..d5d0945e8 100644
 --- a/crates/sip/rvoip-sip/src/api/unified.rs
 +++ b/crates/sip/rvoip-sip/src/api/unified.rs
-@@ -9952,6 +9952,17 @@ impl UnifiedCoordinator {
-         &self,
-         handle: &SessionRegistryHandle,
-         reason: impl Into<String>,
-+    ) -> Result<()> {
-+        self.hangup_observed_exact(handle, reason, None).await
-+    }
-+
-+    /// Only the retained operation that actually joins this exact established
-+    /// BYE may attest it. Setup cancellation and local release cannot.
-+    pub(crate) async fn hangup_observed_exact(
-+        &self,
-+        handle: &SessionRegistryHandle,
-+        reason: impl Into<String>,
-+        confirmed_bye: Option<Arc<AtomicBool>>,
-     ) -> Result<()> {
-         let reason = reason.into();
-         // One exact SessionStateCell owns one retained hangup operation. The
-@@ -9989,7 +10000,7 @@ impl UnifiedCoordinator {
-         let spawned = hangup_scheduler.spawn_lifecycle_task(async move {
-             let mut completion_guard = completion_guard;
-             let result = match std::panic::AssertUnwindSafe(
--                coordinator.hangup_serialized_exact(&retained_handle, reason),
-+                coordinator.hangup_serialized_exact(&retained_handle, reason, confirmed_bye),
-             )
-             .catch_unwind()
-             .await
-@@ -10016,6 +10027,7 @@ impl UnifiedCoordinator {
+@@ -9999,8 +9999,11 @@ impl UnifiedCoordinator {
+                     "exact hangup operation stopped unexpectedly".to_string(),
+                 )),
+             };
++            if matches!(result, Ok(true)) {
++                completion_guard.control.confirm_bye();
++            }
+             completion_guard.finish(result.is_ok());
+-            let _ = result_tx.send(result);
++            let _ = result_tx.send(result.map(|_| ()));
+         });
+         if !spawned {
+             return shared_hangup_completion_result(control.wait_for_completion().await);
+@@ -10016,7 +10019,7 @@ impl UnifiedCoordinator {
          &self,
          handle: &SessionRegistryHandle,
          reason: String,
-+        confirmed_bye: Option<Arc<AtomicBool>>,
-     ) -> Result<()> {
+-    ) -> Result<()> {
++    ) -> Result<bool> {
          let _bye_wait_owner = self.dialog_adapter.begin_outgoing_bye_wait_exact(handle)?;
          let initial_state = self
-@@ -10080,12 +10092,16 @@ impl UnifiedCoordinator {
+             .helpers
+@@ -10080,12 +10083,15 @@ impl UnifiedCoordinator {
          // helper always performs exact local reclamation on any other
          // timeout/non-2xx while preserving that wire failure for the caller.
          if matches!(initial_state, Some(CallState::Active)) {
@@ -120,13 +130,79 @@ index 38d97beaf..50d6e9cc6 100644
              )
 -            .await;
 +            .await?;
-+            if let Some(confirmed) = confirmed_bye {
-+                confirmed.store(true, Ordering::Release);
-+            }
-+            return Ok(());
++            // Ending without a BYE can be valid local cleanup, but cannot
++            // prove an outgoing BYE. Inbound BYE has its own committed proof.
++            return Ok(retained_new_bye);
          }
          dispatch?;
          if self
+@@ -10094,14 +10100,14 @@ impl UnifiedCoordinator {
+             .is_ok_and(|snapshot| snapshot.terminal.is_some())
+         {
+             self.release_after_observed_terminal_exact(handle).await;
+-            return Ok(());
++            return Ok(false);
+         }
+         self.schedule_setup_teardown_timeout_exact_if_current(
+             handle,
+             SetupTeardownWatchdogKind::Cancellation,
+         )
+         .await;
+-        Ok(())
++        Ok(false)
+     }
+ 
+     async fn release_after_observed_terminal(&self, session_id: &SessionId) {
+diff --git a/crates/sip/rvoip-sip/src/session_store/state.rs b/crates/sip/rvoip-sip/src/session_store/state.rs
+index 75f1e0428..70a178630 100644
+--- a/crates/sip/rvoip-sip/src/session_store/state.rs
++++ b/crates/sip/rvoip-sip/src/session_store/state.rs
+@@ -795,6 +795,7 @@ impl fmt::Debug for SessionStateSnapshot {
+ /// Exact-lifetime serialization and coarse idempotent completion for hangup.
+ pub(crate) struct SessionHangupControl {
+     completion: AtomicU8,
++    confirmed_bye: std::sync::atomic::AtomicBool,
+     completed: tokio::sync::Notify,
+ }
+ 
+@@ -807,10 +808,21 @@ impl SessionHangupControl {
+     fn new() -> Self {
+         Self {
+             completion: AtomicU8::new(Self::PENDING),
++            confirmed_bye: Default::default(),
+             completed: tokio::sync::Notify::new(),
+         }
+     }
+ 
++    // Shared by this exact lifetime only. Never infer BYE from generic
++    // cleanup success, early cancellation or a watchdog firing.
++    pub(crate) fn confirm_bye(&self) {
++        self.confirmed_bye.store(true, Ordering::Release);
++    }
++
++    pub(crate) fn confirmed_bye(&self) -> bool {
++        self.confirmed_bye.load(Ordering::Acquire)
++    }
++
+     pub(crate) fn try_start(&self) -> bool {
+         self.completion
+             .compare_exchange(
+@@ -1838,3 +1850,15 @@ mod tests {
+         assert_eq!(*session.digest_nc.get(&key_a).unwrap(), 5);
+     }
+ }
++
++#[cfg(test)]
++#[test]
++fn hangup_completion_alone_does_not_confirm_a_bye_or_cross_lifetimes() {
++    let first = SessionHangupControl::new();
++    assert!(first.try_start());
++    first.finish(true);
++    assert!(!first.confirmed_bye());
++    first.confirm_bye();
++    assert!(first.confirmed_bye());
++    assert!(!SessionHangupControl::new().confirmed_bye());
++}
 diff --git a/crates/sip/sip-dialog/src/transaction/client/data.rs b/crates/sip/sip-dialog/src/transaction/client/data.rs
 index 67170b986..1558de2ff 100644
 --- a/crates/sip/sip-dialog/src/transaction/client/data.rs

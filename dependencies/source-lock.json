@@ -4584,8 +4584,8 @@
     {
       "target": "rvoip",
       "path": "patches/rvoip/connect-sip-invite-final.patch",
-      "sha256": "32f1e40c48549c073b699b055cb25142c69946389f99bf0397c277a465e48f8d",
-      "source": "Expose the final SIP response for one initial INVITE transaction to its write policy. A refusal counts only after ACK on the authenticated route, including a retained late 487. CANCEL responses and other dial attempts cannot resolve it. Expose exact established BYE confirmation separately and invalidate conflicting late answers."
+      "sha256": "698e0b56cc5c51f0f3f567ec76fe9712faee43f76a24ad59904143daef63e848",
+      "source": "Expose the final SIP response for one initial INVITE transaction to its write policy. A refusal counts only after ACK on the authenticated route, including a retained late 487. CANCEL responses and other dial attempts cannot resolve it. Expose exact committed inbound or confirmed outgoing BYE separately and invalidate conflicting late answers."
     }
   ]
 }
