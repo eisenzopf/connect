@@ -413,3 +413,39 @@ async fn installed_target_withdrawal_survives_setup_release_and_leaves_the_old_d
         stop.cancel();
     }
 }
+
+#[tokio::test]
+async fn only_the_registered_physical_owner_can_unlink_a_late_fenced_retirement() {
+    let stop = CancellationToken::new();
+    let owner = SessionRuntime::start(1, 64, Arc::new(Fake::default()), stop.clone());
+    let registration = Default::default();
+    let (slot, before) = registered(&owner, "alice", "speaker", &registration).unwrap();
+    let connection = c("alice");
+    let bound = registration.get().unwrap();
+    let retired = owner
+        .turn(slot, |s| {
+            let effects = s.fence_connection(&connection);
+            let attachment = s.attachment(&connection).unwrap();
+            assert_eq!(attachment.state, AttachmentState::Retired);
+            (attachment.generation, effects)
+        })
+        .unwrap();
+    assert_ne!(retired, before);
+    assert_eq!(
+        owner.project_disconnect(slot, &connection, before),
+        Err(RuntimeError::Stale)
+    );
+    let foreign = NativeAttachment::new(slot, retired);
+    assert_eq!(
+        owner.disconnect_native(&connection, &foreign),
+        Err(RuntimeError::Stale)
+    );
+    assert!(owner.attached("alice").is_some());
+    owner.disconnect_native(&connection, bound).unwrap();
+    assert!(owner.attached("alice").is_none());
+    assert_eq!(
+        owner.disconnect_native(&connection, bound),
+        Err(RuntimeError::Stale)
+    );
+    stop.cancel();
+}

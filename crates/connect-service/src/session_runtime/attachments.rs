@@ -438,8 +438,15 @@ impl SessionRuntime {
                 expected
             };
             if expected.is_some_and(|generation| {
-                s.attachment(connection)
-                    .is_none_or(|a| a.generation != generation)
+                // A cut can finish a pending detach after the physical
+                // fence advanced this registration. Only the same Arc can
+                // unlink that already retired and permanently fenced stay.
+                s.attachment(connection).is_none_or(|a| {
+                    a.generation != generation
+                        && !(native.is_some()
+                            && s.is_fenced(connection)
+                            && a.state == AttachmentState::Retired)
+                })
             }) || !owners.remove(slot, connection)
             {
                 return (Err(RuntimeError::Stale), Vec::new());
