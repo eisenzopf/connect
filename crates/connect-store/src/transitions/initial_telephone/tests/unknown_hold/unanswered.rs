@@ -281,3 +281,67 @@ fn ending_a_session_looks_only_at_its_own_dials_however_full_the_server_is() {
     // Full connections are no reason to touch the call of another Session.
     assert_eq!(phones.custody(&dials[1]), Some(CallCustody::Held));
 }
+
+/// Fail the journal commit that would first permit the INVITE to leave. An
+/// allocated dialog alone must never be reinterpreted as a submitted call.
+#[test]
+fn first_dial_commit_failure_grants_no_signaling_and_recovers_without_a_provider_claim() {
+    let mut phones = Phones::new(true);
+    let first = phones.invite("before-dial");
+    let operation = {
+        let store = phones.store();
+        let origin = phones.caller.dial(store, &first, 1).unwrap();
+        let attempt = Arc::new(
+            store
+                .begin_initial_telephone_allocation(&origin)
+                .unwrap()
+                .unwrap(),
+        );
+        store
+            .record_initial_telephone_allocation(
+                &attempt,
+                "core-before-dial",
+                "before-dial@fixture",
+            )
+            .unwrap();
+        let before = phones.written();
+        let reached = Arc::new(std::sync::OnceLock::new());
+        let capture = reached.clone();
+        let boundary = store.authority_writer_boundary.clone();
+        store.connection().unwrap().commit_hook(Some(move || {
+            // Preserve the real commit boundary and veto an otherwise valid append.
+            let _ = capture.set(boundary.before_commit());
+            true
+        }));
+        let signal = store.begin_initial_telephone_signaling(attempt);
+        let boundary = store.authority_writer_boundary.clone();
+        store
+            .connection()
+            .unwrap()
+            .commit_hook(Some(move || boundary.before_commit()));
+        assert_eq!(reached.get(), Some(&false));
+        assert_eq!(signal.err().unwrap().code, "storage-unavailable");
+        assert_eq!(phones.written(), before);
+        let call = crate::transitions::private_execution::sip::call(
+            &store.connection().unwrap(),
+            origin.record_id(),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(call.binding.is_some());
+        assert!(!call.submitted);
+        origin.operation_id().to_owned()
+    };
+    phones.restart();
+    let who = &phones.caller.keys[0];
+    let result = read(phones.store(), who, &operation);
+    assert_eq!(result.state, OperationState::Failed);
+    assert!(result.custody.is_none());
+    let after = phones.written();
+    phones.restart();
+    let again = read(phones.store(), &phones.caller.keys[0], &operation);
+    assert_eq!(again.record_id, result.record_id);
+    assert_eq!(again.state, OperationState::Failed);
+    assert!(again.custody.is_none());
+    assert_eq!(phones.written(), after);
+}
