@@ -249,7 +249,7 @@ def graph():
                 'kind':'example-or-negative-fixture', 'target_owner':'Proof.fixture'}
     require(set(files)==inventory.keys(),'Review new or retired contract files')
     rows={}
-    pinned=set(files)|{SUPERSEDED}
+    pinned=set(files)|{SUPERSEDED, 'docs/developer/connect-wire-linux-receipt.json'}
     retired=retired_rules()
     signatures=rust_methods()
     direct={}

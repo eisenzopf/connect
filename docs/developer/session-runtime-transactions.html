@@ -42,7 +42,11 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
 <tr><td>Operation status</td><td><a data-runtime-fn="runtime_session_status" href="../../crates/connect-service/src/canonical_sessions.rs"><code>runtime_session_status</code></a></td><td>Check current authority before returning an immutable original result.</td></tr>
 <tr><td>Library commands</td><td><a data-runtime-fn="runtime_session_operation" href="../../crates/connect-store/src/sessions/commands.rs"><code>runtime_session_operation</code></a></td><td>Route named library operations through the same owner before entering a Store transaction.</td></tr>
 </tbody></table></div></details>
-<section><h2>Transaction explorer</h2><p id="inventory"></p><div id="tabs" class="bar"></div><div class="bar"><select id="which" aria-label="Filter by transaction"></select><input id="q" type="search" aria-label="Search names and sources" placeholder="Search session.invite, CO-R008, route or method"><button id="clear">Reset</button></div>
+<section><h2>Transaction explorer</h2>
+<p><a href="connect-wire-linux-receipt.json">Linux wire checks</a> bind exact selectors and logs to the source revision shown on each profile. SDK links identify implementations. Each result covers the named Rust tests at the recorded revision only. Installed Node, browser and Python packages require separate qualification.</p>
+<details><summary>Repeat the Linux ARM64 wire checks</summary>
+<p>In a clean checkout run <code>scripts/prepare-dependencies.sh</code> then <code>python3 scripts/collect-wire-proof.py --build</code>. This builds four programs separately. To use the canonical runtime program from a verified G6-070 kit at the same revision, replace <code>--build</code> with <code>--sdk DIR</code>. Keep these two modes distinct. The <a href="../../scripts/collect-wire-proof.py">collector</a> prints a private run directory containing the raw reports and a proposed <code>review.json</code>.</p>
+<p>Have an independent reviewer compare the tested commit, build mode, exact selectors, pass counts and log hashes. Keep failed or unrun paths open. After review, update the public receipt, its digest in <a href="../../scripts/check-session-runtime-transactions.py">the transaction checker</a> and the affected wire profiles together. Run <code>python3 scripts/check-session-runtime-transactions.py --wire-logs RUN/raw</code> before refreshing the master links. Keep private logs under <code>.local/</code>.</p></details><p id="inventory"></p><div id="tabs" class="bar"></div><div class="bar"><select id="which" aria-label="Filter by transaction"></select><input id="q" type="search" aria-label="Search names and sources" placeholder="Search session.invite, CO-R008, route or method"><button id="clear">Reset</button></div>
 <p class="sub" id="count" aria-live="polite"></p><div id="entries"></div></section>
 <details id="field-map"><summary>ALIGN-037 · SDK and HTTP fields</summary>
 <p>Follow a field to its contract pointer, producers, decoders and source assertions. The tests exercise the original value and a malformed input. The checks below describe source coverage. Runtime qualification requires separate results.</p>
@@ -1143,7 +1147,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     ]
    },
    "gaps": [
-    "Qualify replay through a new server and credential with the original terminal evidence."
+    "Linux ARM64 at 21d610dc1 passed the original checks. After restart a new credential recovered the original terminal record. Revoked credentials could not replay it. Repeat after the membership and permission changes."
    ],
    "chart": [
     {
@@ -1383,7 +1387,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     ]
    },
    "gaps": [
-    "Exercise both dispatchers and replay after another appearance joins."
+    "Linux ARM64 at 21d610dc1 passed the original checks. A solo issuer invited a second participant. The initial invitation retained its original record after the join. Repeat after the invitation guards."
    ],
    "variants": [
     "new Session",
@@ -1551,7 +1555,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     ]
    },
    "gaps": [
-    "Race cancellation and verify the winning original after restart."
+    "Linux ARM64 at 21d610dc1 passed the original checks. The accepted or cancelled original survived restart. A concurrent invitation could not take its revision. Repeat after the invitation guards."
    ],
    "chart": [
     {
@@ -1695,7 +1699,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     ]
    },
    "gaps": [
-    "Verify current rejection and stale invitation refusal through the installed owner."
+    "Linux ARM64 at 21d610dc1 passed the original checks. Both signing algorithms covered current rejection and stale hints after cancellation or removal. Repeat after the invitation guards."
    ],
    "chart": [
     {
@@ -1845,7 +1849,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     ]
    },
    "gaps": [
-    "Verify the single winner through both transports after restart."
+    "Linux ARM64 at 21d610dc1 passed the original checks. Cancellation and acceptance competed for one revision. Only the winner had a receipt after restart. Repeat after the invitation guards."
    ],
    "chart": [
     {
@@ -2198,7 +2202,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     ]
    },
    "gaps": [
-    "Verify the original policy and refused or uncertain physical outcome."
+    "Linux ARM64 at 21d610dc1 passed the original checks. Codec policy, failed confirmation and recorded success with storage retry were checked separately. Repeat after the update refusal guard."
    ],
    "variants": [
     "participant-leave",
@@ -3483,7 +3487,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     ]
    },
    "gaps": [
-    "Verify duplicate originals, changed evidence and withdrawal on the public routes."
+    "Linux ARM64 at 21d610dc1 passed the original checks. Duplicate reports recovered the original. Changed evidence and revoked callers were refused. Repeat after the membership and permission changes."
    ],
    "chart": [
     {
@@ -3605,7 +3609,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     ]
    },
    "gaps": [
-    "Verify bounded pages after the reader loses membership."
+    "Linux ARM64 at 21d610dc1 passed the original checks. After removal the reader lost both the initial page and its continuation. Repeat after the membership and permission changes."
    ],
    "chart": [],
    "flow": "history",
@@ -5116,7 +5120,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     ]
    },
    "gaps": [
-    "Verify retained media through withdrawal and consultation return."
+    "Linux ARM64 at 21d610dc1 passed the original checks. Private media and withdrawal were checked alongside return with and without a continuing remote. Repeat after the consultation switch guards."
    ],
    "chart": [
     {
@@ -5257,7 +5261,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     ]
    },
    "gaps": [
-    "Verify physical publication under withdrawal and replay."
+    "Linux ARM64 at 21d610dc1 passed the original checks. Checked successive cut interruptions and candidate revocation before and at public completion. Repeat after the consultation switch guards."
    ],
    "variants": [
     "observe",
@@ -5932,7 +5936,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     ]
    },
    "gaps": [
-    "Verify original return with the peer present and after remote completion."
+    "Linux ARM64 at 21d610dc1 passed the original checks. The public Rust SDK exercised both remote outcomes. Foreign-parent refusal and private withdrawal used separate checks. Repeat after the consultation switch guards."
    ],
    "chart": [
     {

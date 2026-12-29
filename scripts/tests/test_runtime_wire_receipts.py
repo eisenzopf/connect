@@ -120,6 +120,25 @@ class WireProof(unittest.TestCase):
                 with self.subTest(edits=edits), self.assertRaises((ValueError, FileNotFoundError)):
                     read(job, {**row, **edits})
 
+    def test_cannot_relabel_a_case_change_platform_or_swap_binary(self):
+        receipt = json.loads(proof.RECEIPT.read_bytes())
+        cases = {row['id']: (binary, row['symbol'], row['path'])
+                 for binary, group in receipt['groups'].items() for row in group['checks']}
+        self.assertEqual(len(cases), 29)
+        proof.verify(receipt, cases)
+        for field, changed in [('platform', 'Darwin-arm64'), ('sdk_program_sha256', 'c' * 64)]:
+            with self.assertRaises(ValueError):
+                proof.verify({**receipt, field: changed}, cases)
+        for mode in ['mixed', 'installed' if receipt['mode'] == 'cargo' else 'cargo']:
+            changed = {**receipt, 'mode': mode, 'sdk_program_sha256': None if mode == 'cargo' else
+                       receipt['groups'][proof.SDK_BINARY]['executable_sha256']}
+            with self.assertRaises(ValueError):
+                proof.verify(changed, cases)
+        rows = receipt['groups'][proof.SDK_BINARY]['checks']
+        rows[0] = rows[1]
+        with self.assertRaises(ValueError):
+            proof.verify(receipt, cases)
+
 
 if __name__ == '__main__':
     unittest.main()

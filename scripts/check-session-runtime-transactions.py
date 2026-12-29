@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check the offline Session transaction map against its sources, without building Rust."""
 
+import argparse
 from collections import Counter
 from functools import lru_cache
 import hashlib
@@ -114,13 +115,26 @@ def check_media(verb, records):
                   'Stale media input ' + path)
 
 
-def check_receipts(wire):
+# The first Linux run predates the invitation, membership, update and
+# consultation guards. Its results cannot qualify those subsequent changes.
+PRE_GUARD_REVISION = '21d610dc17464b670dad8f605e3bc09d58db6d75'
+# Replace only after an independent review of the exact private Linux run.
+WIRE_RECEIPT_SHA256 = '24b3188cf0027ccc180dfc749b2510a75492a600d15899855024b631267b7e10'
+
+
+def check_receipts(wire, raw=None):
+    import runtime_wire_receipts as linux
     from runtime_validation_receipts import references, validate_receipts
     register = read('docs/developer/connect-validation-ids.json')
     manifest = read('docs/developer/connect-runtime-change-review.json')
     refs = references(register)
     outcomes = validate_receipts(manifest, register)
     hashes = manifest['sha256'] | manifest['unchanged_inputs']
+    cases = linux.assignments(WIRE_CHECKS, MEDIA_PROOFS, manifest, refs)
+    public = linux.RECEIPT.read_bytes()
+    check(hashlib.sha256(public).hexdigest() == WIRE_RECEIPT_SHA256, 'Unreviewed Linux wire receipt')
+    receipt = json.loads(public, object_pairs_hook=linux.unique)
+    current = linux.verify(receipt, cases, raw)
     methods = read('docs/developer/connect-runtime-contract-audit.json')['methods']
     same('Wire check assignments', (w['verb'] for w in wire if 'checks' in w.get('profile', {})),
          WIRE_CHECKS.keys())
@@ -144,12 +158,24 @@ def check_receipts(wire):
               'Wire evidence must specify either a verified result or an unresolved gap for ' + verb)
         if not row['gaps']:
             if verb in MEDIA_PROOFS:
-                check_media(verb, read('docs/developer/connect-runtime-supplemental.json'))
+                # The supplemental ledger is historical. The same media selectors
+                # and source checks must now pass on the current Linux owner.
+                check_media(verb, receipt['groups'])
             for key in ids:
                 path, _ = refs[key]
+                check(current[key] == 'Passed', 'Missing Linux case ' + key + ' for ' + verb)
                 check(outcomes[key][0] == 'Passed', 'Missing passing case ' + key + ' for ' + verb)
                 check(hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == hashes.get(path),
                       'Stale test source for ' + key)
+            check(receipt['source'] != PRE_GUARD_REVISION, 'Pre-guard evidence cannot qualify ' + verb)
+            check(receipt['source'][:9] in profile['verification'], 'Missing Linux revision for ' + verb)
+        if receipt['source'] == PRE_GUARD_REVISION:
+            check(all(result == 'Passed' for result in current.values())
+                  and PRE_GUARD_REVISION[:9] in ' '.join(row['gaps']),
+                  'Missing historical Linux result for ' + verb)
+    if raw:
+        print(f"Matched {len(current)} exact wire results to Linux reports and raw logs. "
+              f"{sum(v == 'Passed' for v in current.values())} passed.")
 
 
 def wire_fields(wire):
@@ -213,6 +239,8 @@ def wire_fields(wire):
             check(len(matches) == 1, 'Missing or ambiguous source assertion for ' + verb)
             proofs.append(f"{proof['path']}:{matches[0]}")
             note += '\n' + profile['owner'] + ' · ' + profile['scope']
+            if profile.get('verification'):
+                note += '\n' + profile['verification']
         output[verb] = note, proofs
     return output
 
@@ -381,6 +409,9 @@ def verify(data):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--wire-logs', type=Path, help='Also verify the exact private Linux reports and logs')
+    args = parser.parse_args()
     text = PAGE.read_text()
     maps = re.findall(r'<script\b[^>]*\bid="map"[^>]*>(.*?)</script>', text, re.S)
     check(len(maps) == 1, 'Expected a single embedded map')
@@ -401,7 +432,10 @@ def main():
         check(not re.search(rf'\b(?:FROM|JOIN|INTO|UPDATE)\s+(?:main\.)?(?:{retired})\b', code, re.I),
               f'Retired Session SQL in {path}')
     schema['verify']()
-    verify(json.loads(maps[0]))
+    data = json.loads(maps[0])
+    verify(data)
+    if args.wire_logs:
+        check_receipts(data['wire'], args.wire_logs)
     print(f'Checked {len(bindings)} runtime bindings.')
 
 
