@@ -778,6 +778,54 @@ async fn tones_keyed_on_the_phone_reach_the_other_person_after_the_move() {
     m.finish().await;
 }
 
+/// The first INFO after the public success needs no time for the phone
+/// listener to catch up. No snapshot read, media probe or retry in between.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn first_tone_after_move_success_reaches_the_other_person() {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(true).await).await;
+    let (mut call, mut person) = call_with_consultant(&mut host).await;
+    let mut transfer = start_transfer(&host, &call, &route, "first-tone").await;
+    let phone = &route.phone;
+    tokio::time::timeout(Duration::from_secs(10), phone.answered.notified())
+        .await
+        .expect("the server did not call the phone");
+    let confirming = async {
+        let mut frames = tokio::time::interval(Duration::from_millis(20));
+        let mut frame = 0usize;
+        loop {
+            frames.tick().await;
+            phone.speak().await;
+            frame += 1;
+            if matches!(frame, 50 | 55 | 60) {
+                phone.digit(CONFIRMATION[(frame - 50) / 5]).await;
+            }
+        }
+    };
+    let done = tokio::select! {
+        biased;
+        done = wait_terminal(&mut transfer.controller, &transfer.command) => done,
+        _ = confirming => unreachable!(),
+    };
+    assert_eq!(state_of(&done), "completed");
+    phone.acknowledged_digit("8").await;
+    let received = tokio::time::timeout(
+        Duration::from_secs(5),
+        received_tone(&mut call.remote.client),
+    )
+    .await
+    .expect("first post-move tone was lost");
+    let wire = received.original();
+    assert_eq!(wire["cid"], call.cid);
+    assert_eq!(wire["sid"], SESSION);
+    assert_eq!(wire["connid"], REMOTE);
+    assert_eq!(wire["payload"]["source"], "sip-info");
+    assert_eq!(wire["payload"]["digits"], "8");
+    let _ = person.client.shutdown().await;
+    close(call).await;
+    host.finish().await;
+}
+
 /// Permission to receive tones and carry duplex audio grants no permission
 /// to send a tone from that telephone. Leave the real SIP dialog connected.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

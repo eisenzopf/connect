@@ -154,7 +154,7 @@ async fn telephone_commit_needs_the_exact_record_and_cannot_revive_a_retired_rou
     index.committed("session", "other");
     index.committed("other", "sip-cut");
     assert!(snapshot().is_err());
-    index.committed("session", "sip-cut");
+    assert!(index.committed("session", "sip-cut").is_none());
     let views = snapshot().unwrap().unwrap();
     assert_eq!(views.len(), 1);
     assert_eq!(views[0].target.connection_id, cut.target.connection_id);
@@ -242,7 +242,7 @@ async fn every_settlement_of_a_staged_cut_wakes_a_waiting_reader() {
         index.committed("session", "first");
         still_waits().await;
         match ended {
-            "saved" => index.committed("session", "second"),
+            "saved" => assert!(index.committed("session", "second").is_none()),
             "failed" => index.discard("session", "second"),
             _ => {
                 owner.close(slot).unwrap();

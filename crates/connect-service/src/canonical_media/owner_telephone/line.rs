@@ -28,6 +28,8 @@ pub(crate) struct Line {
     pub(super) credential: RuntimeCredentialWitness,
     pub(super) session: BackRef<SessionRuntime>,
     pub(super) stop: CancellationToken,
+    // A latched acknowledgement, independent of audio and signalling permissions.
+    pub(super) tone_start: CancellationToken,
     pub(super) endpoint: Arc<VerifiedEndpoint>,
     pub(super) membership: Arc<RuntimeControllerMembership>,
     pub(super) host: BackRef<crate::canonical_runtime::Runtime>,
@@ -183,6 +185,10 @@ impl Line {
     }
     pub(crate) fn retire(&self) {
         self.stop.cancel();
+        self.tone_start.cancel();
+    }
+    pub(crate) fn tone_start(&self) -> CancellationToken {
+        self.tone_start.clone()
     }
     pub(super) async fn withdrawn(&self) {
         tokio::select! {
@@ -202,6 +208,9 @@ impl Line {
     /// Start only after the exact replacement is public. Never reuse the
     /// confirmation digits, or carry a live host or authority across idle input.
     async fn receive_tones(self: &Arc<Self>) {
+        // A refused subscription or a dropped watcher must also free the
+        // completed move. Neither can undo a confirmed audio route.
+        let starting = self.tone_start.clone().drop_guard();
         let Some(owner) = self.session.upgrade() else {
             return;
         };
@@ -228,6 +237,9 @@ impl Line {
             return;
         };
         let source = crate::canonical_sip_signal::SipLeg::Installed(leg);
+        // Core now queues INFO on this exact registration, including while
+        // the observer is waiting for its first turn to drain it.
+        drop(starting);
         while let Some(observed) = received.recv().await {
             let Some(host) = self.host.upgrade() else {
                 return;

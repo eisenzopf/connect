@@ -98,7 +98,8 @@ pub(super) struct Publications(
     Mutex<Published>,
     tokio::sync::Notify,
     /// Test support: the next settlement of a cut waits here.
-    #[cfg(feature = "test-support")] Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    #[cfg(feature = "test-support")]
+    Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 );
 
 impl Publications {
@@ -215,24 +216,30 @@ impl Publications {
         }
     }
 
-    pub(super) fn committed(&self, sid: &str, record: &str) {
+    /// A telephone can only start receiving tones after its cut commits.
+    /// Hand the exact line acknowledgement to settlement before waking it.
+    pub(super) fn committed(
+        &self,
+        sid: &str,
+        record: &str,
+    ) -> Option<tokio_util::sync::CancellationToken> {
         let mut published = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(series) = published.sessions.get_mut(sid) else {
-            return;
-        };
-        if let Some(index) = series.pending.remove(record) {
-            if let Some(Observation {
-                origin: Origin::Native(_, retained),
-                ..
-            }) = series.cuts.get_mut(index)
-            {
+        let series = published.sessions.get_mut(sid)?;
+        let index = series.pending.remove(record)?;
+        let starting = match series.cuts.get_mut(index).map(|cut| &mut cut.origin) {
+            Some(Origin::Native(_, retained)) => {
                 *retained = None;
+                None
             }
-            if series.pending.is_empty() && series.closed {
-                published.sessions.remove(sid);
-            }
-            self.1.notify_waiters();
+            Some(Origin::Telephone(line)) => line.upgrade().map(|line| line.tone_start()),
+            _ => None,
+        };
+        if series.pending.is_empty() && series.closed {
+            published.sessions.remove(sid);
         }
+        drop(published);
+        self.1.notify_waiters();
+        starting
     }
 
     /// One device goes on with a new sign-in. Its row now follows the origin of
