@@ -218,3 +218,100 @@ async fn a_subscription_from_before_a_removal_delivers_nothing_after_the_person_
         .any(|m| m.body == "only for the new membership"));
     f.server.shutdown().await.unwrap();
 }
+
+/// WIRE-065 is reserved for server observations. Even a signed participant
+/// with application observation rights cannot opt in via a conversation read
+/// or use a provider-shaped envelope as an inbound command.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn signed_conversation_read_cannot_open_or_publish_session_observations() {
+    use connect_protocol::session_control::{Action, Request};
+
+    let f = Fixture::with_native_end_scope("EdDSA", 8).await;
+    canonical_native_connections::ready_endpoint_with_capabilities(&f, vec!["audio".into()]).await;
+    let mut client = CanonicalClient::open(f.client.clone()).await.unwrap();
+    let cid = create(&f, &mut client, "observation-room").await;
+    let sid = "observation-session";
+    let created = client
+        .session_command(Request {
+            operation_id: "observation-invite".into(),
+            conversation_id: cid.clone(),
+            session_id: sid.into(),
+            by_participant: None,
+            expected_revision: None,
+            action: Action::Invite {
+                participants: vec![],
+                medium: "voice".into(),
+                intent: "conference".into(),
+                capabilities: json!({"audio":["g.711-mu"]}),
+            },
+        })
+        .await
+        .unwrap();
+    assert!(matches!(created, Outcome::SessionControl(v) if v.session.state == "accepted"));
+
+    // Refuse the extra scope before deciding whether the Session exists.
+    for asserted in [sid, "other-session"] {
+        for live in [false, true] {
+            let id = client
+                .send_value(
+                    "conversation.subscribe",
+                    json!({"live": live}),
+                    CommandScope {
+                        conversation_id: Some(cid.clone()),
+                        session_id: Some(asserted.into()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            let refused = reply(&mut client, &id, "error").await;
+            assert_eq!(refused.original()["cid"], cid);
+            assert_eq!(refused.original()["sid"], asserted);
+            assert_eq!(
+                refused.original()["payload"],
+                json!({"code":400,"category":"validation","reason":"invalid_request"})
+            );
+        }
+    }
+
+    // A signature authenticates the sender, not the asserted provider route.
+    let id = client
+        .send_value(
+            "session.observation",
+            json!({
+                "kind":"transcript", "participant_id":"claimed-participant",
+                "source":"claimed-provider", "correlation_id":"claimed-turn",
+                "data":{"text":"never echo this fragment"}
+            }),
+            CommandScope {
+                conversation_id: Some(cid.clone()),
+                session_id: Some(sid.into()),
+                connection_id: Some("claimed-connection".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let refused = reply(&mut client, &id, "error").await;
+    assert_eq!(
+        refused.original()["payload"],
+        json!({"code":501,"category":"unsupported","reason":"unsupported_feature"})
+    );
+
+    // The same peer can still read the finite conversation snapshot.
+    let page = client
+        .subscribe_conversation(&cid, serde_json::from_value(json!({"live":false})).unwrap())
+        .await
+        .unwrap();
+    page.ack().unwrap();
+    assert_eq!(page.frames[0].kind(), "conversation.snapshot");
+    for frame in page.frames {
+        assert_ne!(frame.kind(), "session.observation");
+        assert!(!frame
+            .original()
+            .to_string()
+            .contains("never echo this fragment"));
+    }
+    client.close();
+    f.server.shutdown().await.unwrap();
+}

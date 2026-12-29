@@ -168,6 +168,10 @@ The old initiator/counterpart snapshot shape is not accepted as that current vie
 
 ## Transient observations
 
+The [WIRE-065 review](signed-session-observations.md) describes the missing
+signed opt-in and provider projection. The application page below remains
+separate from signed conversation subscriptions.
+
 `session_observations` accepts a conversation/session and `ObservationQuery`
 (`after`, `limit`, `wait_ms`). It returns generic transcript, speech, action-request
 and typed agent observations with participant epoch, connection generation, source correlation and
