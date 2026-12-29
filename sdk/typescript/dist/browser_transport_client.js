@@ -452,9 +452,7 @@ export class BrowserTransportClient {
         const budget = new Budget(duration(options.timeoutMs, this.timeoutMs)), signal = options.signal;
         const client = this.client, epoch = this.epoch;
         const request = async (type, payload) => {
-            const frames = await client.request(type, payload, { cid: conversationId }, invitation && type === "conversation.get"
-                ? { timeoutMs: budget.remaining(), signal }
-                : conversationReadOptions(budget.remaining(), signal));
+            const frames = await client.request(type, payload, { cid: conversationId }, conversationReadOptions(budget.remaining(), signal, invitation ? "invitation" : "shared"));
             this.observed(client, epoch);
             return frames;
         };

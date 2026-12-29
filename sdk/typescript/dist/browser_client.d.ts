@@ -6,7 +6,7 @@ import { type Envelope, type Scope } from "./uctp_wire.js";
 /** @internal Consumed once by the typed conversation reader. */
 export declare function takeBusyRead(error: unknown): boolean;
 /** @internal For typed conversation readers, never raw commands or mutations. */
-export declare function conversationReadOptions(timeoutMs: number, signal?: AbortSignal): RequestOptions;
+export declare function conversationReadOptions(timeoutMs: number, signal?: AbortSignal, mode?: "shared" | "invitation"): RequestOptions;
 /** @internal Called synchronously by the original renderer after validating the signed scope and floor. */
 export declare function rememberAcceptedVideoRelease(client: BrowserClient, frame: Envelope): void;
 export interface BrowserClientOptions {
