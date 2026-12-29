@@ -5,6 +5,10 @@
 use super::*;
 use stop_report::Step;
 
+/// How often one call is tried again after a step of somebody else held its
+/// Conversation. Every attempt waits for the end of that step first.
+const HELD: u32 = 8;
+
 /// Longest wait for the metadata of one selection.
 const SELECT: Duration = Duration::from_secs(5);
 
@@ -20,6 +24,12 @@ pub(super) struct Assistant {
     pub stop: CancellationToken,
     pub state: watch::Sender<AssistantVapiStatus>,
     pub cleanup: Arc<AtomicBool>,
+}
+
+/// The people of a call's group whom it cannot hear yet.
+struct Quiet {
+    participants: Vec<String>,
+    sources: connect_store::SessionSources,
 }
 
 /// How one provider call ended.
@@ -64,22 +74,39 @@ impl Assistant {
             _ = self.stop.cancelled() => return Ok(()),
             audio = self.join() => audio.inspect_err(|error| self.failed(Step::NativePeer, error))?,
         };
+        // Whom this peer already listens to. Asking again for the same people
+        // changes nothing and is answered as no change.
+        let mut listening = Vec::new();
         for call in 1.. {
             // Taken before anything is checked, so that no change is missed.
             let group = match self.service.store.assistant_group(&self.session) {
                 Ok(group) => group,
                 Err(error) => return self.leave(audio, Err(error)).await,
             };
-            let (error, changed, ready) = match self.call(audio, call).await {
-                End::Stopped(result) => return result,
-                End::Next {
-                    audio: kept,
-                    error,
-                    changed,
-                    ready,
-                } => {
-                    audio = kept;
-                    (error, changed || !ready && !group.current(), ready)
+            // People who are still connecting hold the Conversation for
+            // moments. Each further attempt follows the end of such a step.
+            let mut held = 0;
+            let (error, changed, ready) = loop {
+                match self.call(audio, call, &mut listening).await {
+                    End::Stopped(result) => return result,
+                    End::Next {
+                        audio: kept,
+                        error,
+                        changed,
+                        ready,
+                    } => {
+                        audio = kept;
+                        if error.code == ADMISSION_RELEASED {
+                            if held < HELD && !self.stop.is_cancelled() {
+                                held += 1;
+                                continue;
+                            }
+                            let error = Error::new("authority-busy", &error.message);
+                            self.failed(Step::Preparation, &error);
+                            break (error, changed || !group.current(), ready);
+                        }
+                        break (error, changed || !ready && !group.current(), ready);
+                    }
                 }
             };
             if self.stop.is_cancelled() {
@@ -178,43 +205,132 @@ impl Assistant {
         }
     }
 
-    /// Listen to everybody who is present, then select what they all may read.
+    /// Wait until a connection of this Session is published or ended. What is
+    /// said meanwhile is thrown away.
+    async fn sources_changed(
+        &self,
+        audio: &mut PublicNativeAudio,
+        sources: &connect_store::SessionSources,
+    ) -> Result<()> {
+        loop {
+            tokio::select! {
+                biased;
+                _ = self.stop.cancelled() => return Err(problem_error("cancelled")),
+                _ = sources.changed() => return Ok(()),
+                packet = audio.receive_pcmu() => match packet {
+                    Ok(_) | Err(connect_client::ClientError::Timeout) => {}
+                    Err(_) => return Err(problem_error("assistant-native-ended")),
+                },
+            }
+        }
+    }
+
+    /// Listen to everybody who is present and can be heard, then select what
+    /// they all may read. Somebody who accepted has no sound before their
+    /// connection is published, so a subscription to them would be refused.
+    /// With nobody to hear, wait for the first connection instead of asking
+    /// again: its publication is the event. Whoever cannot be heard yet is
+    /// returned, so that the call can make room for a new one when they can.
     async fn select(
         &self,
         audio: &mut PublicNativeAudio,
         call: u64,
-    ) -> Result<AssistantContextRead> {
-        let selected = self.selection().await?;
-        let own = &selected.target().connection.participant_id;
-        let subscriptions = selected
-            .audience()
-            .iter()
-            .filter(|(_, participant, _)| participant != own)
-            .map(|(_, participant, _)| {
-                serde_json::from_value(json!({"from_participant":participant,"kinds":["audio"]}))
+        listening: &mut Vec<String>,
+    ) -> Result<(AssistantContextRead, Option<Quiet>)> {
+        let mut told = false;
+        loop {
+            let selected = self.selection().await?;
+            let own = &selected.target().connection.participant_id;
+            let others = selected
+                .audience()
+                .iter()
+                .filter(|(_, participant, _)| participant != own)
+                .map(|(_, participant, _)| participant.clone())
+                .collect::<Vec<_>>();
+            if others.is_empty() {
+                return Ok((selected, None));
+            }
+            // Read before the subscription, so that no publication is missed.
+            let sources = self
+                .service
+                .store
+                .session_sources(&self.conversation, &self.session)?;
+            let (heard, quiet): (Vec<_>, Vec<_>) = others.into_iter().partition(|p| sources.has(p));
+            drop(selected); // No media/context reader may cover a stream mutation.
+            if heard.is_empty() {
+                if !std::mem::replace(&mut told, true) {
+                    stop_report::waiting(&self.conversation, &self.session);
+                }
+                self.sources_changed(audio, &sources).await?;
+                continue;
+            }
+            let quiet = (!quiet.is_empty()).then_some(Quiet {
+                participants: quiet,
+                sources,
+            });
+            let added = heard
+                .into_iter()
+                .filter(|participant| !listening.contains(participant))
+                .collect::<Vec<_>>();
+            if added.is_empty() {
+                return Ok((self.selection().await?, quiet));
+            }
+            let subscriptions = added
+                .iter()
+                .map(|participant| {
+                    serde_json::from_value(
+                        json!({"from_participant":participant,"kinds":["audio"]}),
+                    )
                     .map_err(|_| Error::storage())
-            })
-            .collect::<Result<Vec<_>>>()?;
-        if subscriptions.is_empty() {
-            return Ok(selected);
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let revision = audio.stream_revision();
+            audio
+                .subscribe_audio(&self.operation("hear", call), revision, subscriptions)
+                .await
+                .map_err(|_| {
+                    Error::new(
+                        "public-native-subscription-failed",
+                        "Configured public assistant subscription failed",
+                    )
+                })?;
+            listening.extend(added);
+            return Ok((self.selection().await?, quiet));
         }
-        drop(selected); // No media/context reader may cover a stream mutation.
-        let revision = audio.stream_revision();
-        audio
-            .subscribe_audio(&self.operation("hear", call), revision, subscriptions)
-            .await
-            .map_err(|_| {
-                Error::new(
-                    "public-native-subscription-failed",
-                    "Configured public assistant subscription failed",
-                )
-            })?;
-        self.selection().await
+    }
+
+    /// Completes when somebody this call cannot hear has a connection.
+    async fn audible(&self, quiet: Option<Quiet>) {
+        let Some(Quiet {
+            participants,
+            mut sources,
+        }) = quiet
+        else {
+            return std::future::pending().await;
+        };
+        loop {
+            sources.changed().await;
+            match self
+                .service
+                .store
+                .session_sources(&self.conversation, &self.session)
+            {
+                Ok(next) if participants.iter().any(|p| next.has(p)) => return,
+                Ok(next) => sources = next,
+                // The Session is going. Its end stops this assistant.
+                Err(_) => return std::future::pending().await,
+            }
+        }
     }
 
     /// One provider call, from its selection to its confirmed end.
-    async fn call(&self, mut audio: PublicNativeAudio, call: u64) -> End {
-        let selected = match self.select(&mut audio, call).await {
+    async fn call(
+        &self,
+        mut audio: PublicNativeAudio,
+        call: u64,
+        listening: &mut Vec<String>,
+    ) -> End {
+        let (selected, quiet) = match self.select(&mut audio, call, listening).await {
             Ok(selected) => selected,
             // A failed subscription has closed the peer.
             Err(error) if error.code == "public-native-subscription-failed" => {
@@ -236,13 +352,14 @@ impl Assistant {
             return End::Stopped(self.leave(audio, Ok(())).await);
         }
         let (back, kept) = oneshot::channel();
+        let renew = CancellationToken::new();
         let started = AssistantVapiContextSession::start_owned(
             self.service.clone(),
             self.operation("context", call),
             selected,
             self.target.profile.clone(),
             self.secrets.clone(),
-            Some(NativePeer::returning(audio, back)),
+            Some(NativePeer::returning(audio, back, renew.clone())),
         )
         .await;
         let mut ready = false;
@@ -251,7 +368,7 @@ impl Assistant {
                 if error.code == "public-native-drain-unconfirmed" {
                     self.cleanup.store(true, Ordering::Release);
                     self.failed(Step::Cleanup, &error);
-                } else {
+                } else if error.code != ADMISSION_RELEASED {
                     self.failed(Step::Preparation, &error);
                 }
                 Err(error)
@@ -267,10 +384,23 @@ impl Assistant {
                     self.state.send_replace(AssistantVapiStatus::ContextReady);
                     // watch::wait_for tests the current state before awaiting a change.
                     // A stop preceding our first poll is therefore never lost.
-                    tokio::select! {
+                    let ended =
+                        |s: &AssistantVapiStatus| matches!(s, AssistantVapiStatus::Stopped { .. });
+                    let renewed = tokio::select! {
                         biased;
-                        _ = self.stop.cancelled() => {}
-                        _ = job.status.wait_for(|s| matches!(s, AssistantVapiStatus::Stopped { .. })) => {}
+                        _ = self.stop.cancelled() => false,
+                        _ = job.status.wait_for(ended) => false,
+                        _ = self.audible(quiet) => true,
+                    };
+                    if renewed {
+                        // The call ends itself, closes at the provider and
+                        // gives the peer back for the next one.
+                        renew.cancel();
+                        tokio::select! {
+                            biased;
+                            _ = self.stop.cancelled() => {}
+                            _ = job.status.wait_for(ended) => {}
+                        }
                     }
                 }
                 let (result, confirmed) = job.finish().await;
@@ -280,15 +410,20 @@ impl Assistant {
                         self.failed(Step::ProviderContext, &error);
                         Err(error)
                     }
-                    _ => result.inspect_err(|error| self.failed(Step::ProviderCall, error)),
+                    _ => result.inspect_err(|error| {
+                        if error.code != RENEWED {
+                            self.failed(Step::ProviderCall, error)
+                        }
+                    }),
                 }
             }
         };
         match (result, kept.await) {
             (Err(error), Ok(Returned { audio, changed })) => End::Next {
                 audio,
+                // A renewed call is followed at once, like one for a new group.
+                changed: changed || renew.is_cancelled(),
                 error,
-                changed,
                 ready,
             },
             (Ok(()), Ok(returned)) => End::Stopped(self.leave(returned.audio, Ok(())).await),

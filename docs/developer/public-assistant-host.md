@@ -66,6 +66,18 @@ reports `Paused` with the problem code. The host does not retry by itself; the
 next change of the group starts a new attempt. A first call that cannot start
 still stops the job.
 
+The assistant may accept before anybody can be heard, as in a call placed to
+it. A member has no sound before a connection of theirs is published, so the
+host listens only to members who have one. With nobody to hear it stays
+`Preparing`, writes `Hosted assistant waits for the first sound` once and
+creates no provider call. The publication of the first connection is the event
+it goes on at; nothing is asked again on a timer, and the wait ends when the
+assistant leaves or its Session ends. When a member of the call's group gets
+their first connection during a call, that call ends as for somebody who
+joined and the next one hears them too. People who are still connecting hold
+the Conversation for moments; a call that finds it held is tried again after
+that step has finished, at most eight times.
+
 When a hosted assistant's work stops, the server writes one line with target
 `connect_server::assistant_vapi`: `Hosted assistant stopped` with a closed
 `reason` word (`finished` for an assistant that left), and before it

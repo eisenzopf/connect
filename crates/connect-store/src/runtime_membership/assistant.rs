@@ -72,6 +72,36 @@ impl AssistantGroup {
     }
 }
 
+/// The members of one Session who have a published connection at one moment.
+/// Only those can be chosen as a source of sound. Nothing is polled: the
+/// publication or the end of a connection in this Session wakes the waiters.
+pub struct SessionSources {
+    participants: Vec<String>,
+    stamp: Generation,
+}
+
+impl SessionSources {
+    pub(crate) fn new(mut participants: Vec<String>, stamp: Generation) -> Self {
+        participants.sort_unstable();
+        participants.dedup();
+        Self {
+            participants,
+            stamp,
+        }
+    }
+    /// This member had a published connection when this was read.
+    pub fn has(&self, participant_id: &str) -> bool {
+        self.participants
+            .binary_search_by(|known| known.as_str().cmp(participant_id))
+            .is_ok()
+    }
+    /// A connection of this Session was published or ended since this was
+    /// read. Also completes when that happened before the first poll.
+    pub async fn changed(&self) {
+        self.stamp.invalidated().await;
+    }
+}
+
 impl Session {
     pub(super) fn transfer_assistant(
         &self,

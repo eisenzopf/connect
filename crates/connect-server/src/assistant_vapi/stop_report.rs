@@ -117,6 +117,17 @@ pub(crate) fn paused(conversation: &str, session: &str, code: &str) {
     );
 }
 
+/// The assistant accepted and nobody of its Session can be heard yet. Its
+/// provider call starts with the first published connection.
+pub(crate) fn waiting(conversation: &str, session: &str) {
+    tracing::info!(
+        target: TARGET,
+        conversation = %conversation,
+        session = %session,
+        "Hosted assistant waits for the first sound"
+    );
+}
+
 /// The server gave up on a hosted assistant, or the assistant finished.
 pub(crate) fn stopped(conversation: &str, session: &str, problem: Option<&str>) {
     match problem {
