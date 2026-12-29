@@ -1,5 +1,5 @@
 {
-  "description": "The server emitted each decision in an identified test. The 14 original rows were recorded on cloud x86 on December 25, 2026. The five additional rows were observed on Linux aarch64 at the revision below. Another twelve rows were verified in the 24-case Linux ARM64 supplement at 96c774367. The six departure and reservation tests and one signed handoff at d4abcc9dc add six more. One pending-move settlement was observed at c84ccf99c. These bindings establish execution only. Guard, effect and release qualification require separate review. Verify the exported capture with scripts/check-consultation-proof.py --log-dir DIR.",
+  "description": "The server emitted each decision in an identified test. The 14 original rows were recorded on cloud x86 on December 25, 2026. The five additional rows were observed on Linux aarch64 at the revision below. Another twelve rows were verified in the 24-case Linux ARM64 supplement at 96c774367. The six departure and reservation tests and one signed handoff at d4abcc9dc add six more. One pending-move settlement was observed at c84ccf99c. Two signed withdrawals after publication were observed at 3600d2600. These bindings establish execution only. Guard, effect and release qualification require separate review. Verify the exported capture with scripts/check-consultation-proof.py --log-dir DIR.",
   "rows": {
     "ORCH-CONSULT/anyone-gone-preparing": [
       "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/private_candidate.rs#production_private_sip_candidate_owns_fresh_muted_call_and_original_cleanup_eddsa"
@@ -1574,6 +1574,158 @@
     "rows": {
       "ORCH-CONSULT/move-settled-remote-alone": [
         "crates/connect-server/tests/behaviour_move_settled.rs#a_departing_agent_with_a_pending_move_leaves_the_caller_alone_after_return"
+      ]
+    }
+  },
+  "revoked": {
+    "linux": {
+      "binaries": {
+        "behaviour_handoff_revocation": "4da679b7cfe83b9bec885e86f136611bbcffd31cf4891b16f0fae4f90b2c9104"
+      },
+      "case_set": "revoked",
+      "commit": "3600d26001ce78c4cf5e2ce9b63492cde25ee736",
+      "inputs": {
+        "Cargo.lock": "8be672c7bc498bb55deea1ddd7e5a029c3ffce0a37ef9a70cb8acaccaf47cc12",
+        "docs/developer/connect-contract-master.html": "632a7f9a22313909962ecab8a66d7f52f7189eaad0b185c8f58e6c0b44df6c4d",
+        "orchestration/connect.yaml": "29ed37c804a88e1e92d699223b6500e08c28fd02865ac6e235fb7cd032dc7083"
+      },
+      "platform": "Linux-6.8.0-117-generic-aarch64-with-glibc2.39",
+      "report_sha256": "3c11ae9ea5c9fd89fef9f541efbcd3543e7f7f943b77fa0a6762241dfb7bf27d",
+      "runs": [
+        {
+          "decision_lines": {
+            "ORCH-CONSULT/applied-parties-present": [
+              13
+            ],
+            "ORCH-CONSULT/consult.prepared": [
+              12
+            ],
+            "ORCH-CONSULT/consult.reserved": [
+              10
+            ],
+            "ORCH-CONSULT/handoff-revoked-at-cut": [
+              18
+            ],
+            "ORCH-CONSULT/remote-fenced": [
+              16
+            ],
+            "ORCH-CONSULT/session.consult-durable": [
+              9
+            ],
+            "ORCH-HANDOFF/begin-linked-ephemeral-heard": [
+              15
+            ],
+            "ORCH-HANDOFF/begin-linked-heard": [
+              14
+            ]
+          },
+          "selector": "signed_handoff_credential_revocation_at_cut_with_the_caller_gone",
+          "sha256": "9712104e57c477da28c8021521c5846002d22501452596fd78270bb282af1f87",
+          "source": "crates/connect-server/tests/behaviour_handoff_revocation.rs#signed_handoff_credential_revocation_at_cut_with_the_caller_gone",
+          "suite": "behaviour_handoff_revocation"
+        },
+        {
+          "decision_lines": {
+            "ORCH-CONSULT/applied-parties-present": [
+              13
+            ],
+            "ORCH-CONSULT/consult.prepared": [
+              12
+            ],
+            "ORCH-CONSULT/consult.reserved": [
+              10
+            ],
+            "ORCH-CONSULT/handoff-revoked-at-cut-remote-live": [
+              17
+            ],
+            "ORCH-CONSULT/session.consult-durable": [
+              9
+            ],
+            "ORCH-HANDOFF/begin-linked-ephemeral-heard": [
+              15
+            ],
+            "ORCH-HANDOFF/begin-linked-heard": [
+              14
+            ]
+          },
+          "selector": "signed_handoff_credential_revocation_at_cut_with_the_caller_present",
+          "sha256": "08254fd7995d81476d910abd222707ff4a4b174b07557b408ac3d8efe00d3f4d",
+          "source": "crates/connect-server/tests/behaviour_handoff_revocation.rs#signed_handoff_credential_revocation_at_cut_with_the_caller_present",
+          "suite": "behaviour_handoff_revocation"
+        }
+      ],
+      "sources": {
+        "crates/connect-client/src/canonical.rs": "a86f63c46d23861041e79558470c6a0d2d3252059f08db50888eb0d8af16e585",
+        "crates/connect-client/src/canonical/calls.rs": "2b18be3c387b3020781dc164951e4ea3c16b38250b7f93dc2cdbf4136cbd6548",
+        "crates/connect-client/src/canonical/http.rs": "924185a27e383564013e0f16fd31738bf85cd6093a9f8d12de47d4f255d77775",
+        "crates/connect-server/tests/behaviour/private_support.rs": "c25ad8904091934071d5b8fe2c54cf2791b8e3205530a892d80875e9d258639e",
+        "crates/connect-server/tests/behaviour/replace_support.rs": "4d6512bed2fb98557d14b3e67057dfbfad73e791100453a20e69f9e730d88c27",
+        "crates/connect-server/tests/behaviour_handoff_revocation.rs": "a2d3a5cca2da6f91a4ecc57be8410dcf5afecf4e7075a2734f2bb1399b9b5233",
+        "crates/connect-server/tests/support/canonical_listener_fixture.rs": "d4e79e285f47ccb20f465c57964e4aad0e89fc0c46c4d9386f042107c76d82e0",
+        "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/decoded_readiness/audio.rs": "534999d12060cbd0bde6bc7d41fd78d9a476b24be361b494a7c5d876f74c292d",
+        "crates/connect-server/tests/support/canonical_native_connections/identities.rs": "0158db579a3f2c04e1c80bd10578f87851bbe7eac7f2213ee9af1660d29b9667",
+        "crates/connect-service/src/canonical_consultation.rs": "740519be0f0dfb53731aeb21dec19c3f6f7ff8c0b992b170e2e01dfa1cebd1a4",
+        "crates/connect-service/src/canonical_consultation/ending.rs": "a2657f3da2ff40cbe0021e4af86957b4080bcb8ff77cc7866f3c4e38cb0402db",
+        "crates/connect-service/src/canonical_consultation/live.rs": "77f373fd47a12579273822813a863c9b4c98b4d4024709a1ad24558bc89c54da",
+        "crates/connect-service/src/canonical_consultation_return.rs": "2814a4f9d6b60a825e494ba477484b3c6df0e11d15f677863dbd78bc8e602381",
+        "crates/connect-service/src/canonical_handoff.rs": "2e3862f84598f8708b14fd34940ba4460294fb11da54dccae9eac79beee2a49b",
+        "crates/connect-service/src/canonical_handoff/managed_final.rs": "c73d13f7989ed8b8788174e364d864927874439d6d5f34a7c924c2802bd9f42d",
+        "crates/connect-service/src/canonical_handoff/parties.rs": "2cdc17a50a06fe527488aebd0ea40dd18a7928024781bca93dcaaaba253d3097",
+        "crates/connect-service/src/canonical_media/consultation.rs": "fe0d9e68e1f7309d2602416a868ec8940c3650061e9919bc8423beb84aff48f1",
+        "crates/connect-service/src/canonical_media/continuation_fixture.rs": "326f2bb735879ed9c04cf11a94870078e3d991fcfe12ce4a923f4b05234374d7",
+        "crates/connect-service/src/canonical_media/credential_refresh.rs": "d7f3467c9c60f5f08b00140b9a285cd906896c64332dad645b1eb8d5fecca632",
+        "crates/connect-service/src/canonical_media/lifetime.rs": "6df5af2ea869e43af7e5bea41afaf98a6230fd0bb36f2d85976fd85cba02d179",
+        "crates/connect-service/src/canonical_media/switch_faults.rs": "2cd3a1cf636546205ee52cf612b0b7f6ce4c8da6ef4bf6f11b8c60130c4f2c3a",
+        "crates/connect-service/src/canonical_native/attempt.rs": "045a201b7325e57ac800d79eb94f5166acd72e0003461c20804059813548ba1d",
+        "crates/connect-service/src/canonical_native/running.rs": "571e843c2a8de2f0888cefb177d94fd9a0b4635f00c8348129e64d769cf787d1",
+        "crates/connect-service/src/canonical_native/worker.rs": "9d52b23b06abe1fef9351bd3544b112795bddb5674819d685503716cfbd0ba76",
+        "crates/connect-service/src/canonical_operations.rs": "c1e8c5fe784b0e213c31d7a307f51aedffea135df1c0bda180a1b2772ca3a76b",
+        "crates/connect-service/src/canonical_transitions.rs": "b73c2cc68810d39879dbf18d9d2b5e152049ce5940e0517baff5baf1a1fc5cc7",
+        "crates/connect-service/src/lib.rs": "e94f84772fea5d41ec0d8cbfd87be54ee3de02ddfb784f1d7d3e945c9e3fd35b",
+        "crates/connect-service/src/session_runtime.rs": "26383765a475c59bf24eac104a3a68d50cd3b7595c95fa585ecce55cc901a030",
+        "crates/connect-service/src/session_runtime/attachments.rs": "f71982684ccdca7ab54d1f4f6c7ca71f701b2e32c3257f97c421fbc9435424b0",
+        "crates/connect-service/src/session_runtime/membership_journal/host.rs": "87932a6b62d5f40ea0b3a1dd9a40e820101da75aac4d6da2f4054bbddf50ad23",
+        "crates/connect-service/src/session_runtime/membership_journal/topology.rs": "83df9e5e93e6b85a477255581d707980faf8da2716bfe4c7342344ed8255f29e",
+        "crates/connect-service/src/session_runtime/routed_carriers.rs": "e173dc516628d190ca8bd19407f88b128904c13f850e524d2c046dfafec16364",
+        "crates/connect-service/src/session_runtime/shadow_replace.rs": "060a47ec2bf70781ad367b6b1c9e73892ff181f429ea186f6c67e2cccae6eb7e",
+        "crates/connect-service/src/session_runtime/shadow_status.rs": "6107459a04fed14b8f4b429177351fa449d2cda07e2ed8afddfc409e4aeb6c48",
+        "crates/connect-session-runtime/src/membership/lifecycle/staging/proposal.rs": "70d2d1871fe1fde3003f493e5939841d07b85b77a4573004b2a5c7553e5fc662",
+        "crates/connect-session-runtime/src/session.rs": "5448fb76b156219a6753ad200dde8b457a33013569e0b4c95237441f274ddbad",
+        "crates/connect-session-runtime/src/session/admission.rs": "3ddba0238bc0db378dd945b4fadaaf9dbbbcd909d37215e74d74ee91c4824e71",
+        "crates/connect-session-runtime/src/session/consultation.rs": "782babce23c7b895e71f651330d64a7c756f20342ef708055a29f67661ece88c",
+        "crates/connect-session-runtime/src/session/cut.rs": "4d3117b97b6f0d3cbb2dc8ab035ce858fbb87e60cd3f7bb07ca9a979e0a4556f",
+        "crates/connect-session-runtime/src/session/publication.rs": "7c1e052487cee0e08d259927a08b151661c347fdb73fff32b0327d8b94419270",
+        "crates/connect-session-runtime/src/session/topology.rs": "2fab292e03d6ee8a1e742a221453db90014b1dc325341edd394b1ddec4c602f0",
+        "crates/connect-store/src/identity.rs": "848c8f5221daed5d0792a1ccbd503c6349457b135519599c9b437acc7015950b",
+        "crates/connect-store/src/identity/direct.rs": "9cfd72a72d7bb57ee0a89c112c3a86fc80c8c1ea1b782ced21c1ed8954d1f912",
+        "crates/connect-store/src/identity/grants.rs": "fb70b34a080d4a7ab6d88b0a330b76dcdd7d225fe70cdb11894ab5bd88a37e43",
+        "crates/connect-store/src/peer_authority/connection_media/handoff/session_owner/admission.rs": "64f95678c8a2dc04504bfaf7de933b772ce0479ac993776f9eb003a8c2cfe905",
+        "crates/connect-store/src/peer_authority/connection_media/registry.rs": "964784d974c62d7014deea05902b8cc927b5edb97e92f2dddce85487c65deba5",
+        "crates/connect-store/src/peer_authority/connection_media/session_offer.rs": "a5e568fbd8cc7b6878f48a8ef84576c8da2f58fa919bfd4d720691d982705f87",
+        "crates/connect-store/src/peer_authority/connection_media/session_offer/credential.rs": "93b92d4e2ecd84f1627cac67ceee321bc13aa31a07096d93c63347c5fb06cd8a",
+        "crates/connect-store/src/peer_authority/connection_media/session_offer/read.rs": "7da9065b8bbad56c7b90f7010f66b463ff0ef93834283ff51bb7d03cda71344e",
+        "crates/connect-store/src/peer_authority/connection_media/session_offer/signed.rs": "97c6afbea9626219c54f1469c2a723575e8dd958864ecc468978bdda3c0e1559",
+        "crates/connect-store/src/peer_authority/connection_media/session_offer/successor.rs": "76c193919a62b083ba3a1cd7ec5d66423dbeeddf6da39061e77a621a075830bc",
+        "crates/connect-store/src/peer_authority/connection_projection/session_offer.rs": "71389be197055331fc3b2ec4111d9ef2d393ad518529d15ebf23acb03041c875",
+        "crates/connect-store/src/peer_authority/credential_witness.rs": "015af6c7c6a93d2f7aaa8321a2f02c1c8f3c73ec66aab7692afa8713c7e3d557",
+        "crates/connect-store/src/peer_authority/credential_witness/index.rs": "aa25516d421914c8db037d6bb0bfb7b6106fd2d4209b48510a999a0157720327",
+        "crates/connect-store/src/runtime_membership/presence.rs": "27fd289d5e8435d4cc85cc2918ecdd25b65aa3c4c1aef4272b1fe00693c6b6b7",
+        "crates/connect-store/src/runtime_membership/topology.rs": "efc206ff9c5d3d654062a4138d9bd7f806463886fd08bfa70fe8e9a2f8dda6fe",
+        "crates/connect-store/src/runtime_membership/topology/attempts.rs": "983f750f32adc383adb7b87ddf0d9203efb6547dc3f180c481c3642aeabc6fa2",
+        "crates/connect-store/src/runtime_membership/topology/attempts/control.rs": "c9f291b346d9176275e2d8572c7019b956b1ee9660de73c8eb49701d0460e9de",
+        "crates/connect-store/src/transitions/actions.rs": "3c809cb90521e9dd402dff3f440af9a5db7fd051ae199e78aac70c33fa8f005f",
+        "crates/connect-store/src/transitions/consultation_owner.rs": "fa6823f170b874b88ad04f38ccf1e4a83e13dd095ff49684eb089b748bb9340c",
+        "crates/connect-store/src/transitions/handoff_control.rs": "d4d3c911b3de1eaaf75532e101172889ccdb43a3232ab3915b7cd781413f5fa4",
+        "crates/connect-store/src/transitions/native_handoffs.rs": "6a3ae3dcc91d96ff5d79cc3fb1e2fa339121e1e9c52b2091d940009f7e3c22ce",
+        "crates/connect-store/src/transitions/rows.rs": "d7f940ccb4e4cb1c7cd648114e642af238f8e9aca142c4512aa564488a2d8928"
+      }
+    },
+    "rows": {
+      "ORCH-CONSULT/handoff-revoked-at-cut": [
+        "crates/connect-server/tests/behaviour_handoff_revocation.rs#signed_handoff_credential_revocation_at_cut_with_the_caller_gone"
+      ],
+      "ORCH-CONSULT/handoff-revoked-at-cut-remote-live": [
+        "crates/connect-server/tests/behaviour_handoff_revocation.rs#signed_handoff_credential_revocation_at_cut_with_the_caller_present"
       ]
     }
   }

@@ -103,3 +103,20 @@ The [receipt](connect-consultation-server-proof.json) records the seven decision
 The two reviewers checked the same original, exact test and 42 source digests. This trace
 does not measure continuous audio during the switch. The evidence for 067, 187, 193, 204
 and 205 remains separate.
+
+## Credential loss after a linked handoff
+
+Both [signed cases](../../crates/connect-server/tests/behaviour_handoff_revocation.rs)
+passed on Linux ARM64 at `3600d2600`. Each allowed the real physical switch,
+held its report, then withdrew the enrolled incoming credential. Both admissions and
+the final decision in each trace belong to that consultation. The caller-gone case
+selected [YAML-204](validation/rules.html#YAML-204) after the remote fence.
+The caller-present case selected [YAML-205](validation/rules.html#YAML-205).
+An ordinary disconnect cannot substitute for permission loss. A later withdrawal
+of an old signer cannot revoke an already renewed physical lease.
+
+The tests checked the signed replay of the original operation. The caller-present
+test checked the absence of the three audio markers during a bounded receive window.
+It did not verify receipt of a separate remote-alone notification. Both traces
+are pinned in the [execution receipt](connect-consultation-server-proof.json).
+The server gaps still awaiting evidence are 067, 187 and 193.
