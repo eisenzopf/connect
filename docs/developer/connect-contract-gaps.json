@@ -775,7 +775,7 @@
       "contracts/connect-operations.md:207",
       "contracts/connect-operations.md:230",
       "crates/connect-service/src/session_runtime/membership_journal.rs:960",
-      "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle.rs:592",
+      "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle.rs:609",
       "crates/connect-client/src/sdk/operation.rs:594",
       "crates/connect-client/src/sdk/helper/managed/events.rs:140",
       "sdk/typescript/src/browser_sdk_events.ts:635",

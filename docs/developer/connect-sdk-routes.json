@@ -4513,7 +4513,7 @@
       {
         "layer": "runtime",
         "fn": "Session::fence_staged_end",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging/media.rs:206",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging/media.rs:208",
         "note": "Fence only the stamped Session with an issued release. Authority was checked at the irreversible issue boundary.",
         "branch_refs": [
           "crates/connect-service/src/session_runtime/membership_journal/host.rs:379"
@@ -4528,7 +4528,7 @@
       {
         "layer": "runtime",
         "fn": "Session::confirm_staged_end",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging/media.rs:243",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging/media.rs:245",
         "note": "Match the actual release to the stamped turn and bind settlement to that same issue.",
         "branch_refs": [
           "crates/connect-service/src/session_runtime/membership_journal/host.rs:446",
@@ -5246,7 +5246,7 @@
       {
         "layer": "service",
         "fn": "SessionRuntime::runnable",
-        "ref": "crates/connect-service/src/session_runtime.rs:644",
+        "ref": "crates/connect-service/src/session_runtime.rs:641",
         "note": "Resume on target events. Signed devices confirm preparation, allocation and muted start separately. For a telephone, record the private SIP Call-ID before the INVITE."
       },
       {
