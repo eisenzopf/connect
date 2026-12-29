@@ -89,6 +89,20 @@ class Verdict(unittest.TestCase):
             for paths in (built, {}):
                 self.assertFalse(runner.run_one(programs, paths, {}, output, 'views', function)['passed'])
 
+    def test_cargo_must_report_the_cli_and_each_integration_test(self):
+        def artifact(name, kind, test, executable):
+            return json.dumps(dict(reason='compiler-artifact', target=dict(name=name, kind=[kind]),
+                                   profile=dict(test=test), executable=executable))
+
+        expected = {name: f'build/{name}' for name in runner.PROGRAMS}
+        tests = [artifact(name, 'test', True, expected[name]) for name in runner.BINARIES]
+        cli = artifact('connect', 'bin', False, expected['connect'])
+        harness = artifact('connect', 'bin', True, 'build/deps/connect-harness')
+        for order in ([cli, harness], [harness, cli]):
+            self.assertEqual(runner.cargo_programs('\n'.join(tests + order)), expected)
+        for bad in (tests + [harness], tests[1:] + [cli], tests + [cli, artifact('connect', 'bin', False, 'other')]):
+            with self.assertRaises(ValueError):
+                runner.cargo_programs('\n'.join(bad))
 
     def test_strict_sdk_evidence_is_bound_to_the_candidate_and_every_log(self):
         with tempfile.TemporaryDirectory() as work:
@@ -97,6 +111,19 @@ class Verdict(unittest.TestCase):
             dist = directory / 'node/project/node_modules/@rudeless/connect/dist'
             dist.mkdir(parents=True)
             (dist / 'index.js').write_text('export {}')
+            proof = directory / 'proof'
+            proof.mkdir()
+
+            def keep(name):
+                original = directory / name
+                original.write_text(f'original {name}')
+                sha = runner.retain(directory, name, original)
+                original.unlink()
+                return sha
+
+            packages = {key: keep(name) for key, name in runner.PACKAGES.items()}
+            packages['installed_node_sha256'] = runner.installed_node_manifest(directory)
+            programs = {name: keep(name) for name in runner.PROGRAMS}
             tests = results()
             for item in tests:
                 function = item['function']
@@ -106,9 +133,7 @@ class Verdict(unittest.TestCase):
             table = runner.table(tests)
             report = dict(schema='connect-gate6-sdk-parity/1', task='G6-070', platform='Linux aarch64',
                           preparation_only=False, source_unchanged=True, commit='test-commit', passed=True,
-                          packages={'npm_archive_sha256': 'a'*64, 'python_wheel_sha256': 'b'*64,
-                                    'installed_node_sha256': runner.installed_node_manifest(directory)},
-                          programs={k: 'b'*64 for k in [*runner.BINARIES, 'connect']}, table=table, tests=tests,
+                          packages=packages, programs=programs, table=table, tests=tests,
                           cells=Counter(c['state'] for row in table.values() for c in row.values()))
 
             def verify(**overrides):
@@ -122,6 +147,17 @@ class Verdict(unittest.TestCase):
                             dict(packages={}), dict(programs={}), dict(passed=False)):
                 with self.subTest(fields=list(changes)), self.assertRaises(ValueError):
                     verify(**changes)
+            for name in [*runner.PACKAGES.values(), 'connect', runner.BINARIES[0]]:
+                path = proof / name
+                original = path.read_bytes()
+                path.write_bytes(b'changed')
+                with self.subTest(changed=name), self.assertRaisesRegex(ValueError, 'artifact'):
+                    verify()
+                path.unlink()
+                with self.subTest(missing=name), self.assertRaisesRegex(ValueError, 'artifact'):
+                    verify()
+                path.write_bytes(original)
+            self.assertEqual(verify(), len(tests))
             (dist / 'extra.js').write_text('export {}')
             with self.assertRaisesRegex(ValueError, 'installed Node'):
                 verify()

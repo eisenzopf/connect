@@ -12,6 +12,7 @@ import argparse
 from collections import Counter
 import concurrent.futures
 import datetime
+import errno
 import hashlib
 import json
 import os
@@ -27,6 +28,8 @@ sys.path[:0] = [str(ROOT / 'scripts/lib'), str(ROOT / 'sdk/tests')]
 import sdk_parity as parity  # noqa: E402
 
 BINARIES = sorted({test.binary for test in parity.TESTS.values()})
+PROGRAMS = [*BINARIES, 'connect']
+PACKAGES = {'npm_archive_sha256': 'node.tgz', 'python_wheel_sha256': 'python.whl'}
 
 
 def digest(path):
@@ -47,18 +50,48 @@ def build(output):
     with (output / 'build.log').open('w') as log:
         built = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=log, text=True)
     assert built.returncode == 0, f'The build failed, see {output / "build.log"}'
+    return cargo_programs(built.stdout)
+
+
+def cargo_programs(messages):
+    """Cargo also emits a unit-test harness called connect. Never attest that as the CLI."""
     programs = {}
-    for line in built.stdout.splitlines():
-        if line.startswith('{') and (value := json.loads(line)).get('reason') == 'compiler-artifact' and value.get('executable'):
-            programs[value['target']['name']] = value['executable']
-    assert set(BINARIES) <= set(programs), sorted(set(BINARIES) - set(programs))
+    for line in messages.splitlines():
+        if not line.startswith('{'):
+            continue
+        value = json.loads(line)
+        if value.get('reason') != 'compiler-artifact' or not value.get('executable'):
+            continue
+        target, executable = value['target'], value['executable']
+        name = target['name']
+        if name not in PROGRAMS:
+            continue
+        testing = name != 'connect'
+        if target['kind'] != (['test'] if testing else ['bin']) or value['profile']['test'] is not testing:
+            continue
+        if programs.setdefault(name, executable) != executable:
+            raise ValueError(f'G6-070: ambiguous Cargo executable for {name}')
+    if missing := set(PROGRAMS) - programs.keys():
+        raise ValueError(f'G6-070: missing Cargo executables {sorted(missing)}')
     return programs
+
+
+def retain(output, name, source):
+    """Keep the built bytes with this run, without copying large binaries on the same disk."""
+    destination = output / 'proof' / name
+    try:
+        os.link(source, destination)
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+        shutil.copy2(source, destination)
+    return digest(destination)
 
 
 def packages(output, build_python, ffmpeg):
     """Install both packages outside the checkout's import paths."""
     from prepare_codec_fixtures import prepare as codecs
-    from prepare_native_consumer import digest as file_digest, prepare as node
+    from prepare_native_consumer import prepare as node
     from prepare_python_native_consumer import prepare as python
     media = codecs(output / 'codec', ffmpeg)
     kit = node(output / 'node', ROOT / 'dist/gate-6' / output.name)
@@ -78,9 +111,16 @@ def packages(output, build_python, ffmpeg):
                     'CONNECT_GATE6_FFMPEG': media['ffmpeg'], 'CONNECT_GATE6_ICE_DIAGNOSTICS': '1',
                     # Unoptimized test futures outgrow the default test thread.
                     'RUST_MIN_STACK': '67108864'}
-    archive = ROOT / kit['archive']
-    return environment, {'npm_archive_sha256': file_digest(archive), 'installed_node_sha256': kit['installed_dist_sha256'],
-                         'python_wheel_sha256': wheel.get('wheel_sha256')}
+    # The installation helper builds exactly one wheel under its unique run directory.
+    wheel_dir = ROOT / 'dist/sdk/python' / f'python-{output.name}-installation'
+    wheel_path, = wheel_dir.glob('*.whl')
+    hashes = {'npm_archive_sha256': kit['archive_sha256'], 'python_wheel_sha256': wheel['wheel_sha256'],
+              'installed_node_sha256': kit['installed_dist_sha256']}
+    sources = {'npm_archive_sha256': ROOT / kit['archive'], 'python_wheel_sha256': wheel_path}
+    for key, name in PACKAGES.items():
+        if retain(output, name, sources[key]) != hashes[key]:
+            raise ValueError(f'G6-070: {name} differs from the installed package')
+    return environment, hashes
 
 
 def inventory(programs):
@@ -166,17 +206,20 @@ def verify_evidence(directory):
     require(report.get('source_unchanged') is True and report.get('commit') == git('rev-parse', 'HEAD')
             and not git('status', '--porcelain'), 'candidate differs from the tested clean source')
     require(not parity.problems(ROOT) and not parity.gaps(), 'incomplete SDK method bindings')
-    for field, keys in [('packages', {'npm_archive_sha256', 'installed_node_sha256', 'python_wheel_sha256'}),
-                        ('programs', set(BINARIES) | {'connect'})]:
-        hashes = dict(report[field])
-        if field == 'packages':
-            files = installed_node_manifest(directory)
-            require('index.js' in files and hashes.get('installed_node_sha256') == files,
-                    'installed Node distribution differs from the SDK run')
-            hashes = {key: value for key, value in hashes.items() if key != 'installed_node_sha256'}
-            keys = keys - {'installed_node_sha256'}
-        require(set(hashes) == keys and all(isinstance(h, str) and re.fullmatch(r'[0-9a-f]{64}', h)
-                                            for h in hashes.values()), f'missing or malformed {field} hashes')
+    files = installed_node_manifest(directory)
+    require('index.js' in files and report['packages'].get('installed_node_sha256') == files,
+            'installed Node distribution differs from the SDK run')
+    # Only read the fixed, run-local filenames. A report cannot choose paths to hash.
+    proof = directory / 'proof'
+    require(not proof.is_symlink(), 'invalid proof directory')
+    for field, names in [('packages', PACKAGES), ('programs', {name: name for name in PROGRAMS})]:
+        hashes = report[field]
+        expected = set(names) | ({'installed_node_sha256'} if field == 'packages' else set())
+        require(set(hashes) == expected, f'missing or unexpected {field} hashes')
+        for key, name in names.items():
+            path = proof / name
+            require(not path.is_symlink() and path.is_file() and path.stat().st_size > 0 and
+                    digest(path) == hashes[key], f'missing or changed {field} artifact {name}')
     tests = report['tests']
     require(Counter((t['lane'], t['function']) for t in tests) == Counter(parity.functions().keys()),
             'wrong, missing or duplicate SDK test')
@@ -223,11 +266,12 @@ def main():
         parser.error('Use a new folder under .local')
     ffmpeg = shutil.which('ffmpeg')
     assert ffmpeg, 'FFmpeg with libvpx is required'
-    for name in ('logs', 'artifacts'):
+    for name in ('logs', 'artifacts', 'proof'):
         (output / name).mkdir(parents=True)
     commit, clean = git('rev-parse', 'HEAD'), not git('status', '--porcelain')
     installed, hashes = packages(output, arguments.build_python, Path(ffmpeg))
     programs = build(output)
+    program_hashes = {name: retain(output, name, programs[name]) for name in PROGRAMS}
     environment = dict(os.environ) | installed
     environment.setdefault('CONNECT_GATE6_NODE', shutil.which('node') or 'node')
     chosen = [(key, function) for key, function in parity.functions() if not arguments.lane or key in arguments.lane]
@@ -238,6 +282,10 @@ def main():
         for job in concurrent.futures.as_completed(jobs):
             results.append(job.result())
             print('passed' if results[-1]['passed'] else 'FAILED', results[-1]['function'], flush=True)
+    # A concurrent Cargo build can replace a path without touching our retained inode.
+    for name, expected in program_hashes.items():
+        if digest(programs[name]) != expected:
+            raise ValueError(f'G6-070: {name} changed during the SDK run')
     rows = table(results)
     states = Counter(state['state'] for line in rows.values() for state in line.values())
     native = platform.system() == 'Linux' and platform.machine() == 'aarch64'
@@ -246,7 +294,7 @@ def main():
               'source_unchanged': unchanged,
               'platform': f'{platform.system()} {platform.machine()}', 'preparation_only': not native,
               'acceptance_recorded': False, 'packages': hashes,
-              'programs': {name: digest(programs[name]) for name in (*BINARIES, 'connect') if name in programs},
+              'programs': program_hashes,
               'cells': dict(states), 'passed': verdict(states, unchanged), 'table': rows,
               'tests': sorted(results, key=lambda result: (result['lane'], result['function']))}
     (output / 'result.json').write_text(json.dumps(report, indent=2) + '\n')
