@@ -15,8 +15,8 @@ PREFIX = ROOT / 'docs/releases/v0.1.1-linux-transactions'
 SELECTORS = Path(str(PREFIX) + '.selectors.tsv')
 REPORTS = Path(str(PREFIX) + '.runs.json')
 # Review the selector, role, source and report together before changing either digest.
-SELECTOR_SHA = '14dd0d1e0c660e1187761198f0031ec0f7e7736a431cf9ff7755dd1807b7972e'
-REPORT_SHA = '3427b7c96399f89b15a57bcd7dfe26ff03c8fba120b8950ae96a8b68d701db5e'
+SELECTOR_SHA = 'e124c52a6346a8bedd75588ce42a73891209306872e477f555463e5aebeea16c'
+REPORT_SHA = 'ebdca1ddd5825b20ed071638a400441c0bb74af2f2efee32a9ddee0547c56af0'
 ROLES = ['positive', 'refusal', 'recovery']
 TRACE = {'device_trace': ('JRN-011', [2, 1, 2]), 'movement_trace': ('JRN-066', [1] * 8 + [2])}
 
@@ -37,6 +37,54 @@ def command(package, program, selector):
     args += ['--lib'] if program == package.replace('-', '_') else ['--test', program]
     return shlex.join(args + ['--', '--exact', selector, '--include-ignored', '--test-threads=1',
                               '--show-output', '--color=never'])
+
+
+# Each retired fixture has a narrower counterpart. A current probe does not
+# inherit a result from either failed attempt or supersede the legacy ID.
+SIGNALS = {
+    'current_rights_refuse_queued_work_but_captured_outcome_survives': (
+        ['a_sender_revoked_after_preparation_sends_no_tone',
+         'a_recipient_removed_while_the_write_waits_gets_no_tone',
+         'recovery_keeps_confirmed_sibling_and_marks_only_the_unanswered_attempt_unknown'],
+        'Check the already captured SIP outcome after authority withdrawal.'),
+    'failed_reservation_rolls_back_and_retries_original_schedule_only': (
+        ['a_device_and_a_phone_each_get_one_tone_when_the_call_record_was_busy',
+         'a_call_record_that_stays_busy_ends_both_tones_as_not_started'],
+        'Inject a failed reservation commit and verify only the original schedule is eligible.'),
+    'freezes_actual_committed_generation_without_initial_or_native_surrogate': (
+        ['moved_phone_recovers_only_the_reserved_generation_and_never_reissues_a_tone',
+         'tones_reach_the_phone_after_the_call_moved_to_it',
+         'a_tone_goes_to_the_old_device_and_not_to_a_phone_still_being_added'],
+        'Correlate the installed gateway generation with the actual delivery attempt.'),
+    'recovery_preserves_original_reserved_uncertainty_and_never_replays': (
+        ['moved_phone_recovers_only_the_reserved_generation_and_never_reissues_a_tone',
+         'a_tone_of_unknown_outcome_is_not_reported_as_busy_and_is_never_sent_later'],
+        'Count physical dispatches across a real restart between the two recipients.'),
+    'schema_refuses_wrong_call_generation_route_or_borrowed_native_facts': (
+        ['moved_phone_recovery_refuses_a_native_attempt_and_changed_route_or_dialog',
+         'recovery_rejects_cross_target_settlement_and_unissued_work_is_interrupted'],
+        'Changed sealed facts and crossed targets do not exercise live route substitution.'),
+    'snapshot_digest_includes_recipient_only_reservation': (
+        ['moved_phone_recovery_refuses_a_native_attempt_and_changed_route_or_dialog'],
+        'The sealed journal test does not compare backup digests before and after the reservation.'),
+}
+
+
+def legacy_signals(cases):
+    old = (ROOT / 'docs/engineering/gate-6-tests-not-ported.md').read_text()
+    names = {c['selector'].split('::')[-1]: c for c in cases if c['role'] != 'legacy'}
+    found = set()
+    for case in cases:
+        if case['role'] == 'legacy':
+            module, _, name = case['selector'].rpartition('::')
+            section = old.partition('### `' + module + '`')[2].partition('\n### ')[0]
+            require('- `' + name + '`' in section and case['result'] == 'Failed', 'Retired test drift ' + name)
+            key = name.removeprefix('established_gateway_dtmf_')
+            found.add(key)
+            current, needed = SIGNALS[key]
+            case['coverage'] = [names[n]['selector'] for n in current]
+            case['remaining'] = needed
+    require(found == set(SIGNALS), 'Incomplete migration review for gateway tests')
 
 
 def ledger(rows):
@@ -79,13 +127,14 @@ def ledger(rows):
             rows[tx]['linux_cases'].append(case)
     for tx, row in rows.items():
         roles = [c['role'] for c in row['linux_cases']]
-        require(roles[:3] == ROLES and all(r == 'supplemental' for r in roles[3:]), 'Case scope ' + tx)
+        require(roles[:3] == ROLES and all(r == 'supplemental' or (tx == 'TX-019' and r == 'legacy') for r in roles[3:]), 'Case scope ' + tx)
+    legacy_signals(rows['TX-019']['linux_cases'])
     require({key for tx, key in seen if key in wire_cases} == set(wire_cases), 'Missing wire assignment')
     assigned = {c['run'] for row in rows.values() for c in row['linux_cases'] if c['run']}
-    require({k for k, v in runs.items() if not v.get('interrupted')} == assigned, 'Unreferenced run')
+    require({k for k, v in runs.items() if not v.get('interrupted') and not v.get('repeat')} == assigned, 'Unreferenced run')
     for tag, report in runs.items():
         failures = {c['selector'] for r in rows.values() for c in r['linux_cases']
-                    if c['run'] == tag and c['result'] == 'Failed'}
+                    if c['run'] == report.get('repeat', tag) and c['result'] == 'Failed'}
         require(failures == set(report.get('failed', [])), 'Missing failed selectors ' + tag)
     verify_wire(receipt, rows, None)
     return runs
@@ -187,7 +236,7 @@ def verify_raw(register, raw):
         for row in rows.values():
             for case in row['linux_cases']:
                 key = (tag, case['program'], case['selector'])
-                if case['run'] != tag or key in checked:
+                if case['run'] != report.get('repeat', tag) or key in checked:
                     continue
                 checked.add(key)
                 if tag == 'W':
@@ -198,7 +247,9 @@ def verify_raw(register, raw):
                 if program not in blocks:
                     blocks[program] = extract(output, program, report)
                 verify_case(blocks[program], program, case['selector'], report)
-    print(f'Matched {len(checked)} distinct selectors to the reviewed source, programs and raw results.')
+    distinct = {(program, name) for tag, program, name in checked}
+    require(len(distinct) == register['component_totals']['observed'], 'Missing named evidence')
+    print(f'Matched {len(checked)} results across {len(distinct)} distinct selectors to source and raw reports.')
 
 
 def totals(rows):
@@ -207,6 +258,7 @@ def totals(rows):
                 observed=len({(c['program'], c['selector']) for c in cases if c['run']}),
                 passed=len({(c['program'], c['selector']) for c in cases if c['result'] == 'Passed'}),
                 failed=len({(c['program'], c['selector']) for c in cases if c['result'] == 'Failed'}),
+                unrun=len({(c['program'], c['selector']) for c in cases if c['result'] == 'Unrun'}),
                 pass_roles=dict(Counter(c['role'] for c in cases if c['result'] == 'Passed')))
 
 
@@ -231,7 +283,7 @@ SCOPE = {
     'file': 'Upload verification, deletion races and orphan cleanup were exercised. Still interrupt at each object installation and publication boundary.',
     'chunk': 'The current uploader stages owned ranges. The mutable BLOB finding described the older implementation. Still trace the link and direct paths through torn staging and count journal writes.',
     'decision': 'Private decisions were exercised under refusal, restart and retry. Still compare target and decision references across every public recovery path.',
-    'signal': 'The gateway tests exercise telephone signals. Verify synthetic tones on mixed targets, private intent in journal bytes, passive quality reports and a crash between sends.',
+    'signal': 'The old gateway setup fails before signal delivery. The active journal probes reconstruct sealed facts. Loopback SIP delivery must be observed independently. Verify synthetic tones on mixed targets, private intent in journal bytes, passive quality reports and a crash between sends.',
     'read': 'Live movement lookup and original authority were exercised. Measure both repeated resident reads through HTTP, including admission, and compare cold activation.',
     'history': 'Mixed Session and message pages resumed in installation order after restart. Still trace a mounted page for legacy reads, retention loss and changed audience.',
     'notice': 'A grace fence woke delivery before join and duplicate fences stayed quiet. Still meter idle clients, lost hints and reconnect through the actual SDK.',

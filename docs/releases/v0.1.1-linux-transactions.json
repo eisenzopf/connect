@@ -165,14 +165,32 @@
       "tree": "506f765614d665210e700783540f1b7374a42d7f",
       "interrupted": true,
       "scope": "The Store retry ended at compilation with SIGKILL. No tests ran."
+    },
+    "A2": {
+      "file": "artifact-linux-c.log",
+      "sha256": "879ba2b59696dae885966bc03018a31352dc81df7cb03cb33488ff081c91d5d1",
+      "commit": "3d52dad975615a244cd13183a7d491ce55555aad",
+      "tree": "506f765614d665210e700783540f1b7374a42d7f",
+      "failed": [
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_current_rights_refuse_queued_work_but_captured_outcome_survives",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_failed_reservation_rolls_back_and_retries_original_schedule_only",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_freezes_actual_committed_generation_without_initial_or_native_surrogate",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_recovery_preserves_original_reserved_uncertainty_and_never_replays",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_schema_refuses_wrong_call_generation_route_or_borrowed_native_facts",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_snapshot_digest_includes_recipient_only_reservation"
+      ],
+      "reason": "Session replacement owner is not mounted",
+      "scope": "Retry after moving the signal-writer installation. The same 39 checks passed and the same six legacy fixtures still failed during setup. Count each selector once.",
+      "repeat": "A"
     }
   },
   "component_totals": {
-    "links": 213,
-    "selectors": 211,
+    "links": 228,
+    "selectors": 226,
     "observed": 211,
     "passed": 205,
     "failed": 6,
+    "unrun": 15,
     "pass_roles": {
       "positive": 26,
       "refusal": 26,
@@ -4124,66 +4142,247 @@
       "linux_cases": [
         {
           "role": "positive",
+          "program": "behaviour_telephone",
+          "selector": "telephone::telephone_after_move::two_receivers::a_device_and_a_phone_each_get_every_tone_once",
+          "path": "crates/connect-server/tests/behaviour/telephone_two_receivers.rs",
+          "result": "Unrun",
+          "source_sha256": "88bf00629303762348bc5b793673ccb9580c5cc34cf2d6d29a6c0c1da49086c2",
+          "run": null,
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::two_receivers::a_device_and_a_phone_each_get_every_tone_once --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "refusal",
+          "program": "behaviour_telephone",
+          "selector": "telephone::telephone_after_move::two_receivers::a_sender_revoked_after_preparation_sends_no_tone",
+          "path": "crates/connect-server/tests/behaviour/telephone_two_receivers.rs",
+          "result": "Unrun",
+          "source_sha256": "88bf00629303762348bc5b793673ccb9580c5cc34cf2d6d29a6c0c1da49086c2",
+          "run": null,
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::two_receivers::a_sender_revoked_after_preparation_sends_no_tone --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "recovery",
+          "program": "connect_store",
+          "selector": "session_signal::evidence::tests::moved_phone_recovers_only_the_reserved_generation_and_never_reissues_a_tone",
+          "path": "crates/connect-store/src/session_signal/evidence/tests.rs",
+          "result": "Unrun",
+          "source_sha256": "e0e870ee28c2184ec51f82566005ee0f7b3e872565830333911716551ff1e314",
+          "run": null,
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact session_signal::evidence::tests::moved_phone_recovers_only_the_reserved_generation_and_never_reissues_a_tone --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "session_signal::evidence::tests::moved_phone_recovery_refuses_a_native_attempt_and_changed_route_or_dialog",
+          "path": "crates/connect-store/src/session_signal/evidence/tests.rs",
+          "result": "Unrun",
+          "source_sha256": "e0e870ee28c2184ec51f82566005ee0f7b3e872565830333911716551ff1e314",
+          "run": null,
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact session_signal::evidence::tests::moved_phone_recovery_refuses_a_native_attempt_and_changed_route_or_dialog --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "session_signal::evidence::tests::recovery_keeps_confirmed_sibling_and_marks_only_the_unanswered_attempt_unknown",
+          "path": "crates/connect-store/src/session_signal/evidence/tests.rs",
+          "result": "Unrun",
+          "source_sha256": "e0e870ee28c2184ec51f82566005ee0f7b3e872565830333911716551ff1e314",
+          "run": null,
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact session_signal::evidence::tests::recovery_keeps_confirmed_sibling_and_marks_only_the_unanswered_attempt_unknown --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "session_signal::evidence::tests::recovery_rejects_cross_target_settlement_and_unissued_work_is_interrupted",
+          "path": "crates/connect-store/src/session_signal/evidence/tests.rs",
+          "result": "Unrun",
+          "source_sha256": "e0e870ee28c2184ec51f82566005ee0f7b3e872565830333911716551ff1e314",
+          "run": null,
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact session_signal::evidence::tests::recovery_rejects_cross_target_settlement_and_unissued_work_is_interrupted --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "session_signal::evidence::tests::unknown_first_keeps_later_sibling_evidence_without_closing_unsettled_attempt",
+          "path": "crates/connect-store/src/session_signal/evidence/tests.rs",
+          "result": "Unrun",
+          "source_sha256": "e0e870ee28c2184ec51f82566005ee0f7b3e872565830333911716551ff1e314",
+          "run": null,
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact session_signal::evidence::tests::unknown_first_keeps_later_sibling_evidence_without_closing_unsettled_attempt --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "session_signal::evidence::tests::a_queue_full_of_reads_releases_the_captured_frame_without_a_commit",
+          "path": "crates/connect-store/src/session_signal/evidence/tests.rs",
+          "result": "Unrun",
+          "source_sha256": "e0e870ee28c2184ec51f82566005ee0f7b3e872565830333911716551ff1e314",
+          "run": null,
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact session_signal::evidence::tests::a_queue_full_of_reads_releases_the_captured_frame_without_a_commit --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "behaviour_telephone",
+          "selector": "telephone::telephone_after_move::tones_reach_the_phone_after_the_call_moved_to_it",
+          "path": "crates/connect-server/tests/behaviour/telephone_after_move.rs",
+          "result": "Unrun",
+          "source_sha256": "02d887fa8d98c01d5b54c1a119a93bdfb5208096ffa6c31bd25a9ac6fdf794b5",
+          "run": null,
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::tones_reach_the_phone_after_the_call_moved_to_it --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "behaviour_telephone",
+          "selector": "telephone::telephone_after_move::a_tone_goes_to_the_old_device_and_not_to_a_phone_still_being_added",
+          "path": "crates/connect-server/tests/behaviour/telephone_after_move.rs",
+          "result": "Unrun",
+          "source_sha256": "02d887fa8d98c01d5b54c1a119a93bdfb5208096ffa6c31bd25a9ac6fdf794b5",
+          "run": null,
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::a_tone_goes_to_the_old_device_and_not_to_a_phone_still_being_added --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "behaviour_telephone",
+          "selector": "telephone::telephone_after_move::no_tone_reaches_a_phone_that_is_no_longer_entitled_to_the_call",
+          "path": "crates/connect-server/tests/behaviour/telephone_after_move.rs",
+          "result": "Unrun",
+          "source_sha256": "02d887fa8d98c01d5b54c1a119a93bdfb5208096ffa6c31bd25a9ac6fdf794b5",
+          "run": null,
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::no_tone_reaches_a_phone_that_is_no_longer_entitled_to_the_call --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "behaviour_telephone",
+          "selector": "telephone::telephone_after_move::a_tone_of_unknown_outcome_is_not_reported_as_busy_and_is_never_sent_later",
+          "path": "crates/connect-server/tests/behaviour/telephone_after_move.rs",
+          "result": "Unrun",
+          "source_sha256": "02d887fa8d98c01d5b54c1a119a93bdfb5208096ffa6c31bd25a9ac6fdf794b5",
+          "run": null,
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::a_tone_of_unknown_outcome_is_not_reported_as_busy_and_is_never_sent_later --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "behaviour_telephone",
+          "selector": "telephone::telephone_after_move::two_receivers::a_device_and_a_phone_each_get_one_tone_when_the_call_record_was_busy",
+          "path": "crates/connect-server/tests/behaviour/telephone_two_receivers.rs",
+          "result": "Unrun",
+          "source_sha256": "88bf00629303762348bc5b793673ccb9580c5cc34cf2d6d29a6c0c1da49086c2",
+          "run": null,
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::two_receivers::a_device_and_a_phone_each_get_one_tone_when_the_call_record_was_busy --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "behaviour_telephone",
+          "selector": "telephone::telephone_after_move::two_receivers::a_call_record_that_stays_busy_ends_both_tones_as_not_started",
+          "path": "crates/connect-server/tests/behaviour/telephone_two_receivers.rs",
+          "result": "Unrun",
+          "source_sha256": "88bf00629303762348bc5b793673ccb9580c5cc34cf2d6d29a6c0c1da49086c2",
+          "run": null,
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::two_receivers::a_call_record_that_stays_busy_ends_both_tones_as_not_started --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "behaviour_telephone",
+          "selector": "telephone::telephone_after_move::two_receivers::a_recipient_removed_while_the_write_waits_gets_no_tone",
+          "path": "crates/connect-server/tests/behaviour/telephone_two_receivers.rs",
+          "result": "Unrun",
+          "source_sha256": "88bf00629303762348bc5b793673ccb9580c5cc34cf2d6d29a6c0c1da49086c2",
+          "run": null,
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::two_receivers::a_recipient_removed_while_the_write_waits_gets_no_tone --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "legacy",
           "program": "connect_store",
           "selector": "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_freezes_actual_committed_generation_without_initial_or_native_surrogate",
           "path": "crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/signal/gateways.rs",
           "result": "Failed",
           "source_sha256": "c8e97c7978f5b2612504552fb70546673f5a6b16537c762c37adfe588817ab3b",
           "run": "A",
-          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_freezes_actual_committed_generation_without_initial_or_native_surrogate --include-ignored --test-threads=1 --show-output --color=never"
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_freezes_actual_committed_generation_without_initial_or_native_surrogate --include-ignored --test-threads=1 --show-output --color=never",
+          "coverage": [
+            "session_signal::evidence::tests::moved_phone_recovers_only_the_reserved_generation_and_never_reissues_a_tone",
+            "telephone::telephone_after_move::tones_reach_the_phone_after_the_call_moved_to_it",
+            "telephone::telephone_after_move::a_tone_goes_to_the_old_device_and_not_to_a_phone_still_being_added"
+          ],
+          "remaining": "Correlate the installed gateway generation with the actual delivery attempt."
         },
         {
-          "role": "refusal",
+          "role": "legacy",
           "program": "connect_store",
           "selector": "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_current_rights_refuse_queued_work_but_captured_outcome_survives",
           "path": "crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/signal/gateways.rs",
           "result": "Failed",
           "source_sha256": "c8e97c7978f5b2612504552fb70546673f5a6b16537c762c37adfe588817ab3b",
           "run": "A",
-          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_current_rights_refuse_queued_work_but_captured_outcome_survives --include-ignored --test-threads=1 --show-output --color=never"
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_current_rights_refuse_queued_work_but_captured_outcome_survives --include-ignored --test-threads=1 --show-output --color=never",
+          "coverage": [
+            "telephone::telephone_after_move::two_receivers::a_sender_revoked_after_preparation_sends_no_tone",
+            "telephone::telephone_after_move::two_receivers::a_recipient_removed_while_the_write_waits_gets_no_tone",
+            "session_signal::evidence::tests::recovery_keeps_confirmed_sibling_and_marks_only_the_unanswered_attempt_unknown"
+          ],
+          "remaining": "Check the already captured SIP outcome after authority withdrawal."
         },
         {
-          "role": "recovery",
+          "role": "legacy",
           "program": "connect_store",
           "selector": "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_recovery_preserves_original_reserved_uncertainty_and_never_replays",
           "path": "crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/signal/gateways.rs",
           "result": "Failed",
           "source_sha256": "c8e97c7978f5b2612504552fb70546673f5a6b16537c762c37adfe588817ab3b",
           "run": "A",
-          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_recovery_preserves_original_reserved_uncertainty_and_never_replays --include-ignored --test-threads=1 --show-output --color=never"
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_recovery_preserves_original_reserved_uncertainty_and_never_replays --include-ignored --test-threads=1 --show-output --color=never",
+          "coverage": [
+            "session_signal::evidence::tests::moved_phone_recovers_only_the_reserved_generation_and_never_reissues_a_tone",
+            "telephone::telephone_after_move::a_tone_of_unknown_outcome_is_not_reported_as_busy_and_is_never_sent_later"
+          ],
+          "remaining": "Count physical dispatches across a real restart between the two recipients."
         },
         {
-          "role": "supplemental",
+          "role": "legacy",
           "program": "connect_store",
           "selector": "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_failed_reservation_rolls_back_and_retries_original_schedule_only",
           "path": "crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/signal/gateways.rs",
           "result": "Failed",
           "source_sha256": "c8e97c7978f5b2612504552fb70546673f5a6b16537c762c37adfe588817ab3b",
           "run": "A",
-          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_failed_reservation_rolls_back_and_retries_original_schedule_only --include-ignored --test-threads=1 --show-output --color=never"
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_failed_reservation_rolls_back_and_retries_original_schedule_only --include-ignored --test-threads=1 --show-output --color=never",
+          "coverage": [
+            "telephone::telephone_after_move::two_receivers::a_device_and_a_phone_each_get_one_tone_when_the_call_record_was_busy",
+            "telephone::telephone_after_move::two_receivers::a_call_record_that_stays_busy_ends_both_tones_as_not_started"
+          ],
+          "remaining": "Inject a failed reservation commit and verify only the original schedule is eligible."
         },
         {
-          "role": "supplemental",
+          "role": "legacy",
           "program": "connect_store",
           "selector": "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_schema_refuses_wrong_call_generation_route_or_borrowed_native_facts",
           "path": "crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/signal/gateways.rs",
           "result": "Failed",
           "source_sha256": "c8e97c7978f5b2612504552fb70546673f5a6b16537c762c37adfe588817ab3b",
           "run": "A",
-          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_schema_refuses_wrong_call_generation_route_or_borrowed_native_facts --include-ignored --test-threads=1 --show-output --color=never"
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_schema_refuses_wrong_call_generation_route_or_borrowed_native_facts --include-ignored --test-threads=1 --show-output --color=never",
+          "coverage": [
+            "session_signal::evidence::tests::moved_phone_recovery_refuses_a_native_attempt_and_changed_route_or_dialog",
+            "session_signal::evidence::tests::recovery_rejects_cross_target_settlement_and_unissued_work_is_interrupted"
+          ],
+          "remaining": "Changed sealed facts and crossed targets do not exercise live route substitution."
         },
         {
-          "role": "supplemental",
+          "role": "legacy",
           "program": "connect_store",
           "selector": "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_snapshot_digest_includes_recipient_only_reservation",
           "path": "crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/signal/gateways.rs",
           "result": "Failed",
           "source_sha256": "c8e97c7978f5b2612504552fb70546673f5a6b16537c762c37adfe588817ab3b",
           "run": "A",
-          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_snapshot_digest_includes_recipient_only_reservation --include-ignored --test-threads=1 --show-output --color=never"
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_snapshot_digest_includes_recipient_only_reservation --include-ignored --test-threads=1 --show-output --color=never",
+          "coverage": [
+            "session_signal::evidence::tests::moved_phone_recovery_refuses_a_native_attempt_and_changed_route_or_dialog"
+          ],
+          "remaining": "The sealed journal test does not compare backup digests before and after the reservation."
         }
       ],
-      "linux_scope": "The gateway tests exercise telephone signals. Verify synthetic tones on mixed targets, private intent in journal bytes, passive quality reports and a crash between sends."
+      "linux_scope": "The old gateway setup fails before signal delivery. The active journal probes reconstruct sealed facts. Loopback SIP delivery must be observed independently. Verify synthetic tones on mixed targets, private intent in journal bytes, passive quality reports and a crash between sends."
     },
     "TX-020": {
       "title": "Read current state or operation status",

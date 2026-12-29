@@ -164,5 +164,22 @@
     "tree": "506f765614d665210e700783540f1b7374a42d7f",
     "interrupted": true,
     "scope": "The Store retry ended at compilation with SIGKILL. No tests ran."
+  },
+  "A2": {
+    "file": "artifact-linux-c.log",
+    "sha256": "879ba2b59696dae885966bc03018a31352dc81df7cb03cb33488ff081c91d5d1",
+    "commit": "3d52dad975615a244cd13183a7d491ce55555aad",
+    "tree": "506f765614d665210e700783540f1b7374a42d7f",
+    "failed": [
+      "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_current_rights_refuse_queued_work_but_captured_outcome_survives",
+      "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_failed_reservation_rolls_back_and_retries_original_schedule_only",
+      "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_freezes_actual_committed_generation_without_initial_or_native_surrogate",
+      "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_recovery_preserves_original_reserved_uncertainty_and_never_replays",
+      "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_schema_refuses_wrong_call_generation_route_or_borrowed_native_facts",
+      "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_snapshot_digest_includes_recipient_only_reservation"
+    ],
+    "reason": "Session replacement owner is not mounted",
+    "scope": "Retry after moving the signal-writer installation. The same 39 checks passed and the same six legacy fixtures still failed during setup. Count each selector once.",
+    "repeat": "A"
   }
 }

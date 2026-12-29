@@ -214,7 +214,7 @@ The server and SDK still require a common candidate with the complete traces bel
     total = register['component_totals']
     reports = register['linux_reports']
     out.append(f'<p>{total["selectors"]} distinct checks · {total["passed"]} passed · '
-               f'{total["failed"]} failed · {total["links"]} transaction links. '
+               f'{total["failed"]} failed · {total["unrun"]} without results here · {total["links"]} transaction links. '
                'Shared tests count once. Results span revisions and do not certify a newer build.</p>')
     out.append('<table><thead><tr><th>Source</th><th>Report</th><th>Scope</th></tr></thead><tbody>')
     for tag, run in reports.items():
@@ -240,6 +240,8 @@ Compare alternatives separately. Count a shared checkpoint once.</p>
         label = f'{counts["Passed"]} passed'
         if counts['Failed']:
             label += f' · {counts["Failed"]} failed'
+        if counts['Unrun']:
+            label += f' · {counts["Unrun"]} without results'
         paths = ' '.join(f'<a href="#{code}">{code}</a>' for code in row['journal'])
         out.append(f'<tr><td><a href="#{tx}">{tx}</a> {escape(row["title"])}</td>'
                    f'<td>{row["historical_status"].title()}</td><td>{paths}</td><td><span>Open</span><br>{label}</td></tr>')
@@ -259,17 +261,27 @@ writes per append including trigger work. Exact replay and transient operations 
                    f'</small><h2>{tx} · {escape(row["title"])}</h2><p>{escape(row["owner"])}</p>'
                    f'<h3>Audit challenge</h3><p>{escape(row["audit_challenge"])}</p>'
                    f'<h3>Linux scope</h3><p>{escape(row["linux_scope"])}</p>')
-        if any(c['result'] == 'Failed' for c in row['linux_cases']):
-            out.append('<p class="failure">Six gateway tests stopped during setup at 74db6a925. '
-                       'The Session replacement owner was absent. This run did not reach the signal assertions.</p>')
+        if tx == 'TX-019':
+            out.append('<p class="failure">Six <a href="../engineering/gate-6-tests-not-ported.md">legacy '
+                       'gateway tests</a> stopped during setup at 74db6a925 and 3d52dad97. The writer '
+                       'refused standalone replacement because the Session owner was absent. Neither '
+                       'run reached the signal assertions. Each current test has its own result.</p>')
         out.append('<details><summary>Exact component tests and rerun commands</summary>'
                    '<p>Roles describe the component exercised. Compare the stronger proposed checks separately.</p>')
         for c in row['linux_cases']:
             tag = c['run']
             source = reports[tag]['commit'][:9] if tag else 'No run'
             label = c['result']
+            if 'coverage' in c:
+                out.append(f'<p class="failure"><strong>Legacy · {label} twice</strong> '
+                           f'<a href="../../{c["path"]}"><code>{c["selector"].split("::")[-1]}</code></a></p>')
+                current = ' · '.join(f'<a href="#{name}"><code>{name.split("::")[-1]}</code></a>'
+                                     for name in c['coverage'])
+                out.append(f'<p>Related checks · {current}</p><p>{escape(c["remaining"])}</p>')
+                continue
             style = ' class="failure"' if label == 'Failed' else ''
-            out.append(f'<p{style}><strong>{c["role"].title()} · {label} · {source}</strong> '
+            anchor = f' id="{c["selector"]}"' if tx == 'TX-019' else ''
+            out.append(f'<p{anchor}{style}><strong>{c["role"].title()} · {label} · {source}</strong> '
                        f'<a href="../../{escape(c["path"])}">{escape(c["program"])}</a> '
                        f'{escape(c.get("wire_case", ""))}<br><code>{escape(c["command"])}</code></p>')
         out.append('</details><h3>Proposed transaction checks</h3>')
@@ -354,7 +366,8 @@ def main():
         if args.commands not in register['transactions']:
             parser.error('unknown transaction')
         for case in register['transactions'][args.commands]['linux_cases']:
-            print(case['command'])
+            if case['role'] != 'legacy':
+                print(case['command'])
         return
     if args.self_test:
         self_test(data)
@@ -369,7 +382,7 @@ def main():
         require(path.read_text() == text, 'Review stale register before --write: ' + path.name)
     t = register['component_totals']
     print(f'27 TX open, 67 JRN paths, 63 paired requirements. Linux components at their recorded revisions: '
-          f'{t["passed"]} passed, {t["failed"]} failed. No complete transaction qualified.')
+          f'{t["passed"]} passed, {t["failed"]} failed, {t["unrun"]} unobserved. No complete transaction qualified.')
     if args.require_qualified:
         pending = [k for k, row in register['transactions'].items()
                    if row['linux_status'] != 'Qualified' or not row['verified_receipts']]
