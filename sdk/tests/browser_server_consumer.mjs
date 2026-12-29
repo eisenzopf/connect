@@ -2,7 +2,8 @@
 // serves the package's own files and passes phases on; every SDK call is made
 // by the page (browser_server_page.mjs). Speaks the Node consumers' protocol.
 import assert from 'node:assert/strict';
-import {createHash, createPrivateKey, createPublicKey, X509Certificate} from 'node:crypto';
+import {createHash, X509Certificate} from 'node:crypto';
+import {fixtureBrowserSigning, fixtureServerJwk} from './browser_matrix_keys.mjs';
 import {readdir, readFile, realpath} from 'node:fs/promises';
 import http from 'node:http';
 import {createRequire} from 'node:module';
@@ -26,18 +27,14 @@ const files = new Map([
 for (const name of await readdir(dist))
   if (name.endsWith('.js')) files.set('/sdk/' + name, ['text/javascript', await readFile(path.join(dist, name))]);
 
-function pageSpec() {
-  const der = {format: 'der', type: 'pkcs8'}, {signing, server} = setup;
-  const raw = Buffer.from(server.public_raw, 'base64url');
-  const jwk = server.algorithm === 'EdDSA'
-    ? {kty: 'OKP', crv: 'Ed25519', x: raw.toString('base64url')}
-    : {kty: 'EC', crv: 'P-256', x: raw.subarray(1, 33).toString('base64url'), y: raw.subarray(33).toString('base64url')};
+async function pageSpec() {
+  const {signing, server} = setup;
+  const {public_raw, ...trust} = server;
   return {
     transport: setup.transport, url: setup.url, tenant: 'tnt_default', credential: spec.credential,
     identity: setup.identity_id, device: setup.device,
-    signing: {...signing, key: undefined,
-      jwk: createPrivateKey({key: Buffer.from(signing.key, 'base64url'), ...der}).export({format: 'jwk'})},
-    server: {...server, public_raw: undefined, jwk: createPublicKey({key: jwk, format: 'jwk'}).export({format: 'jwk'})},
+    signing: fixtureBrowserSigning(signing),
+    server: {...trust, jwk: await fixtureServerJwk(Buffer.from(public_raw, 'base64url'), server.algorithm)},
     certificate: [...createHash('sha256').update(Buffer.from(setup.certificate, 'base64url')).digest()],
   };
 }
@@ -72,7 +69,7 @@ try {
     if (outcome.failure) throw Object.assign(new Error('page step failed'), {page: outcome.failure});
     return outcome.value;
   };
-  await run('open', pageSpec());
+  await run('open', await pageSpec());
   emit({phase: initial, ...await run(spec.mode, spec.detail)});
   for await (const line of lines) {
     assert.ok(line.length <= 4096);

@@ -60,6 +60,8 @@ def prepare(output, package_output):
     shutil.copyfile(ROOT / 'sdk/tests/node_view_server_consumer.mjs', view)
     browser = project / 'browser-server-consume.mjs'
     shutil.copyfile(ROOT / 'sdk/tests/browser_server_consumer.mjs', browser)
+    browser_keys = project / 'browser_matrix_keys.mjs'
+    shutil.copyfile(ROOT / 'scripts/lib/browser_matrix_keys.mjs', browser_keys)
     page = project / 'browser-server-page.mjs'
     shutil.copyfile(ROOT / 'sdk/tests/browser_server_page.mjs', page)
     https = project / 'https-consume.mjs'
@@ -67,7 +69,7 @@ def prepare(output, package_output):
     result = {'custody_consumer': str(custody.relative_to(ROOT)), 'custody_consumer_sha256': digest(custody),
               'view_consumer': str(view.relative_to(ROOT)), 'view_consumer_sha256': digest(view),
               'browser_consumer': str(browser.relative_to(ROOT)), 'browser_consumer_sha256': digest(browser),
-              'browser_page_sha256': digest(page),
+              'browser_page_sha256': digest(page), 'browser_keys_sha256': digest(browser_keys),
               'codec_utility_sha256': digest(codec), 'https_consumer': str(https.relative_to(ROOT)), 'https_consumer_sha256': digest(https), 'administrative_consumer': str(administrative.relative_to(ROOT)), 'administrative_consumer_sha256': digest(administrative), 'movement_consumer': str(movement.relative_to(ROOT)),
               'movement_consumer_sha256': digest(movement), 'consultation_consumer': str(consultation.relative_to(ROOT)),
               'consultation_consumer_sha256': digest(consultation), 'archive': str(archive.relative_to(ROOT)), 'archive_sha256': digest(archive),
