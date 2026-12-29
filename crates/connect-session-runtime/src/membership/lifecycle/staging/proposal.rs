@@ -375,6 +375,9 @@ impl Proposal {
             Fact::ParticipantsInvited { .. } => {
                 candidate.confirm_invitation_delivery(Some(current), intent, true)?;
             }
+            Fact::InvitationAccepted { .. } => {
+                candidate.confirm_acceptance(current, intent, true)?;
+            }
             _ => {}
         }
         // A start may have committed after this preview. Never roll it back.

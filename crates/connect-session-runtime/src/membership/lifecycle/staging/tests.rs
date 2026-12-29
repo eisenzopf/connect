@@ -1077,3 +1077,45 @@ fn an_opening_pairs_only_with_its_single_invitee() {
             .is_err());
     }
 }
+
+#[test]
+fn acceptance_publication_requires_the_original_invite_and_a_matching_commit() {
+    let mut live = SessionMembership::new(cid("c1"), sid("s1"), SessionLimits::default());
+    let mut routes = Session::new(4);
+    live.open(
+        &mut routes,
+        &orig("open"),
+        grant("host", 1),
+        vec![grant("guest", 2)],
+    )
+    .unwrap();
+    let (mut staged, mut scratch) = live.preview(&routes).unwrap();
+    let Answer::Applied(answer) = staged
+        .accept(&mut scratch, &orig("reply"), &a("guest"), Some(0))
+        .unwrap()
+    else {
+        panic!("expected a new acceptance");
+    };
+    let intent = answer.intent.unwrap();
+    assert!(staged.confirm_acceptance(&live, &intent, false).is_err());
+    let mut foreign = intent.clone();
+    foreign.session = Some(sid("other"));
+    assert!(staged.confirm_acceptance(&live, &foreign, true).is_err());
+    let mut swapped = intent.clone();
+    let Fact::InvitationAccepted { source, .. } = &mut swapped.fact else {
+        panic!()
+    };
+    *source = Arc::new(source.as_ref().clone());
+    assert!(staged.confirm_acceptance(&live, &swapped, true).is_err());
+    let mut stale = intent.clone();
+    let Fact::InvitationAccepted {
+        session_accepted, ..
+    } = &mut stale.fact
+    else {
+        panic!()
+    };
+    *session_accepted = false;
+    assert!(staged.confirm_acceptance(&live, &stale, true).is_err());
+    assert_eq!(live.phase, Phase::Invited);
+    staged.confirm_acceptance(&live, &intent, true).unwrap();
+}
