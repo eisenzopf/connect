@@ -1779,7 +1779,7 @@ async fn kill(child: &mut tokio::process::Child, delay: Duration) -> Result<(), 
     child.kill().await.map_err(|e| e.to_string())
 }
 
-pub(super) async fn run(case: &Case) -> Run {
+pub(super) async fn run(case: &Case, replay: Option<&std::path::Path>) -> Run {
     let mut world = build(case).await;
     let mut observations: Vec<Observation> = Vec::new();
     let mut findings = Vec::new();
@@ -1952,6 +1952,43 @@ pub(super) async fn run(case: &Case) -> Run {
         } else {
             0
         };
+        // The invited consultant's departure alone must settle the original.
+        // Do not let automatic Session teardown mask a missing withdrawal.
+        if replay.and_then(|p| p.file_name()).and_then(|n| n.to_str())
+            == Some("consultant-leaves-before-answer.json")
+        {
+            if let Some(Observation {
+                outcome:
+                    Outcome::Reply {
+                        record: Some(original),
+                        ..
+                    },
+                ..
+            }) = observations.iter().find(|o| o.step == 4)
+            {
+                let consult = &case.steps[4];
+                let result = wake::observe(
+                    &world,
+                    &world.members[consult.actor],
+                    consult.operation.as_deref().unwrap(),
+                    None,
+                    wake::Phase::Finish,
+                    Duration::from_secs(3),
+                )
+                .await;
+                if !matches!(&result, Ok(status) if status["record_id"] == original.as_str() && status["state"] == "failed")
+                {
+                    findings.push(Finding {
+                        check: "C5".into(),
+                        step: 4,
+                        what: "withdrawal did not settle the original before Session cleanup"
+                            .into(),
+                    });
+                } else if std::env::var_os("CONNECT_FUZZ_TRACE").is_some() {
+                    eprintln!("fuzz withdrawal settled before Session cleanup");
+                }
+            }
+        }
         let ended = end_session(&world, &revoked).await;
         if std::env::var_os("CONNECT_FUZZ_TRACE").is_some() {
             eprintln!("fuzz end: Session ended={ended} restarted={restarted}");
@@ -2012,7 +2049,7 @@ pub(super) async fn run(case: &Case) -> Run {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn full_journal_refuses_new_controls_but_ends_the_live_connection() {
     let case = Case::from_json(include_str!("regressions/full-journal-in-a-call.json")).unwrap();
-    let result = run(&case).await;
+    let result = run(&case, None).await;
     assert!(result.findings.is_empty(), "{:?}", result.findings);
     let observed = |kind: &str| {
         result

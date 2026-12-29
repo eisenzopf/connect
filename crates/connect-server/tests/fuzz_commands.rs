@@ -92,8 +92,12 @@ fn signature(case: &Case, finding: &Finding) -> (String, String) {
     )
 }
 
-async fn judge(case: &Case, chart: &Chart) -> (Vec<Finding>, Vec<connect_fuzz::Observation>) {
-    let run = driver::run(case).await;
+async fn judge(
+    case: &Case,
+    chart: &Chart,
+    replay: Option<&Path>,
+) -> (Vec<Finding>, Vec<connect_fuzz::Observation>) {
+    let run = driver::run(case, replay).await;
     let mut findings = connect_fuzz::check(case, &run.observations, &driver::rules(), chart);
     findings.extend(run.findings);
     (findings, run.observations)
@@ -101,7 +105,7 @@ async fn judge(case: &Case, chart: &Chart) -> (Vec<Finding>, Vec<connect_fuzz::O
 
 /// Run one case; on findings shrink it and write the replay file.
 async fn examine(case: Case, chart: &Chart, label: &str, replay: Option<&Path>) -> Vec<Finding> {
-    let (findings, observations) = judge(&case, chart).await;
+    let (findings, observations) = judge(&case, chart, replay).await;
     if let Some(path) = replay {
         driver::verify_replay(path, &case, &observations).unwrap_or_else(|e| panic!("replay: {e}"));
     }
@@ -117,7 +121,7 @@ async fn examine(case: Case, chart: &Chart, label: &str, replay: Option<&Path>) 
             break;
         };
         budget -= 1;
-        let (again, seen) = judge(&candidate, chart).await;
+        let (again, seen) = judge(&candidate, chart, None).await;
         let same = again
             .iter()
             .any(|finding| signature(&candidate, finding) == wanted);
@@ -216,7 +220,7 @@ async fn regressions_replay_as_recorded() {
             .collect();
         expected.sort();
         expected.dedup();
-        let (findings, observations) = judge(&case, &chart).await;
+        let (findings, observations) = judge(&case, &chart, Some(&file)).await;
         if let Err(error) = driver::verify_replay(&file, &case, &observations) {
             wrong.push(format!("{}: replay: {error}", file.display()));
         }
