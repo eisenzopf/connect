@@ -62,7 +62,7 @@ pub(super) fn keeps_open(effects: &[Command]) -> bool {
 
 impl Runtime {
     pub(crate) fn open_invitation(
-        self: &Arc<Self>,
+        &self,
         credential: &str,
         command: &TransitionCommand,
         record: &str,
@@ -76,34 +76,18 @@ impl Runtime {
             .private_invitations
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        // Admission can race the end of the Session. Hold the same lock as
-        // the close, so either the fence gets this invitation or we see the
-        // end here. A preparation that already switched has its own custody.
+        // A close either finds this invitation or the Session has already
+        // moved on. The chart settles the original independently of this map.
         if self.awaits_consultant(&command.session_id, record) {
             open.insert(record.into(), invitation);
-            return;
-        }
-        drop(open);
-        if self.session_owner.get().is_some_and(|owner| {
-            self.consultation_session(&command.session_id)
-                .ok()
-                .and_then(|key| owner.resolve(&key).ok())
-                .and_then(|slot| {
-                    owner
-                        .read(slot, connect_session_runtime::Session::fenced_for_end)
-                        .ok()
-                })
-                .unwrap_or(false)
-        }) {
-            self.end_unanswered(&invitation, "private-leg-ended");
         }
     }
 
-    pub(super) fn close_invitation(&self, record: &str) -> Option<Invitation> {
+    pub(super) fn close_invitation(&self, record: &str) {
         self.private_invitations
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .remove(record)
+            .remove(record);
     }
 
     fn awaits_consultant(&self, session: &str, record: &str) -> bool {

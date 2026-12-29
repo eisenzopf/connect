@@ -168,6 +168,47 @@ fn an_expired_consultation_is_settled_by_name_and_only_when_it_is_due() {
     assert!(!f.store.settle_expired_consultation(record).unwrap());
 }
 
+/// The owner never exposes an invitation in this fixture. A caller that
+/// vanished between admission and returning the result cannot strand it.
+#[test]
+fn party_loss_settles_an_unexpired_original_without_an_invitation_once() {
+    let f = Fixture::new();
+    let live = Live::install(&f);
+    let (f, _, _, origin) = consultation_reads::fixture_sources(f, false, 3);
+    let record = origin.record_id();
+    let owner: Arc<dyn ConsultationOwner> = live.clone();
+    let other: Arc<dyn ConsultationOwner> = Arc::new(Live::default());
+    let end = |id: &str| f.store.settle_departed_consultation(&owner, id).unwrap();
+    let facts = || f.count("durable_journal_facts");
+    live.told();
+    assert!(!f.store.settle_expired_consultation(record).unwrap());
+    let before = facts();
+    assert_eq!(
+        f.store
+            .settle_departed_consultation(&other, record)
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
+    assert!(!end("not-committed"));
+    assert_eq!(facts(), before);
+    assert!(end(record));
+    assert!(!end(record));
+    assert_eq!(facts(), before + 1);
+    assert_eq!(live.told(), [Told::Ended(record.to_owned(), false)]);
+    let result = f
+        .store
+        .execute_operation_action(
+            &f.keys[0],
+            OperationAction::Get {
+                operation_id: "native-consultation".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(result.state, OperationState::Failed);
+    assert_eq!(result.problem.unwrap()["code"], "private-leg-ended");
+}
+
 /// The first private sound never came. The people were connected all the same,
 /// so only a return, a handoff or a loss ends their talk for the Session.
 #[test]
@@ -175,6 +216,13 @@ fn an_interruption_after_the_switch_ends_nothing_for_the_session() {
     let (f, sources, _, origin) = consultation_attempts::fixture();
     let receipt = consultation_attempts::capture(&f, &sources, &origin);
     let live = Live::install(&f);
+    let owner: Arc<dyn ConsultationOwner> = live.clone();
+    assert!(
+        !f.store
+            .settle_departed_consultation(&owner, origin.record_id())
+            .unwrap(),
+        "an applied switch awaiting its report owns the outcome"
+    );
     f.store
         .record_native_consultation_applied(&receipt)
         .unwrap();

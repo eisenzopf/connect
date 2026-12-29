@@ -216,6 +216,8 @@ pub(crate) struct Runtime {
         std::collections::BTreeMap<String, Arc<crate::canonical_replacement::PreparedReplacement>>,
     >,
     pub(crate) consultation_jobs: Mutex<crate::canonical_media::final_post::OperationJobs>,
+    /// The installed Session owner alone can carry a pre-switch party loss.
+    pub(crate) consultation_owner: std::sync::OnceLock<Arc<dyn connect_store::ConsultationOwner>>,
     /// Consultations that wait for a person to answer with their own device.
     pub(crate) private_invitations:
         Mutex<std::collections::BTreeMap<String, crate::canonical_consultation::Invitation>>,
@@ -589,6 +591,7 @@ impl Runtime {
             handoffs: Mutex::new(Default::default()),
             replacements: Mutex::new(Default::default()),
             consultation_jobs: Mutex::new(Default::default()),
+            consultation_owner: Default::default(),
             private_invitations: Mutex::new(Default::default()),
             consultation_initializer: std::sync::OnceLock::new(),
             session_initializers: Mutex::new(Default::default()),

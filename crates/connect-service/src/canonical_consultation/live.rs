@@ -80,10 +80,14 @@ struct Owner {
 impl Runtime {
     pub(crate) fn install_consultation_owner_of_store(self: &Arc<Self>) -> Result<()> {
         let store = &self.media.store;
-        store.install_consultation_owner(Arc::new(Owner {
+        let owner: Arc<dyn connect_store::ConsultationOwner> = Arc::new(Owner {
             runtime: Arc::downgrade(self).into(),
             installation: store.installation_id()?,
-        }))
+        });
+        self.consultation_owner
+            .set(owner.clone())
+            .map_err(|_| Error::forbidden())?;
+        store.install_consultation_owner(owner)
     }
 
     fn live_session(&self) -> Result<Arc<SessionRuntime>> {
@@ -236,7 +240,7 @@ impl Runtime {
             .map_err(denied)
     }
 
-    pub(super) fn consultation_session(&self, session: &str) -> Result<SessionKey> {
+    fn consultation_session(&self, session: &str) -> Result<SessionKey> {
         let installation = self.media.store.installation_id()?;
         crate::session_runtime::session_key(Some(&installation), session)
             .ok_or_else(Error::forbidden)
@@ -247,28 +251,22 @@ impl Runtime {
             original = %decided.original.as_str(), row = decided.row,
             asked = decided.request.is_some(), "The Session decided");
         let record = decided.original.as_str().to_owned();
-        let closed = if answering::keeps_open(decided.effects) {
-            None
-        } else {
-            self.close_invitation(&record)
-        };
+        if !answering::keeps_open(decided.effects) {
+            self.close_invitation(&record);
+        }
         if decided.effects.contains(&Command::JournalSettleOriginal) {
-            if let Some(invitation) =
-                closed.filter(|_| decided.row == "ORCH-CONSULT/anyone-gone-preparing")
-            {
-                // The Session has fenced the unanswered invitation, not hit
-                // its timer. The original and command must still match, with
-                // no switch or provider attempt outstanding.
-                self.end_unanswered(&invitation, "private-leg-ended");
-            } else {
-                self.settle_expired_consultation(record);
-            }
+            // The original may still be committing. No invitation or caller
+            // is required for the Session to record its own decision.
+            let party_gone = matches!(
+                decided.row,
+                "ORCH-CONSULT/anyone-gone-reserving" | "ORCH-CONSULT/anyone-gone-preparing"
+            );
+            self.settle_consultation_row(record, party_gone);
         }
         self.run_consultation_row(&decided);
     }
 
-    /// If the Session's own timer came first, the record has to follow.
-    fn settle_expired_consultation(self: &Arc<Self>, record: String) {
+    fn settle_consultation_row(self: &Arc<Self>, record: String, party_gone: bool) {
         let runtime = self.clone();
         let Ok(mut work) = self.work.lock() else {
             return;
@@ -276,13 +274,23 @@ impl Runtime {
         work.spawn(async move {
             let settled = retry_metadata(&runtime.media.store, &runtime.stop, || {
                 let (store, record) = (runtime.media.store.clone(), record.clone());
-                store_call(move || store.settle_expired_consultation(&record))
+                let owner = runtime.consultation_owner.get().cloned();
+                store_call(move || {
+                    if party_gone {
+                        store.settle_departed_consultation(
+                            owner.as_ref().ok_or_else(Error::forbidden)?,
+                            &record,
+                        )
+                    } else {
+                        store.settle_expired_consultation(&record)
+                    }
+                })
             })
             .await;
             if let Err(error) = settled {
                 tracing::warn!(target: "connect_service::canonical_consultation",
                     original = %record, code = %error.code,
-                    "The end of an expired consultation is not recorded yet");
+                    "The end of a consultation is not recorded yet");
             }
         });
     }

@@ -134,27 +134,31 @@ fn media_attempted(c: &Connection, row: &rows::Saved) -> Result<bool> {
 }
 
 /// Who reports that an accepted consultation ended before its media attempt.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Unstarted {
+#[derive(Clone, Copy)]
+enum Unstarted<'a> {
     /// The worker, which could not start it.
     Preflight,
+    /// The installed Session lost a named party before switching.
+    PartyGone(&'a native_control::Parent),
     /// The provider's owner, after it observed the provider's end.
     ProviderEnded,
     /// The provider's owner, at its cleanup limit without that observation.
     ProviderUnconfirmed,
 }
-impl Unstarted {
+impl Unstarted<'_> {
     /// Only the provider's owner may report for a preparation that was stopped
     /// before its switch. A worker leaves every begun attempt alone.
     fn attempted(self, c: &Connection, row: &rows::Saved) -> Result<bool> {
         match self {
-            Self::Preflight => Ok(row.native_consultation || !row.record.effects.is_empty()),
+            Self::Preflight | Self::PartyGone(_) => {
+                Ok(row.native_consultation || !row.record.effects.is_empty())
+            }
             Self::ProviderEnded | Self::ProviderUnconfirmed => media_attempted(c, row),
         }
     }
     fn source(self) -> &'static str {
         match self {
-            Self::Preflight => "native-consultation",
+            Self::Preflight | Self::PartyGone(_) => "native-consultation",
             _ => "native-consultation-initialization",
         }
     }
@@ -216,7 +220,7 @@ impl Store {
         &self,
         origin: &NativeConsultationOrigin,
         code: &str,
-        end: Unstarted,
+        end: Unstarted<'_>,
     ) -> Result<bool> {
         let owner = self.require_runtime_owner()?;
         if origin.runtime != self.runtime_epoch()
@@ -256,6 +260,49 @@ impl Store {
             Unstarted::Preflight,
         )
     }
+    /// Carry the Session chart's pre-switch party loss. Only its installed
+    /// owner can do this. This is for a background worker, never the writer's
+    /// decision callback. The writer holds the control lock from before
+    /// decide() through publication, so a loss while reserving observes either
+    /// the committed original or its absence after rollback.
+    pub fn settle_departed_consultation(
+        &self,
+        caller: &Arc<dyn crate::ConsultationOwner>,
+        record: &str,
+    ) -> Result<bool> {
+        let owner = self.require_runtime_owner()?;
+        if !owner.current()
+            || !owner
+                .consultation_owner
+                .get()
+                .is_some_and(|installed| Arc::ptr_eq(installed, caller))
+        {
+            return Err(Error::forbidden());
+        }
+        let Some(parent) = native_control::session_parent(&owner, record)? else {
+            return Ok(false);
+        };
+        let original = &parent.progress;
+        if original.record != record
+            || original.command != "session.consult"
+            || parent.admission.runtime != self.runtime_epoch()
+            || original.state.terminal()
+        {
+            return Ok(false);
+        }
+        self.settle_unstarted_consultation(
+            record,
+            |row| {
+                Ok(row.record.command_type == original.command
+                    && row.record.record_id == original.record
+                    && row.digest == original.original_digest
+                    && owner.current())
+            },
+            "private-leg-ended",
+            Unstarted::PartyGone(&parent),
+        )
+    }
+
     /// Never settles an original whose audience attempt, effect or provider may
     /// still act. Those keep their own evidence and recovery.
     fn settle_unstarted_consultation(
@@ -263,7 +310,7 @@ impl Store {
         record: &str,
         original: impl Fn(&rows::Saved) -> Result<bool>,
         code: &str,
-        end: Unstarted,
+        end: Unstarted<'_>,
     ) -> Result<bool> {
         let owner = self.require_runtime_owner()?;
         if !owner.current()
@@ -275,28 +322,43 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        {
-            let c = self.connection()?;
-            let row = rows::by_record(&c, record)?;
-            // These facts are monotonic; ordinary completed media must not
-            // acquire a new Conversation writer merely to reject settlement.
-            if row.record.state.terminal() || end.attempted(&c, &row)? {
-                return Ok(false);
-            }
-        }
-        let held = self.stable_authority(
-            &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
-            || {
+        let held = if let Unstarted::PartyGone(parent) = end {
+            // The signed original already binds its issuer and room. Take
+            // their writer once and recheck the actual row under that guard.
+            let p = &parent.progress;
+            self.acquire_authority(
+                &admission::scopes(&p.issuer, Some(&p.conversation))?,
+                &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT).on_unlock(),
+            )?
+        } else {
+            {
                 let c = self.connection()?;
                 let row = rows::by_record(&c, record)?;
-                admission::scopes(&row.owner, row.record.conversation_id.as_deref())
-            },
-        )?;
+                // These facts are monotonic; ordinary completed media must not
+                // acquire a new Conversation writer merely to reject settlement.
+                if row.record.state.terminal() || end.attempted(&c, &row)? {
+                    return Ok(false);
+                }
+            }
+            self.stable_authority(
+                &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
+                || {
+                    let c = self.connection()?;
+                    let row = rows::by_record(&c, record)?;
+                    admission::scopes(&row.owner, row.record.conversation_id.as_deref())
+                },
+            )?
+        };
         let mut c = self.connection_with_authority(&held)?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
-        let row = rows::by_record(&tx, record)?;
+        let row = if matches!(end, Unstarted::PartyGone(_)) {
+            // Never search another journal for a missing Session original.
+            native_control::row(&tx, record, false)?.ok_or_else(Error::forbidden)?
+        } else {
+            rows::by_record(&tx, record)?
+        };
         if !self.authority_covers(
             &held,
             &admission::scopes(&row.owner, row.record.conversation_id.as_deref())?,
@@ -305,14 +367,17 @@ impl Store {
             return Err(Error::forbidden());
         }
         let mounted = super::native_control::admission(&tx, record)?.is_some();
+        if !mounted && matches!(end, Unstarted::PartyGone(_)) {
+            return Err(Error::forbidden());
+        }
         if row.record.state.terminal()
             || end.attempted(&tx, &row)?
             || initialization_outstanding(&tx, record, mounted)?
-                != (end == Unstarted::ProviderUnconfirmed)
+                != matches!(end, Unstarted::ProviderUnconfirmed)
         {
             return Ok(false);
         }
-        if end == Unstarted::ProviderUnconfirmed {
+        if matches!(end, Unstarted::ProviderUnconfirmed) {
             let recorded = super::native_control::state(&owner, record)?;
             if !mounted || recorded == Some(OperationState::Unknown) {
                 return Ok(false);
