@@ -153,7 +153,8 @@
    "transport": "signed",
    "kind": "connection.update",
    "payload": {
-    "muted": true
+    "action": "mute",
+    "streams": ["a1-c0-voice"]
    },
    "revision": "current",
    "connection": "a1-c0",

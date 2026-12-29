@@ -198,6 +198,8 @@ async fn regressions_replay_as_recorded() {
         .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
         .collect();
     files.sort();
+    assert!(!files.is_empty(), "missing fuzz regression corpus");
+    let strict = std::env::var_os("CONNECT_FUZZ_REQUIRE_CLEAN").is_some();
     let mut wrong = Vec::new();
     for file in files {
         let case = Case::from_json(&std::fs::read_to_string(&file).unwrap()).unwrap();
@@ -220,9 +222,9 @@ async fn regressions_replay_as_recorded() {
             .collect();
         got.sort();
         got.dedup();
-        if got != expected {
+        if got != expected || (strict && !got.is_empty()) {
             wrong.push(format!(
-                "{}: expected {expected:?}, got {findings:?}",
+                "{}: recorded {expected:?}, require clean={strict}, got {findings:?}",
                 file.display()
             ));
         }
