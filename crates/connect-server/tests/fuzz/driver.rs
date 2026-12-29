@@ -892,6 +892,7 @@ async fn record(
     member: &Member,
     operation: &str,
     connection: &str,
+    original: &str,
 ) -> Option<Value> {
     let read = async {
         let mut client = CanonicalHttpClient::open(world.http(&member.http_token)).await?;
@@ -919,7 +920,10 @@ async fn record(
         .iter()
         .filter(|frame| frame.kind() == "operation.updated");
     let payload = &updates.next()?.original()["payload"];
-    (updates.next().is_none() && payload["operation_id"] == operation).then(|| payload.clone())
+    (updates.next().is_none()
+        && payload["operation_id"] == operation
+        && payload["record_id"] == original)
+        .then(|| payload.clone())
 }
 
 /// A device move, as the device move tests drive one: the command, then the
@@ -985,13 +989,17 @@ async fn relocate(world: &World, member: &Member, step: &Step, topology: u64) ->
             return Outcome::Timeout;
         }
     };
+    let Some(original) = root.record_id.as_ref().map(|id| id.as_str()) else {
+        put_back(config, endpoint);
+        return client_error(ClientError::Protocol);
+    };
     // A Preparing notice grants nothing. Only the authorized original
     // with the captured preparation marker permits the allocation.
     match wake::observe(
         world,
         member,
         operation,
-        Some(&own),
+        Some((&own, original)),
         wake::Phase::Prepare,
         Duration::from_secs(10),
     )
@@ -1083,7 +1091,7 @@ async fn relocate(world: &World, member: &Member, step: &Step, topology: u64) ->
         Ok(Ok((device, handle, scope, None))) => (device, handle, scope),
         Ok(Ok((device, _, _, Some(early)))) => {
             device.close();
-            return match record(world, member, operation, &own).await {
+            return match record(world, member, operation, &own, original).await {
                 Some(seen) if early == Outcome::Timeout => reply(&seen),
                 _ => early,
             };
@@ -1091,7 +1099,7 @@ async fn relocate(world: &World, member: &Member, step: &Step, topology: u64) ->
         Ok(Err(error)) => {
             // The new device was refused: the move's own record says how
             // the move ended (bounded by the final read of open operations).
-            return match record(world, member, operation, &own).await {
+            return match record(world, member, operation, &own, original).await {
                 Some(seen) => reply(&seen),
                 None => client_error(error),
             };
@@ -1102,7 +1110,7 @@ async fn relocate(world: &World, member: &Member, step: &Step, topology: u64) ->
         world,
         member,
         operation,
-        Some(&own),
+        Some((&own, original)),
         wake::Phase::Finish,
         STEP_DEADLINE,
     )

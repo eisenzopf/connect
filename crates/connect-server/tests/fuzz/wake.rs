@@ -2,7 +2,6 @@
 //! operation.get can prove preparation or settlement, including after a kill.
 use super::*;
 use connect_store::{StoreChange, StoreChangeSignal};
-use rvoip_uctp::v2::Scope as WireScope;
 use std::sync::Arc;
 use tokio::time::{timeout_at, Instant};
 
@@ -26,29 +25,15 @@ impl Phase {
         ) || (matches!(self, Self::Prepare) && state == "preparing" && progress)
     }
 
-    fn notified(self, frame: &Envelope, operation: &str, record: &str, conversation: &str) -> bool {
-        let payload = &frame.original()["payload"];
-        frame.kind() == "operation.updated"
-            && frame.scope(WireScope::Reply).is_none()
-            && frame.scope(WireScope::Operation) == Some(operation)
-            && frame
-                .scope(WireScope::Conversation)
-                .is_none_or(|id| id == conversation)
-            && frame
-                .scope(WireScope::Session)
-                .is_none_or(|id| id == SESSION)
-            && payload["operation_id"] == operation
-            && (payload["record_id"].is_null() || payload["record_id"] == record)
-            && payload["state"]
-                .as_str()
-                .is_some_and(|s| self.relevant(s, true))
-    }
-
     fn observed(self, status: &Value) -> bool {
-        !matches!(
-            status["state"].as_str(),
-            Some("accepted" | "preparing" | "ready" | "committing")
-        ) || (matches!(self, Self::Prepare) && status["native_replacement_prepared"] == true)
+        match status["state"].as_str() {
+            Some("completed" | "cancelled" | "failed" | "expired" | "rejected") => true,
+            Some("preparing") => {
+                matches!(self, Self::Prepare) && status["native_replacement_prepared"] == true
+            }
+            // Missing and uncertain outcomes cannot discharge the wait.
+            _ => false,
+        }
     }
 }
 
@@ -64,7 +49,8 @@ impl StoreChangeSignal for Signal {
     fn changed(&self, change: &StoreChange) {
         let row = match change {
             StoreChange::Operation(row) if self.phase.relevant(&row.state, row.progress) => row,
-            StoreChange::OperationLost(row) => row,
+            // An unconfirmed publication cannot stand in for a committed
+            // change. Keep waiting for its resolution or the deadline read.
             _ => return,
         };
         if row.owner_id == self.identity
@@ -80,149 +66,113 @@ impl StoreChangeSignal for Signal {
     }
 }
 
-enum Wake<'a> {
-    Local {
-        _signal: Arc<dyn StoreChangeSignal>,
-        changes: tokio::sync::broadcast::Receiver<String>,
-    },
-    Signed {
-        slot: tokio::sync::MutexGuard<'a, Option<CanonicalClient>>,
-        original: String,
-    },
+struct Wake {
+    _signal: Arc<dyn StoreChangeSignal>,
+    changes: tokio::sync::broadcast::Receiver<String>,
 }
 
-impl<'a> Wake<'a> {
-    async fn arm(
-        world: &World,
-        member: &'a Member,
-        operation: &str,
-        connection: Option<&str>,
-        phase: Phase,
-    ) -> Option<Self> {
-        if let Some(server) = &world.server {
-            // Same pre-read registration as the public replacement fixture.
-            let (sender, changes) = tokio::sync::broadcast::channel(8);
-            let signal: Arc<dyn StoreChangeSignal> = Arc::new(Signal {
-                identity: member.identity.clone(),
-                conversation: world.cid.clone(),
-                operation: operation.into(),
-                phase,
-                sender,
-            });
-            if server.store.register_store_changes(&signal).is_ok() {
-                return Some(Self::Local {
-                    _signal: signal,
-                    changes,
-                });
-            }
-        }
-
-        // A separately running server has no in-process listener. Arm the
-        // existing physical peer before the HTTP read. An advisory frame
-        // coalesced during the signed ACK is covered by that later read.
-        let mut slot = member.signed.lock().await;
-        let client = slot.as_mut()?;
-        client.start_signaling_reader().ok()?;
-        let status = client
-            .operation_get(
-                operation,
-                CommandScope {
-                    conversation_id: Some(world.cid.clone()),
-                    connection_id: connection.map(str::to_owned),
-                    ..Default::default()
-                },
-            )
-            .await
-            .ok()?;
-        let original = status.record_id?.as_str().to_owned();
-        Some(Self::Signed { slot, original })
+impl Wake {
+    fn arm(world: &World, member: &Member, operation: &str, phase: Phase) -> Option<Self> {
+        // A child process has no local signal. Its incumbent peer carries
+        // live media and cannot be borrowed for a cancellable status request.
+        let server = world.server.as_ref()?;
+        let (sender, changes) = tokio::sync::broadcast::channel(8);
+        let signal: Arc<dyn StoreChangeSignal> = Arc::new(Signal {
+            identity: member.identity.clone(),
+            conversation: world.cid.clone(),
+            operation: operation.into(),
+            phase,
+            sender,
+        });
+        server.store.register_store_changes(&signal).ok()?;
+        Some(Self {
+            _signal: signal,
+            changes,
+        })
     }
 
-    async fn changed(
-        &mut self,
-        member: &Member,
-        conversation: &str,
-        operation: &str,
-        record: &str,
-        phase: Phase,
-    ) -> bool {
-        match self {
-            Self::Local { changes, .. } => loop {
-                match changes.recv().await {
-                    Ok(id) if id != record => continue,
-                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        return true
-                    }
-                    Err(_) => return false,
-                }
-            },
-            Self::Signed { slot, original } => {
-                if original.as_str() != record {
-                    return false;
-                }
-                let Some(client) = slot.as_mut() else {
-                    return false;
-                };
-                // Only the owned reader consumes partial frames. Expiring
-                // this inbox wait does not tear down the old media channel.
-                while let Ok(frame) = client.receive().await {
-                    note(member, &frame);
-                    if phase.notified(&frame, operation, record, conversation) {
-                        return true;
-                    }
-                }
-                false
+    async fn changed(&mut self, record: &str) -> bool {
+        loop {
+            match self.changes.recv().await {
+                Ok(id) if id != record => continue,
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => return true,
+                Err(_) => return false,
             }
         }
     }
 }
 
-/// Keep the original observation deadline. A missing hint permits one
-/// bounded final HTTP read, never a sequence of timer-driven reads.
 pub(super) async fn observe(
     world: &World,
     member: &Member,
     operation: &str,
-    connection: Option<&str>,
+    movement: Option<(&str, &str)>,
     phase: Phase,
     within: Duration,
 ) -> Result<Value, Outcome> {
     let until = Instant::now() + within;
-    let mut wake = timeout_at(
+    let wake = Wake::arm(world, member, operation, phase);
+    wait(
+        wake,
+        operation,
+        movement.map(|(_, original)| original),
+        phase,
         until,
-        Wake::arm(world, member, operation, connection, phase),
+        || async {
+            if let Some((connection, original)) = movement {
+                return record(world, member, operation, connection, original)
+                    .await
+                    .ok_or(Outcome::Timeout);
+            }
+            let mut client = CanonicalHttpClient::open(world.http(&member.http_token))
+                .await
+                .map_err(client_error)?;
+            let status = client
+                .operation_get(
+                    operation,
+                    CommandScope {
+                        conversation_id: Some(world.cid.clone()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(client_error)?;
+            serde_json::to_value(status).map_err(|_| client_error(ClientError::Protocol))
+        },
     )
     .await
-    .ok()
-    .flatten();
-    let mut original = match &wake {
-        Some(Wake::Signed { original, .. }) => Some(original.clone()),
-        _ => None,
-    };
-    let mut final_read = wake.is_none();
+}
+
+/// Reserve the last second for a single recovery read. The first read,
+/// event-driven reads and recovery all share the caller's absolute deadline.
+async fn wait<F, Fut>(
+    mut wake: Option<Wake>,
+    operation: &str,
+    expected: Option<&str>,
+    phase: Phase,
+    until: Instant,
+    mut read: F,
+) -> Result<Value, Outcome>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<Value, Outcome>>,
+{
+    let reserve = Duration::from_secs(1).min(until.saturating_duration_since(Instant::now()) / 4);
+    let final_at = until - reserve;
+    let mut original = expected.map(str::to_owned);
+    let mut final_read = false;
     loop {
-        let status = if let Some(connection) = connection {
-            record(world, member, operation, connection)
-                .await
-                .ok_or(Outcome::Timeout)?
-        } else {
-            let read = async {
-                let mut client = CanonicalHttpClient::open(world.http(&member.http_token)).await?;
-                client
-                    .operation_get(
-                        operation,
-                        CommandScope {
-                            conversation_id: Some(world.cid.clone()),
-                            ..Default::default()
-                        },
-                    )
-                    .await
-            };
-            let status = tokio::time::timeout(Duration::from_secs(10), read)
-                .await
-                .map_err(|_| Outcome::Timeout)?
-                .map_err(client_error)?;
-            serde_json::to_value(status).map_err(|_| client_error(ClientError::Protocol))?
+        if Instant::now() >= until {
+            return Err(Outcome::Timeout);
+        }
+        let result = timeout_at(if final_read { until } else { final_at }, read()).await;
+        let status = match result {
+            Ok(answer) => answer?,
+            Err(_) if !final_read => {
+                final_read = true;
+                continue;
+            }
+            Err(_) => return Err(Outcome::Timeout),
         };
         let id = status["record_id"]
             .as_str()
@@ -232,21 +182,28 @@ pub(super) async fn observe(
         {
             return Err(client_error(ClientError::Protocol));
         }
-        if phase.observed(&status) || final_read || Instant::now() >= until {
+        if phase.observed(&status) {
             return Ok(status);
         }
+        if final_read {
+            // Preserve the last inconclusive observation as such, only at
+            // the deadline. It never authorizes a target or a media switch.
+            tokio::time::sleep_until(until).await;
+            return status["state"]
+                .is_string()
+                .then_some(status)
+                .ok_or(Outcome::Timeout);
+        }
         original.get_or_insert_with(|| id.to_owned());
-        let Some(reader) = &mut wake else {
-            return Ok(status);
-        };
-        final_read = !matches!(
-            timeout_at(
-                until,
-                reader.changed(member, &world.cid, operation, id, phase)
-            )
-            .await,
-            Ok(true)
-        );
+        if let Some(reader) = &mut wake {
+            if matches!(timeout_at(final_at, reader.changed(id)).await, Ok(true))
+                && Instant::now() < final_at
+            {
+                continue;
+            }
+        }
+        tokio::time::sleep_until(final_at).await;
+        final_read = true;
     }
 }
 
@@ -259,7 +216,13 @@ fn preparation_notice_is_never_the_preparation_proof() {
     status["native_replacement_prepared"] = json!(true);
     assert!(Phase::Prepare.observed(&status));
     assert!(!Phase::Finish.observed(&status));
-    for state in ["failed", "unknown", "cancelled", "completed"] {
+    for state in ["unknown", "interrupted", "accepted", "ready"] {
+        let unresolved = json!({"state":state,"native_replacement_prepared":true});
+        assert!(!Phase::Prepare.observed(&unresolved));
+        assert!(!Phase::Finish.observed(&unresolved));
+    }
+    assert!(!Phase::Finish.observed(&json!({})));
+    for state in ["failed", "cancelled", "completed"] {
         assert!(Phase::Prepare.observed(&json!({"state":state})));
         assert!(Phase::Finish.observed(&json!({"state":state})));
     }
@@ -315,22 +278,132 @@ fn preparing_wake_during_a_read_survives_only_for_the_scoped_owner() {
     assert!(changes.try_recv().is_err());
 }
 
-#[test]
-fn only_an_unsolicited_signed_notice_can_wake_the_expected_phase() {
-    let hint = json!({"v":2,"type":"operation.updated","id":"hint","ts":chrono::Utc::now(),
-        "operation_id":"move","payload":{"operation_id":"move","state":"preparing","revision":2}});
-    let matches = |value, phase: Phase, name: &str| {
-        phase.notified(
-            &Envelope::from_value(value).unwrap(),
-            name,
-            "original",
-            "room",
-        )
+#[tokio::test(start_paused = true)]
+async fn absent_or_lost_signal_has_only_one_final_read_and_no_early_settlement() {
+    for state in [
+        Value::Null,
+        json!("interrupted"),
+        json!("unknown"),
+        json!("preparing"),
+    ] {
+        for missing in [true, false] {
+            let begin = Instant::now();
+            let until = begin + Duration::from_secs(10);
+            let mut reads = Vec::new();
+            let listener = (!missing).then(|| {
+                let (sender, changes) = tokio::sync::broadcast::channel(8);
+                let signal = Arc::new(Signal {
+                    identity: "actor".into(),
+                    conversation: "room".into(),
+                    operation: "move".into(),
+                    phase: Phase::Finish,
+                    sender,
+                });
+                signal.changed(&StoreChange::OperationLost(
+                    connect_store::OperationStateChange {
+                        owner_id: "actor".into(),
+                        operation_id: "move".into(),
+                        record_id: "original".into(),
+                        state: "completed".into(),
+                        revision: 1,
+                        conversation_id: None,
+                        session_id: None,
+                        progress: false,
+                    },
+                ));
+                Wake {
+                    _signal: signal,
+                    changes,
+                }
+            });
+            let result = wait(
+                listener,
+                "move",
+                Some("original"),
+                Phase::Finish,
+                until,
+                || {
+                    reads.push(Instant::now() - begin);
+                    std::future::ready(Ok(
+                        json!({"operation_id":"move","record_id":"original","state":state}),
+                    ))
+                },
+            )
+            .await;
+            assert_eq!(reads.len(), 2);
+            assert_eq!(reads[0], Duration::ZERO);
+            assert!(reads[1] >= Duration::from_secs(9) && reads[1] < Duration::from_secs(10));
+            assert!(Instant::now() >= until);
+            if state.is_null() {
+                assert_eq!(result, Err(Outcome::Timeout));
+            } else {
+                assert_eq!(result.unwrap()["state"], state);
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn neither_phase_accepts_a_different_move_receipt() {
+    for phase in [Phase::Prepare, Phase::Finish] {
+        let until = Instant::now() + Duration::from_secs(10);
+        let result = wait(None, "move", Some("original"), phase, until, || {
+            std::future::ready(Ok(json!({"operation_id":"move","record_id":"different",
+                "state":"completed","native_replacement_prepared":true})))
+        })
+        .await;
+        assert!(result.is_err());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn blocked_first_and_last_http_reads_share_the_original_deadline() {
+    let mut reads = 0;
+    let until = Instant::now() + Duration::from_secs(10);
+    let result = wait(None, "offer", None, Phase::Finish, until, || {
+        reads += 1;
+        std::future::pending()
+    })
+    .await;
+    assert_eq!(reads, 2);
+    assert_eq!(result, Err(Outcome::Timeout));
+    assert!(Instant::now() >= until && Instant::now() < until + Duration::from_millis(10));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_matching_wake_during_the_first_read_schedules_an_immediate_authorized_read() {
+    let (sender, changes) = tokio::sync::broadcast::channel(8);
+    let signal = Arc::new(Signal {
+        identity: "actor".into(),
+        conversation: "room".into(),
+        operation: "move".into(),
+        phase: Phase::Prepare,
+        sender: sender.clone(),
+    });
+    let wake = Wake {
+        _signal: signal,
+        changes,
     };
-    assert!(matches(hint.clone(), Phase::Prepare, "move"));
-    assert!(!matches(hint.clone(), Phase::Finish, "move"));
-    assert!(!matches(hint.clone(), Phase::Prepare, "other"));
-    let mut response = hint;
-    response["in_reply_to"] = json!("request");
-    assert!(!matches(response, Phase::Prepare, "move"));
+    let begin = Instant::now();
+    let mut reads = 0;
+    let result = wait(
+        Some(wake),
+        "move",
+        Some("original"),
+        Phase::Prepare,
+        begin + Duration::from_secs(10),
+        || {
+            reads += 1;
+            if reads == 1 {
+                sender.send("other".into()).unwrap();
+                sender.send("original".into()).unwrap();
+            }
+            std::future::ready(Ok(json!({"operation_id":"move","record_id":"original",
+            "state":"preparing","native_replacement_prepared":reads == 2})))
+        },
+    )
+    .await;
+    assert_eq!(result.unwrap()["native_replacement_prepared"], true);
+    assert_eq!(reads, 2);
+    assert_eq!(Instant::now(), begin);
 }
