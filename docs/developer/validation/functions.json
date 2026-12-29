@@ -6744,11 +6744,11 @@
     ],
     []
    ],
-   "1182": [
+   "1200": [
     [
-     1162,
-     1184,
-     "Runtime::settle_uncertain_handoff"
+     1200,
+     1262,
+     "Runtime::settle_original_handoff"
     ],
     []
    ]
@@ -16625,23 +16625,27 @@
  "crates/connect-store/src/peer_authority/connection_media/session_offer.rs": {
   "sha256": "a5e568fbd8cc7b6878f48a8ef84576c8da2f58fa919bfd4d720691d982705f87",
   "sites": {
-   "105": [
-    null,
-    []
-   ],
-   "193": [
+   "109": [
     [
-     190,
-     195,
-     "Active::view"
+     109,
+     119,
+     "Active::ready_sequence"
     ],
     []
    ],
-   "330": [
+   "197": [
     [
-     316,
-     330,
-     "SessionOfferLease::candidate"
+     197,
+     208,
+     "Active::signal_facts"
+    ],
+    []
+   ],
+   "334": [
+    [
+     334,
+     336,
+     "SessionOfferLease::publish_ready"
     ],
     []
    ]
@@ -16695,8 +16699,12 @@
     ],
     []
    ],
-   "319": [
-    null,
+   "320": [
+    [
+     320,
+     363,
+     "NativeMediaOrigin::bind_session_credential"
+    ],
     []
    ]
   }
