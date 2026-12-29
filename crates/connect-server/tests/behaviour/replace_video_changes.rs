@@ -568,6 +568,89 @@ async fn the_person_who_stays_gives_up_the_mover_during_the_move() {
     }
 }
 
+/// The person who moves gives up somebody's sound or camera on the old
+/// device while the new one is ready to take the call. The new device was
+/// prepared with the choice as it was, so it may not take the call as
+/// prepared: its readiness is refused and nothing is switched. The old device
+/// keeps the call with the choice as it is now, and when the move is called
+/// off nobody hears or sees more than they chose.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_person_who_moves_gives_up_somebody_during_the_move() {
+    let two: (&[Edge], &[Edge]) = (&[(0, 1), (1, 0)], &[(0, 1), (1, 0)]);
+    for (people, (sound, sight)) in [(2, two), (3, (&EVERYBODY, &PICTURES))] {
+        for change in [Change::Unwatches(MOVER, 1), Change::Unhears(MOVER, 1)] {
+            let case = format!("{people} people, {change:?}");
+            let mut room = Room::open(people, sound, sight).await;
+            let (mut next, command) = room.begin("video-next", 1).await;
+            room.controller
+                .http
+                .transition(command.clone())
+                .await
+                .unwrap();
+            let prepared = wait_preparing(&mut room.controller, &command).await;
+            let (ready, _) =
+                while_talking(room.people.iter_mut(), next.decode(&command, &prepared)).await;
+            room.change(change, Some(&next)).await;
+            // Giving up a camera leaves the proof not ready; giving up the
+            // sound takes away what the proof stood on, and it is forbidden.
+            let refused = next.client.confirm_native_replacement_ready(&ready).await;
+            let Err(connect_client::ClientError::Application(refusal)) = &refused else {
+                panic!("{case}: the new device took the call as prepared: {refused:?}")
+            };
+            let open = room.controller.status(&command).await.unwrap();
+            assert!(open.result.is_none(), "{case}");
+            // Without the camera the move stays open, unready, until it is
+            // called off or runs out. Without the sound it has failed.
+            let seen = (refusal.code.as_str(), state_of(&open));
+            match change {
+                Change::Unwatches(..) => {
+                    assert_eq!(seen, ("not-ready", "preparing".into()), "{case}")
+                }
+                _ => assert_eq!(seen, ("forbidden", "failed".into()), "{case}"),
+            }
+            eprintln!(
+                "CONTRACT-OBSERVATION {case}: ready answered {}, the move is {}",
+                refusal.code,
+                state_of(&open)
+            );
+            if state_of(&open) == "preparing" {
+                room.controller
+                    .http
+                    .request_value(
+                        "operation.cancel",
+                        serde_json::json!({"operation_id":command.operation_id}),
+                        connect_client::canonical::CommandScope {
+                            operation_id: Some("video-next-called-off".into()),
+                            connection_id: command.connection_id.clone(),
+                            ..source_scope(&room.cid)
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .ack()
+                    .unwrap();
+            }
+            let (done, _) = while_talking(
+                room.people.iter_mut(),
+                wait_terminal(&mut room.controller, &command),
+            )
+            .await;
+            let end = if matches!(change, Change::Unwatches(..)) {
+                "cancelled"
+            } else {
+                "failed"
+            };
+            assert_eq!(state_of(&done), end, "{case}");
+            assert!(done.result.is_none(), "{case}");
+            assert_eq!(done.record_id, prepared.record_id, "{case}");
+            let new = next.person(&room.sight);
+            room.retired.push(new);
+            room.check(&case).await;
+            room.close().await;
+        }
+    }
+}
+
 /// Once the result is saved the ordinary rules hold again for the people who
 /// came along: whoever gave up a camera can choose it again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -806,7 +889,10 @@ async fn a_held_lock_or_writer_interrupts_nobody() {
         // stands in the way of a first try is not settled; the line above
         // prints it, and the sound of the uninvolved is judged either way.
         if !writer {
-            assert!(refused, "the held lock did not meet the first try to switch");
+            assert!(
+                refused,
+                "the held lock did not meet the first try to switch"
+            );
         }
         for uninvolved in [2, 3] {
             let gap = got[uninvolved].gap;

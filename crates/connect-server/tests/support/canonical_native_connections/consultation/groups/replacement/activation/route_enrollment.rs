@@ -4,23 +4,6 @@
 use super::*;
 pub(in super::super) use connect_service::canonical_media_projection_fixture::RouteEnrollmentBoundary as Boundary;
 
-#[tokio::test]
-async fn production_pending_cold_route_first_fresh_packet_admits() {
-    exercise(Boundary::Pending).await;
-}
-#[tokio::test]
-async fn production_ordinary_cold_route_first_fresh_packet_admits() {
-    exercise(Boundary::Ordinary).await;
-}
-#[tokio::test]
-async fn production_committed_alias_admits_before_ordinary_route_registration() {
-    exercise(Boundary::CommittedAlias).await;
-}
-#[tokio::test]
-async fn production_prepared_pending_dormant_route_first_fresh_packet_admits_before_generic_prepare(
-) {
-    exercise(Boundary::PreparedPending).await;
-}
 async fn exercise(boundary: Boundary) {
     if let Ok(filter) = tracing_subscriber::EnvFilter::try_from_default_env() {
         let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();

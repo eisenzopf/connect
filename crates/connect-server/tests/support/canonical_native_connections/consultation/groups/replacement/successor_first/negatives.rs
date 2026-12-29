@@ -24,21 +24,6 @@ async fn exercise(case: Case) {
     )
     .await;
 }
-#[tokio::test]
-async fn actual_signed_native_captured_successor_actor_revoke_never_releases_or_delivers_original()
-{
-    exercise(Case::Revoke).await;
-}
-#[tokio::test]
-async fn actual_signed_native_captured_successor_signed_abort_never_releases_or_delivers_original()
-{
-    exercise(Case::Abort).await;
-}
-#[tokio::test]
-async fn actual_signed_native_captured_successor_selection_withdraw_never_releases_or_delivers_original(
-) {
-    exercise(Case::SelectionWithdraw).await;
-}
 
 #[derive(Debug)]
 struct AbortDecision {

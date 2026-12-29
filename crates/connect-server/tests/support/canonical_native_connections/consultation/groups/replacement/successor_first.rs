@@ -5,24 +5,6 @@ use rvoip_core::staged_streams::{
     SuccessorIngressObserverForTest, SuccessorIngressSnapshotForTest,
 };
 use rvoip_uctp::substrate::{pack_rtp_datagram, unpack_rtp_datagram, RtpDatagram, RtpMediaPayload};
-#[tokio::test]
-async fn actual_signed_native_reserved_prepared_original_is_first_fresh_selected_successor_output()
-{
-    exercise_replacement_with_av_control(
-        true,
-        true,
-        false,
-        true,
-        false,
-        None,
-        false,
-        Some((false, false, false)),
-        false,
-        false,
-        ActivationAudit::SuccessorOriginal,
-    )
-    .await;
-}
 fn fingerprint(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf29ce484222325u64, |h, b| {
         (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)

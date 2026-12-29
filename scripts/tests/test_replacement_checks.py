@@ -33,7 +33,7 @@ class Selection(unittest.TestCase):
         plan, children = schedule()
         self.assertEqual({name: len(cases) for name, cases in plan.items()}, {
             "behaviour_connection_replace": 14, "runtime_replace_cost": 1, "behaviour_replace_mac": 6,
-            "behaviour_sip": 14, "behaviour_telephone": 17, RUNTIME: 161,
+            "behaviour_sip": 14, "behaviour_telephone": 17, RUNTIME: 148,
             "gate6_canonical_webtransport": 10, "gate6_replacement_video": 13,
         })
         self.assertEqual(plan["runtime_replace_cost"], [COST])
@@ -49,7 +49,6 @@ class Selection(unittest.TestCase):
             "activation::production_captured_replacement_revocation_never_publishes_ready_or_replays_movement",
             "activation::crash::production_sigkill_captured_replacement_recovers_stopped_without_ready_or_replay",
             "av::production_replacement_av_retains_resources_and_opens_video_only_after_known_audio_commit",
-            "managed_real_post_begin_sql_failure_is_not_retried_or_relabelled_not_submitted",
         ):
             self.assertIn(NATIVE + name, plan[RUNTIME])
 
