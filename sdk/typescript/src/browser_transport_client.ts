@@ -3,6 +3,7 @@ import {
     BrowserClient,
     BrowserClientOpenError,
     browserTransportSupport,
+    conversationReadOptions,
     type BrowserClientOptions,
     type RequestOptions,
 } from "./browser_client.js";
@@ -717,7 +718,7 @@ export class BrowserTransportClient {
                 type,
                 payload,
                 { cid: conversationId },
-                { timeoutMs: budget.remaining(), signal },
+                conversationReadOptions(budget.remaining(), signal),
             );
             this.observed(client, epoch);
             return frames;

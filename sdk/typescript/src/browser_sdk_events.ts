@@ -10,7 +10,7 @@ import {
     type JsonObject,
 } from "./uctp_json.js";
 import { identifier, type Envelope } from "./uctp_wire.js";
-import { type BrowserClient, takeBusyRead } from "./browser_client.js";
+import { type BrowserClient, conversationReadOptions, takeBusyRead } from "./browser_client.js";
 import { ConnectError } from "./errors.js";
 import type { BrowserConversationRecoveryPage } from "./browser_transport_client.js";
 import type {
@@ -339,7 +339,7 @@ export class BrowserEventLeases {
                 "conversation.subscribe",
                 { after, live: true, limit: 1, lease_seconds: leaseSeconds },
                 { cid },
-                { timeoutMs },
+                conversationReadOptions(timeoutMs),
             );
             source.id = request.id;
             source.event = false;
@@ -353,6 +353,10 @@ export class BrowserEventLeases {
                 },
                 (error) => {
                     if (this.live.get(cid) !== source || source.id !== request.id) return;
+                    if (source.leaseUntil === until && error instanceof ConnectError && error.code === "timeout") {
+                        this.finish(source, new ConnectError("resync-required", "Journal lease expired"));
+                        return;
+                    }
                     if (retryUntil === undefined && takeBusyRead(error)) {
                         this.subscribe(source, until);
                         return;
