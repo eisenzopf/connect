@@ -2020,14 +2020,7 @@ pub(super) async fn run(case: &Case) -> Run {
 /// harness's list of expected findings. A local payload error proves nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn full_journal_refuses_new_controls_but_ends_the_live_connection() {
-    let mut case =
-        Case::from_json(include_str!("regressions/full-journal-in-a-call.json")).unwrap();
-    let mute = case
-        .steps
-        .iter_mut()
-        .find(|step| step.kind == "connection.update")
-        .unwrap();
-    mute.payload = json!({"action":"mute","streams":["a1-c0-voice"]});
+    let case = Case::from_json(include_str!("regressions/full-journal-in-a-call.json")).unwrap();
     let result = run(&case).await;
     assert!(result.findings.is_empty(), "{:?}", result.findings);
     let observed = |kind: &str| {
