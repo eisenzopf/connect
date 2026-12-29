@@ -1582,6 +1582,9 @@ async fn actual_vapi_correlated_quarantine_resolution_preserves_the_foreign_call
         Some("provider-binding-conflict")
     );
     indexed.store(true, Ordering::SeqCst);
+    // No timer reads the provider. The operator's signal asks every job for
+    // its authenticated read, as `SIGUSR1` does on a running server.
+    assert_eq!(worker.request_reconciliation().unwrap(), 1);
     let resolved = session_provider_view(
         &mut native,
         &second.conversation_id,
@@ -1606,6 +1609,7 @@ async fn actual_vapi_correlated_quarantine_resolution_preserves_the_foreign_call
     assert_eq!(captured_names.len(), 2);
     assert_ne!(captured_names[0], captured_names[1]);
     first_ended.store(true, Ordering::SeqCst);
+    assert_eq!(worker.request_reconciliation().unwrap(), 1);
     session_provider_view(
         &mut native,
         &first.conversation_id,
