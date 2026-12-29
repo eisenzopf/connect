@@ -615,17 +615,17 @@
         "crates/connect-store/src/membership/journal/command.rs:136",
         "crates/connect-store/src/membership/journal/command.rs:60",
         "crates/connect-store/src/membership/journal/command.rs:46",
-        "crates/connect-store/src/membership/journal.rs:266",
+        "crates/connect-store/src/membership/journal.rs:273",
         "crates/connect-store/src/artifacts/command.rs:47",
         "crates/connect-store/src/artifacts/command.rs:117",
         "crates/connect-durable/src/movement.rs:358",
         "crates/connect-durable/src/session_journal.rs:1256",
         "crates/connect-durable/src/session_journal.rs:1326",
-        "crates/connect-store/src/membership/journal.rs:395",
+        "crates/connect-store/src/membership/journal.rs:402",
         "crates/connect-store/src/transitions/peer.rs:99",
-        "crates/connect-store/src/membership/journal.rs:493",
-        "crates/connect-store/src/membership/journal.rs:720",
-        "crates/connect-store/src/membership/journal.rs:754"
+        "crates/connect-store/src/membership/journal.rs:512",
+        "crates/connect-store/src/membership/journal.rs:739",
+        "crates/connect-store/src/membership/journal.rs:773"
       ],
       "authority": {
         "model": "Participant join and leave · Conversation membership and history",
@@ -1694,13 +1694,13 @@
             "crates/connect-store/src/membership/journal/command.rs:60",
             "crates/connect-store/src/membership/journal/command.rs:16",
             "crates/connect-store/src/membership/journal/command.rs:46",
-            "crates/connect-store/src/membership/journal.rs:266",
+            "crates/connect-store/src/membership/journal.rs:273",
             "crates/connect-store/src/artifacts/command.rs:47",
             "crates/connect-store/src/artifacts/command.rs:117",
             "crates/connect-durable/src/movement.rs:358",
             "crates/connect-durable/src/session_journal.rs:1256",
             "crates/connect-durable/src/session_journal.rs:1326",
-            "crates/connect-store/src/membership/journal.rs:395",
+            "crates/connect-store/src/membership/journal.rs:402",
             "crates/connect-store/src/transitions/peer.rs:99"
           ]
         },
@@ -1714,7 +1714,7 @@
             "crates/connect-store/src/membership/journal/command.rs:60",
             "crates/connect-store/src/membership/journal/command.rs:16",
             "crates/connect-store/src/membership/journal/command.rs:4",
-            "crates/connect-store/src/membership/journal.rs:395"
+            "crates/connect-store/src/membership/journal.rs:402"
           ]
         },
         {
@@ -1755,7 +1755,7 @@
           ]
         }
       ],
-      "route_sha256": "5442fb44a9f57f9dab4e0be9c1dc03e9654e321bf517b20394e0b78f111b690a"
+      "route_sha256": "1253862007e2d9bd3dfcf9f3bf676a87c0e9785f056f475955544ab592ae31ad"
     },
     "participant.update": {
       "stages": [
@@ -1826,13 +1826,13 @@
             "crates/connect-store/src/membership/journal/command.rs:60",
             "crates/connect-store/src/membership/journal/command.rs:16",
             "crates/connect-store/src/membership/journal/command.rs:46",
-            "crates/connect-store/src/membership/journal.rs:266",
+            "crates/connect-store/src/membership/journal.rs:273",
             "crates/connect-store/src/artifacts/command.rs:47",
             "crates/connect-store/src/artifacts/command.rs:117",
             "crates/connect-durable/src/movement.rs:358",
             "crates/connect-durable/src/session_journal.rs:1256",
             "crates/connect-durable/src/session_journal.rs:1326",
-            "crates/connect-store/src/membership/journal.rs:395",
+            "crates/connect-store/src/membership/journal.rs:402",
             "crates/connect-store/src/transitions/peer.rs:99"
           ]
         },
@@ -1846,7 +1846,7 @@
             "crates/connect-store/src/membership/journal/command.rs:325",
             "crates/connect-store/src/membership/journal/command.rs:16",
             "crates/connect-store/src/membership/journal/command.rs:4",
-            "crates/connect-store/src/membership/journal.rs:395"
+            "crates/connect-store/src/membership/journal.rs:402"
           ]
         },
         {
@@ -1887,7 +1887,7 @@
           ]
         }
       ],
-      "route_sha256": "c03647095068e6096f344ac7d292c68a1735c09b828204cd6028e6562054ecbb"
+      "route_sha256": "cef3b7727bc619757bf74ac8512bf55ae617e32bc910b4a4cce43377b204cc50"
     },
     "participant.remove": {
       "stages": [
@@ -1958,13 +1958,13 @@
             "crates/connect-store/src/membership/journal/command.rs:60",
             "crates/connect-store/src/membership/journal/command.rs:16",
             "crates/connect-store/src/membership/journal/command.rs:46",
-            "crates/connect-store/src/membership/journal.rs:266",
+            "crates/connect-store/src/membership/journal.rs:273",
             "crates/connect-store/src/artifacts/command.rs:47",
             "crates/connect-store/src/artifacts/command.rs:117",
             "crates/connect-durable/src/movement.rs:358",
             "crates/connect-durable/src/session_journal.rs:1256",
             "crates/connect-durable/src/session_journal.rs:1326",
-            "crates/connect-store/src/membership/journal.rs:395",
+            "crates/connect-store/src/membership/journal.rs:402",
             "crates/connect-store/src/transitions/peer.rs:99"
           ]
         },
@@ -1978,7 +1978,7 @@
             "crates/connect-store/src/membership/journal/command.rs:327",
             "crates/connect-store/src/membership/journal/command.rs:16",
             "crates/connect-store/src/membership/journal/command.rs:4",
-            "crates/connect-store/src/membership/journal.rs:395"
+            "crates/connect-store/src/membership/journal.rs:402"
           ]
         },
         {
@@ -1989,7 +1989,7 @@
           "refs": [
             "crates/connect-store/src/membership/journal/command.rs:327",
             "crates/connect-store/src/membership/journal/command.rs:46",
-            "crates/connect-store/src/membership/journal.rs:395",
+            "crates/connect-store/src/membership/journal.rs:402",
             "crates/connect-store/src/transitions/peer.rs:99"
           ]
         },
@@ -2031,7 +2031,7 @@
           ]
         }
       ],
-      "route_sha256": "e966d1ef5347370d3531378d95389ba392fa40ae4eb12e86caad3c5d2941a222"
+      "route_sha256": "f6aa9c28c1e554d53c2205fb5058de596c96dfe041069d9a05f5ca7440cf0250"
     },
     "session.invite": {
       "stages": [
@@ -4820,7 +4820,7 @@
           ]
         }
       ],
-      "route_sha256": "7e826802d05da42f6b68db79ed0c653f7b7384e136285845e68efd789a7d1285"
+      "route_sha256": "21cf76ce2c52cf3e256758e05d2dd195897f7a1771b5198cdbb583bb2fa021fa"
     },
     "connection.end": {
       "stages": [

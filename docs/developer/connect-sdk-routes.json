@@ -517,7 +517,7 @@
       {
         "layer": "store",
         "fn": "Decision::fact",
-        "ref": "crates/connect-store/src/membership/journal.rs:266",
+        "ref": "crates/connect-store/src/membership/journal.rs:273",
         "note": "Encode the signed request, result, revision and roster delta with each authorized delivery epoch."
       },
       {
@@ -541,7 +541,7 @@
       {
         "layer": "store",
         "fn": "membership::journal::State::install",
-        "ref": "crates/connect-store/src/membership/journal.rs:395",
+        "ref": "crates/connect-store/src/membership/journal.rs:402",
         "note": "Only after commit, install the authorized change and original result in the Rust membership directory."
       },
       {
@@ -679,7 +679,7 @@
       {
         "layer": "store",
         "fn": "Decision::fact",
-        "ref": "crates/connect-store/src/membership/journal.rs:266",
+        "ref": "crates/connect-store/src/membership/journal.rs:273",
         "note": "Encode the signed request, result, revision and roster delta with each authorized delivery epoch."
       },
       {
@@ -703,7 +703,7 @@
       {
         "layer": "store",
         "fn": "membership::journal::State::install",
-        "ref": "crates/connect-store/src/membership/journal.rs:395",
+        "ref": "crates/connect-store/src/membership/journal.rs:402",
         "note": "Only after commit, install the authorized change and original result in the Rust membership directory."
       },
       {
@@ -847,7 +847,7 @@
       {
         "layer": "store",
         "fn": "Decision::fact",
-        "ref": "crates/connect-store/src/membership/journal.rs:266",
+        "ref": "crates/connect-store/src/membership/journal.rs:273",
         "note": "Encode the signed request, result, revision and roster delta with each authorized delivery epoch."
       },
       {
@@ -871,7 +871,7 @@
       {
         "layer": "store",
         "fn": "membership::journal::State::install",
-        "ref": "crates/connect-store/src/membership/journal.rs:395",
+        "ref": "crates/connect-store/src/membership/journal.rs:402",
         "note": "Only after commit, install the authorized change and original result in the Rust membership directory."
       },
       {
@@ -5323,11 +5323,11 @@
         "ref": "crates/connect-service/src/session_runtime/replace/settlement.rs:19",
         "note": "Invalidate obsolete lifecycle snapshots before a completed cut. Retire the original connection in the matching appearance. Wake only observers waiting for this topology revision.",
         "branch_refs": [
-          "crates/connect-service/src/session_runtime/replace/settlement.rs:156",
-          "crates/connect-service/src/session_runtime/replace/settlement.rs:216",
+          "crates/connect-service/src/session_runtime/replace/settlement.rs:157",
+          "crates/connect-service/src/session_runtime/replace/settlement.rs:228",
           "crates/connect-service/src/session_runtime/durable_sink.rs:318",
           "crates/connect-service/src/session_runtime/replace/operations.rs:137",
-          "crates/connect-service/src/session_runtime/publications.rs:256"
+          "crates/connect-service/src/session_runtime/publications.rs:263"
         ]
       },
       {

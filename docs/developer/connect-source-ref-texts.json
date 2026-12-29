@@ -7418,8 +7418,15 @@
    "pub(crate) async fn http_session_end(": 2,
    "pub(crate) async fn signed_session_end(": 2
   },
+  "crates/connect-service/src/session_runtime/publications.rs": {
+   "pub(super) fn committed(": 1
+  },
   "crates/connect-service/src/session_runtime/publications/telephone.rs": {
    "pub(crate) async fn committed_telephone(": 1
+  },
+  "crates/connect-service/src/session_runtime/replace/settlement.rs": {
+   "fn publish_finish(": 1,
+   "fn write_finish(&self, original: &OriginalId, request: Request) -> DurableOutcome {": 1
   },
   "crates/connect-service/src/session_runtime/replace_submit.rs": {
    "pub(crate) fn admission(": 1
@@ -7460,6 +7467,12 @@
   },
   "crates/connect-store/src/enrollment/revoke.rs": {
    "enrollment_id: &str,": 2
+  },
+  "crates/connect-store/src/identity/directory.rs": {
+   "pub(crate) fn endpoint_principals(": 1
+  },
+  "crates/connect-store/src/membership/journal.rs": {
+   "pub(crate) fn require_open_room(&self, cid: &str, tenant: &str) -> Result<()> {": 1
   },
   "crates/connect-store/src/membership/journal/command.rs": {
    "addresses.retain(|a| !a.matches(m));": 1,
@@ -7560,10 +7573,16 @@
    "fn execute_task_runtime_with(": 16,
    "pub fn execute_task_with_runtime(": 1
   },
+  "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs": {
+   "pub(crate) fn telephone_route_projection(": 1
+  },
   "crates/connect-store/src/transitions/received_dtmf.rs": {
    "pub fn prepare_received_dtmf_waiting(": 1,
    "pub fn try_record_received_dtmf_outcome_waiting(": 1,
    "pub fn try_start_received_dtmf_write_waiting(": 1
+  },
+  "crates/connect-store/src/transitions/telephone_signals.rs": {
+   "pub(crate) fn require_sip_native_signal(": 1
   },
   "crates/connect-store/src/user_delegation.rs": {
    "pub fn issue_user_delegation(": 2
