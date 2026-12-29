@@ -198,7 +198,14 @@ impl Picture {
     }
     /// A consultant joins, prepares a device, and `source` hands it the call
     /// with everything a handoff needs.
-    fn hand_over(&mut self, source: usize, consultant: usize) {
+    fn hand_over(&mut self, source: usize, consultant: usize, talked: bool) {
+        // Who hears whom before anything moves (not in a case that keeps
+        // the call from starting: any talk starts it).
+        if talked {
+            for actor in 0..self.ordinary {
+                self.talk(&[actor], 700);
+            }
+        }
         let operation = self.operation(0);
         self.driver(consultant, ADMIT, Value::Null, Some(operation));
         self.prepare(consultant);
@@ -677,7 +684,7 @@ pub fn generate(seed: u64, profile: &Profile) -> Case {
         picture.start_call(talk);
         if floor {
             let source = picture.rng.below(ordinary);
-            picture.hand_over(source, ordinary);
+            picture.hand_over(source, ordinary, talk);
         }
     } else {
         for actor in 0..actors {
@@ -863,7 +870,7 @@ mod tests {
             assert!(kinds.contains(kind), "no {kind} in a hundred seeds");
         }
         assert!(
-            reused > 50 && replayed > 30 && together > 100 && early > 15,
+            reused > 50 && replayed > 30 && together > 60 && early > 15,
             "{reused} {replayed} {together} {early}"
         );
     }

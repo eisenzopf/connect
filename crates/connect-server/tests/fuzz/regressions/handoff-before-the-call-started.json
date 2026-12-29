@@ -1,0 +1,123 @@
+{
+ "format": 1,
+ "seed": 15,
+ "extras": 1,
+ "consultants": 1,
+ "steps": [
+  {
+   "actor": 0,
+   "transport": "signed",
+   "kind": "@connect",
+   "payload": null,
+   "connection": "a0-c0",
+   "operation": "op-1",
+   "revision": "none"
+  },
+  {
+   "actor": 1,
+   "transport": "signed",
+   "kind": "@connect",
+   "payload": null,
+   "connection": "a1-c0",
+   "operation": "op-2",
+   "revision": "none"
+  },
+  {
+   "actor": 2,
+   "transport": "signed",
+   "kind": "@connect",
+   "payload": null,
+   "connection": "a2-c0",
+   "operation": "op-3",
+   "revision": "none"
+  },
+  {
+   "actor": 0,
+   "transport": "signed",
+   "kind": "stream.subscribe",
+   "payload": {
+    "subscriptions": [
+     {
+      "strm_id": "a1-c0-voice"
+     },
+     {
+      "strm_id": "a2-c0-voice"
+     }
+    ]
+   },
+   "connection": "a0-c0",
+   "operation": "op-4",
+   "revision": "current"
+  },
+  {
+   "actor": 1,
+   "transport": "signed",
+   "kind": "stream.subscribe",
+   "payload": {
+    "subscriptions": [
+     {
+      "strm_id": "a0-c0-voice"
+     },
+     {
+      "strm_id": "a2-c0-voice"
+     }
+    ]
+   },
+   "connection": "a1-c0",
+   "operation": "op-5",
+   "revision": "current"
+  },
+  {
+   "actor": 2,
+   "transport": "signed",
+   "kind": "stream.subscribe",
+   "payload": {
+    "subscriptions": [
+     {
+      "strm_id": "a0-c0-voice"
+     },
+     {
+      "strm_id": "a1-c0-voice"
+     }
+    ]
+   },
+   "connection": "a2-c0",
+   "operation": "op-6",
+   "revision": "current"
+  },
+  {
+   "actor": 3,
+   "transport": "signed",
+   "kind": "@admit",
+   "payload": null,
+   "operation": "op-7",
+   "revision": "none"
+  },
+  {
+   "actor": 3,
+   "transport": "signed",
+   "kind": "@prepare",
+   "payload": null,
+   "connection": "a3-c0",
+   "operation": "op-8",
+   "revision": "none"
+  },
+  {
+   "actor": 1,
+   "transport": "http",
+   "kind": "session.handoff",
+   "payload": {
+    "candidate_connid": "a3-c0",
+    "outgoing": "observe",
+    "policy_ref": "$record:op-8",
+    "retained_connid": "a2-c0",
+    "role_scope": "session",
+    "source_participant": "$p1",
+    "target_participant": "$p3"
+   },
+   "connection": "a1-c0",
+   "operation": "op-9",
+   "revision": "current"
+  }
+ ]
+}

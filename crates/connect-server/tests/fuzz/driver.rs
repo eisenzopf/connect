@@ -903,7 +903,10 @@ async fn step(
             .entry(operation.clone())
             .or_insert_with(|| record.clone());
     }
+    // Only a consultant's waiting device makes a handoff well formed: the
+    // passing handoff tests name no other kind of target.
     if step.kind == PREPARE
+        && member.consultant
         && matches!(&outcome, Outcome::Reply { state, .. } if state == "completed")
     {
         if let Some(connection) = &step.connection {

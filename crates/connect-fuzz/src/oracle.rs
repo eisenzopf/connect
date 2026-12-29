@@ -514,10 +514,11 @@ fn audience(
             continue;
         }
         let heard_before = prior().any(|(at, earlier)| {
+            // Only a talk of this speaker alone says whose voice was heard.
             earlier.kind == TALK
                 && earlier.payload["speakers"]
                     .as_array()
-                    .is_some_and(|all| all.iter().any(|n| n.as_u64() == Some(speaker as u64)))
+                    .is_some_and(|all| all.len() == 1 && all[0].as_u64() == Some(speaker as u64))
                 && matches!(by_step.get(&at).map(|seen| &seen.outcome), Some(Outcome::Heard { listeners, .. }) if listeners.contains(&listener))
         });
         let in_private = prior().any(|(at, earlier)| {
@@ -560,6 +561,16 @@ fn holds_the_right(step: &Step, seen: &Observation, rules: &Rules) -> bool {
         return false;
     }
     if !seen.in_scope || pre.session.as_deref() == Some("ended") || pre.session.is_none() {
+        return false;
+    }
+    // A handoff is only well formed with a waiting device of the target and
+    // the record of its preparation; without them a denial may be right.
+    if step.kind == "session.handoff"
+        && !(step.payload["candidate_connid"].is_string()
+            && step.payload["policy_ref"]
+                .as_str()
+                .is_some_and(|text| text.starts_with("$record:")))
+    {
         return false;
     }
     let ready = |name: &str| {
@@ -890,7 +901,7 @@ mod tests {
     fn c3_a_used_id_with_another_command_must_conflict() {
         let case = case(vec![
             step("session.end", Some("a")),
-            step("session.handoff", Some("a")),
+            step("session.consult", Some("a")),
         ]);
         let first = seen(0, reply("completed", "r1"));
         let second = |outcome| {
@@ -935,7 +946,7 @@ mod tests {
     fn the_right_is_proven_only_by_ready_connections_of_connected_people() {
         let mut movement = step("session.handoff", Some("a"));
         movement.connection = Some("a0-c0".into());
-        movement.payload = json!({"retained_connid": "a1-c0", "target_participant": "$p2"});
+        movement.payload = json!({"retained_connid": "a1-c0", "target_participant": "$p2", "candidate_connid": "a2-c0", "policy_ref": "$record:p"});
         let case = case(vec![movement]);
         let mut early = seen(0, refused("forbidden"));
         let pre = |pairs: &[(&str, &str)]| {
@@ -947,11 +958,19 @@ mod tests {
                     .collect(),
             })
         };
-        early.pre = pre(&[("a0-c0", "ready"), ("a1-c0", "ready"), ("a2-c0", "ready")]);
+        early.pre = pre(&[
+            ("a0-c0", "ready"),
+            ("a1-c0", "ready"),
+            ("a2-c0", "prepared"),
+        ]);
         assert_eq!(checks(&case, &[early.clone()]), ["C3"]);
         for missing in [
             pre(&[("a0-c0", "ready"), ("a1-c0", "ready")]),
-            pre(&[("a0-c0", "ready"), ("a1-c0", "retired"), ("a2-c0", "ready")]),
+            pre(&[
+                ("a0-c0", "ready"),
+                ("a1-c0", "retired"),
+                ("a2-c0", "prepared"),
+            ]),
             pre(&[
                 ("a0-c0", "preparing"),
                 ("a1-c0", "ready"),
@@ -998,13 +1017,25 @@ mod tests {
     }
     #[test]
     fn c3_a_movement_before_the_session_is_active_is_not_denied() {
-        let case = case(vec![step("session.handoff", Some("a"))]);
+        let mut handoff = step("session.handoff", Some("a"));
+        // Without a waiting device and its preparation record a denial may
+        // be right, whatever the state.
         let mut early = seen(0, refused("forbidden"));
         early.pre = session("negotiating");
+        assert!(checks(&case(vec![handoff.clone()]), &[early.clone()]).is_empty());
+        handoff.payload = json!({"candidate_connid": "a1-c0", "policy_ref": "$record:p"});
+        let case = case(vec![handoff]);
+        let waiting = |state: &str| {
+            Some(Snapshot {
+                session: Some(state.into()),
+                connections: [("a1-c0".to_owned(), "prepared".to_owned())].into(),
+            })
+        };
+        early.pre = waiting("negotiating");
         assert_eq!(checks(&case, &[early.clone()]), ["C3"]);
         early.outcome = refused("not-ready");
         assert!(checks(&case, &[early.clone()]).is_empty());
-        early.pre = session("active");
+        early.pre = waiting("active");
         early.outcome = refused("forbidden");
         assert!(checks(&case, &[early]).is_empty());
     }

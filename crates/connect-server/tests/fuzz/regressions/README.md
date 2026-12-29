@@ -12,5 +12,5 @@ the findings differ from the list in either direction. When a fault is repaired,
 Replay one file by hand:
 
     CONNECT_FUZZ_REPLAY=crates/connect-server/tests/fuzz/regressions/<name>.json \
-    CONNECT_FUZZ_TRACE=1 cargo test -p connect-server --features test-support \
+    CONNECT_FUZZ_TRACE=1 cargo test -p connect-server --features test-support,fault-injection \
       --test fuzz_commands explore -- --ignored --nocapture
