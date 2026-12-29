@@ -7259,6 +7259,9 @@
   "crates/connect-service/src/canonical_media/owner_program/credential.rs": {
    "pub(crate) fn stage_retained_telephone(": 1
   },
+  "crates/connect-service/src/canonical_media/owner_telephone/line.rs": {
+   "async fn receive_tones(self: &Arc<Self>) {": 1
+  },
   "crates/connect-service/src/canonical_membership.rs": {
    "pub(crate) async fn canonical_membership_held(": 6,
    "pub(crate) fn request(e: &Envelope) -> Result<Option<MembershipRequest>> {": 3
@@ -7317,7 +7320,8 @@
    "pub(crate) fn observation(": 2
   },
   "crates/connect-service/src/canonical_received_dtmf.rs": {
-   "async fn deliver_received_dtmf(": 1
+   "async fn deliver_received_dtmf(": 1,
+   "pub(crate) fn enqueue_received_dtmf(": 1
   },
   "crates/connect-service/src/canonical_receiver_video_release.rs": {
    "pub(crate) fn publish(": 3
@@ -7351,6 +7355,10 @@
    "pub(crate) fn correlated_cancel(e: &Envelope) -> bool {": 1,
    "pub(crate) fn run_admitted_member_command(": 1,
    "use connect_protocol::transitions::OperationRecord;": 5
+  },
+  "crates/connect-service/src/canonical_sip_signal.rs": {
+   "pub(crate) fn installed_signal_leg(&self, p: PublishedTelephone) -> Option<Installed> {": 1,
+   "pub(crate) fn subscribe(": 1
   },
   "crates/connect-service/src/canonical_subscriptions.rs": {
    ")?);\n}\n": 1,
@@ -7409,6 +7417,9 @@
   "crates/connect-service/src/session_runtime/ending/entry.rs": {
    "pub(crate) async fn http_session_end(": 2,
    "pub(crate) async fn signed_session_end(": 2
+  },
+  "crates/connect-service/src/session_runtime/publications/telephone.rs": {
+   "pub(crate) async fn committed_telephone(": 1
   },
   "crates/connect-service/src/session_runtime/replace_submit.rs": {
    "pub(crate) fn admission(": 1
@@ -7520,6 +7531,9 @@
    "pub fn delivery_sms(": 2,
    "pub fn receive_sms(&self, incoming: &crate::SmsObservation<'_>) -> Result<bool> {": 2
   },
+  "crates/connect-store/src/session_signal/evidence.rs": {
+   "pub(crate) fn recover(": 1
+  },
   "crates/connect-store/src/sip_legs.rs": {
    "pub(crate) fn status(c: &Connection, conversation_id: &str, id: &str) -> Result<SipLeg> {": 1
   },
@@ -7545,6 +7559,11 @@
    "fn execute_task_runtime_at(": 2,
    "fn execute_task_runtime_with(": 16,
    "pub fn execute_task_with_runtime(": 1
+  },
+  "crates/connect-store/src/transitions/received_dtmf.rs": {
+   "pub fn prepare_received_dtmf_waiting(": 1,
+   "pub fn try_record_received_dtmf_outcome_waiting(": 1,
+   "pub fn try_start_received_dtmf_write_waiting(": 1
   },
   "crates/connect-store/src/user_delegation.rs": {
    "pub fn issue_user_delegation(": 2

@@ -3814,6 +3814,51 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    ],
    "service": [
     {
+     "symbol": "Line::receive_tones",
+     "path": "crates/connect-service/src/canonical_media/owner_telephone/line.rs",
+     "line": 204
+    },
+    {
+     "symbol": "SessionRuntime::committed_telephone",
+     "path": "crates/connect-service/src/session_runtime/publications/telephone.rs",
+     "line": 7
+    },
+    {
+     "symbol": "Runtime::installed_signal_leg",
+     "path": "crates/connect-service/src/canonical_sip_signal.rs",
+     "line": 76
+    },
+    {
+     "symbol": "Installed::subscribe",
+     "path": "crates/connect-service/src/canonical_sip_signal.rs",
+     "line": 31
+    },
+    {
+     "symbol": "Runtime::enqueue_received_dtmf",
+     "path": "crates/connect-service/src/canonical_received_dtmf.rs",
+     "line": 64
+    },
+    {
+     "symbol": "Store::prepare_received_dtmf_waiting",
+     "path": "crates/connect-store/src/transitions/received_dtmf.rs",
+     "line": 431
+    },
+    {
+     "symbol": "Store::try_start_received_dtmf_write_waiting",
+     "path": "crates/connect-store/src/transitions/received_dtmf.rs",
+     "line": 660
+    },
+    {
+     "symbol": "Store::try_record_received_dtmf_outcome_waiting",
+     "path": "crates/connect-store/src/transitions/received_dtmf.rs",
+     "line": 700
+    },
+    {
+     "symbol": "Index::recover",
+     "path": "crates/connect-store/src/session_signal/evidence.rs",
+     "line": 455
+    },
+    {
      "symbol": "Runtime::deliver_native_dtmf",
      "path": "crates/connect-service/src/canonical_native_dtmf.rs",
      "line": 662
@@ -3846,7 +3891,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "line": 338
     }
    ],
-   "notes": "Deliver route-authorized observed tone evidence to the selected endpoint.",
+   "notes": "Deliver an authorized observed tone to the selected endpoint. A moved SIP line becomes a source only after publication. The original audience and current permissions constrain each delivery.",
    "profile": {
     "owner": "Native observation",
     "scope": "Route-authorized digits arrive through the authenticated native ordered reader. This is a receive-only signal. No SDK mutation, playback guarantee or synthetic receipt is implied.",
@@ -3863,7 +3908,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    },
    "gaps": [],
    "chart": [],
-   "flow": "notice"
+   "flow": "signal"
   },
   {
    "verb": "recording.vcon-ready",

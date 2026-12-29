@@ -1009,7 +1009,7 @@
     "contracts/openapi-record-mutations.json": "31e79a18676ac0a0f54cf53b5d8ca293b3def6d1826964f5e5b29e251f0b1809",
     "contracts/openapi-routing.json": "e7552260fde3611599353f2e5313592fd37b425045355a60465c8dab567ad800",
     "contracts/openapi-session-decisions.json": "ceaaf8c6023ad04f3a121008f3212a47f7708f1eec07004f9054bd49348f3acb",
-    "contracts/private-consultation.md": "1c7a64388c158fd6b6c22bdb296f0e92470632ca0bce093677b83cc93c40e677",
+    "contracts/private-consultation.md": "1310ebe9c4899b1e425157eb78303ba58d5e4ff00b40208714876bde0ba5042e",
     "contracts/schemas/enrollment-1.schema.json": "b116122966377a3ccba7d8f664df7d935746a41f8059f838612cb92a0bd8bfee",
     "contracts/schemas/native-activation-cut-1.schema.json": "a121c7007996a7c59c782ef4d34910424a5c2c4dc484b68a290b2bafdb1b5f3c",
     "contracts/schemas/replacement-decoder-readiness-1.schema.json": "c4d0162d286d6af8c617d2ba991a6b19729dceae54f9127fa0126f93131e622a",

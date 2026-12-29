@@ -448,10 +448,10 @@ def graph():
             note='SDK-local value, validation, accessor or handle. No independent server mutation assigned.'
         bound=[method] if method else []
         if key=='Session.answer_consultation':
-            refs.extend(['contracts/private-consultation.md:273', 'sdk/python/connect_sdk/sdk_connections.py:127',
+            refs.extend(['contracts/private-consultation.md:274', 'sdk/python/connect_sdk/sdk_connections.py:127',
                          'sdk/typescript/src/node_connections.ts:261', 'sdk/typescript/src/browser_sdk.ts:3131'])
         if key=='Connection.prepared_consultation':
-            refs.extend(['contracts/private-consultation.md:273', 'sdk/python/connect_sdk/sdk_connections.py:147',
+            refs.extend(['contracts/private-consultation.md:274', 'sdk/python/connect_sdk/sdk_connections.py:147',
                          'sdk/typescript/src/node_connections.ts:306'])
             note='Local record ID from the signed offer result. No grant or new command. The browser does not expose this field.'
         if key=='Session.codec_reconciliation':
