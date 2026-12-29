@@ -6,6 +6,8 @@ Use --additional --review DIR for a candidate from collect-consultation-proof.py
 additional array and its fingerprint to ADDITIONAL_PINS in the same change.
 Use --linked --review DIR for the separate signed linked handoff. Pin this
 projection under linked with LINKED_PIN only after independent review.
+Use --settled --review DIR for the separate pending move at return. Only
+an independently reviewed receipt may be added under settled with SETTLED_PIN.
 """
 import argparse
 from collections import defaultdict
@@ -29,6 +31,7 @@ LINUX = "e00052ee33303bd00429de31b952dffd0961589230056167660f86b6fb4282ed"
 SUPPLEMENT = "507b1162160771300cfb66ba9eea29df42530675e16a347a797f8da2c33a44ee"
 ADDITIONAL_PINS = ("bd864efc8533da54070e83efa682d87519a3129c7e0dfd1edb980bf2d1a55e38",)
 LINKED_PIN = "158ed0312980a871f202773b3c489494afb65eed91807bf3733fdd3e5f384554"
+SETTLED_PIN = None
 # Exact (tested commit, caller path) -> (reviewed current SHA-256, reviewer,
 # reason). A later edit needs fresh review. Never exempt YAML, Cargo, or the
 # test selectors. These approvals preserve historical execution links only.
@@ -97,6 +100,39 @@ LINKED_CALLERS = CALLERS | {
     "crates/connect-store/src/transitions/handoff_control.rs",
     "crates/connect-store/src/transitions/native_handoffs.rs",
 }
+# The move-at-return case additionally exercises actual signed device
+# replacement, HTTP preparation reads and native withdrawal after departure.
+SETTLED_CALLERS = ADDITIONAL_CALLERS | {
+    "crates/connect-client/src/canonical.rs",
+    "crates/connect-client/src/canonical/calls.rs",
+    "crates/connect-client/src/canonical/http.rs",
+    "crates/connect-server/tests/behaviour/replace_support.rs",
+    "crates/connect-server/tests/support/canonical_listener_fixture.rs",
+    "crates/connect-server/tests/support/canonical_native_connections/identities.rs",
+    "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/decoded_readiness/audio.rs",
+    "crates/connect-service/src/lib.rs",
+    "crates/connect-service/src/canonical_operations.rs",
+    "crates/connect-service/src/canonical_operations/preparation.rs",
+    "crates/connect-service/src/canonical_transitions.rs",
+    "crates/connect-service/src/canonical_media/owner_revocation.rs",
+    "crates/connect-service/src/canonical_replacement.rs",
+    "crates/connect-service/src/session_runtime.rs",
+    "crates/connect-service/src/session_runtime/attachments.rs",
+    "crates/connect-service/src/session_runtime/replace/admission.rs",
+    "crates/connect-service/src/session_runtime/replace/settlement.rs",
+    "crates/connect-service/src/session_runtime/replace_adapter.rs",
+    "crates/connect-service/src/session_runtime/replace_preparation.rs",
+    "crates/connect-service/src/session_runtime/replace_submit.rs",
+    "crates/connect-service/src/session_runtime/routed_carriers.rs",
+    "crates/connect-service/src/session_runtime/shadow_replace.rs",
+    "crates/connect-session-runtime/src/session.rs",
+    "crates/connect-session-runtime/src/session/admission.rs",
+    "crates/connect-session-runtime/src/session/topology.rs",
+    "crates/connect-session-runtime/src/session/appearance.rs",
+    "crates/connect-store/src/sessions.rs",
+    "crates/connect-store/src/runtime_membership/snapshots.rs",
+    "crates/connect-store/src/transitions/native_replacements.rs",
+}
 OBSERVED = {"ORCH-CONSULT/cancel-preparing", "ORCH-CONSULT/consult.refused",
             "ORCH-CONSULT/handoff-published", "ORCH-CONSULT/prepare-deadline-preparing",
             "ORCH-HANDOFF/begin-linked-heard"}
@@ -146,7 +182,8 @@ def replay(directory, linux, live):
         data = (directory / name).read_bytes()
         require(digest(data) == stored["sha256"], "Wrong server log " + name)
         found = COLLECTOR["decisions"](data.decode(), selector, live,
-                                        linked=linux.get("case_set") == "linked")
+                                        linked=linux.get("case_set") == "linked",
+                                        settled=linux.get("case_set") == "settled")
         require(found == stored["decision_lines"], "Wrong decision attribution " + name)
 
 
@@ -169,15 +206,16 @@ def sources_current(linux, historical=True):
                 "Stale consultation binding " + path)
 
 
-def cohort(report, additional, linked):
-    case_set, cases = COLLECTOR["cohort"](additional, linked)
+def cohort(report, additional, linked, settled):
+    case_set, cases = COLLECTOR["cohort"](additional, linked, settled)
     require(report.get("case_set") == case_set, "Wrong consultation case set")
-    return cases, {"linked": LINKED_CALLERS, "additional": ADDITIONAL_CALLERS, None: CALLERS}[case_set]
+    return cases, {"linked": LINKED_CALLERS, "settled": SETTLED_CALLERS,
+                   "additional": ADDITIONAL_CALLERS, None: CALLERS}[case_set]
 
 
-def supplemental_rows(linux, pending, *, additional=False, linked=False, historical=True):
+def supplemental_rows(linux, pending, *, additional=False, linked=False, settled=False, historical=True):
     """Bind every decision to one exact compiled selector. Source paths are local."""
-    cases, callers = cohort(linux, additional, linked)
+    cases, callers = cohort(linux, additional, linked, settled)
     expected = [(suite, selector) for suite in cases for selector in cases[suite]]
     require([(r["suite"], r["selector"]) for r in linux["runs"]] == expected,
             "Incomplete or duplicate consultation selectors")
@@ -194,6 +232,10 @@ def supplemental_rows(linux, pending, *, additional=False, linked=False, histori
             COLLECTOR["linked_lines"](run["decision_lines"])
             require(pending.intersection(run["decision_lines"]) == {COLLECTOR["PHYSICAL"]},
                     "Wrong linked handoff coverage")
+        if settled:
+            COLLECTOR["settled_lines"](run["decision_lines"])
+            require(pending.intersection(run["decision_lines"]) == {COLLECTOR["ALONE"]},
+                    "Wrong move settlement coverage")
         for row in run["decision_lines"]:
             if row in pending:
                 additions[row].append(source)
@@ -202,12 +244,12 @@ def supplemental_rows(linux, pending, *, additional=False, linked=False, histori
     return dict(additions)
 
 
-def candidate(directory, live, pending, *, additional=False, linked=False):
+def candidate(directory, live, pending, *, additional=False, linked=False, settled=False):
     """Replay a complete capture before offering a redacted projection for review."""
     raw = (directory / "results.json").read_bytes()
     report = json.loads(raw, object_pairs_hook=unique)
     require(re.fullmatch("[0-9a-f]{40}", report["commit"]), "Invalid revision")
-    cases, callers = cohort(report, additional, linked)
+    cases, callers = cohort(report, additional, linked, settled)
     require(sorted(pending) == report["open"], "Different Open consultation rows")
     build = ["cargo", "test", "--locked", "-p", "connect-server", "--features", "test-support",
              "--no-run", "--message-format=json"]
@@ -223,12 +265,13 @@ def candidate(directory, live, pending, *, additional=False, linked=False):
     linux["sources"] = dict(report["sources"])
     for path in callers:
         linux["sources"][path] = tested_digest(report["commit"], path)
-    if additional or linked:
+    if additional or linked or settled:
         linux["case_set"] = report["case_set"]
     linux["report_sha256"] = digest(raw)
     linux["runs"] = [{key: run[key] for key in ("suite", "selector", "source", "decision_lines", "sha256")}
                      for run in report["runs"]]
-    additions = supplemental_rows(linux, pending, additional=additional, linked=linked, historical=False)
+    additions = supplemental_rows(linux, pending, additional=additional, linked=linked,
+                                  settled=settled, historical=False)
     for path, sha in {**report["inputs"], **report["sources"]}.items():
         require(tested_digest(report["commit"], path) == sha, "Wrong tested source " + path)
     require(additions and additions == report["review_candidates"] and
@@ -281,14 +324,15 @@ def verify(proof, live, directory=None):
             "Missing or unreviewed additional receipt")
     reviewed = [(proof.get("supplement"), SUPPLEMENT, None)]
     reviewed.extend((item, pin, "additional") for item, pin in zip(extra_receipts, ADDITIONAL_PINS, strict=True))
-    require(("linked" in proof) == (LINKED_PIN is not None), "Missing or unreviewed linked receipt")
-    if LINKED_PIN is not None:
-        reviewed.append((proof["linked"], LINKED_PIN, "linked"))
+    for name, pin in (("linked", LINKED_PIN), ("settled", SETTLED_PIN)):
+        require((name in proof) == (pin is not None), f"Missing or unreviewed {name} receipt")
+        if pin is not None:
+            reviewed.append((proof[name], pin, name))
     for supplement, pin, case_set in reviewed:
         require(fingerprint(supplement) == pin, "Changed or unreviewed supplement")
         extra = supplement["linux"]
-        additions = supplemental_rows(extra, live - rows.keys(),
-                                      additional=case_set == "additional", linked=case_set == "linked")
+        additions = supplemental_rows(extra, live - rows.keys(), additional=case_set == "additional",
+                                      linked=case_set == "linked", settled=case_set == "settled")
         require(additions and additions == supplement["rows"], "Wrong supplemental coverage")
         require(all(run["decision_lines"].keys() <= live for run in extra["runs"]),
                 "Trace names an inactive consultation row")
@@ -315,10 +359,11 @@ if __name__ == "__main__":
     mode.add_argument("--review", type=Path, help="Print a candidate receipt for review. Never accepts evidence.")
     mode.add_argument("--log-dir", type=Path, help="Exported directory from collect-consultation-proof.py")
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--settled", action="store_true", help="Review the separate pending move at return")
     group.add_argument("--linked", action="store_true", help="Review the separate signed linked handoff")
     group.add_argument("--additional", action="store_true", help="Review the separate follow-up case set")
     args = parser.parse_args()
-    if (args.additional or args.linked) and not args.review:
+    if (args.additional or args.linked or args.settled) and not args.review:
         parser.error("Case selection requires --review DIR. --log-dir identifies pinned receipts by digest.")
     model = json.loads((ROOT / "orchestration/connect.yaml").read_text())
     retired = json.loads((ROOT / "orchestration/superseded-v2-rows.json").read_text())
@@ -326,7 +371,8 @@ if __name__ == "__main__":
     live -= set(retired["history_only"]) | {r["id"] for r in retired["rows"]}
     rows, observed = bindings(live, args.log_dir)
     if args.review:
-        proposal = candidate(args.review, live, live - rows.keys(), additional=args.additional, linked=args.linked)
+        proposal = candidate(args.review, live, live - rows.keys(), additional=args.additional,
+                             linked=args.linked, settled=args.settled)
         print(json.dumps(proposal, indent=2, sort_keys=True))
         raise SystemExit(0)
     mode = "Replayed exported logs" if args.log_dir else "Checked pinned links only"

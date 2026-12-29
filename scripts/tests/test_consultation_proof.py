@@ -146,6 +146,52 @@ class ConsultationProof(unittest.TestCase):
         with self.assertRaises(ValueError):
             read(a, setup[-1], b, end, prefix=setup[:-1])
 
+    def test_pending_move_requires_one_return_before_unique_settlement(self):
+        cases = collector["SETTLED"]
+        self.assertEqual(sum(map(len, cases.values())), 1)
+        suite, (selector,) = next(iter(cases.items()))
+        for other in ("CASES", "ADDITIONAL", "LINKED"):
+            with self.assertRaisesRegex(ValueError, "Unknown consultation selector"):
+                collector["binding"](suite, selector, collector[other])
+        for flag in ("additional", "linked"):
+            with self.assertRaisesRegex(ValueError, "Mixed"):
+                collector["cohort"](settled=True, **{flag: True})
+        order = collector["SETTLED_ROWS"]
+        self.assertEqual(order[-3:], ("ORCH-RETURN/begin", "ORCH-RETURN/restored-with-agent",
+                                      "ORCH-CONSULT/move-settled-remote-alone"))
+        template = LOG.splitlines()[6]
+        direct = "ORCH-RETURN/restored-remote-alone"
+
+        def read(rows, *, other=None, request=None):
+            block = []
+            for row in rows:
+                line = template.replace(ROW, row)
+                if row == other:
+                    line = line.replace("original=consult", "original=other")
+                if row != request:
+                    line = line.replace("asked=true", "asked=false")
+                block.append(line)
+            raw = LOG.replace("example", selector).replace(template, "\n".join(block))
+            return collector["decisions"](raw, selector, set(order) | {direct}, settled=True)
+
+        self.assertEqual(read(order), {row: [i] for i, row in enumerate(order, 7)})
+        for i, row in enumerate(order):
+            with self.subTest(row=row), self.assertRaises(ValueError):
+                read(order, other=row)
+            with self.assertRaises(ValueError):
+                read(order, request=row)
+            with self.assertRaises(ValueError):
+                read(order[:i] + order[i + 1:])
+            with self.assertRaises(ValueError):
+                read(order[:i] + (row,) + order[i:])
+            if i:
+                swapped = list(order)
+                swapped[i], swapped[i - 1] = swapped[i - 1], swapped[i]
+                with self.assertRaises(ValueError):
+                    read(swapped)
+        with self.assertRaises(ValueError):
+            read((*order[:-2], direct, order[-1]))
+
     def test_another_module_cannot_supply_a_nested_test(self):
         suite = "behaviour_private_consultation"
         selector = next(s for s in collector["CASES"][suite] if "::" in s)
@@ -169,8 +215,9 @@ class ReviewedConsultationProof(unittest.TestCase):
     def test_distinct_tests_and_multiple_decisions(self):
         rows, linux = self.verify(self.proof, self.live)
         later = list(self.proof.get("additional", []))
-        if "linked" in self.proof:
-            later.append(self.proof["linked"])
+        for name in ("linked", "settled"):
+            if name in self.proof:
+                later.append(self.proof[name])
         self.assertEqual(len(linux), 17 + sum(len(extra["rows"]) for extra in later))
         for extra in later:
             for row in extra["rows"]:
@@ -310,6 +357,48 @@ class ReviewedConsultationProof(unittest.TestCase):
         del linux["sources"][path]
         with self.assertRaisesRegex(ValueError, "source inventory"):
             resolve(linux, {target}, linked=True)
+
+    def test_settled_does_not_accept_linked_receipt_even_if_relabelled(self):
+        with patch.dict(self.proof, settled=self.proof["linked"]):
+            with patch.dict(self.verify.__globals__, SETTLED_PIN=None):
+                with self.assertRaisesRegex(ValueError, "unreviewed settled"):
+                    self.verify(self.proof, self.live)
+            with patch.dict(self.verify.__globals__, SETTLED_PIN=self.checker["LINKED_PIN"]):
+                with self.assertRaisesRegex(ValueError, "Wrong consultation case set"):
+                    self.verify(self.proof, self.live)
+        linux = dict(self.proof["linked"]["linux"], case_set="settled")
+        with self.assertRaisesRegex(ValueError, "Incomplete or duplicate"):
+            self.checker["supplemental_rows"](linux, self.pending, settled=True)
+
+    def test_settled_requires_exact_replacement_and_return_sources(self):
+        suite, (selector,) = next(iter(collector["SETTLED"].items()))
+        source = collector["binding"](suite, selector, collector["SETTLED"])
+        self.assertEqual(source, f"crates/connect-server/tests/{suite}.rs#{selector}")
+        paths = self.checker["SETTLED_CALLERS"] | {source.split("#")[0]}
+        lines = {row: [n] for n, row in enumerate(collector["SETTLED_ROWS"], 1)}
+        target = collector["ALONE"]
+        run = dict(suite=suite, selector=selector, source=source, decision_lines=lines)
+        linux = dict(self.proof["linux"], case_set="settled", runs=[run], binaries={suite: "a" * 64},
+                     sources={p: self.checker["digest"]((ROOT / p).read_bytes()) for p in paths})
+        resolve = self.checker["supplemental_rows"]
+        self.assertEqual(resolve(linux, {target}, settled=True), {target: [source]})
+        for wrong in (set(), {target, "ORCH-RETURN/restored-with-agent"}):
+            with self.assertRaisesRegex(ValueError, "Wrong move settlement coverage"):
+                resolve(linux, wrong, settled=True)
+        with self.assertRaisesRegex(ValueError, "Wrong consultation case set"):
+            resolve(linux, {target}, linked=True)
+        for file in ("canonical_consultation_return.rs", "canonical_media/owner_revocation.rs",
+                     "session_runtime/attachments.rs", "session_runtime/replace_adapter.rs"):
+            path = "crates/connect-service/src/" + file
+            self.assertIn(path, paths)
+            with patch.dict(linux["sources"], {path: "f" * 64}):
+                with self.assertRaisesRegex(ValueError, "Stale consultation"):
+                    resolve(linux, {target}, settled=True)
+        with patch.dict(lines, {target: [6]}), self.assertRaisesRegex(ValueError, "before move settlement"):
+            resolve(linux, {target}, settled=True)
+        del linux["sources"][path]
+        with self.assertRaisesRegex(ValueError, "source inventory"):
+            resolve(linux, {target}, settled=True)
 
     def test_reviewed_drift_is_historical_per_revision_file_and_reviewer_only(self):
         check = self.checker["sources_current"]

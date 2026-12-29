@@ -2,8 +2,9 @@
 """Collect Linux aarch64 server consultation traces for independent review.
 
 After scripts/prepare-dependencies.sh, run python3 scripts/collect-consultation-proof.py
-in a clean checkout. Use --additional for the separate follow-up selectors
-or --linked for the signed, heard handoff and replay.
+in a clean checkout. Use --additional for the separate follow-up selectors,
+--linked for signed handoff and replay, or --settled for a pending device move
+at the end of a private consultation.
 Exit 0 means the selected tests produced attributable traces. Unobserved rules
 stay open. Collection never edits the proof list or master index.
 """
@@ -79,6 +80,11 @@ ADDITIONAL = {
 LINKED = {
     "behaviour_linked_handoff": ["a_heard_private_consultation_transfers_the_same_call"],
 }
+SETTLED = {
+    "behaviour_move_settled": [
+        "a_departing_agent_with_a_pending_move_leaves_the_caller_alone_after_return",
+    ],
+}
 # Only the second admission is new coverage. Its co-observed durable admission,
 # setup and publication must belong to the same consultation in this run.
 PHYSICAL = "ORCH-HANDOFF/begin-linked-ephemeral-heard"
@@ -89,6 +95,11 @@ LINKED_SETUP = (
     "ORCH-CONSULT/consult.prepared", "ORCH-CONSULT/applied-parties-present",
 )
 LINKED_ROWS = {*LINKED_SETUP, DURABLE, PHYSICAL, PUBLISHED}
+# The Session keeps a public consultation after return only when the agent
+# still has a move in progress. A return directly to an alone remote, or an
+# unrelated later consultation, cannot qualify the move settlement.
+ALONE = "ORCH-CONSULT/move-settled-remote-alone"
+SETTLED_ROWS = (*LINKED_SETUP, "ORCH-RETURN/begin", "ORCH-RETURN/restored-with-agent", ALONE)
 MODULES = {
     ("behaviour_private_consultation", "private_switch_faults"): "behaviour/private_switch_faults.rs",
     ("behaviour_consultation_reservation", "reservation_loss"): "behaviour/reservation_loss.rs",
@@ -161,19 +172,31 @@ def artifacts(output, cases=CASES):
     return binaries
 
 
-def linked_lines(found):
-    """The two admission observations can race, but both precede publication."""
-    if (found.keys() != LINKED_ROWS
+def exact_order(found, expected):
+    if (found.keys() != set(expected)
             or any(not isinstance(lines, list) or len(lines) != 1
                    or type(lines[0]) is not int or lines[0] < 1 for lines in found.values())
-            or len({lines[0] for lines in found.values()}) != len(LINKED_ROWS)
-            or sorted(found, key=lambda row: found[row][0])[:len(LINKED_SETUP)] != list(LINKED_SETUP)
-            or max(found[DURABLE][0], found[PHYSICAL][0]) >= found[PUBLISHED][0]):
+            or len({lines[0] for lines in found.values()}) != len(expected)):
+        return ()
+    return tuple(sorted(found, key=lambda row: found[row][0]))
+
+
+def linked_lines(found):
+    """The two admission observations can race, but both precede publication."""
+    order = exact_order(found, LINKED_ROWS)
+    if order[:len(LINKED_SETUP)] != LINKED_SETUP or order[-1] != PUBLISHED:
         raise ValueError("Expected one linked consultation and two admissions before publication")
 
 
-def decisions(raw, selector, live, *, linked=False):
+def settled_lines(found):
+    if exact_order(found, SETTLED_ROWS) != SETTLED_ROWS:
+        raise ValueError("Expected one restoration with agent before move settlement")
+
+
+def decisions(raw, selector, live, *, linked=False, settled=False):
     """Accept the named libtest success block only, never a test name or fixture dump."""
+    if linked and settled:
+        raise ValueError("Mixed consultation case sets")
     lines = re.sub(r"\x1b\[[0-9;]*m", "", raw).splitlines()
     header = f"---- {selector} stdout ----"
     results = [line for line in lines if line.startswith("test result:")]
@@ -208,35 +231,41 @@ def decisions(raw, selector, live, *, linked=False):
                 or not match or match[2] not in live):
             raise ValueError(f"Unexpected server decision on line {number}")
         original, row, asked = match.groups()
-        if linked and asked != "false":
-            raise ValueError("Unexpected request during linked handoff")
+        if (linked or settled) and asked != "false":
+            raise ValueError("Unexpected request during consultation")
         originals.add(original)
         found.setdefault(row, []).append(number)
+    if (linked or settled) and len(originals) != 1:
+        raise ValueError("Expected one consultation original")
     if linked:
-        if len(originals) != 1:
-            raise ValueError("Expected one consultation original for linked handoff")
         linked_lines(found)
+    if settled:
+        settled_lines(found)
     if not found:
         raise ValueError("No server decisions in test output")
     return found
 
 
-def cohort(additional=False, linked=False):
-    if linked and additional:
+def cohort(additional=False, linked=False, settled=False):
+    if sum((additional, linked, settled)) > 1:
         raise ValueError("Mixed consultation case sets")
+    if settled:
+        return "settled", SETTLED
     if linked:
         return "linked", LINKED
     return ("additional", ADDITIONAL) if additional else (None, CASES)
 
 
-def collect(directory, report, additional=False, *, linked=False):
-    case_set, cases = cohort(additional, linked)
+def collect(directory, report, additional=False, *, linked=False, settled=False):
+    case_set, cases = cohort(additional, linked, settled)
     if case_set:
         report["case_set"] = case_set
     commit = report["commit"] = revision()
     live, pending = rules()
     if linked and pending.intersection(LINKED_ROWS) != {PHYSICAL}:
         raise ValueError("Expected only the linked physical admission open in this case")
+    if settled and pending.intersection(SETTLED_ROWS) != {ALONE}:
+        raise ValueError("Expected only move settlement open in this case")
     report["open"] = sorted(pending)
     report["inputs"] = {str(p): sha(ROOT / p) for p in (MASTER, MODEL, Path("Cargo.lock"))}
     sources = {TESTS / f"{suite}.rs" for suite in cases}
@@ -278,7 +307,8 @@ def collect(directory, report, additional=False, *, linked=False):
                                                  stdout=output, stderr=subprocess.STDOUT, timeout=180).returncode
                 if run["exit"]:
                     raise ValueError(f"Exit {run['exit']}")
-                rows = run["decision_lines"] = decisions(log.read_text(), selector, live, linked=linked)
+                rows = run["decision_lines"] = decisions(
+                    log.read_text(), selector, live, linked=linked, settled=settled)
                 for row in pending.intersection(rows):
                     candidates.setdefault(row, []).append(source)
             except (ValueError, subprocess.TimeoutExpired) as error:
@@ -302,6 +332,7 @@ def main():
         raise SystemExit("Linux aarch64 required")
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--settled", action="store_true", help="Collect only the pending move at return")
     group.add_argument("--linked", action="store_true", help="Collect only the signed linked handoff")
     group.add_argument("--additional", action="store_true", help="Collect the separate follow-up suite only")
     args = parser.parse_args()
@@ -312,7 +343,7 @@ def main():
     report = {"platform": platform.platform(), "machine": platform.machine(),
               "started": time.time(), "complete": False}
     try:
-        collect(directory, report, args.additional, linked=args.linked)
+        collect(directory, report, args.additional, linked=args.linked, settled=args.settled)
         report["complete"] = True
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         report["error"] = str(error)
