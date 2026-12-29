@@ -4,6 +4,10 @@ use super::*;
 use connect_client::canonical::CanonicalHttpClient;
 use connect_protocol::connection_control::OfferIntent;
 
+#[path = "telephone_moved_identity.rs"]
+mod moved_identity;
+#[path = "telephone_moved_recovery.rs"]
+mod moved_recovery;
 #[path = "telephone_two_receivers.rs"]
 mod two_receivers;
 

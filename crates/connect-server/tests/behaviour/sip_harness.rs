@@ -92,6 +92,8 @@ pub struct Phone {
     pub methods: Arc<Mutex<Vec<Method>>>,
     /// Call-IDs of every INVITE received (re-INVITEs included).
     pub invites: Arc<Mutex<Vec<String>>>,
+    /// Call-IDs received on INFO requests. Never retain the tone body.
+    pub info_calls: Arc<Mutex<Vec<String>>>,
     /// Final responses the server sent to our own requests: (CSeq method, status).
     pub responses: Arc<Mutex<Vec<(String, u16)>>>,
     info_finals: tokio::sync::broadcast::Sender<InfoFinal>,
@@ -141,6 +143,7 @@ impl Phone {
         let dialog = Arc::new(Mutex::new(None::<Dialog>));
         let methods = Arc::new(Mutex::new(Vec::new()));
         let invites = Arc::new(Mutex::new(Vec::new()));
+        let info_calls = Arc::new(Mutex::new(Vec::new()));
         let responses = Arc::new(Mutex::new(Vec::new()));
         let (info_finals, _) = tokio::sync::broadcast::channel(16);
         let method_seen = Arc::new(tokio::sync::Notify::new());
@@ -165,6 +168,7 @@ impl Phone {
             let dialog = dialog.clone();
             let methods = methods.clone();
             let invites = invites.clone();
+            let info_calls = info_calls.clone();
             let responses = responses.clone();
             let info_finals = info_finals.clone();
             let method_seen = method_seen.clone();
@@ -228,6 +232,12 @@ impl Phone {
                             continue;
                         }
                     };
+                    if request.method() == Method::Info {
+                        info_calls
+                            .lock()
+                            .unwrap()
+                            .push(request.call_id().unwrap().value());
+                    }
                     methods.lock().unwrap().push(request.method());
                     method_seen.notify_waiters();
                     if Arc::ptr_eq(wire, &elsewhere) {
@@ -392,6 +402,7 @@ impl Phone {
             dialog,
             methods,
             invites,
+            info_calls,
             responses,
             info_finals,
             method_seen,
