@@ -1,6 +1,7 @@
 """Synthetic trees and result files. No product test runs."""
 
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -266,7 +267,7 @@ class NamedEvidence(unittest.TestCase):
         # A result that does not say the recording switch was unset is no final evidence, also
         # when its command happens to hold the words.
         said = out / "connect-server--gate9_sample_program.tsv"
-        said.write_text(text.replace(named_evidence.JUDGED + " command", "command " + named_evidence.JUDGED + ";"))
+        said.write_text(re.sub(re.escape(named_evidence.JUDGED) + r" (place \S+ arch \S+) command", r"\1 command " + named_evidence.JUDGED + ";", text))
         self.assertEqual(final(), ["RESULT DOES NOT SAY THAT THE RECORDING SWITCH WAS UNSET"])
         said.write_text(text)
         (out / "logs").mkdir()
@@ -495,6 +496,41 @@ class NamedEvidence(unittest.TestCase):
             path.write_text(bad)
             with self.assertRaises(SystemExit):
                 named_evidence.read_exceptions(str(path))
+
+    def test_a_split_run_takes_each_result_only_from_its_programs_place(self):
+        assigned = {("connect-server", "here"): "guest", ("connect-store", "there"): "cloud"}
+        head = "# {} commit " + COMMIT + " tree " + TREE + " listed 1 results " + "0" * 64 + " {}command cargo test\nt\tpass\n"
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "a.tsv").write_text(head.format("connect-server--here", "place guest arch aarch64 "))
+            (root / "b.tsv").write_text(head.format("connect-store--there", "place guest arch aarch64 "))  # moved
+            (root / "c.tsv").write_text(head.format("connect-store--nowhere", "place cloud arch x86_64 "))
+            (root / "d.tsv").write_text(head.format("connect-server--unsaid", ""))
+            problems = []
+            read = named_evidence.read_results([folder], COMMIT, TREE, None, problems,
+                                               assigned={**assigned, ("connect-server", "unsaid"): "guest"})
+            self.assertEqual(sorted(read), [("connect-server", "here")])
+            self.assertEqual(sorted(line.split("\t")[0] for line in problems),
+                             ["RESULT NOT FROM ITS PLACE (cloud)", "RESULT NOT FROM ITS PLACE (guest)", "RESULT OF A PROGRAM WITHOUT A PLACE"])
+            # A second result file for one program stops the check, whatever the folders.
+            other = root / "second"
+            other.mkdir()
+            (other / "a.tsv").write_text(head.format("connect-server--here", "place guest arch aarch64 "))
+            with self.assertRaises(SystemExit):
+                named_evidence.read_results([folder, str(other)], COMMIT, TREE, None, [], assigned=assigned)
+
+    def test_every_program_of_the_runner_has_exactly_one_place(self):
+        assigned = named_evidence.places(str(SCRIPTS.parent))
+        self.assertEqual(set(assigned.values()), {"guest", "cloud"})
+        env = {k: v for k, v in os.environ.items() if k != "CONNECT_TEST_RECORDS_SILENCE"}
+        runner = [sys.executable, str(SCRIPTS / "run-named-evidence.py"), "--list"]
+        count = lambda more: sum(" cargo test " in " " + line for line in subprocess.run(
+            runner + more, capture_output=True, text=True, env=env).stdout.splitlines())
+        whole = count([])
+        self.assertEqual(whole, len(assigned))
+        self.assertEqual(count(["--place", "guest"]) + count(["--place", "cloud"]), whole)
+        # Everything of the server and the service stays in the gate's own guest.
+        self.assertTrue(all(place == "guest" for (crate, _), place in assigned.items() if crate in ("connect-server", "connect-service")))
 
     def test_results_must_belong_to_the_commit_and_hold_the_whole_listing(self):
         root = Path(tempfile.mkdtemp())

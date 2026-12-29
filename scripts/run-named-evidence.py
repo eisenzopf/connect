@@ -28,11 +28,17 @@ the run ends with scripts/check-named-evidence-ran.py --final on DIR and exits w
 --only crate--program (may repeat) runs a part, for machines that share the work; the final check is
 then made once over all the directories:  check-named-evidence-ran.py --final --results A --results B.
 --list prints the commands and runs nothing.
+
+--place NAME runs the programs that scripts/fixtures/confirming-run-places.tsv gives to NAME (two Linux
+machines share the last step; the file is committed before the run). Each result file says "place NAME arch
+<machine>". The final check, made once over both directories, refuses a result that is not from its
+program's place and stops on a second result file for one program; a red program is never moved.
 """
 import argparse
 import hashlib
 import json
 import os
+import platform
 import shlex
 import subprocess
 import sys
@@ -64,11 +70,11 @@ def command(crate, program, threads):
             "--", f"--test-threads={threads}"]
 
 
-def result_file(crate, program, commit, tree, listed, states, ran, digest):
+def result_file(crate, program, commit, tree, listed, states, ran, digest, place="one"):
     """The text of one result file. `states` is what libtest's file said; a listed test it does not
     hold did not finish and is a failure."""
     lines = [f"# {crate}--{program} commit {commit} tree {tree} listed {len(listed)} results {digest} "
-             f"{named_evidence.JUDGED} command {ran}"]
+             f"{named_evidence.JUDGED} place {place} arch {platform.machine()} command {ran}"]
     lines += [f"{name}\t{states.get(name, 'fail')}" for name in listed]
     return "\n".join(lines) + "\n"
 
@@ -81,6 +87,7 @@ def main():
     parser.add_argument("--repo", default=ROOT)
     parser.add_argument("--exceptions", default=os.path.join(ROOT, "scripts", "fixtures", "named-evidence-exceptions.tsv"))
     parser.add_argument("--only", action="append", default=[], help="crate--program; may repeat")
+    parser.add_argument("--place", help="run only the programs that scripts/fixtures/confirming-run-places.tsv gives to this place")
     parser.add_argument("--threads", type=int, default=1)
     parser.add_argument("--time-limit", type=int, default=3600, help="seconds per program")
     parser.add_argument("--before-final", action="append", default=[], help="a command that must exit 0; may repeat")
@@ -104,6 +111,16 @@ def main():
         wanted = [key for key in wanted if f"{key[0]}--{key[1]}" in args.only]
     for crate, program in ([] if args.only else not_run):
         print(f"NOT RUN since the migration\t{crate}--{program}\tnot built and not run: taken out by a signed line; the check prints it as not run", flush=True)
+    if args.place:
+        assigned = named_evidence.places(args.repo)
+        if assigned is None:
+            parser.error(f"--place needs {named_evidence.PLACES}")
+        without = [f"{crate}--{program}" for crate, program in wanted if (crate, program) not in assigned]
+        if without:
+            parser.error("no place for: " + ", ".join(without))
+        if args.place not in assigned.values():
+            parser.error(f"no program is given to place {args.place}")
+        wanted = [key for key in wanted if assigned[key] == args.place]
     if args.list:
         for crate, program in wanted:
             print(" ".join([f"{k}={v}" for k, v in ENVIRONMENT.get((crate, program), {}).items()] + [shlex.join(command(crate, program, args.threads))]))
@@ -159,7 +176,7 @@ def main():
         with open(results, "rb") as handle:
             data = handle.read()
         states = named_evidence.read_run_log(data.decode(errors="replace"))
-        text = result_file(crate, program, commit, tree, listed, states, shlex.join(run), hashlib.sha256(data).hexdigest())
+        text = result_file(crate, program, commit, tree, listed, states, shlex.join(run), hashlib.sha256(data).hexdigest(), args.place or "one")
         with open(os.path.join(args.out, name + ".tsv"), "w") as handle:
             handle.write(text)
         counts = {state: sum(1 for test in listed if states.get(test, "fail") == state) for state in named_evidence.STATES}

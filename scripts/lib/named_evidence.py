@@ -42,6 +42,30 @@ OWNER_SIGNED = re.compile(r'(?:^|; *)owner \d{4}-\d{2}-\d{2} [^;\s][^;]*')
 MUST_RUN = "scripts/fixtures/confirming-run-programs.txt"
 
 
+# Where each program of the confirming run runs when the last step is split over two Linux places:
+# "crate--program<TAB>place". Committed before the run. Each program runs in exactly one place; a result file
+# says its place and its machine's architecture, and the final check refuses a result from another place.
+PLACES = "scripts/fixtures/confirming-run-places.tsv"
+
+
+def places(repo):
+    path = os.path.join(repo, PLACES)
+    if not os.path.isfile(path):
+        return None
+    out = {}
+    for number, line in enumerate(_read(path).splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        cols = line.split("\t")
+        if len(cols) != 2 or "--" not in cols[0] or not re.fullmatch(r'[a-z0-9-]+', cols[1]):
+            raise SystemExit(f"{path}:{number}: a line reads crate--program<TAB>place")
+        key = tuple(cols[0].split("--", 1))
+        if key in out:
+            raise SystemExit(f"{path}:{number}: {cols[0]} has a second place")
+        out[key] = cols[1]
+    return out
+
+
 def must_run(repo):
     path = os.path.join(repo, MUST_RUN)
     if not os.path.isfile(path):
@@ -86,7 +110,7 @@ def naming_files(repo):
     return seen
 
 
-def read_results(directories, commit=None, tree=None, not_before=None, problems=None, with_logs=False):
+def read_results(directories, commit=None, tree=None, not_before=None, problems=None, with_logs=False, assigned=None):
     """(crate, program) -> {test: state}. One file per program, written by the runner from the binary's own
     listing. First line:
 
@@ -138,6 +162,12 @@ def read_results(directories, commit=None, tree=None, not_before=None, problems=
                     wrong = "RESULT OLDER THAN THE COMMIT"
                 if not wrong and with_logs and JUDGED not in head.split(" command ", 1)[0]:
                     wrong = "RESULT DOES NOT SAY THAT THE RECORDING SWITCH WAS UNSET"
+                if not wrong and assigned is not None:
+                    said = re.search(r'\bplace ([a-z0-9-]+) arch (\S+)', head.split(" command ", 1)[0])
+                    if (crate, program) not in assigned:
+                        wrong = "RESULT OF A PROGRAM WITHOUT A PLACE"
+                    elif not said or said.group(1) != assigned[(crate, program)]:
+                        wrong = f"RESULT NOT FROM ITS PLACE ({assigned[(crate, program)]})"
                 if not wrong and with_logs:
                     log = os.path.join(os.path.dirname(path), "logs", os.path.basename(path)[:-4] + ".libtest.log")
                     carried = re.search(r'\bresults ([0-9a-f]{64})\b', head)
