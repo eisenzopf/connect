@@ -1000,6 +1000,81 @@ async fn transfer_cancelled_after_answer_before_confirmation_hangs_up_the_phone(
     host.finish().await;
 }
 
+/// An INVITE answer and receipt of BYE are identical in both cases. Only
+/// the BYE response proves teardown to the server. Keep the incumbent live
+/// through both outcomes and never send a second dial on replay.
+async fn cancel_answered_phone(phone: Phone, expected: &str) {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, phone).await;
+    let mut call = establish_call(&host).await;
+    let mut transfer = start_transfer(&host, &call, &route, "answered-before-digits").await;
+    route.phone.wait_for_call(Duration::from_secs(10)).await;
+    assert!(
+        route
+            .phone
+            .wait_for(Method::Ack, Duration::from_secs(5))
+            .await
+    );
+    route.phone.wait_for_private_audio().await;
+    let before = transfer.controller.status(&transfer.command).await.unwrap();
+    assert_eq!(state_of(&before), "preparing");
+    assert!(before.record_id.is_some());
+    let dial = route.phone.invites.lock().unwrap()[0].clone();
+    let invites = route.phone.count(Method::Invite);
+    cancel(
+        &mut transfer.controller,
+        &transfer.command,
+        "cancel-before-digits",
+    )
+    .await;
+    assert!(
+        route
+            .phone
+            .wait_for(Method::Bye, Duration::from_secs(5))
+            .await
+    );
+    let done = wait_terminal(&mut transfer.controller, &transfer.command).await;
+    assert_eq!(done.record_id, before.record_id);
+    assert!(done.revision >= before.revision);
+    assert_eq!(state_of(&done), expected);
+    let replay = transfer
+        .controller
+        .http
+        .transition(transfer.command.clone())
+        .await
+        .unwrap();
+    assert_eq!(replay.record_id, done.record_id);
+    assert_eq!(replay.revision, done.revision);
+    assert_eq!(state_of(&replay), expected);
+    assert_eq!(replay.problem, done.problem);
+    assert_eq!(replay.result, done.result);
+    drain(&mut call.remote).await;
+    drain(&mut call.old).await;
+    natives_still_talk(&mut call, "after answered cancellation and replay").await;
+    assert_eq!(route.phone.count(Method::Invite), invites);
+    assert_eq!(route.phone.calls(), 1);
+    assert_eq!(route.phone.count(Method::Cancel), 0);
+    assert!(route
+        .phone
+        .bye_calls
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|id| id == &dial));
+    close(call).await;
+    host.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn strict_cancel_after_answer_with_confirmed_bye_finishes_cancelled() {
+    cancel_answered_phone(Phone::new(true).await, "cancelled").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn strict_cancel_after_answer_with_lost_bye_final_stays_unknown() {
+    cancel_answered_phone(Phone::without_bye_final().await, "unknown").await;
+}
+
 // ---------------------------------------------------------------------------
 // DTMF confirmation
 // ---------------------------------------------------------------------------

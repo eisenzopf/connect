@@ -94,6 +94,8 @@ pub struct Phone {
     pub invites: Arc<Mutex<Vec<String>>>,
     /// Call-IDs received on INFO requests. Never retain the tone body.
     pub info_calls: Arc<Mutex<Vec<String>>>,
+    /// Call-IDs of inbound BYEs, including any retransmissions.
+    pub bye_calls: Arc<Mutex<Vec<String>>>,
     /// Final responses the server sent to our own requests: (CSeq method, status).
     pub responses: Arc<Mutex<Vec<(String, u16)>>>,
     info_finals: tokio::sync::broadcast::Sender<InfoFinal>,
@@ -132,15 +134,20 @@ impl Phone {
 
     /// A phone behind a carrier with its own rules for a running call.
     pub async fn behind(answer: bool, carrier: Carrier) -> Self {
-        Self::with_invite_final(answer, carrier, true).await
+        Self::with_lost_final(answer, carrier, None).await
     }
 
     /// Ring and acknowledge CANCEL but lose the final response to the INVITE.
     pub async fn without_invite_final() -> Self {
-        Self::with_invite_final(false, Carrier::default(), false).await
+        Self::with_lost_final(false, Carrier::default(), Some(Method::Invite)).await
     }
 
-    async fn with_invite_final(answer: bool, carrier: Carrier, send_final: bool) -> Self {
+    /// Answer and receive BYE, losing the reply even on a retransmission.
+    pub async fn without_bye_final() -> Self {
+        Self::with_lost_final(true, Carrier::default(), Some(Method::Bye)).await
+    }
+
+    async fn with_lost_final(answer: bool, carrier: Carrier, lost: Option<Method>) -> Self {
         let elsewhere = carrier.contact_at.unwrap_or("127.0.0.1");
         let elsewhere = Arc::new(UdpSocket::bind((elsewhere, 0)).await.unwrap());
         let media = carrier.audio_at.unwrap_or("127.0.0.1");
@@ -153,6 +160,7 @@ impl Phone {
         let methods = Arc::new(Mutex::new(Vec::new()));
         let invites = Arc::new(Mutex::new(Vec::new()));
         let info_calls = Arc::new(Mutex::new(Vec::new()));
+        let bye_calls = Arc::new(Mutex::new(Vec::new()));
         let responses = Arc::new(Mutex::new(Vec::new()));
         let (info_finals, _) = tokio::sync::broadcast::channel(16);
         let method_seen = Arc::new(tokio::sync::Notify::new());
@@ -178,6 +186,7 @@ impl Phone {
             let methods = methods.clone();
             let invites = invites.clone();
             let info_calls = info_calls.clone();
+            let bye_calls = bye_calls.clone();
             let responses = responses.clone();
             let info_finals = info_finals.clone();
             let method_seen = method_seen.clone();
@@ -247,6 +256,12 @@ impl Phone {
                             .unwrap()
                             .push(request.call_id().unwrap().value());
                     }
+                    if request.method() == Method::Bye {
+                        bye_calls
+                            .lock()
+                            .unwrap()
+                            .push(request.call_id().unwrap().value());
+                    }
                     // Publish the Call-ID before waking any INVITE observer,
                     // including for refusing and in-dialog responses.
                     if request.method() == Method::Invite {
@@ -301,6 +316,7 @@ impl Phone {
                         }
                     }
                     let mut response = match request.method() {
+                        Method::Bye if lost == Some(Method::Bye) => continue,
                         Method::Invite => {
                             if request.to().and_then(|to| to.tag()).is_none() {
                                 original = Some(request.clone());
@@ -389,7 +405,7 @@ impl Phone {
                     if request.method() == Method::Invite && answering {
                         answered.notify_one();
                     }
-                    if send_final && request.method() == Method::Cancel {
+                    if lost != Some(Method::Invite) && request.method() == Method::Cancel {
                         if let Some(original) = original.as_ref() {
                             let terminated = rvoip_sip_dialog::transaction::utils::response_builders::create_response(
                                 original,
@@ -410,6 +426,7 @@ impl Phone {
             methods,
             invites,
             info_calls,
+            bye_calls,
             responses,
             info_finals,
             method_seen,
@@ -469,6 +486,22 @@ impl Phone {
             "the server never called the phone"
         );
         assert!(self.calls() > 0, "missing Call-ID for observed INVITE");
+    }
+
+    /// The first private PCMU frame proves preparation has activated the
+    /// answered route. No confirmation digits have been sent.
+    pub async fn wait_for_private_audio(&self) {
+        let mut bytes = [0; 4096];
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let (n, _) = self.media.recv_from(&mut bytes).await.unwrap();
+                if rtp_payload(&bytes[..n]).is_some_and(|audio| !audio.is_empty()) {
+                    return;
+                }
+            }
+        })
+        .await
+        .expect("answered phone never received preparation audio");
     }
     fn in_dialog(
         &self,
