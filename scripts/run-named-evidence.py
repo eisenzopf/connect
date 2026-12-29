@@ -93,16 +93,20 @@ ENVIRONMENT = {("connect-server", "gate6_canonical_runtime"): {"RUST_MIN_STACK":
 def command(crate, program, threads):
     features = ["--features", FEATURES[crate]] if crate in FEATURES else []
     target = ["--lib"] if program == "lib" else ["--test", program]
-    return ["cargo", "test", "--locked", "--offline", "--no-fail-fast", "-p", crate, *features, *target,
-            "--", f"--test-threads={threads}"]
+    measurement = (crate, program) in named_evidence.RELEASE_MEASUREMENTS
+    profile = ["--release"] if measurement else []
+    output = ["--show-output"] if measurement else []
+    return ["cargo", "test", "--locked", "--offline", "--no-fail-fast", *profile, "-p", crate, *features, *target,
+            "--", *output, f"--test-threads={threads}"]
 
 
-def result_file(crate, program, commit, tree, listed, states, ran, digest, place="one", guest_run=None):
+def result_file(crate, program, commit, tree, listed, states, ran, digest, place="one", guest_run=None, measurement_digest=None):
     """The text of one result file. `states` is what libtest's file said; a listed test it does not
     hold did not finish and is a failure."""
     location = single_guest.stamp(guest_run) if guest_run else f"place {place} arch {platform.machine()}"
+    proof = f"measurement {measurement_digest} " if measurement_digest else ""
     lines = [f"# {crate}--{program} commit {commit} tree {tree} listed {len(listed)} results {digest} "
-             f"{named_evidence.JUDGED} {location} command {ran}"]
+             f"{proof}{named_evidence.JUDGED} {location} command {ran}"]
     lines += [f"{name}\t{states.get(name, 'fail')}" for name in listed]
     return "\n".join(lines) + "\n"
 
@@ -183,6 +187,7 @@ def main():
     limits = time_limits(args.repo)
     for crate, program in wanted:
         name = f"{crate}--{program}"
+        measurement = (crate, program) in named_evidence.RELEASE_MEASUREMENTS
         run = command(crate, program, args.threads)
         limit = limits.get(name, args.time_limit)
         env = dict(os.environ, **ENVIRONMENT.get((crate, program), {}))
@@ -199,6 +204,9 @@ def main():
                     and message.get("profile", {}).get("test") and (
                         "lib" in message["target"]["kind"] if program == "lib"
                         else message["target"]["name"] == program and "test" in message["target"]["kind"]):
+                if measurement and (message["profile"].get("debug_assertions") is not False
+                                    or "test-support" not in message.get("features", [])):
+                    raise SystemExit(f"{name} must be a release test binary with test-support")
                 binary = message["executable"]
         if built.returncode or not binary:
             print(f"NOT BUILT\t{name}\tno result file is written; the check reads the program as missing")
@@ -213,22 +221,38 @@ def main():
         results = os.path.join(args.out, "logs", name + ".libtest.log")
         if os.path.exists(results):
             os.remove(results)
-        with open(os.path.join(args.out, "logs", name + ".log"), "w") as log:
-            log.write(f"# {name} commit {commit} tree {tree} time limit {limit} s\n")
+        output = os.path.join(args.out, "logs", name + ".log")
+        with open(output, "w") as log:
+            stamp = f" run {guest_run}" if measurement and guest_run else ""
+            log.write(f"# {name} commit {commit} tree {tree} time limit {limit} s{stamp}\n")
             log.flush()
             try:
                 code = subprocess.run(run + ["--logfile", results], cwd=args.repo, env=env, stdout=log,
                                       stderr=subprocess.STDOUT, timeout=limit).returncode
             except subprocess.TimeoutExpired:
                 code = "time limit"
+            if measurement:
+                log.write(f"\n# cargo exit {code}\n")
+        report = None
+        if measurement:
+            with open(output, "rb") as handle:
+                report = hashlib.sha256(handle.read()).hexdigest()
         if not os.path.isfile(results):
             open(results, "w").close()
         with open(results, "rb") as handle:
             data = handle.read()
         states = named_evidence.read_run_log(data.decode(errors="replace"))
-        text = result_file(crate, program, commit, tree, listed, states, shlex.join(run), hashlib.sha256(data).hexdigest(), args.place or "one", guest_run)
-        with open(os.path.join(args.out, name + ".tsv"), "w") as handle:
+        text = result_file(crate, program, commit, tree, listed, states, shlex.join(run), hashlib.sha256(data).hexdigest(),
+                           args.place or "one", guest_run, report)
+        result_path = os.path.join(args.out, name + ".tsv")
+        with open(result_path, "w") as handle:
             handle.write(text)
+        if measurement:
+            issue = named_evidence.measurement_problem(result_path, text.partition("\n")[0], (crate, program),
+                                                       {test: states.get(test) for test in listed}, commit, tree)
+            if issue:
+                print(f"{issue}\t{name}", flush=True)
+                bad += 1
         if guest_run:
             files[name + ".tsv"] = hashlib.sha256(text.encode()).hexdigest()
         counts = {state: sum(1 for test in listed if states.get(test, "fail") == state) for state in named_evidence.STATES}

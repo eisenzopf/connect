@@ -187,6 +187,48 @@ def naming_files(repo):
     return seen
 
 
+# In a debug profile libtest lists these measurements but ignores every one.
+# The final check needs both the exact verdicts and the measured output.
+RELEASE_MEASUREMENTS = {
+    ("connect-durable", "pages"): {"pages_per_fact_v2_recipient_clustered_against_v3_seq_clustered",
+                                    "pages_per_fact_through_the_v3_writer"},
+    ("connect-durable", "wall_time"): {"ten_thousand_accept_finish_pairs"},
+}
+
+
+def measurement_problem(path, head, key, tests, commit, tree):
+    crate, program = key
+    expected = (f"cargo test --locked --offline --no-fail-fast --release -p {crate} --features test-support "
+                f"--test {program} -- --show-output --test-threads=1")
+    prefix, _, command = head.partition(" command ")
+    if command != expected:
+        return "MEASUREMENT WITHOUT ITS EXACT RELEASE COMMAND"
+    if not all(tests.get(name) == "pass" for name in RELEASE_MEASUREMENTS[key]):
+        return "MEASUREMENT TEST MISSING OR NOT PASSED"
+    log = os.path.join(os.path.dirname(path), "logs", f"{crate}--{program}.log")
+    if not os.path.isfile(log) or os.path.islink(log):
+        return "MEASUREMENT LOG MISSING"
+    with open(log, "rb") as handle:
+        data = handle.read()
+    if re.findall(r"\bmeasurement ([a-f0-9]{64})\b", prefix) != [hashlib.sha256(data).hexdigest()]:
+        return "MEASUREMENT LOG CHANGED"
+    text = data.decode(errors="replace")
+    run = re.search(r" run ([a-f0-9]{32})$", prefix)
+    stamp = run[0] if run else ""
+    header = f"# {crate}--{program} commit {commit} tree {tree} time limit "
+    if (not re.fullmatch(re.escape(header) + r"\d+ s" + stamp, text.partition("\n")[0])
+            or not text.endswith("# cargo exit 0\n")):
+        return "MEASUREMENT LOG FROM ANOTHER RUN OR UNSUCCESSFUL COMMAND"
+    if program == "pages":
+        rows = re.findall(r"^writer recipients=(\d+) data_statements/fact=2\.00 "
+                          r"vm_steps/fact=\d+\.\d pages_written/fact=\d+\.\d{3}$", text, re.M)
+        if rows != ["1", "2", "16", "256"]:
+            return "MEASUREMENT WITHOUT ALL FOUR WRITER COSTS"
+    elif len(re.findall(r"^wall_time pairs=10000 sequential_ms=\d+ .* group_ack_p99_us=\d+$", text, re.M)) != 1:
+        return "MEASUREMENT WITHOUT PAIR TIMINGS"
+    return None
+
+
 def read_results(directories, commit=None, tree=None, not_before=None, problems=None, with_logs=False, assigned=None):
     """(crate, program) -> {test: state}. One file per program, written by the runner from the binary's own
     listing. First line:
@@ -258,6 +300,8 @@ def read_results(directories, commit=None, tree=None, not_before=None, problems=
                             wrong = "RESULT DOES NOT CARRY THE DIGEST OF LIBTEST'S OWN FILE"
                         elif any(state != ran_states.get(test, "fail") for test, state in tests.items()):
                             wrong = "RESULT DIFFERS FROM LIBTEST'S OWN FILE"
+                if not wrong and with_logs and (crate, program) in RELEASE_MEASUREMENTS:
+                    wrong = measurement_problem(path, head, (crate, program), tests, commit, tree)
                 if wrong:
                     problems.append(f"{wrong}\t{crate}\t{program}\t{where}")
                     continue
