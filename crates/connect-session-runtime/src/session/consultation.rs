@@ -531,12 +531,23 @@ impl Consultation {
     /// own fence runs. Its answer asks again.
     fn losses(&mut self, session: &Session) -> Vec<Decision> {
         use SessionConsultation as At;
-        // Everyone is cut off by the end of the Session, which closes every
-        // device itself. Nobody was lost, and there is no call to give back.
-        if session.fenced_for_end() {
-            return Vec::new();
-        }
-        let missing = self.missing(session);
+        // The Session fences every leg, including phones without a local
+        // attachment. Its end owns the media. A pending invitation still
+        // needs the chart's settlement, but a switch already in flight must
+        // keep waiting for its own answer and there is no call to give back.
+        let missing = if session.fenced_for_end() {
+            if !matches!(self.at, At::Reserving | At::Preparing) {
+                return Vec::new();
+            }
+            Missing {
+                remote: true,
+                agent: true,
+                consultant: true,
+                alone: false,
+            }
+        } else {
+            self.missing(session)
+        };
         let facts = || GuardValues {
             event_custody_matches_fact_custody: true,
             event_binding_matches_fact_binding: true,

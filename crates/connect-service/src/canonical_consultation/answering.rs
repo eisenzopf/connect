@@ -62,7 +62,7 @@ pub(super) fn keeps_open(effects: &[Command]) -> bool {
 
 impl Runtime {
     pub(crate) fn open_invitation(
-        &self,
+        self: &Arc<Self>,
         credential: &str,
         command: &TransitionCommand,
         record: &str,
@@ -76,18 +76,34 @@ impl Runtime {
             .private_invitations
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        open.insert(record.into(), invitation);
-        // A row that closed it has removed it before or finds it now.
-        if !self.awaits_consultant(&command.session_id, record) {
-            open.remove(record);
+        // Admission can race the end of the Session. Hold the same lock as
+        // the close, so either the fence gets this invitation or we see the
+        // end here. A preparation that already switched has its own custody.
+        if self.awaits_consultant(&command.session_id, record) {
+            open.insert(record.into(), invitation);
+            return;
+        }
+        drop(open);
+        if self.session_owner.get().is_some_and(|owner| {
+            self.consultation_session(&command.session_id)
+                .ok()
+                .and_then(|key| owner.resolve(&key).ok())
+                .and_then(|slot| {
+                    owner
+                        .read(slot, connect_session_runtime::Session::fenced_for_end)
+                        .ok()
+                })
+                .unwrap_or(false)
+        }) {
+            self.end_unanswered(&invitation, "private-leg-ended");
         }
     }
 
-    pub(super) fn close_invitation(&self, record: &str) {
+    pub(super) fn close_invitation(&self, record: &str) -> Option<Invitation> {
         self.private_invitations
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .remove(record);
+            .remove(record)
     }
 
     fn awaits_consultant(&self, session: &str, record: &str) -> bool {

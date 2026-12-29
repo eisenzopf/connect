@@ -236,7 +236,7 @@ impl Runtime {
             .map_err(denied)
     }
 
-    fn consultation_session(&self, session: &str) -> Result<SessionKey> {
+    pub(super) fn consultation_session(&self, session: &str) -> Result<SessionKey> {
         let installation = self.media.store.installation_id()?;
         crate::session_runtime::session_key(Some(&installation), session)
             .ok_or_else(Error::forbidden)
@@ -247,17 +247,27 @@ impl Runtime {
             original = %decided.original.as_str(), row = decided.row,
             asked = decided.request.is_some(), "The Session decided");
         let record = decided.original.as_str().to_owned();
-        if !answering::keeps_open(decided.effects) {
-            self.close_invitation(&record);
-        }
+        let closed = if answering::keeps_open(decided.effects) {
+            None
+        } else {
+            self.close_invitation(&record)
+        };
         if decided.effects.contains(&Command::JournalSettleOriginal) {
-            self.settle_expired_consultation(record);
+            if let Some(invitation) =
+                closed.filter(|_| decided.row == "ORCH-CONSULT/anyone-gone-preparing")
+            {
+                // The Session has fenced the unanswered invitation, not hit
+                // its timer. The original and command must still match, with
+                // no switch or provider attempt outstanding.
+                self.end_unanswered(&invitation, "private-leg-ended");
+            } else {
+                self.settle_expired_consultation(record);
+            }
         }
         self.run_consultation_row(&decided);
     }
 
-    /// Every other end is in the journal already. Only the Session's own
-    /// timer comes first, and then the record has to follow.
+    /// If the Session's own timer came first, the record has to follow.
     fn settle_expired_consultation(self: &Arc<Self>, record: String) {
         let runtime = self.clone();
         let Ok(mut work) = self.work.lock() else {

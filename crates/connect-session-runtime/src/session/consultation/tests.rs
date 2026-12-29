@@ -1369,3 +1369,34 @@ fn who_is_alone_never_depends_on_a_private_consultation() {
     s.permit(&p("consultant"), None);
     assert_eq!(alone(&s), None);
 }
+
+#[test]
+fn session_end_settles_unanswered_consultations_once_but_never_guesses_a_switch() {
+    for (state, row) in [
+        (At::Reserving, "ORCH-CONSULT/anyone-gone-reserving"),
+        (At::Preparing, "ORCH-CONSULT/anyone-gone-preparing"),
+    ] {
+        let mut call = Call::new(state);
+        call.session.end();
+        let decisions = call.book.changed(&call.session);
+        assert_eq!(decisions.len(), 1);
+        let (original, decision) = &decisions[0];
+        assert_eq!(original, &o("k"));
+        assert_eq!(decision.row.id, row);
+        assert!(decision
+            .row
+            .effects
+            .contains(&Command::JournalSettleOriginal));
+        assert!(call.changed().is_empty());
+        if state == At::Reserving {
+            assert_eq!(call.ok(Report::Reserved), ["ORCH-CONSULT/late-reservation"]);
+        }
+        assert_eq!(call.at(), None);
+    }
+    for state in [At::Publishing, At::Uncertain, At::Private] {
+        let mut call = Call::new(state);
+        call.session.end();
+        assert!(call.changed().is_empty());
+        assert_eq!(call.at(), Some(state));
+    }
+}
