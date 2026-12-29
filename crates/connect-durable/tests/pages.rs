@@ -493,10 +493,22 @@ async fn pages_per_fact_through_the_v3_writer() {
                         .collect();
                     let mut e = event(fx, EventKind::ConnectionReplaced, None, &r);
                     e.conversation = conversation;
+                    #[cfg(feature = "test-support")]
+                    {
+                        let (result, sql) = statement_probe::count_here(|| tx.append(&e));
+                        // A later cheap append cannot mask an extra write,
+                        // trigger, or lookup on this particular append.
+                        assert_eq!(sql.writes, 2, "{n} recipients: {sql:?}");
+                        assert_eq!(sql.reads, 0, "{n} recipients: {sql:?}");
+                        assert_eq!((sql.triggers, sql.bodies), (0, 0), "{sql:?}");
+                        result
+                    }
+                    #[cfg(not(feature = "test-support"))]
                     tx.append(&e)
                 })
                 .await
                 .expect("append");
+            assert_eq!(done.cost.data_statements(), 2, "{n} recipients at {i}");
             if i >= warm {
                 steps += done.cost.vm_steps;
                 statements += done.cost.data_statements();
