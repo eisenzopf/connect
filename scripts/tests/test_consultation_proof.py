@@ -493,6 +493,19 @@ class ReviewedConsultationProof(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Wrong consultation case set"):
                     self.verify(self.proof, self.live)
 
+    def test_linked_drift_never_qualifies_a_new_trace_or_another_revision(self):
+        check = self.checker["sources_current"]
+        old = self.proof["linked"]["linux"]
+        path = self.checker["_BINDING"]
+        evidence = dict(old, sources={path: old["sources"][path]})
+        check(evidence)
+        with self.assertRaisesRegex(ValueError, "Stale"):
+            check(evidence, historical=False)
+        with self.assertRaisesRegex(ValueError, "Stale"):
+            check(dict(evidence, commit=self.checker["_BASE"]))
+        with self.assertRaisesRegex(ValueError, "Stale"):
+            check(dict(evidence, sources={path: "0" * 64}))
+
     def test_reviewed_drift_is_historical_per_revision_file_and_reviewer_only(self):
         check = self.checker["sources_current"]
         prior = self.proof["supplement"]["linux"]

@@ -56,6 +56,26 @@ for _tested in (_BASE, _SUPPLEMENT):
         "782babce23c7b895e71f651330d64a7c756f20342ef708055a29f67661ece88c",
         "review_repairs + version", "Additional revoked-cut path for an exact reserved follower")
 
+# The linked and pending-move traces predate the new physical lease veto.
+# Preserve only their original, unrevoked executions. --review still requires
+# exact live sources, including when reviewing a new revoked-at-cut trace.
+_LINKED = "d4abcc9dc562ea3c1dade9584005865e4c0b4fa2"
+_SETTLED = "c84ccf99c86e8f20feb0d8185cebbdf304a289de"
+_HANDOFF = "crates/connect-service/src/canonical_handoff.rs"
+_BINDING = "crates/connect-service/src/session_runtime/attachments.rs"
+_SHADOW = "crates/connect-service/src/session_runtime/shadow_replace.rs"
+HISTORICAL_HANDOFF = {_LINKED: {_HANDOFF, _BINDING, _SHADOW}, _SETTLED: {_BINDING, _SHADOW}}
+REVIEWED_DRIFT[_LINKED, _HANDOFF] = (
+    "2e3862f84598f8708b14fd34940ba4460294fb11da54dccae9eac79beee2a49b",
+    "review_fuzz + version", "Post-publication test pause and captured registration")
+for _tested in HISTORICAL_HANDOFF:
+    REVIEWED_DRIFT[_tested, _BINDING] = (
+        "f71982684ccdca7ab54d1f4f6c7ca71f701b2e32c3257f97c421fbc9435424b0",
+        "review_fuzz + version", "Exact detached witness and applied revocation role handling")
+    REVIEWED_DRIFT[_tested, _SHADOW] = (
+        "060a47ec2bf70781ad367b6b1c9e73892ff181f429ea186f6c67e2cccae6eb7e",
+        "review_fuzz + version", "Forward physical lease at publication of a transfer only")
+
 CALLERS = {
     "crates/connect-service/src/canonical_consultation.rs",
     "crates/connect-service/src/canonical_consultation_return.rs",
@@ -231,7 +251,8 @@ def sources_current(linux, historical=True):
         if current == sha:
             continue
         approval = REVIEWED_DRIFT.get((linux["commit"], path))
-        require(historical and path in ADDITIONAL_CALLERS and approval
+        allowed = path in ADDITIONAL_CALLERS or path in HISTORICAL_HANDOFF.get(linux["commit"], ())
+        require(historical and allowed and approval
                 and len(approval) == 3 and current == approval[0]
                 and all(text.strip() for text in approval[1:])
                 and tested_digest(linux["commit"], path) == sha,
