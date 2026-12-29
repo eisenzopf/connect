@@ -202,8 +202,13 @@ impl Attempt for Owned {
     async fn shutdown(&self) -> Result<()> {
         self.0.shutdown().await
     }
-    async fn transport_lost(&self) {
-        self.0.transport_loss.cancelled().await;
+    async fn retirement_was_transport_loss(&self) -> bool {
+        // Completion can race the notification between the two polls. The
+        // driver always latches its evidence before completing the worker.
+        tokio::select! {
+            _ = self.0.transport_loss.cancelled() => true,
+            _ = self.closed() => self.0.transport_loss.is_cancelled(),
+        }
     }
     async fn closed(&self) -> Result<()> {
         self.0.completion.clone().await

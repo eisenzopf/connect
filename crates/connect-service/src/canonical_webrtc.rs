@@ -94,8 +94,9 @@ pub trait Attempt: Send + Sync {
     async fn shutdown(&self) -> Result<()>;
     /// A positively attributed peer failure. Cleanup and local cancellation
     /// alone do not qualify, including on drivers without a loss observer.
-    async fn transport_lost(&self) {
-        std::future::pending::<()>().await;
+    async fn retirement_was_transport_loss(&self) -> bool {
+        let _ = self.closed().await;
+        false
     }
     /// Observes spontaneous transport retirement without requesting a new close.
     async fn closed(&self) -> Result<()>;
@@ -366,9 +367,9 @@ impl Runtime {
             // Only the idle wait can lose to the driver closing by itself.
             // Our own end also closes the driver, before Core has answered.
             tokio::select! { biased;
-                _ = attempt.transport_lost(), if !locally_issued => {
+                lost = attempt.retirement_was_transport_loss() => {
                     // Even a stale worker joins only its own adapter below.
-                    if !self.stop.is_cancelled()
+                    if lost && !locally_issued && !self.stop.is_cancelled()
                         && !stop.is_cancelled() && !physical.lifetime.is_cancelled()
                         && !entry.physical_retirement.end.pending()
                         && self.media.entry(id).is_ok_and(|current|
@@ -382,7 +383,6 @@ impl Runtime {
                     }
                     return None;
                 },
-                _ = attempt.closed() => return None,
                 _ = self.follow_live_offer(
                     id, physical, Some(stop), &entry.physical_retirement, None, live
                 ) => {},
