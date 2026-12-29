@@ -307,6 +307,17 @@ async fn snapshot(world: &World) -> Option<(Snapshot, u64)> {
                         .find(|(_, real)| real.as_str() == id)
                         .map(|(alias, _)| alias.clone())
                         .unwrap_or_else(|| id.to_owned());
+                    // A completed move and its resource preparations can change
+                    // the stream revision on either side. Reuse this snapshot.
+                    if world.data {
+                        if let Some(rev) = item["data"]["stream_revision"].as_u64() {
+                            world
+                                .stream_revisions
+                                .lock()
+                                .unwrap()
+                                .insert(id.into(), rev);
+                        }
+                    }
                     seen.connections.insert(name, state.to_owned());
                 }
             }
@@ -1192,11 +1203,16 @@ async fn relocate(world: &World, member: &Member, step: &Step, topology: u64) ->
                 .unwrap()
                 .insert(alias.to_owned(), (actor, handle));
         }
-        world
-            .stream_revisions
-            .lock()
-            .unwrap()
-            .insert(scope.connection_id.clone().unwrap_or_default(), 1);
+        if let (Some(connection), Some(revision)) = (
+            &scope.connection_id,
+            last["result"]["readiness"]["stream_revision"].as_u64(),
+        ) {
+            world
+                .stream_revisions
+                .lock()
+                .unwrap()
+                .insert(connection.clone(), revision);
+        }
         *member.config.lock().unwrap() = config;
         let mut slot = member.signed.lock().await;
         retire(&mut slot);

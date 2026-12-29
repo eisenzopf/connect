@@ -206,6 +206,50 @@
   {
    "actor": 0,
    "transport": "signed",
+   "kind": "connection.update",
+   "payload": {
+    "action": "unmute",
+    "streams": [
+     "a0-c1-data"
+    ]
+   },
+   "revision": "current",
+   "connection": "a0-c1",
+   "operation": "op-mv-unmute"
+  },
+  {
+   "actor": 0,
+   "transport": "signed",
+   "kind": "stream.subscribe",
+   "payload": {
+    "subscriptions": [
+     {
+      "strm_id": "a1-c0-data"
+     }
+    ]
+   },
+   "revision": "current",
+   "connection": "a0-c1",
+   "operation": "op-mv-receive"
+  },
+  {
+   "actor": 1,
+   "transport": "signed",
+   "kind": "stream.subscribe",
+   "payload": {
+    "subscriptions": [
+     {
+      "strm_id": "a0-c1-data"
+     }
+    ]
+   },
+   "revision": "current",
+   "connection": "a1-c0",
+   "operation": "op-mv-retained-receive"
+  },
+  {
+   "actor": 0,
+   "transport": "signed",
    "kind": "@talk",
    "payload": {
     "ms": 700,

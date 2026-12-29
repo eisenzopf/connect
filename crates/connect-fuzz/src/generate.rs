@@ -304,6 +304,36 @@ impl Picture {
             self.talk(&[other], 700);
             let mover = if self.rng.chance(50) { one } else { other };
             self.relocate(mover);
+            // A move carries the voice programme. Data needs independently
+            // authorized controls on the successor and the other reader.
+            let peer = if mover == one { other } else { one };
+            let Some(own) = self.connections[mover].last().cloned() else {
+                return;
+            };
+            let stream = crate::case::data_stream_name(&own);
+            let operation = self.operation(mover);
+            self.steps.push(Step {
+                actor: mover,
+                transport: Transport::Signed,
+                kind: "connection.update".into(),
+                payload: json!({"action":"unmute", "streams":[stream]}),
+                connection: Some(own),
+                operation: Some(operation),
+                revision: Rev::Current,
+                with_next: false,
+            });
+            self.subscribe_to_data(mover);
+            let operation = self.operation(peer);
+            self.steps.push(Step {
+                actor: peer,
+                transport: Transport::Signed,
+                kind: "stream.subscribe".into(),
+                payload: json!({"subscriptions":[{"strm_id":stream}]}),
+                connection: self.connections[peer].last().cloned(),
+                operation: Some(operation),
+                revision: Rev::Current,
+                with_next: false,
+            });
             self.talk(&[one], 700);
             self.talk(&[other], 700);
             self.message(one, other);

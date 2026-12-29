@@ -877,27 +877,62 @@ fn inbox(
         let Some((at, send)) = sent(name) else {
             continue;
         };
-        if !completed(at) || revoked.contains(&send.actor) {
+        if revoked.contains(&send.actor) {
             continue;
         }
-        // The reader asked, and was told "completed", to read a data stream
-        // of the sender; nobody has ended anything since.
-        let reads = prior().find(|(asked, earlier)| {
+        // Device replacement keeps Data separate from the voice cut. The
+        // controlled two-way probe needs fresh selections, and the moved
+        // sender must open its own stream. A failed setup is a finding too.
+        let moved = prior().take(at).rev().find(|(i, m)| {
+            case.data
+                && m.kind == MOVE
+                && (m.actor == reader || m.actor == send.actor)
+                && completed(*i)
+        });
+        let label = send.payload["label"].as_str();
+        let reads = prior().take(at).rev().find(|(asked, earlier)| {
             earlier.actor == reader
                 && earlier.kind == "stream.subscribe"
                 && completed(*asked)
+                && moved.is_none_or(|(cut, m)| {
+                    *asked > cut
+                        && (m.actor != reader
+                            || earlier.connection.as_deref() == m.payload["as"].as_str())
+                })
                 && earlier.payload["subscriptions"]
                     .as_array()
                     .is_some_and(|all| {
                         all.iter().any(|one| {
                             one["strm_id"].as_str().is_some_and(|stream| {
-                                stream.ends_with("-data") && owner(stream) == Some(send.actor)
+                                stream.ends_with("-data")
+                                    && owner(stream) == Some(send.actor)
+                                    && (moved.is_none() || label == Some(stream))
                             })
                         })
                     })
         });
+        if let Some((cut, m)) = moved {
+            let opened = m.actor != send.actor
+                || prior().take(at).skip(cut + 1).any(|(i, gate)| {
+                    gate.actor == send.actor
+                        && gate.connection.as_deref() == m.payload["as"].as_str()
+                        && gate.kind == "connection.update"
+                        && gate.payload["action"] == "unmute"
+                        && gate.payload["streams"]
+                            .as_array()
+                            .is_some_and(|streams| streams.iter().any(|id| id.as_str() == label))
+                        && completed(i)
+                });
+            if !opened || reads.is_none() || !completed(at) {
+                findings.push(finding("C10", index, format!(
+                    "message {name} after a completed move: publisher opened={opened}, reader selected={}, send completed={}",
+                    reads.is_some(), completed(at)
+                )));
+                continue;
+            }
+        }
         let Some((since, _)) = reads else { continue };
-        if since > at || stops(reader, since) || stops(send.actor, since) {
+        if !completed(at) || stops(reader, since) || stops(send.actor, since) {
             continue;
         }
         let times = messages.iter().filter(|got| got.as_str() == name).count();
@@ -1318,6 +1353,76 @@ mod tests {
         assert!(run(reply("failed", "q"), got(&[]), got(&[])).is_empty());
         assert!(run(refused("forbidden"), got(&[]), got(&[])).is_empty());
     }
+    #[test]
+    fn c10_a_move_requires_fresh_data_controls_and_delivery_in_both_directions() {
+        for sender in [0, 1] {
+            let reader = 1 - sender;
+            let label = if sender == 0 {
+                "a0-c1-data"
+            } else {
+                "a1-c0-data"
+            };
+            let mut moving = step(MOVE, Some("move"));
+            moving.payload = json!({"as":"a0-c1", "retained_connid":"a1-c0"});
+            let mut gate = step("connection.update", Some("open"));
+            gate.connection = Some("a0-c1".into());
+            gate.payload = json!({"action":"unmute","streams":["a0-c1-data"]});
+            let mut read = step("stream.subscribe", Some("read"));
+            read.actor = reader;
+            read.connection = Some(if reader == 0 { "a0-c1" } else { "a1-c0" }.into());
+            read.payload = json!({"subscriptions":[{"strm_id":label}]});
+            let mut old = read.clone();
+            old.operation = Some("old".into());
+            old.connection = Some(format!("a{reader}-c0"));
+            old.payload = json!({"subscriptions":[{"strm_id":format!("a{sender}-c0-data")}]});
+            let mut send = step("message.send", Some("send"));
+            send.actor = sender;
+            send.payload = json!({"msg_id":"m","label":label,"to":[format!("$p{reader}")]});
+            let mut look = step(INBOX, None);
+            look.actor = reader;
+            look.payload = json!({"await":["m"]});
+            let mut case = case(vec![old, moving, gate, read, send, look]);
+            case.data = true;
+            let run = |bad: Option<usize>, messages: &[String]| {
+                let observations: Vec<_> = (0..5)
+                    .map(|i| {
+                        seen(
+                            i,
+                            reply(
+                                if Some(i) == bad {
+                                    "failed"
+                                } else {
+                                    "completed"
+                                },
+                                "r",
+                            ),
+                        )
+                    })
+                    .collect();
+                let by_step = observations.iter().map(|o| (o.step, o)).collect();
+                let mut findings = Vec::new();
+                inbox(
+                    &mut findings,
+                    &case,
+                    &by_step,
+                    5,
+                    &case.steps[5],
+                    messages,
+                    &BTreeSet::new(),
+                );
+                findings.len()
+            };
+            let one = ["m".to_owned()];
+            assert_eq!(run(None, &one), 0);
+            assert_eq!(run(None, &[]), 1);
+            assert_eq!(run(Some(3), &one), 1);
+            assert_eq!(run(Some(4), &one), 1);
+            if sender == 0 {
+                assert_eq!(run(Some(2), &one), 1);
+            }
+        }
+    }
+
     #[test]
     fn c11_a_refusal_for_room_leaves_nothing_and_never_meets_an_end() {
         let mut consult = step("session.consult", Some("c"));

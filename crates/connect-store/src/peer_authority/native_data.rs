@@ -335,6 +335,7 @@ impl Store {
                 &tx,
                 &actor,
                 intent,
+                &view,
                 resources,
                 recipients
                     .iter()

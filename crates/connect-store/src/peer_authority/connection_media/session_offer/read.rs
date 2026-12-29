@@ -258,7 +258,9 @@ impl Store {
             .map(|source| source.session_active().ok_or_else(Error::forbidden))
             .transpose()?;
         self.offered_media_read((target, active), source.zip(publishing), held, |owner| {
-            source.map_or(Ok(()), |source| require_private_scope(owner, target, source))
+            source.map_or(Ok(()), |source| {
+                require_private_scope(owner, target, source)
+            })
         })
     }
 
@@ -578,6 +580,22 @@ impl SessionLifetime {
                     .is_some_and(|ids| ids.iter().any(|id| id == label)),
         ))
     }
+    /// Pin the dependencies of this exact projected source for Data admission.
+    /// A replacement has additional readers (including its original record).
+    /// The scope names alone grant no authority to publish or deliver.
+    pub(in crate::peer_authority) fn extend_data_scopes(
+        &self,
+        scopes: &mut Vec<AuthorityScope>,
+    ) -> Result<()> {
+        let Some(weak) = &self.0 else { return Ok(()) };
+        let active = weak.upgrade().ok_or_else(Error::forbidden)?;
+        if !self.current() || active.phase.load(Ordering::Acquire) != READY {
+            return Err(Error::forbidden());
+        }
+        scopes.extend_from_slice(active.lifetime().0);
+        Ok(())
+    }
+
     /// A private ICE attempt shares the physical connection's control slot.
     /// It does not change the stream revision or the active routing selector.
     pub(crate) fn ice_parent(&self) -> Result<Option<(Vec<String>, i64)>> {
