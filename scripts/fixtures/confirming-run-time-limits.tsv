@@ -1,0 +1,3 @@
+# Programs that may take longer than run-named-evidence.py's --time-limit (3600 s), one test at a time:
+# crate--program<TAB>seconds<TAB>the measured time that asks for it. Both validators read every change.
+connect-server--gate6_canonical_runtime	36000	675 tests one at a time; 98 tests took 55 minutes on the builder's machine on 434fcc53e, so about 6.5 hours whole

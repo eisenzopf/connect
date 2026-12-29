@@ -13,6 +13,8 @@ pub(in crate::canonical) enum Case {
     InitialResync,
     Deadline,
     Cancelled,
+    /// Refused this often because a change is still being saved.
+    Unsettled(u8),
 }
 async fn read(reader: &mut quinn::RecvStream) -> Option<Envelope> {
     let mut prefix = [0; 4];
@@ -74,6 +76,33 @@ pub(super) async fn emit(
             json!({"code":409,"category":"state","reason":"resync_required"}),
         )
         .await;
+        return;
+    }
+    if let Case::Unsettled(refusals) = case {
+        for _ in 0..refusals {
+            write(
+                writer,
+                signer,
+                &request,
+                "error",
+                json!({"code":503,"category":"state","reason":"session_unavailable"}),
+            )
+            .await;
+            let Some(next) = read(reader).await else {
+                return;
+            };
+            request = next;
+            assert_eq!(request.kind(), "conversation.get");
+        }
+        write(
+            writer,
+            signer,
+            &request,
+            "conversation.snapshot",
+            snapshot(2, "fresh", false),
+        )
+        .await;
+        write(writer, signer, &request, "ack", json!({})).await;
         return;
     }
     for attempt in 0..3 {
@@ -244,4 +273,13 @@ async fn snapshot_recovery_keeps_the_original_cancellation_signal() {
         .await
         .unwrap()
         .unwrap();
+}
+#[tokio::test]
+async fn a_snapshot_refused_while_a_change_is_being_saved_is_asked_again_at_most_three_times() {
+    let (result, _, _) = refresh(Case::Unsettled(3), Duration::from_secs(3)).await;
+    assert_eq!(result.unwrap().revision.get(), 2);
+    let (result, _, _) = refresh(Case::Unsettled(4), Duration::from_secs(3)).await;
+    let error = result.unwrap_err();
+    assert_eq!(error.certainty, crate::sdk::Certainty::ReadOnly);
+    assert_eq!(error.problem.unwrap().reason, "session_unavailable");
 }

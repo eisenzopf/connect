@@ -112,7 +112,12 @@ def main():
     lines, failures, programs, tests = named_evidence.judge(
         args.repo, results, exceptions, problems=problems, final=args.final, log_root=args.log_root,
         commit=commit, tree=tree)
+    notes, missing = named_evidence.run_notes(args.repo)
+    lines += notes + missing
+    failures += missing
     for line in (failures if args.quiet else lines):
+        print(line)
+    for line in (notes if args.quiet else []):  # the record carries the notes also when it prints only failures
         print(line)
     print(f"checked against commit {commit} tree {tree}{' (final)' if args.final else ''}")
     print(f"named programs: {programs}; named tests: {tests}; failing lines: {len(failures)}")

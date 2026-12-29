@@ -18,6 +18,7 @@ pub(super) async fn read(
     let deadline = tokio::time::Instant::now() + options.timeout;
     let mut page = None;
     let mut resyncs = 0;
+    let mut unsettled = 0;
     let mut revision = None;
     let mut cursor = None;
     let mut state = None;
@@ -82,6 +83,23 @@ pub(super) async fn read(
                 streams.clear();
                 connections.clear();
                 sessions.clear();
+                continue;
+            }
+            // A change of this conversation was still being saved. The server
+            // has waited for that save inside the refused read, so the same
+            // page is asked again at once, under the original deadline.
+            Err(error)
+                if unsettled < 3
+                    && error.certainty == Certainty::ReadOnly
+                    && error.operation.is_none()
+                    && error.observation.is_none()
+                    && error.problem.as_ref().is_some_and(|problem| {
+                        problem.code == 503
+                            && problem.category == "state"
+                            && problem.reason == "session_unavailable"
+                    }) =>
+            {
+                unsettled += 1;
                 continue;
             }
             Err(error) => return Err(error),

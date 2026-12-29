@@ -20,7 +20,13 @@ NOT_NAMING = {"scripts/lib/named_evidence.py", "scripts/check-named-evidence-ran
               "scripts/fixtures/named-evidence-exceptions.tsv",
               # A list of known failures claims nothing passed (ruled 2026-12-28). Its tests stay judged
               # as members of the Store library, which is required through other names.
-              "docs/developer/store-library-failures-8d768b72d.csv"}
+              "docs/developer/store-library-failures-8d768b72d.csv",
+              # The list of tests required by name is read by its cells (required_by_name): the crate and
+              # program cells name the program, the test cell the test. Its reason cell is free text and
+              # names nothing, so a sentence there can neither add a program nor hide one.
+              "scripts/fixtures/required-tests-by-name.tsv",
+              # The run's notes explain files that no command names; a note is the opposite of a claim.
+              "scripts/fixtures/confirming-run-notes.tsv"}
 TOKEN = re.compile(r'[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*')
 TESTFILE = re.compile(r'crates/([a-z0-9-]+)/tests/([a-z0-9_]+)\.rs')
 DASHTEST = re.compile(r'--test[ =",\']+([a-z0-9_]+)')
@@ -79,11 +85,69 @@ def checkers_naming(repo, crate, program):
     return out
 
 
+# What the run's record must say about a test file that no command of the run names: the file, why it is
+# not run, and the entry of the follow-ups page that keeps it ("path<TAB>why<TAB>start of the entry").
+RUN_NOTES = "scripts/fixtures/confirming-run-notes.tsv"
+FOLLOW_UPS = "docs/engineering/gate-6-follow-ups.md"
+
+
+def run_notes(repo):
+    """(lines to print, failures). A note for a file that is gone, or whose entry the follow-ups page does
+    not hold, fails: the record would point at nothing."""
+    path = os.path.join(repo, RUN_NOTES)
+    if not os.path.isfile(path):
+        return [], []
+    page = _read(os.path.join(repo, FOLLOW_UPS)) if os.path.isfile(os.path.join(repo, FOLLOW_UPS)) else ""
+    lines, failures = [], []
+    for number, line in enumerate(_read(path).splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        cols = line.split("\t")
+        if len(cols) != 3 or not all(col.strip() for col in cols):
+            raise SystemExit(f"{path}:{number}: a note reads path<TAB>why<TAB>start of its entry in {FOLLOW_UPS}")
+        lines.append(f"RUN NOTE\t{cols[0]}\tno command of this run names it: {cols[1]}\tkept at {FOLLOW_UPS}: \"{cols[2]}\"")
+        if not os.path.isfile(os.path.join(repo, cols[0])):
+            failures.append(f"RUN NOTE WITHOUT ITS FILE\t{cols[0]}\tremove the note")
+        elif not any(entry.lstrip("- ").startswith(cols[2]) for entry in page.splitlines()):
+            failures.append(f"RUN NOTE WITHOUT ITS ENTRY\t{cols[0]}\t{FOLLOW_UPS} has no entry that starts \"{cols[2]}\"")
+    return lines, failures
+
+
 def must_run(repo):
     path = os.path.join(repo, MUST_RUN)
     if not os.path.isfile(path):
         return None
     return [tuple(line.strip().split("--", 1)) for line in _read(path).splitlines() if line.strip() and not line.startswith("#")]
+
+
+# Tests that must be there and pass under their exact names: each stands for an older test that was removed
+# or taken out as "replaced by a named test of today". "crate<TAB>program<TAB>test<TAB>reason". No exception
+# line can excuse one: a name that is missing, fits several tests, is red, is ignored or is excepted fails.
+REQUIRED_BY_NAME = "scripts/fixtures/required-tests-by-name.tsv"
+assert REQUIRED_BY_NAME in NOT_NAMING
+
+
+def required_by_name(repo):
+    path = os.path.join(repo, REQUIRED_BY_NAME)
+    if not os.path.isfile(path):
+        return None
+    out, seen = [], set()
+    for number, line in enumerate(_read(path).splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        cells = [cell.strip() for cell in line.split("\t")]
+        if len(cells) != 4 or not all(cells):
+            raise SystemExit(f"{path}:{number}: four tab-separated cells are needed: crate, program, test, reason")
+        if tuple(cells[:3]) in seen:
+            raise SystemExit(f"{path}:{number}: {cells[2]} is listed twice")
+        seen.add(tuple(cells[:3]))
+        out.append(tuple(cells))
+    return out
+
+
+def required_programs(repo):
+    """The programs that the list of tests required by name makes the runner run and the check demand."""
+    return {(crate, program) for crate, program, _test, _reason in required_by_name(repo) or ()}
 
 
 # What a result file's first line says when the run refused the recording switch
@@ -451,6 +515,35 @@ def judge(repo, results, exceptions, exact=None, problems=(), final=False, log_r
         elif listed:
             what = "not in the binary's listing" if not hits else f"{len(hits)} tests match"
             lines.append(f"NAME MISSING\t{program}\t{selector}\t{what}\t{where}")
+            failures.append(lines[-1])
+
+    if required_by_name(repo) is None:
+        lines.append(f"REQUIRED LIST MISSING\t{REQUIRED_BY_NAME}\twithout it nothing holds the tests that replace older ones")
+        failures.append(lines[-1])
+    for crate, program, selector, _reason in required_by_name(repo) or ():
+        key, head = (crate, program), f"REQUIRED TEST\t{crate}\t{program}\t{selector}\t"
+        if key not in programs(repo):
+            wrong = "no such program in crates/"
+        else:
+            required.add(key)
+            tests = results.get(key)
+            whole = exceptions.get((crate, program, "*"))
+            hits = selector_hits(tests, selector) if tests is not None else []
+            if whole:
+                wrong = f"its program is taken out by a {whole[0]} line"
+            elif tests is None:
+                wrong = "its program has no result file"
+            elif len(hits) != 1:
+                wrong = "not in the binary's listing" if not hits else f"{len(hits)} tests match"
+            elif (crate, program, hits[0]) in exceptions:
+                wrong = f"a {exceptions[(crate, program, hits[0])][0]} line excuses it; a required test takes no exception"
+            elif tests[hits[0]] != "pass":
+                wrong = "red" if tests[hits[0]] == "fail" else "ignored, so it did not run"
+            else:
+                wrong = None
+                named_tests[(key, hits[0])].add(REQUIRED_BY_NAME)
+        lines.append(head + (wrong or "pass") + f"\t{REQUIRED_BY_NAME}")
+        if wrong:
             failures.append(lines[-1])
 
     def exception(crate, program, test):

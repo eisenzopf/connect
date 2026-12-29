@@ -2465,6 +2465,163 @@ async fn the_export_command_hands_out_only_the_chosen_agent_key() {
     let _ = client.cancel().await;
 }
 
+/// "Export contains only the selected non-admin identity key; skill/manifest
+/// contain no credential or operator/provider secret." Here with everything
+/// secret that the installation and the exporting process hold: every key in
+/// every file of the installation, keys issued later to other identities, and
+/// provider secrets in the command's environment and beside the installation.
+/// Every file of the export, its file names and what the command prints are
+/// searched for each of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_export_holds_no_secret_of_the_operator_a_provider_or_another_identity() {
+    let home = Home::start().await;
+    let state = home.installed.state.clone();
+    let provider = [
+        ("VAPI_API_KEY", "provider-vapi-secret-7f3a91c2d4e5b6a7"),
+        ("TELNYX_API_KEY", "provider-telnyx-secret-0b1c2d3e4f5a6978"),
+        (
+            "CONNECT_SIP_PASSWORD",
+            "provider-sip-secret-91a2b3c4d5e6f708",
+        ),
+    ];
+    let beside = "provider-file-secret-5d6e7f8091a2b3c4";
+    std::fs::write(state.join("private-provider.env"), beside).unwrap();
+    let later = [
+        home.peer_key().await.token,
+        home.key(&home.reviews, "second-peer-key", AGENT, &[&home.agent], 600)
+            .await
+            .token,
+    ];
+    let output = home.installed.temp.path().join("ordinary-host");
+    let done = tokio::process::Command::new(env!("CARGO_BIN_EXE_connect"))
+        .args([
+            "agent-access",
+            "export-codex",
+            "--config",
+            state.join("agent.toml").to_str().unwrap(),
+            "--server-config",
+            state.join("server.toml").to_str().unwrap(),
+            "--mcp-address",
+            &home.tools.to_string(),
+            "--output",
+            output.to_str().unwrap(),
+        ])
+        .envs(provider)
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    let exported: toml::Value =
+        toml::from_str(&std::fs::read_to_string(output.join("agent.toml")).unwrap()).unwrap();
+    assert_eq!(exported["identity_id"].as_str(), Some(home.agent.as_str()));
+    let own = exported["credential"].as_str().unwrap().as_bytes().to_vec();
+
+    // Each secret with a name for the failure message.
+    let mut secrets: Vec<(String, Vec<u8>)> = Vec::new();
+    for (name, value) in provider {
+        secrets.push((format!("environment {name}"), value.as_bytes().to_vec()));
+    }
+    secrets.push(("private-provider.env".into(), beside.as_bytes().to_vec()));
+    for (index, token) in later.iter().enumerate() {
+        secrets.push((format!("later key {index}"), token.as_bytes().to_vec()));
+    }
+    let mut installation = Vec::new();
+    files_below(&state, &mut installation);
+    let mut keys_read = 0;
+    for file in &installation {
+        let name = file.file_name().unwrap().to_str().unwrap().to_owned();
+        if name.ends_with(".der") && name != "certificate.der" {
+            // A private key as it is, and as text: base64 in both alphabets
+            // with and without padding, and hex in both cases. An exported
+            // file is also searched with its white space taken out, so a
+            // copy wrapped over lines, as in a PEM file, is found too.
+            use base64::engine::general_purpose::{
+                STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD,
+            };
+            use base64::Engine;
+            let key = std::fs::read(file).unwrap();
+            for (form, text) in [
+                ("base64", STANDARD_NO_PAD.encode(&key)),
+                ("base64 with padding", STANDARD.encode(&key)),
+                ("URL base64", URL_SAFE_NO_PAD.encode(&key)),
+                ("URL base64 with padding", URL_SAFE.encode(&key)),
+                ("hex", hex::encode(&key)),
+                ("upper case hex", hex::encode_upper(&key)),
+            ] {
+                secrets.push((format!("{name} as {form}"), text.into_bytes()));
+            }
+            secrets.push((name, key));
+            keys_read += 1;
+        } else if name.ends_with(".toml") {
+            let Ok(text) = std::fs::read_to_string(file) else {
+                continue;
+            };
+            let Ok(value) = toml::from_str::<toml::Value>(&text) else {
+                continue;
+            };
+            if let Some(key) = value.get("credential").and_then(|v| v.as_str()) {
+                if key.as_bytes() != own {
+                    secrets.push((format!("credential of {name}"), key.as_bytes().to_vec()));
+                    keys_read += 1;
+                }
+            }
+        }
+    }
+    // The operator's key, another identity's key and the private keys were found.
+    assert!(
+        keys_read >= 6,
+        "{keys_read} keys read from the installation"
+    );
+    for needed in ["credential of operator.toml", "credential of reviews.toml"] {
+        assert!(secrets.iter().any(|(name, _)| name == needed), "{needed}");
+    }
+    let holds =
+        |bytes: &[u8], secret: &[u8]| bytes.windows(secret.len()).any(|part| part == secret);
+
+    let mut files = Vec::new();
+    files_below(&output, &mut files);
+    assert!(files.len() >= 4, "{files:?}");
+    let mut own_seen = Vec::new();
+    for file in &files {
+        let name = file.file_name().unwrap().to_str().unwrap();
+        let bytes = std::fs::read(file).unwrap();
+        let unwrapped: Vec<u8> = bytes
+            .iter()
+            .copied()
+            .filter(|byte| !byte.is_ascii_whitespace())
+            .collect();
+        for (secret_name, secret) in &secrets {
+            assert!(!holds(&bytes, secret), "{name} holds {secret_name}");
+            assert!(
+                !holds(&unwrapped, secret),
+                "{name} holds {secret_name} over several lines"
+            );
+            assert!(
+                !holds(file.to_str().unwrap().as_bytes(), secret),
+                "a file name holds {secret_name}"
+            );
+        }
+        if holds(&bytes, &own) {
+            own_seen.push(name.to_owned());
+        }
+    }
+    // The chosen agent's own key is in its one file and nowhere else.
+    assert_eq!(own_seen, ["agent.toml"]);
+    for (stream, bytes) in [("output", &done.stdout), ("error output", &done.stderr)] {
+        assert!(!holds(bytes, &own), "the command's {stream} holds the key");
+        for (secret_name, secret) in &secrets {
+            assert!(
+                !holds(bytes, secret),
+                "the command's {stream} holds {secret_name}"
+            );
+        }
+    }
+}
+
 /// "Protected identity setup rechecks current admin, creates the first
 /// identity once and denies changed intent." Through the administration
 /// interface of the installed server: the old test called the store.

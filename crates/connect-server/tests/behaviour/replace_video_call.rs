@@ -5,6 +5,8 @@ use super::*;
 
 #[path = "replace_video_changes.rs"]
 mod changes;
+#[path = "video_call_revoked.rs"]
+mod revoked;
 use connect_client::{
     canonical::{
         CanonicalHttpClient, NativeDecodedVideoReadiness, NativeReplacementReady,
@@ -1166,5 +1168,113 @@ async fn the_node_sdk_moves_a_video_call_of_four_twice() {
         room.move_to(step, 3, Asks::Node).await;
         room.check(step).await;
     }
+    room.close().await;
+}
+
+/// The Session as a signed device reads it, or the refusal it got.
+#[cfg(feature = "test-support")]
+async fn session_read(client: &connect_client::sdk::Client, cid: &str) -> Result<u64, String> {
+    let read = client
+        .conversation_by_id(cid.parse().unwrap())
+        .session_by_id(SESSION.parse().unwrap())
+        .refresh(request_options())
+        .await;
+    read.map(|session| session.topology_revision.get())
+        .map_err(|error| format!("{error:?}"))
+}
+
+/// Every read of the Session that a device asks while another device moves
+/// is answered. Prints how long the slowest one took.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reads_all_through_a_move_are_answered() {
+    let mut room = Room::open(4, &RING, &RING).await;
+    let cid = room.cid.clone();
+    let client = connect_client::sdk::Client::connect(room.reader.clone(), TENANT.parse().unwrap())
+        .await
+        .unwrap();
+    let moved = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done = moved.clone();
+    let reads = tokio::spawn(async move {
+        let (mut asked, mut slowest) = (0_u32, Duration::ZERO);
+        while !done.load(std::sync::atomic::Ordering::Acquire) {
+            let began = Instant::now();
+            session_read(&client, &cid)
+                .await
+                .expect("a read beside a move was refused");
+            slowest = slowest.max(began.elapsed());
+            asked += 1;
+        }
+        (asked, slowest)
+    });
+    for step in ["video-next", "video-again", "video-third"] {
+        room.move_to(step, 3, Asks::Http).await;
+    }
+    moved.store(true, std::sync::atomic::Ordering::Release);
+    let (asked, slowest) = reads.await.unwrap();
+    eprintln!("reads beside three moves: {asked} answered, the slowest took {slowest:?}");
+    assert!(asked > 20, "only {asked} reads were asked");
+    room.close().await;
+}
+
+/// A move's owner is told "completed" when its outcome is saved. The server
+/// then still has to settle the Session's published connections. A device
+/// that reads the Session in that moment is answered once that is done,
+/// and is not refused.
+#[cfg(feature = "test-support")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_read_right_after_a_move_is_answered_while_the_move_is_being_settled() {
+    let mut room = Room::open(4, &RING, &RING).await;
+    let service = room.host.server().service.clone();
+    let release = service.hold_move_settlement_for_test().unwrap();
+    // The move's outcome is saved, but its settlement is held: the Session's
+    // published connections stay unsettled. Reads are asked all the while;
+    // the first one that is not answered at once has met the held
+    // settlement, and only then is the settlement let go.
+    let cid = room.cid.clone();
+    let client = connect_client::sdk::Client::connect(room.reader.clone(), TENANT.parse().unwrap())
+        .await
+        .unwrap();
+    let client = std::sync::Arc::new(client);
+    let before = Instant::now();
+    session_read(&client, &cid)
+        .await
+        .expect("a read before the move was refused");
+    let alone = before.elapsed();
+    assert!(
+        alone < Duration::from_millis(50),
+        "a read alone took {alone:?}"
+    );
+    let began = Instant::now();
+    let reads = async move {
+        let mut answered = 0_u32;
+        loop {
+            let (reader, cid) = (client.clone(), cid.clone());
+            let asked = Instant::now();
+            let mut read = tokio::spawn(async move { session_read(&reader, &cid).await });
+            match tokio::time::timeout(Duration::from_millis(100), &mut read).await {
+                Ok(answer) => {
+                    answer.unwrap().expect("a read beside a move was refused");
+                    answered += 1;
+                    assert!(answered < 4_000, "no read met the held settlement");
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                Err(_) => {
+                    drop(release);
+                    let answer = tokio::time::timeout(Duration::from_secs(10), read)
+                        .await
+                        .expect("the read was never answered")
+                        .unwrap();
+                    eprintln!(
+                        "read beside a held settlement: {answer:?} after {:?}, asked {:?} after the move began, {answered} reads answered before it, a read alone took {alone:?}",
+                        asked.elapsed(),
+                        asked.duration_since(began)
+                    );
+                    answer.expect("a read that met a move being settled was refused");
+                    return;
+                }
+            }
+        }
+    };
+    tokio::join!(room.move_to("video-next", 3, Asks::Http), reads);
     room.close().await;
 }

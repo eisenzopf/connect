@@ -415,7 +415,7 @@ impl Registry {
         c: &Connection,
         originals: &Originals,
     ) -> Result<Arc<Self>> {
-        let state = recover(c, Some(ids), store.limits.operation_receipts)?;
+        let state = recover(c, Some(ids), store.limits.operation_receipts, now())?;
         if !store.is_ephemeral() {
             for blob in blobs(&state, now())? {
                 super::verification::verify_blob(store, &blob)?;
@@ -516,7 +516,10 @@ impl Registry {
     }
 }
 
-fn recover(c: &Connection, ids: Option<&IdCodec>, limit: u64) -> Result<State> {
+/// Rebuilds the attachment state from the journal and retires what has expired by `at`.
+/// A running installation passes the clock. A backup's inventory passes the backup's own capture
+/// time, so that an attachment which expired after the backup was taken still belongs to it.
+fn recover(c: &Connection, ids: Option<&IdCodec>, limit: u64, at: i64) -> Result<State> {
     let mut state = State::default();
     if !c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='durable_journal_facts')",[],|r|r.get::<_,bool>(0)).map_err(io)? {return Ok(state);}
     let mut query=c.prepare("SELECT seq,tenant_k,conversation_k,session_k,subject_kind,subject_k,revision,kind,
@@ -556,7 +559,7 @@ fn recover(c: &Connection, ids: Option<&IdCodec>, limit: u64) -> Result<State> {
         }
         state.apply(Arc::new(decision), e.seq)?;
     }
-    state.expire(now())?;
+    state.expire(at)?;
     Ok(state)
 }
 
@@ -586,7 +589,7 @@ fn blobs(state: &State, at: i64) -> Result<Vec<crate::SnapshotBlob>> {
     Ok(result)
 }
 pub(crate) fn inventory(c: &Connection, at: i64) -> Result<Vec<crate::SnapshotBlob>> {
-    blobs(&recover(c, None, u64::MAX)?, at)
+    blobs(&recover(c, None, u64::MAX, at)?, at)
 }
 
 impl ControlReceipt for Answer {

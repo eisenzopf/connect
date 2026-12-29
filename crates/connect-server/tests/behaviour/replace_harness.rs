@@ -841,6 +841,19 @@ pub async fn select_streams(
     connection: &str,
     operation: &str,
     revision: u64,
+    selection: (&str, Value),
+    capabilities: &Value,
+) -> Option<Envelope> {
+    let place = (cid, SESSION, connection);
+    select_streams_in(client, place, operation, revision, selection, capabilities).await
+}
+
+/// [`select_streams`] in the Session with this ID.
+pub async fn select_streams_in(
+    client: &mut CanonicalClient,
+    (cid, session, connection): (&str, &str, &str),
+    operation: &str,
+    revision: u64,
     (command, payload): (&str, Value),
     capabilities: &Value,
 ) -> Option<Envelope> {
@@ -848,7 +861,7 @@ pub async fn select_streams(
     let until = Instant::now() + Duration::from_secs(8);
     let scope = CommandScope {
         conversation_id: Some(cid.into()),
-        session_id: Some(SESSION.into()),
+        session_id: Some(session.into()),
         connection_id: Some(connection.into()),
         operation_id: Some(operation.into()),
         expected_revision: Some(revision),

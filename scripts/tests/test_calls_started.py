@@ -104,6 +104,66 @@ class CallsStarted(unittest.TestCase):
         self.assertEqual(refused_read_records(report), [{"read": "conversation.get", "pending_ms": 40}])
         self.assertEqual(reads_refused(report), 1)  # the records are not counted a second time
 
+    def test_the_cell_names_the_longest_silence_of_people_no_move_involved(self):
+        from lib.calls_started import silences
+        report = {"cycles": [{"observation": {"routes": [
+            {"index": 0, "audio": {"transition_coverage": {"original_public_cuts": [], "maximum_clean_gap_ms": 140}}},
+            {"index": 1, "audio": {"transition_coverage": {"original_public_cuts": [], "maximum_clean_gap_ms": 60}}},
+            {"index": 2, "audio": {"transition_coverage": {"original_public_cuts": [{"id": "move-0"}], "maximum_clean_gap_ms": 180}},
+             "video": {"decoded_window_frames": 1500, "transition_coverage": {"maximum_clean_gap_ms": 900}}}]}}]}
+        self.assertEqual(silences(report), [
+            {"route": 0, "moves": 0, "longest_silence_ms": 140, "over_limit": True},
+            {"route": 1, "moves": 0, "longest_silence_ms": 60, "over_limit": False},
+            {"route": 2, "moves": 1, "longest_silence_ms": 180, "over_limit": False}])  # the picture is not sound
+
+    def test_the_cell_names_the_mixers_timing_and_the_reads_that_waited(self):
+        from lib.server_log_records import records
+        mixer = ('\x1b[2m2026-12-29T03:35:48Z\x1b[0m DEBUG rvoip_core::audio_summary: Conference worker terminal scheduling summary '
+                 '\x1b[3msummary_kind\x1b[0m\x1b[2m=\x1b[0m"conference-worker-timing-v1" guarded=true period_us=20000 '
+                 'wake_lateness_total_us=2729505 wake_lateness_max_us={late} work_total_us=2241729 work_max_us={work} '
+                 'missed_completion_deadlines={missed}\n')
+        wait = "2026-12-29T03:35:48Z  INFO connect_service::read_wait: {text} tries={tries} waited_ms={ms}\n"
+        first = (mixer.format(late=5277, work=8866, missed=0) + mixer.format(late=900, work=21000, missed=2)
+                 + wait.format(text="A read was taken after its conversation's change", tries=2, ms=31)
+                 + wait.format(text="A read was taken after its conversation's change", tries=5, ms=12)
+                 + "INFO other: A read stays refused as busy\n")  # another target's words are not counted
+        second = (wait.format(text="A read stays refused as busy", tries=9, ms=400)
+                  + wait.format(text="A read stays refused because a move's outcome is not saved", tries=3, ms=90)
+                  + wait.format(text="A read that was taken again ended with another error", tries=2, ms=5))
+        self.assertEqual(records([first, second]), {"logs_read": 2,
+            "mixer": {"summaries": 2, "wake_lateness_max_us": 5277, "work_max_us": 21000, "missed_completion_deadlines": 2},
+            "waiting_reads": {"waited": 2, "longest_wait_ms": 31, "most_tries": 5, "refused_unsaved_move": 1,
+                              "refused_busy": 1, "ended_with_another_error": 1}})
+        self.assertEqual(records([])["logs_read"], 0)  # no log read is told apart from a quiet log
+        self.assertIsNone(records([""])["mixer"]["wake_lateness_max_us"])
+
+    def test_a_browser_report_gives_the_same_records_as_a_native_one(self):
+        # The first rehearsal of a browser cell came back with empty records: its report names a route
+        # `route`, keeps sound and picture under `audio` and `video`, and lists refused reads itself.
+        from lib.calls_started import moves_made, picture_holes, refused_read_records, silences
+        cuts = [{"id": "move-0", "atMs": 15148.5}]
+        media = {"routes": [{"route": 4, "audio": {"transition_coverage": {"original_public_cuts": cuts, "maximum_clean_gap_ms": 48},
+                                                   "legacy_method_diagnostics": {"original_public_cuts": cuts}},
+                             "video": {"decoded_frames": 1700, "transition_coverage": {"original_public_cuts": cuts,
+                                 "transitions": [{"id": "move-0", "interruption_ms": 101.2}], "maximum_clean_gap_ms": 104}}}]}
+        refused = {"read": "participant-2 opens events", "times": 1, "waited_ms": 27.3, "reason": "session_unavailable"}
+        report = {"decoded_media": media, "programme": {"decoded_media": media,  # the report repeats its parts
+            "calls_started": {"refused_reads": [refused]},
+            "moves": [{"operation_id": "op-a", "source_index": 4, "ordinal": 0, "scheduled_start_ms": 15000,
+                       "actual_start_ms": 15008, "completed_ms": 15143, "target": "t"}],
+            "failures": [{"operation_id": "op-b", "source_index": 0, "ordinal": 1, "phase": "retired-source-refresh",
+                          "problem": {"code": 503, "reason": "authority_unavailable"}}]}}
+        self.assertEqual(picture_holes(report), [{"route": 4, "longest_other_gap_ms": 104,
+            "moves": [{"cut": "move-0", "cut_ms": 15148.5, "picture_hole_ms": 101.2}]}])
+        self.assertEqual(silences(report), [{"route": 4, "moves": 1, "longest_silence_ms": 48, "over_limit": False}])
+        self.assertEqual(refused_read_records(report), [refused])
+        self.assertEqual(reads_refused(report), 1)
+        self.assertEqual(moves_made(report), [
+            {"operation_id": "op-a", "source_index": 4, "ordinal": 0, "scheduled_start_ms": 15000, "actual_start_ms": 15008,
+             "completed_ms": 15143, "took_ms": 135},
+            {"operation_id": "op-b", "source_index": 0, "ordinal": 1, "phase": "retired-source-refresh",
+             "problem": {"code": 503, "reason": "authority_unavailable"}}])
+
     def test_a_browser_cell_needs_the_record_of_every_cycle(self):
         for transport in ("chrome-webtransport", "chrome-wss-webrtc", "firefox-wss-webrtc"):
             cell = self.cell(transport)

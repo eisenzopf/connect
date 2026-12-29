@@ -4508,6 +4508,54 @@
       "path": "patches/rvoip/connect-sip-hangup-joins-an-ended-call.patch",
       "sha256": "ba57132abe2ead6d35e8c3cfa96758ae9f9f6ff77b0f5229e5d3938123fc1800",
       "source": "A hang-up of an established call waits for the answer to its BYE. When the other side's BYE had already ended the call, no BYE of ours was sent, and the hang-up waited the whole transaction timeout for a transaction that would never exist; its task stayed behind until then. The wait now ends as soon as the exact call has ended: with success when no BYE of this call was ever dispatched, with the former error at once when one was and its outcome is gone. Only a wait that began on an active call can know that none was dispatched; a wait that began in any other state gets the error. Exact dialog cleanup wakes the wait; there is no timer. A hang-up that finds the exact call already released answers not found, also when the call ended while the hang-up was on its way, and the outbound route's cleanup reads that answer as the call having ended."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-header-parser-memory.patch",
+      "sha256": "dca8fa81fa8546694d0dda84c4dd3ba0e227cc2b497795586181e1ece1ed9a72",
+      "source": "SIP header parser memory fault: the parser of one header gives back the memory it takes."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-native-source-picture-request.patch",
+      "sha256": "a0cfd21fc6cfb7e98dddb57d8e8822c5d607f80371cf2a5612efbc2cf9806972",
+      "source": "A native video source Port carries a picture endpoint, as a WebRTC source Port does, so a receiver that another adapter serves can ask the source's publisher for a picture. The request is the negotiated epoch-bound one, names only the source's own handle, picture stream and epoch, and shares the source's one rate limit. A picture attempt is reported as accepted only when the source took the request."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-parameter-reads-memory.patch",
+      "sha256": "1743f1b9e463537e9491b55c7c0a8f9d340172ccbf573ab83a467970d5454caf",
+      "source": "SIP header parser memory fault, second part: reading a typed address parameter or the packet time of a media description gives back the memory it takes. Address::get_param, the get_param of Referred-By, Refer-To and Reply-To, and MediaDescription::get_generic_attribute_value now return Cow<str>."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-native-source-picture-request-rights-test.patch",
+      "sha256": "c63c631b8aa4aa3164f1f757f720567fee263d51071d956922539fddd428d3cb",
+      "source": "Tests, and a test-only way to reach Core's feedback route of a native receiver: a receiver that may no longer see a native source's picture causes no picture request to that source's publisher."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-webrtc-resource-witness-test.patch",
+      "sha256": "a040f138f867a758f192389e880597a948ae09d8714cc50496976ba392ebe2f3",
+      "source": "Tests only: a WebRTC resource witness stays current when the same preparation is observed again, goes stale when its resources retire, and every witness refuses after the publication is poisoned."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-referred-by-content-id-test.patch",
+      "sha256": "5a809635e19e87af7ed4c4558fad3ed2e100cca3cfe7862f6b239e41f77610c0",
+      "source": "Referred-By content ID: a test that the content ID of a Referred-By header is returned however its value is stored. Tests only."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-udp-datagram-guard.patch",
+      "sha256": "12386fb109929263a5545306407f8601936a7fea9fc359a9c5db0ae5d50d43ab",
+      "source": "SIP over UDP: a panic while one received datagram is handled loses only that datagram; the parse worker and its queue live on, and one log line names the worker and the sender, never the datagram's content. Brings rvoip main's guard into this copy."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-udp-datagram-guard-log-rate.patch",
+      "sha256": "446f9ca969de255a7b6f3b4e2b82fccbdba345aac73b35a45e347de23a6ace8c",
+      "source": "SIP over UDP: the warning about a datagram whose handling panicked is written at most once in ten seconds and carries the number of such datagrams that got no line, so a flood of them does not flood the log."
     }
   ]
 }

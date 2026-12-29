@@ -26,6 +26,13 @@ pub(crate) trait Settles: Sync {
         &self,
         conversation: &str,
     ) -> impl std::future::Future<Output = ReadState> + Send;
+
+    /// Returns once no published cut of the conversation waits for the
+    /// save of its outcome, at once when none does.
+    fn publications_settle(
+        &self,
+        conversation: &str,
+    ) -> impl std::future::Future<Output = ()> + Send;
 }
 
 impl Settles for Runtime {
@@ -34,6 +41,34 @@ impl Settles for Runtime {
         conversation: &str,
     ) -> impl std::future::Future<Output = ReadState> + Send {
         Runtime::read_settles(self, conversation)
+    }
+
+    fn publications_settle(
+        &self,
+        conversation: &str,
+    ) -> impl std::future::Future<Output = ()> + Send {
+        Runtime::publications_settle(self, conversation)
+    }
+}
+
+/// A read that met a device move between its switch and the save of its
+/// outcome. The Session's published connections are not readable then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Publication {
+    /// A cut waits for the save of its outcome.
+    Uncommitted,
+    /// A cut was staged or settled between the read's two looks.
+    Changed,
+}
+
+impl Publication {
+    fn of(error: &connect_protocol::Error) -> Option<Self> {
+        use crate::session_runtime::publications::{CHANGED, UNCOMMITTED};
+        match (error.code.as_str(), error.message.as_str()) {
+            ("unavailable", UNCOMMITTED) => Some(Self::Uncommitted),
+            ("unavailable", CHANGED) => Some(Self::Changed),
+            _ => None,
+        }
     }
 }
 
@@ -102,6 +137,9 @@ impl ReadWait {
         conversation: &str,
         error: &connect_protocol::Error,
     ) -> bool {
+        if let Some(met) = Publication::of(error) {
+            return self.publication(runtime, conversation, met).await;
+        }
         let Some(refusal) = ReadRefusal::of(error) else {
             // A read that was taken again and then ended with another
             // error: its code and the closed label of its message, never
@@ -158,6 +196,42 @@ impl ReadWait {
         };
         if !again {
             self.stays(refusal);
+        }
+        again
+    }
+
+    /// The read met a move's published cut whose outcome is not saved yet.
+    /// It waits for the notice that the conversation's cuts are settled,
+    /// never for a timer, and is then taken again. A cut that changed
+    /// between two looks is read again at once, a fixed number of times.
+    async fn publication<S: Settles>(
+        &mut self,
+        runtime: Option<&S>,
+        conversation: &str,
+        met: Publication,
+    ) -> bool {
+        self.tries += 1;
+        let again = match runtime {
+            _ if Instant::now() >= self.limit => false,
+            None => false,
+            Some(runtime) => {
+                let settled = runtime.publications_settle(conversation);
+                tokio::time::timeout_at(self.limit, settled).await.is_ok() && {
+                    self.plans += u8::from(met == Publication::Changed);
+                    self.plans <= PLANS
+                }
+            }
+        };
+        if !again {
+            // The answer of this read is a 503 that names no cause. Say here
+            // which one it was, by a closed label.
+            tracing::info!(
+                target: "connect_service::read_wait",
+                tries = self.tries,
+                waited_ms = self.began.elapsed().as_millis() as u64,
+                refusal = ?met,
+                "A read stays refused because a move's outcome is not saved"
+            );
         }
         again
     }
@@ -246,12 +320,16 @@ mod tests {
         async fn read_settles(&self, _: &str) -> ReadState {
             ReadState::Ready
         }
+        async fn publications_settle(&self, _: &str) {}
     }
 
     /// A conversation whose change does not end.
     struct Changing;
     impl Settles for Changing {
         async fn read_settles(&self, _: &str) -> ReadState {
+            std::future::pending().await
+        }
+        async fn publications_settle(&self, _: &str) {
             std::future::pending().await
         }
     }
@@ -301,5 +379,70 @@ mod tests {
                 .again_beside(Some(&Quiet), "conversation", &error)
                 .await
         );
+    }
+
+    fn uncommitted() -> connect_protocol::Error {
+        use crate::session_runtime::publications::UNCOMMITTED;
+        connect_protocol::Error::new("unavailable", UNCOMMITTED)
+    }
+
+    /// A conversation whose move is settled when the test says so.
+    struct Settling(tokio::sync::Notify);
+    impl Settles for Settling {
+        async fn read_settles(&self, _: &str) -> ReadState {
+            ReadState::Ready
+        }
+        async fn publications_settle(&self, _: &str) {
+            self.0.notified().await
+        }
+    }
+
+    /// A read that met a move whose outcome is not saved waits for the
+    /// notice of that, not for a timer, and is then taken again.
+    #[tokio::test(start_paused = true)]
+    async fn a_read_beside_an_unsaved_move_waits_for_its_settlement() {
+        let error = uncommitted();
+        let move_of = std::sync::Arc::new(Settling(tokio::sync::Notify::new()));
+        let seen = move_of.clone();
+        let read = tokio::spawn(async move {
+            let limit = Instant::now() + std::time::Duration::from_secs(30);
+            let mut wait = ReadWait::until(limit);
+            let again = wait
+                .again_beside(Some(seen.as_ref()), "conversation", &error)
+                .await;
+            (again, wait.began.elapsed())
+        });
+        // The reader begins and waits before the clock moves.
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(std::time::Duration::from_millis(700)).await;
+        assert!(!read.is_finished(), "taken again before the settlement");
+        move_of.0.notify_waiters();
+        let (again, waited) = read.await.unwrap();
+        assert!(again);
+        assert_eq!(waited, std::time::Duration::from_millis(700));
+    }
+
+    /// Beside a move that is never settled it stops at the read's limit,
+    /// and without a runtime nothing is waited for.
+    #[tokio::test(start_paused = true)]
+    async fn a_read_beside_an_unsaved_move_stops_at_the_limit() {
+        let error = uncommitted();
+        let lease = Instant::now() + std::time::Duration::from_secs(30);
+        let mut wait = ReadWait::beside_lease(lease);
+        assert!(
+            !wait
+                .again_beside(Some(&Changing), "conversation", &error)
+                .await
+        );
+        assert_eq!(wait.began.elapsed(), BESIDE_LEASE);
+        assert!(
+            !wait
+                .again_beside(Some(&Quiet), "conversation", &error)
+                .await
+        );
+        let mut alone = ReadWait::beside_lease(lease);
+        assert!(!alone.again(None, "conversation", &error).await);
     }
 }

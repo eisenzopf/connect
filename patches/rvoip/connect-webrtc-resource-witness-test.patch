@@ -1,0 +1,53 @@
+diff --git a/crates/webrtc/rvoip-webrtc/src/canonical/media/picture_feedback_causal_tests.rs b/crates/webrtc/rvoip-webrtc/src/canonical/media/picture_feedback_causal_tests.rs
+index 8080293..1e5f518 100644
+--- a/crates/webrtc/rvoip-webrtc/src/canonical/media/picture_feedback_causal_tests.rs
++++ b/crates/webrtc/rvoip-webrtc/src/canonical/media/picture_feedback_causal_tests.rs
+@@ -1746,7 +1746,8 @@ async fn actual_rtc_resource_witness_is_bound_to_original_publication_and_poison
+         let first = activation.try_current_resource_witness().unwrap();
+         activation.prepare(&prepared, owner.clone()).unwrap();
+         let second = activation.try_current_resource_witness().unwrap();
+-        assert!(!first.is_current() && second.is_current());
++        // The same preparation observed again keeps the witness already issued.
++        assert!(first.is_current() && second.is_current());
+         let publication = activation.publication.lock().unwrap();
+         let during_hold = second.is_current()
+             && activation.current(owner.clone()).is_ok()
+@@ -1763,7 +1764,8 @@ async fn actual_rtc_resource_witness_is_bound_to_original_publication_and_poison
+         })
+         .join()
+         .is_err();
+-        assert!(during_hold && prepare_busy && poisoned && !second.is_current());
++        assert!(during_hold && prepare_busy && poisoned);
++        assert!(!first.is_current() && !second.is_current());
+         assert!(matches!(
+             activation.try_current_resource_witness(),
+             Err(StreamControlError::Authority)
+@@ -2004,3 +2006,28 @@ async fn canonical_never_sent_vp8_fragment_nack_requests_current_source_and_fres
+ 
+ mod held_signaling;
+ mod stalled_socket;
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn actual_rtc_resource_witness_goes_stale_with_its_retired_resources() {
++    let mut h = resource_harness();
++    let outcome = std::panic::AssertUnwindSafe(async {
++        let (activation, prepared, owner) = original_resource_observation(&mut h, "alice").await;
++        let witness = activation.try_current_resource_witness().unwrap();
++        assert!(witness.is_current());
++        // The same preparation, but its picture source has stopped.
++        let backend = h.backends.last().unwrap().clone();
++        backend.sources[1].get().unwrap().stop.cancel();
++        assert!(!witness.is_current());
++        assert!(witness.committed_generation().is_none());
++        assert!(matches!(
++            activation.try_current_resource_witness(),
++            Err(StreamControlError::NotReady)
++        ));
++        assert!(activation.prepare(&prepared, owner).is_err());
++        assert!(!witness.is_current());
++    })
++    .catch_unwind()
++    .await;
++    let _ = h.close().await;
++    outcome.unwrap();
++}

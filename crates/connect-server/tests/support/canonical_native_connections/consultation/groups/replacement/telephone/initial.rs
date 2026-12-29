@@ -1069,6 +1069,8 @@ enum Refusal {
     RingingRevoke,
     Deadline,
     Codec,
+    /// The phone rings and answers that it is busy.
+    Busy,
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_initial_telephone_refusal_before_allocation_does_not_poison_drain() {
@@ -1086,6 +1088,12 @@ async fn production_initial_telephone_revocation_while_ringing_preserves_uncerta
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_initial_telephone_no_answer_deadline_replay_never_redials() {
     refusal_case(Refusal::Deadline).await;
+}
+/// Stands, with the cancel and the deadline cases beside it, for the old
+/// `sdk_sip_busy_cancel_and_no_answer_have_stable_terminal_states`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_initial_telephone_busy_phone_fails_once_without_cancel_bye_or_redial() {
+    refusal_case(Refusal::Busy).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_initial_telephone_codec_refusal_preserves_answer_without_acceptance() {
@@ -1188,6 +1196,9 @@ async fn refusal_case(mode: Refusal) {
             .unwrap();
     } else if mode == Refusal::RingingRevoke {
         f.server.store.revoke(&admin, &phone_credential).unwrap();
+    } else if mode == Refusal::Busy {
+        until(|| peer.ringing.lock().unwrap().is_some()).await;
+        peer.decline(StatusCode::BusyHere, "busy").await;
     }
     until(|| journal::attempt(&db).unwrap().retired.is_some()).await;
     let settled = journal::attempt(&db).unwrap();
@@ -1207,6 +1218,13 @@ async fn refusal_case(mode: Refusal) {
         assert_eq!(settled.codec.as_deref(), Some("g.711-a"));
         assert!(settled.rejected);
         assert!(peer.methods.lock().unwrap().contains(&Method::Bye));
+    } else if mode == Refusal::Busy {
+        // The phone ended the dial itself: there is nothing to take back.
+        assert_eq!(settled.codec, None);
+        assert_eq!(proof["refused"], 486, "{proof}");
+        assert!(peer.methods.lock().unwrap().contains(&Method::Ack));
+        assert!(!peer.methods.lock().unwrap().contains(&Method::Cancel));
+        assert!(!peer.methods.lock().unwrap().contains(&Method::Bye));
     } else {
         assert_eq!(settled.codec, None);
         assert!(peer.methods.lock().unwrap().contains(&Method::Cancel));

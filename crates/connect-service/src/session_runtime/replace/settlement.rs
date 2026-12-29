@@ -118,6 +118,8 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                     record.session_id.as_deref(),
                 ) {
                     let id = &record.accepted.record_id;
+                    #[cfg(feature = "test-support")]
+                    owner.publications.held_for_test();
                     if record.state == DurableState::Completed {
                         if let Some(confirmed) = publication {
                             owner.publications.activate(sid, id, confirmed);

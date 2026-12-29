@@ -59,6 +59,28 @@ FEATURES = {
     "connect-service": "test-support,fault-injection",
     "connect-store": "test-support",
 }
+# Programs that cannot end within --time-limit when run one test at a time, with the seconds each may take
+# instead ("crate--program<TAB>seconds<TAB>the measured time that asks for it"). The limit only ends a
+# program that hangs; a program it ends is "time limit" and not passed, here as everywhere.
+TIME_LIMITS = "scripts/fixtures/confirming-run-time-limits.tsv"
+
+
+def time_limits(repo):
+    limits = {}
+    path = os.path.join(repo, TIME_LIMITS)
+    if not os.path.isfile(path):
+        return limits
+    with open(path) as handle:
+        for number, line in enumerate(handle, 1):
+            if not line.strip() or line.startswith("#"):
+                continue
+            cols = line.rstrip("\n").split("\t")
+            if len(cols) != 3 or not cols[1].isdigit() or not cols[2].strip() or cols[0] in limits:
+                raise SystemExit(f"{path}:{number}: a line reads crate--program<TAB>seconds<TAB>measured time, once per program")
+            limits[cols[0]] = int(cols[1])
+    return limits
+
+
 # Programs that need more than the default main-thread stack.
 ENVIRONMENT = {("connect-server", "gate6_canonical_runtime"): {"RUST_MIN_STACK": "67108864"}}
 
@@ -101,7 +123,7 @@ def main():
     exceptions = named_evidence.read_exceptions(args.exceptions)
     present = set(named_evidence.programs(args.repo))
     named_programs, named_tests, _ = named_evidence.named(args.repo, {})
-    wanted = sorted(key for key in (set(named_programs) | {key for key, _ in named_tests} | set(named_evidence.named_libs(args.repo)) | set(named_evidence.must_run(args.repo) or ())) & present
+    wanted = sorted(key for key in (set(named_programs) | {key for key, _ in named_tests} | set(named_evidence.named_libs(args.repo)) | set(named_evidence.must_run(args.repo) or ()) | named_evidence.required_programs(args.repo)) & present
                     if exceptions.get(key + ("*",), ("",))[0] not in ("not-evidence", "not-run-since-migration"))
     not_run = sorted(key[:2] for key, line in exceptions.items() if key[2] == "*" and line[0] == "not-run-since-migration")
     if args.only:
@@ -135,9 +157,11 @@ def main():
     args.out = os.path.abspath(args.out)  # cargo runs a test binary in its crate's folder
     os.makedirs(os.path.join(args.out, "logs"), exist_ok=True)
     bad = 0
+    limits = time_limits(args.repo)
     for crate, program in wanted:
         name = f"{crate}--{program}"
         run = command(crate, program, args.threads)
+        limit = limits.get(name, args.time_limit)
         env = dict(os.environ, **ENVIRONMENT.get((crate, program), {}))
         build = run[:run.index("--")] + ["--no-run", "--message-format=json"]
         with open(os.path.join(args.out, "logs", name + ".build.log"), "w") as log:
@@ -164,11 +188,11 @@ def main():
         if os.path.exists(results):
             os.remove(results)
         with open(os.path.join(args.out, "logs", name + ".log"), "w") as log:
-            log.write(f"# {name} commit {commit} tree {tree}\n")
+            log.write(f"# {name} commit {commit} tree {tree} time limit {limit} s\n")
             log.flush()
             try:
                 code = subprocess.run(run + ["--logfile", results], cwd=args.repo, env=env, stdout=log,
-                                      stderr=subprocess.STDOUT, timeout=args.time_limit).returncode
+                                      stderr=subprocess.STDOUT, timeout=limit).returncode
             except subprocess.TimeoutExpired:
                 code = "time limit"
         if not os.path.isfile(results):

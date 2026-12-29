@@ -1745,6 +1745,43 @@ async fn a_person_who_may_not_dial_cannot_move_a_call_to_a_phone() {
     host.finish().await;
 }
 
+/// A call can move to a phone only once its Session has started. Before
+/// that the move is refused and nobody is dialled, so a phone that a person
+/// moved to is never among the connections a Session starts with.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_to_a_phone_before_the_session_has_started_is_refused_and_dials_nobody() {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(false).await).await;
+    let mut call = negotiate_call(&host).await;
+    let mut controller = Controller::open(&host, REPLACE_OPS).await;
+    let before = signed_session(&mut call).await;
+    assert!(
+        matches!(before.state.as_str(), "accepted" | "ready"),
+        "the Session must not have started: {}",
+        before.state
+    );
+    let command = replace_command(
+        "phone-before-start",
+        &call.cid,
+        before.topology_revision,
+        &route.endpoint,
+    );
+    let refused = controller.http.transition(command).await;
+    let Err(connect_client::ClientError::Application(problem)) = refused else {
+        panic!(
+            "a move to a phone was taken before the Session started: {:?}",
+            refused.map(|r| state_of(&r))
+        );
+    };
+    assert_eq!(problem.code, "forbidden", "{problem:?}");
+    let after = signed_session(&mut call).await;
+    assert_eq!(after.state, before.state);
+    assert_eq!(after.topology_revision, before.topology_revision);
+    assert_eq!(route.phone.calls(), 0, "nobody may be dialled");
+    close(call).await;
+    host.finish().await;
+}
+
 // ---------------------------------------------------------------------------
 // Restart
 // ---------------------------------------------------------------------------

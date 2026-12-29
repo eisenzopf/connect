@@ -105,7 +105,7 @@ impl Runtime {
                     .await
                     .map(Decision::Replay);
             }
-            let prepared = store.plan_session_offer(credential, proof)?;
+            let prepared = on_its_transport(store, a, &transport, credential, proof)?;
             if (!rtc && physical.binding.media().is_none())
                 || prepared.view().endpoint_transport != transport
             {
@@ -309,4 +309,25 @@ mod tests {
         );
         assert!(observed.unwrap());
     }
+}
+
+/// Plan an ordinary offer of a device that is on `physical`. An offer that
+/// names another transport than its connection is on is wrong whoever sends
+/// it: it is answered as unsupported before any endpoint of that other
+/// transport is looked up, and nothing is saved. The caller's right to offer
+/// was checked at admission, before this.
+fn on_its_transport(
+    store: &connect_store::Store,
+    a: &AuthorizedEnvelope,
+    physical: &connect_protocol::provisioning::EndpointTransport,
+    credential: &str,
+    proof: &PeerAuthorityGuard,
+) -> Result<PreparedOffer> {
+    if intent(a.envelope())?.endpoint_transport()? != *physical {
+        return Err(Error::new(
+            "unsupported-media-profile",
+            "No matching physical media transport",
+        ));
+    }
+    store.plan_session_offer(credential, proof)
 }

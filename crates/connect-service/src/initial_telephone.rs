@@ -600,6 +600,8 @@ impl Runner {
             watcher_turns: Default::default(),
             #[cfg(feature = "test-support")]
             watcher_held: tokio::sync::watch::channel(false).0,
+            #[cfg(feature = "test-support")]
+            watcher_looking: tokio::sync::watch::channel(false).0,
         });
         runtime
             .media
@@ -947,7 +949,14 @@ impl Runner {
                 return Ok(());
             }
             #[cfg(feature = "test-support")]
-            {
+            loop {
+                // Said before the hold is read, so a test that sets the hold
+                // and then waits for "not looking" has no turn left running.
+                leg.watcher_looking.send_replace(true);
+                if !*leg.watcher_held.borrow() {
+                    break;
+                }
+                leg.watcher_looking.send_replace(false);
                 let mut held = leg.watcher_held.subscribe();
                 tokio::select! { biased;
                     _ = runtime.stop.cancelled() => return Ok(()),
@@ -966,6 +975,8 @@ impl Runner {
             let Some(open) = turn.await? else {
                 return Ok(());
             };
+            #[cfg(feature = "test-support")]
+            leg.watcher_looking.send_replace(false);
             let input = async {
                 match received.as_mut() {
                     Some(subscription) => subscription.recv().await,

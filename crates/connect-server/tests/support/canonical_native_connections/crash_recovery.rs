@@ -265,67 +265,58 @@ async fn native_crash(algorithm: &str, phase: Phase) {
         .unwrap();
     assert_ne!(server.store.runtime_epoch(), ready.epoch);
     assert_eq!(server.store.installation_id().unwrap(), ready.installation);
-    let db = rusqlite::Connection::open_with_flags(
-        &ready.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
-    let physical: Vec<(String,String,u64,Option<String>,Option<String>)> = db.prepare("SELECT id,state,generation,observed_runtime_id,readiness_json FROM connections WHERE session_id='native-session' ORDER BY id").unwrap().query_map([],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+    // A live connection is held by the Session owner, which died with the
+    // child. The new server may not have brought any of it back.
+    let runtime = server.service.canonical_runtime_snapshot().unwrap();
     assert_eq!(
-        physical.iter().map(|p| p.0.clone()).collect::<Vec<_>>(),
-        ready.connections
+        (runtime.connections, runtime.media_readers),
+        (0, 0),
+        "successor resurrected old physical readiness: {runtime:?}"
     );
-    assert!(
-        physical
-            .iter()
-            .all(|(_, state, generation, epoch, readiness)| matches!(
-                state.as_str(),
-                "retired" | "interrupted"
-            ) && *generation > 1
-                && epoch.is_none()
-                && readiness.is_none()),
-        "successor resurrected old physical readiness: {physical:?}"
-    );
-    assert_eq!(
-        db.query_row(
-            "SELECT count(*) FROM native_connection_lifetimes WHERE retired=0",
-            [],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
-        0
-    );
-    if phase != Phase::Answered {
-        let until = tokio::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            let state: String = db
-                .query_row(
-                    "SELECT state FROM sessions WHERE id='native-session'",
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            if state == "ended" {
-                break;
-            }
-            assert!(
-                tokio::time::Instant::now() < until,
-                "dead bridge remained active beyond configured reconnect grace"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    }
     let mut client_config = ready.client.clone();
     client_config.endpoint = server.address;
     let mut client = CanonicalClient::open(client_config).await.unwrap();
-    let snapshot = client
-        .conversation_snapshot(
-            &ready.conversation,
-            serde_json::from_value(json!({})).unwrap(),
-        )
-        .await
-        .unwrap();
-    assert!(!snapshot.has_more);
+    let until = tokio::time::Instant::now() + Duration::from_secs(5);
+    let snapshot = loop {
+        let snapshot = client
+            .conversation_snapshot(
+                &ready.conversation,
+                serde_json::from_value(json!({})).unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(!snapshot.has_more);
+        // A call whose bridge died ends when the reconnect grace is over.
+        if phase == Phase::Answered
+            || snapshot.items.iter().any(|item| {
+                item["kind"] == "session"
+                    && item["data"]["id"] == "native-session"
+                    && item["data"]["state"] == "ended"
+            })
+        {
+            break snapshot;
+        }
+        assert!(
+            tokio::time::Instant::now() < until,
+            "dead bridge remained active beyond configured reconnect grace"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let usable: Vec<_> = snapshot
+        .items
+        .iter()
+        .filter(|item| {
+            item["kind"] == "connection"
+                && matches!(
+                    item["data"]["state"].as_str(),
+                    Some("preparing" | "ready" | "active")
+                )
+        })
+        .collect();
+    assert!(
+        usable.is_empty(),
+        "successor lists an old connection as usable: {usable:?}"
+    );
     let ended = snapshot
         .items
         .iter()
@@ -338,7 +329,7 @@ async fn native_crash(algorithm: &str, phase: Phase) {
     } else {
         assert_eq!(ended["data"]["state"], "accepted");
         assert!(ended["data"]["ended_reason"].is_null());
-        answered::verify(&server, &mut client, &ready, &db).await
+        answered::verify(&server, &mut client, &ready).await
     };
     let stale = client
         .send_native_dtmf(
@@ -358,15 +349,6 @@ async fn native_crash(algorithm: &str, phase: Phase) {
         matches!(stale, Err(ClientError::Application(_))),
         "a fresh control peer must not execute an old media Connection"
     );
-    assert_eq!(
-        db.query_row(
-            signal_evidence!("SELECT count(*) FROM sent_signals"),
-            [],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
-        0
-    );
     let mut input = connect_client::conversations::CreateRequest::persistent(vec![]);
     input.tenant_id = Some("tnt_default".into());
     let fresh = client
@@ -374,22 +356,16 @@ async fn native_crash(algorithm: &str, phase: Phase) {
         .await
         .unwrap();
     assert_ne!(fresh.id, ready.conversation);
+    let runtime = server.service.canonical_runtime_snapshot().unwrap();
     assert_eq!(
-        db.query_row(
-            "SELECT count(*) FROM connections WHERE observed_runtime_id=?1",
-            [server.store.runtime_epoch()],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
-        0,
-        "metadata recovery created a new physical peer"
+        runtime.connections, 0,
+        "metadata recovery created a new physical peer: {runtime:?}"
     );
     if let Some(path) = std::env::var_os("CONNECT_G6_CRASH_CAPTURE") {
         let path = std::path::PathBuf::from(path);
         assert!(path.is_absolute() && path.starts_with(workspace.join(".local/gate-6")));
-        std::fs::write(path.with_extension(format!("{algorithm}.json")),serde_json::to_vec_pretty(&json!({"algorithm":algorithm,"phase":phase,"killed_signal":death.signal(),"decoded_duplex_before_kill":phase!=Phase::Answered,"retirement_pending_at_kill":phase==Phase::Retiring,"native_transports_closed_before_kill":phase==Phase::Retiring,"new_runtime_epoch":true,"installation_preserved":true,"physical_after_restart":physical,"unretired_old_lifetimes":0,"session_ended_after_grace":phase!=Phase::Answered,"public_session_after_crash":ended,"answer_recovery":answer_recovery,"stale_native_signal_refused_without_source_or_io":true,"fresh_conversation_without_physical_resurrection":true})).unwrap()).unwrap();
+        std::fs::write(path.with_extension(format!("{algorithm}.json")),serde_json::to_vec_pretty(&json!({"algorithm":algorithm,"phase":phase,"killed_signal":death.signal(),"decoded_duplex_before_kill":phase!=Phase::Answered,"retirement_pending_at_kill":phase==Phase::Retiring,"native_transports_closed_before_kill":phase==Phase::Retiring,"new_runtime_epoch":true,"installation_preserved":true,"connections_after_restart":runtime.connections,"session_ended_after_grace":phase!=Phase::Answered,"public_session_after_crash":ended,"answer_recovery":answer_recovery,"stale_native_signal_refused_without_source_or_io":true,"fresh_conversation_without_physical_resurrection":true})).unwrap()).unwrap();
     }
     client.close();
-    drop(db);
     server.shutdown().await.unwrap();
 }

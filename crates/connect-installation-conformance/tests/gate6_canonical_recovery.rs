@@ -23,16 +23,62 @@ fn backup(root: &Path, target: &Path) -> anyhow::Result<()> {
         target,
     )
 }
+/// Does the work on the installation's own Store while its server runs, then stops the server.
+/// A bare `Store::open` knows no credential: credentials live in the journal, which the server
+/// (and each stopped-server command of the product) mounts first.
+fn with_server<T: Send + 'static>(
+    root: &Path,
+    work: impl FnOnce(&Store) -> T + Send + 'static,
+) -> T {
+    let root = root.to_path_buf();
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let server = RunningCanonicalServer::start(
+                    CanonicalServerConfig::load(&root.join("server.toml")).unwrap(),
+                )
+                .await
+                .unwrap();
+                let done = work(&server.store);
+                server.shutdown().await.unwrap();
+                done
+            })
+    })
+    .join()
+    .unwrap()
+}
+fn read_attachment(
+    store: &Store,
+    credential: &str,
+    attachment: &StoredAttachment,
+) -> connect_protocol::Result<Outcome> {
+    store.execute(
+        credential,
+        &Operation::ArtifactGet {
+            conversation_id: attachment.conversation.clone(),
+            artifact_id: attachment.artifact.clone(),
+            offset: 0,
+            limit: 1024,
+        },
+    )
+}
 const ATTACHMENT: &[u8] = b"Canonical recovery preserves finalized file bytes outside SQLite.";
+#[derive(Clone)]
 struct StoredAttachment {
     conversation: String,
     artifact: String,
 }
 fn seed_attachment(root: &Path, expires_at: Option<i64>) -> StoredAttachment {
-    let server = CanonicalServerConfig::load(&root.join("server.toml")).unwrap();
     let operator = CanonicalClientConfig::load(&root.join("operator.toml")).unwrap();
-    let store = Store::open(&server.database, server.limits).unwrap();
-    let actor = store.authenticate(&operator.credential).unwrap();
+    with_server(root, move |store| {
+        seed(store, &operator.credential, expires_at)
+    })
+}
+fn seed(store: &Store, credential: &str, expires_at: Option<i64>) -> StoredAttachment {
+    let actor = store.authenticate(credential).unwrap();
     let mut request = connect_protocol::conversations::CreateRequest::persistent(vec![]);
     request.tenant_id = Some("tnt_default".into());
     let Outcome::Conversation(conversation) = store
@@ -263,37 +309,76 @@ fn refusal_never_publishes_partial_state_or_replaces_existing_destinations() {
     recovery::verified_manifest(&expiring_backup).unwrap();
     let expired_restore = temp.path().join("expired-restored");
     recovery::restore(&expiring_backup, &expired_restore).unwrap();
-    let server = CanonicalServerConfig::load(&expired_restore.join("server.toml")).unwrap();
     let operator = CanonicalClientConfig::load(&expired_restore.join("operator.toml")).unwrap();
-    let store = Store::open(&server.database, server.limits).unwrap();
-    let actor = store.authenticate(&operator.credential).unwrap();
-    // Even if bytes remain physically present, the archived capture time is
-    // never used to renew live read authorization or artifact expiry.
-    std::fs::write(
-        store
-            .blob_directory()
-            .join(format!("{}.blob", expiring_attachment.artifact)),
-        ATTACHMENT,
-    )
-    .unwrap();
-    let denied = store
-        .execute(
-            &actor.credential_id,
-            &Operation::ArtifactGet {
-                conversation_id: expiring_attachment.conversation,
-                artifact_id: expiring_attachment.artifact,
-                offset: 0,
-                limit: 1024,
-            },
-        )
-        .unwrap_err();
-    assert_eq!(denied.code, "forbidden");
-    drop(store);
+    // Twice: the restored copy's first start, and its start after a stop. Even if bytes remain
+    // physically present, the archived capture time is never used to renew live read
+    // authorization or artifact expiry.
+    for _ in 0..2 {
+        let credential = operator.credential.clone();
+        let attachment = expiring_attachment.clone();
+        let denied = with_server(&expired_restore, move |store| {
+            let actor = store.authenticate(&credential).unwrap();
+            std::fs::write(
+                store
+                    .blob_directory()
+                    .join(format!("{}.blob", attachment.artifact)),
+                ATTACHMENT,
+            )
+            .unwrap();
+            read_attachment(store, &actor.credential_id, &attachment).unwrap_err()
+        });
+        assert_eq!(denied.code, "forbidden");
+    }
     assert!(!std::fs::read_dir(temp.path()).unwrap().any(|e| e
         .unwrap()
         .file_name()
         .to_string_lossy()
         .starts_with(".connect-recovery-")));
+}
+#[test]
+fn an_attachment_restored_before_its_expiry_is_readable_and_still_expires_at_its_own_time() {
+    let temp = tempfile::tempdir().unwrap();
+    let original = temp.path().join("original");
+    init(&original);
+    let expiry = chrono::Utc::now().timestamp() + 20;
+    let attachment = seed_attachment(&original, Some(expiry));
+    let target = temp.path().join("backup");
+    backup(&original, &target).unwrap();
+    let restored = temp.path().join("restored");
+    recovery::restore(&target, &restored).unwrap();
+    let operator = CanonicalClientConfig::load(&restored.join("operator.toml")).unwrap();
+    let (credential, restored_attachment) = (operator.credential.clone(), attachment.clone());
+    with_server(&restored, move |store| {
+        let actor = store.authenticate(&credential).unwrap();
+        assert!(
+            chrono::Utc::now().timestamp() < expiry,
+            "the set-up was too slow for this test"
+        );
+        let Outcome::ArtifactChunk(read) =
+            read_attachment(store, &actor.credential_id, &restored_attachment).unwrap()
+        else {
+            panic!("Expected the restored attachment's bytes")
+        };
+        assert_eq!(STANDARD.decode(read.data).unwrap(), ATTACHMENT);
+        let remaining = (expiry - chrono::Utc::now().timestamp()).max(0) as u64;
+        std::thread::sleep(std::time::Duration::from_secs(remaining + 1));
+        // The running restored copy refuses the read once the attachment's own time has come.
+        assert_eq!(
+            read_attachment(store, &actor.credential_id, &restored_attachment)
+                .unwrap_err()
+                .code,
+            "forbidden"
+        );
+    });
+    // And so does the copy after a stop and a new start.
+    let credential = operator.credential.clone();
+    let denied = with_server(&restored, move |store| {
+        let actor = store.authenticate(&credential).unwrap();
+        read_attachment(store, &actor.credential_id, &attachment).unwrap_err()
+    });
+    assert_eq!(denied.code, "forbidden");
+    // The backup taken before the expiry still verifies after it.
+    recovery::verified_manifest(&target).unwrap();
 }
 #[test]
 fn canonical_backup_refuses_unrecognized_non_operator_and_revoked_credentials() {
@@ -332,10 +417,11 @@ fn canonical_backup_refuses_unrecognized_non_operator_and_revoked_credentials() 
     );
     assert!(!output.exists());
     {
-        let server = CanonicalServerConfig::load(&root.join("server.toml")).unwrap();
-        let store = Store::open(&server.database, server.limits).unwrap();
-        let actor = store.authenticate(&credential).unwrap();
-        store.revoke(&actor, &actor.credential_id).unwrap();
+        let credential = credential.clone();
+        with_server(&root, move |store| {
+            let actor = store.authenticate(&credential).unwrap();
+            store.revoke(&actor, &actor.credential_id).unwrap();
+        });
     }
     let denied = backup(&root, &output).unwrap_err();
     assert_eq!(
