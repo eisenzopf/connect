@@ -4496,6 +4496,12 @@
       "path": "patches/rvoip/connect-listener-takes-no-calls.patch",
       "sha256": "c2ec312e2425659c84e631b61089584d13f6c1a5f8e518571831cdddce209845",
       "source": "The canonical telephone listener takes no calls until an incoming route claims them. A listener can be told so: the first INVITE of a new call is refused once with 403 in the gate that holds the address rule. Requests inside calls this side dialled are untouched."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-switch-names-a-too-old-packet.patch",
+      "sha256": "f43e2a7a97a1abf94c36f366b23c2c6cd4f3328565acca8afcf3f2a9c5cd8eab",
+      "source": "A device switch that comes after the new device's claimed packet has grown too old is refused as Backpressure, like a switch that met a held lock. Nothing is released then, so a caller that waits for a release waits for nothing. The refusal now says that only the packet was too old, and the caller awaits the next one."
     }
   ]
 }

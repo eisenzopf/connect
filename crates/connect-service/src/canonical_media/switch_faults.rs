@@ -30,6 +30,45 @@ pub struct SwitchFaults {
     unsaved_ends: AtomicUsize,
     slow_cleanup: Mutex<Option<std::time::Duration>>,
     notices: Mutex<Vec<std::sync::Weak<dyn std::any::Any + Send + Sync>>>,
+    cut_hold: Mutex<Option<Arc<CutHold>>>,
+}
+
+/// One device move that is held where a try to switch was refused.
+///
+/// Either its tries come late, each after its packet was found fresh and before
+/// anything is proved or locked, until Core refuses one only because the packet
+/// had grown too old. Or its first try waits until the test holds a lock that
+/// the switch needs, and is refused for that lock.
+#[derive(Default)]
+pub struct CutHold {
+    busy: bool,
+    at_cut: tokio::sync::Notify,
+    cut: tokio::sync::Notify,
+    refused: tokio::sync::Notify,
+    go: tokio::sync::Notify,
+    found: AtomicBool,
+}
+impl CutHold {
+    /// The move is about to switch for the first time and waits.
+    pub async fn at_cut(&self) {
+        self.at_cut.notified().await;
+    }
+    pub fn try_the_cut(&self) {
+        self.cut.notify_one();
+    }
+    /// The try was refused for a held lock. The move holds nothing and stays
+    /// here until it is released.
+    pub async fn found_busy(&self) {
+        self.refused.notified().await;
+    }
+    /// The packet was found too old. The move holds nothing and stays here,
+    /// before it waits for the next packet, until it is released.
+    pub async fn found_too_old(&self) {
+        self.refused.notified().await;
+    }
+    pub fn release(&self) {
+        self.go.notify_one();
+    }
 }
 impl SwitchFaults {
     pub fn arm(&self, fault: SwitchFault) {
@@ -80,6 +119,49 @@ impl SwitchFaults {
     /// The media of the next Session that the server ends takes this long.
     pub fn slow_next_cleanup(&self, time: std::time::Duration) {
         *self.slow_cleanup.lock().unwrap() = Some(time);
+    }
+    /// The next device move finds its packet too old at the switch.
+    pub fn delay_next_cut(&self) -> Arc<CutHold> {
+        let hold = Arc::new(CutHold::default());
+        *self.cut_hold.lock().unwrap() = Some(hold.clone());
+        hold
+    }
+    /// The next device move waits before its first try to switch, and again
+    /// after a try that a held lock refused.
+    pub fn hold_next_busy_cut(&self) -> Arc<CutHold> {
+        let hold = Arc::new(CutHold {
+            busy: true,
+            ..Default::default()
+        });
+        *self.cut_hold.lock().unwrap() = Some(hold.clone());
+        hold
+    }
+    fn held(&self, busy: bool) -> Option<Arc<CutHold>> {
+        let hold = self.cut_hold.lock().unwrap().clone();
+        hold.filter(|hold| hold.busy == busy && !hold.found.load(Ordering::SeqCst))
+    }
+    pub(crate) async fn before_cut(&self) {
+        if self.held(false).is_some() {
+            // A packet may be 200 ms old at the switch.
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        }
+        if let Some(hold) = self.held(true) {
+            hold.at_cut.notify_one();
+            hold.cut.notified().await;
+        }
+    }
+    pub(crate) async fn found_too_old(&self) {
+        self.refused(false).await;
+    }
+    pub(crate) async fn found_busy(&self) {
+        self.refused(true).await;
+    }
+    async fn refused(&self, busy: bool) {
+        if let Some(hold) = self.held(busy) {
+            hold.found.store(true, Ordering::SeqCst);
+            hold.refused.notify_one();
+            hold.go.notified().await;
+        }
     }
     pub(crate) async fn clean_up(&self) {
         let time = self.slow_cleanup.lock().unwrap().take();
