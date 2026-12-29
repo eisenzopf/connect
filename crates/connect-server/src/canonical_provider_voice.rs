@@ -412,14 +412,17 @@ impl Host {
         Self::reap(&mut state);
         // Recovery reattaches original obligations before the host is
         // registered. Live enqueue must serialize with the release snapshot.
+        // A call that already has its job stays with that job, also while
+        // the host stops: a second owner would end the call a second time
+        // and leave both ends unresolved.
+        if state.active.contains_key(&key) {
+            return Ok(());
+        }
         if state.closed
             || self.stop.is_cancelled()
             || (!recovered && !self.store.session_hosts_open(&cid, &sid)?)
         {
             return Err(Error::forbidden());
-        }
-        if state.active.contains_key(&key) {
-            return Ok(());
         }
         if state.active.len() >= self.capacity {
             return Err(Error::new(
