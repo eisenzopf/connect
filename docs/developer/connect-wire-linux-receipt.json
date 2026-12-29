@@ -1,13 +1,13 @@
 {
   "schema": "connect/linux-wire/1",
-  "source": "21d610dc17464b670dad8f605e3bc09d58db6d75",
-  "tree": "26cc7a2888ef8fa91ba397c488ca793fb7b217cb",
+  "source": "e340815b5a912c53e6314fc4c66132cd42b39588",
+  "tree": "3cda8376124d26f168d88fb50bd1bc0a801ca5c6",
   "platform": "Linux-6.8.0-117-generic-aarch64-with-glibc2.39",
-  "mode": "installed",
-  "sdk_program_sha256": "ff990bace2bd1365c8008f5761492f216be5bcd45a7073a4af594edb0dc78162",
+  "mode": "cargo",
+  "sdk_program_sha256": null,
   "runner": {
-    "wire.py": "c4ff469870c44224b935d1fa08429a46f3d6bc48c9dc19b77b3ca7dfc0499a09",
-    "wire-selectors.tsv": "12eb210a981b45f58821129679292fd4d49f6d73fbfa741ba1628175f4336620"
+    "wire.py": "2abd3f48877e1d6ba9599402b2ec6b32f5ad08be951cf0cd94a804c804db85cd",
+    "wire-selectors.tsv": "f34a536c907a1801c48800a782b40aeba1dde0e873661bebdf8f08f4c304f678"
   },
   "groups": {
     "behaviour_session_end": {
@@ -25,8 +25,8 @@
         "--message-format=json",
         "--no-run"
       ],
-      "executable_sha256": "723ac4c23461f0385a3d5a395ebfd25bb63ad9a340753dc73e2adeb9dc6dde01",
-      "sha256": "6de166bcb9625fc3c16055a3dcdd4c1e0db949c26a832c2a184bbc90ff169b37",
+      "executable_sha256": "8fb28714d3648ae4dd90a887406a5017abd7f851c17c6560c0a95a4bad8e11c4",
+      "sha256": "67a472a6b87011f32f15926f26f13989ffc7404fbc562cdb35eb850243569073",
       "sources": {
         "crates/connect-server/tests/behaviour/session_end/public_contracts.rs": "0c08f7ab38703b1d266a8be5982ad6f5f48521c19b5fa19ffaca207593306296"
       },
@@ -37,7 +37,7 @@
           "symbol": "public_contracts::concurrent_additional_invitation_cannot_steal_the_accept_or_cancel_revision",
           "path": "crates/connect-server/tests/behaviour/session_end/public_contracts.rs",
           "log": "RTEST-1110.log",
-          "sha256": "22196a7f8d2ef2467916f9751fc838c9cddf2543c462cccbe28ee18619820794",
+          "sha256": "b40b377d938cd114ff8abc0edce31a281514e2f4166596fb568d9d9511938005",
           "result": "Passed"
         },
         {
@@ -46,7 +46,7 @@
           "symbol": "public_contracts::settled_session_decisions_disclose_conflict_only_after_current_authority_on_both_routes",
           "path": "crates/connect-server/tests/behaviour/session_end/public_contracts.rs",
           "log": "RTEST-508.log",
-          "sha256": "8d51bf3e1ccb0d7ace95e9cc01c7a2caebfe4bfefaba3a815723011aed176ff4",
+          "sha256": "261fa0e36c60d5c91b5a7ae4cc507c03e15c3ecaa9c6a08ead821bdb73be32c3",
           "result": "Passed"
         },
         {
@@ -55,7 +55,7 @@
           "symbol": "public_contracts::one_accept_or_cancel_survives_a_restart_before_the_next_observation",
           "path": "crates/connect-server/tests/behaviour/session_end/public_contracts.rs",
           "log": "RTEST-509.log",
-          "sha256": "51a9ffa23922816c2816a71d6ffc3a0cf19729f42c8c8ef4a32dcfc066fb5a26",
+          "sha256": "f2bf3d9d7dd0a89329993304b93e3c6eba0b6e5f763663888a9c22cf0a09fb43",
           "result": "Passed"
         },
         {
@@ -64,7 +64,7 @@
           "symbol": "public_contracts::solo_is_one_present_issuer_until_addressed_join_and_close_replays_after_restart",
           "path": "crates/connect-server/tests/behaviour/session_end/public_contracts.rs",
           "log": "RTEST-510.log",
-          "sha256": "16063d996607083f5eeb7fe568aa3dba2dbdb376c70beca8e7f76d5e06e5666c",
+          "sha256": "e32649c8b9a892116d532bed9f3c0201bec2b3f3fbd3173bd2f75080b5498a28",
           "result": "Passed"
         },
         {
@@ -73,7 +73,7 @@
           "symbol": "public_contracts::history_and_explicit_read_share_no_mutation_and_revoke_the_earlier_appearance",
           "path": "crates/connect-server/tests/behaviour/session_end/public_contracts.rs",
           "log": "RTEST-511.log",
-          "sha256": "48579afc7ed65b0b9b38ccae9628f518b13a13b42b2765f0d2ef2c4eeddb015e",
+          "sha256": "a708c67be9f949777b4bc052c1425a1597fd0abfe2589bfe20750230733d21f9",
           "result": "Passed"
         },
         {
@@ -82,7 +82,7 @@
           "symbol": "public_contracts::revoked_credentials_cannot_replay_revision_6_originals_on_either_route",
           "path": "crates/connect-server/tests/behaviour/session_end/public_contracts.rs",
           "log": "RTEST-976.log",
-          "sha256": "fb176d353dd6b7271695c5bcca6179c0ccd33fcc9d15e723a44d203204f01c24",
+          "sha256": "a267824c3d83c15cfba396c693ae63adbe08eb29b9da22beb8e614d8d7e76e4d",
           "result": "Passed"
         }
       ]
@@ -99,8 +99,8 @@
         "--message-format=json",
         "--no-run"
       ],
-      "executable_sha256": "bf4c27382e880fdf37bc2caed896b65899763c217d50499371c57e94341148a7",
-      "sha256": "4359a2bc80a44377b3733a373d03edababdda709138520edb5ef74dddcff1973",
+      "executable_sha256": "1cd6fb42346cfb6a7d9b18113cdf5c99dac5788e68c1a2cee01053edc5354061",
+      "sha256": "986af2c6714d08adb385d483af97569524751aacb0b8989845031e34cd9492aa",
       "sources": {
         "crates/connect-client/src/canonical/tests/sdk_consultations.rs": "efded5f56f2bf540117956a19d8d3b2d97e1518d8fd3d389ffb01ffdd747fcaf",
         "crates/connect-client/src/canonical/tests/sdk_movements.rs": "c76323e160dce77c179dcb6a124e19865168182a7af021cf7ed9cdcd1472c6f0"
@@ -121,7 +121,7 @@
           "symbol": "canonical::tests::sdk_movements::handoff_preserves_role_scope_outgoing_and_saved_parent_without_borrowing_media",
           "path": "crates/connect-client/src/canonical/tests/sdk_movements.rs",
           "log": "RTEST-1086.log",
-          "sha256": "e64ae904da6b2ceb62a835b00f0ecd7eddd38b013f9c913bd342ebf7e68fc8f7",
+          "sha256": "55659ebc607a0fc5618381cd5175c31371e706efd7c203b7f9498a121359c8d7",
           "result": "Passed"
         },
         {
@@ -130,18 +130,28 @@
           "symbol": "canonical::tests::sdk_consultations::consultation_return_refuses_foreign_parent_and_preserves_remote_eof_as_observation",
           "path": "crates/connect-client/src/canonical/tests/sdk_consultations.rs",
           "log": "RTEST-1087.log",
-          "sha256": "185692c47dfce7c03de1bea2ad3d91ee38a2e574aed11ffd982b5edcb37deff0",
+          "sha256": "c5a7ed164e5dee1cfbc86f9e33d63dabf34ce1fcefb82940cf6531bdf1b94b0d",
           "result": "Passed"
         }
       ]
     },
     "gate6_canonical_runtime": {
       "build": [
-        "G6-070",
-        "21d610dc1"
+        "cargo",
+        "test",
+        "--offline",
+        "--locked",
+        "-p",
+        "connect-server",
+        "--test",
+        "gate6_canonical_runtime",
+        "--features",
+        "test-support",
+        "--message-format=json",
+        "--no-run"
       ],
-      "executable_sha256": "ff990bace2bd1365c8008f5761492f216be5bcd45a7073a4af594edb0dc78162",
-      "sha256": "85d63eeda1c24d685f1df66c422ca524af82cf59290a0abbb12795f0fffc4f33",
+      "executable_sha256": "feae8246fae0f9b3c3c8bfa57a33c130aaa6553cd3e7a6aec53afeaa49595e93",
+      "sha256": "3263d2cfa29c8ad437645e655aa959d8298916c1ad64c7ff72b6aa843609948a",
       "sources": {
         "crates/connect-server/tests/support/sdk_handles/invitations.rs": "b45f3c6b9940d08af504eb8fe9f3923c9b627e69e635dc5b71354f58accf81df",
         "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation/publication_retirement.rs": "9af92cb95e4a6f3d8ac15df171528da115ddebbccd18d4fe95b9b893fe65a3b4",
@@ -156,7 +166,7 @@
           "symbol": "sdk_handles::invitations::public_sdk_stale_invitation_hint_grants_no_acceptance_after_cancel_or_membership_removal",
           "path": "crates/connect-server/tests/support/sdk_handles/invitations.rs",
           "log": "RTEST-1077.log",
-          "sha256": "94d837a0da9edf0f49c48adb525e79d0d0869fbd46544bacaf6333e7dd493684",
+          "sha256": "eea23b6897f7bdf132bbc67ef373a3512372e9f73cb74a1eb410e61a96b9fed5",
           "result": "Passed"
         },
         {
@@ -165,7 +175,7 @@
           "symbol": "sdk_handles::invitations::public_sdk_incoming_invitations_keep_original_metadata_and_decide_without_copied_callee_ids",
           "path": "crates/connect-server/tests/support/sdk_handles/invitations.rs",
           "log": "RTEST-1081.log",
-          "sha256": "9bdbeb94d357d910f8408ec99cae0765b8177b7aafa939b45ea436c6a8b92cb3",
+          "sha256": "1ef9ed7df2b7cfed9ff156513d972a2613837b75d630cb783b3480cb0adaa28e",
           "result": "Passed"
         },
         {
@@ -174,7 +184,7 @@
           "symbol": "canonical_native_connections::consultation::groups::replacement::activation::private_continuation::publication_retirement::production_private_partner_revocation_after_core_move_captures_once_stops_and_releases_live_server_owners",
           "path": "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation/publication_retirement.rs",
           "log": "RTEST-1238.log",
-          "sha256": "9be9a42463f55a8946bb3993cf15f6471d758a924398fdf538724ce5e412f7c2",
+          "sha256": "d000d7d261fdca68625a9bd2143145ef6255bd58b1f4e01bd86604d812ea10bf",
           "result": "Passed"
         },
         {
@@ -183,7 +193,7 @@
           "symbol": "canonical_native_connections::consultation::groups::replacement::activation::private_continuation::publication_retirement::production_private_held_remote_revocation_after_core_move_captures_once_stops_and_releases_live_server_owners",
           "path": "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation/publication_retirement.rs",
           "log": "RTEST-1239.log",
-          "sha256": "405a8913ed12dc4fede72d85fa7018c467ff819d7670955f93c55bcf85bf041b",
+          "sha256": "10155160aab06d80277d2d9a261cb04460a995bd6992604d166417af7f59882e",
           "result": "Passed"
         },
         {
@@ -192,7 +202,7 @@
           "symbol": "canonical_native_connections::session_codecs::production_session_codec_bad_confirmation_retains_partial_unknown_and_never_resubmits",
           "path": "crates/connect-server/tests/support/canonical_native_connections/session_codecs.rs",
           "log": "RTEST-292.log",
-          "sha256": "6ab82b33e36039789899af813c9583861ece02cd11861a8d4894b530e3ead711",
+          "sha256": "5bf88941a2f490b71d788478bb57be8170147b881d1bafc49fd45f24b85eb8ef",
           "result": "Passed"
         },
         {
@@ -201,7 +211,7 @@
           "symbol": "canonical_native_connections::session_codecs::production_session_codec_captured_success_retries_storage_without_another_offer",
           "path": "crates/connect-server/tests/support/canonical_native_connections/session_codecs.rs",
           "log": "RTEST-293.log",
-          "sha256": "692b4689a14c2fcd10a96c1f2af555bc4204364266abbeb983800b164510aed3",
+          "sha256": "e6934f4c10df915038eaa34d124df967f91e3ea1b969d24bd44b3caa5759b696",
           "result": "Passed"
         },
         {
@@ -210,7 +220,7 @@
           "symbol": "canonical_native_connections::session_codecs::production_session_codec_preferences_select_current_policy_switch_live_peers_preserve_fallback_routes_and_replay",
           "path": "crates/connect-server/tests/support/canonical_native_connections/session_codecs.rs",
           "log": "RTEST-294.log",
-          "sha256": "9e64f4bc04587a714cd49a2ee4df5cd3421c1d777b62082403cbf5eeb14106f9",
+          "sha256": "043621fa0f0acb47fcd852cc247c2bcb813fe05a483c03ee41905cb1fe9aecaa",
           "result": "Passed"
         },
         {
@@ -219,7 +229,7 @@
           "symbol": "canonical_native_connections::consultation::groups::replacement::activation::private_continuation::production_completed_private_replacement_retains_partner_and_excludes_public_remote",
           "path": "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation.rs",
           "log": "RTEST-972.log",
-          "sha256": "4bc6b842cf38e776e3eae1796aa158e6493ab92648a97a2fa76c665c5a6d0910",
+          "sha256": "1d42782407c583aa60609bef66959efe35afc6a75fe1a3e9f690d6bbf5b2c5f8",
           "result": "Passed"
         },
         {
@@ -228,7 +238,7 @@
           "symbol": "canonical_native_connections::consultation::groups::replacement::activation::private_continuation::production_paused_private_replacement_refusal_never_falls_back_to_public_media",
           "path": "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation.rs",
           "log": "RTEST-973.log",
-          "sha256": "2bb39b9b92b815d0e4f6d5286b46ea54748fa749d0de92f5db25841db88b67ce",
+          "sha256": "0eaa9b51bc4e0c50c2ee0bb78974fe84b21002dbec78040655b3499ceeeec7aa",
           "result": "Passed",
           "split_diagnostic": true
         },
@@ -238,7 +248,7 @@
           "symbol": "canonical_native_connections::consultation::sdk_controls::production_public_rust_sdk_consultation_return_after_remote_eof_reports_no_continuing_call",
           "path": "crates/connect-server/tests/support/canonical_native_connections/consultation/sdk_controls.rs",
           "log": "gate6_canonical_runtime-9.log",
-          "sha256": "03f16f9655743754f190026eabf65a6ce5bc527291b6d7165b697f82de763c5e",
+          "sha256": "d5d3d121b3052ae39a20834a924ef3c1eaf527620eac5ca7f977597dc74020d6",
           "result": "Passed"
         },
         {
@@ -247,7 +257,7 @@
           "symbol": "canonical_native_connections::consultation::sdk_controls::production_public_rust_sdk_consultation_return_retains_actual_private_and_restored_audio",
           "path": "crates/connect-server/tests/support/canonical_native_connections/consultation/sdk_controls.rs",
           "log": "gate6_canonical_runtime-10.log",
-          "sha256": "f5d97cdf565b51ec9b0ea5ea6c4dddb70dcced5dc99efee95dade956cb8bfe03",
+          "sha256": "21562e64f1d72cb3183139302930ea41194ca94daf0bbbad06c95489b17b19ca",
           "result": "Passed"
         }
       ]
@@ -265,8 +275,8 @@
         "--message-format=json",
         "--no-run"
       ],
-      "executable_sha256": "64bffda1135cca7fbfc78ec3236e9bbdbc5d10134c1e17a47490788f238ece2e",
-      "sha256": "9192a3236952da1d87cb8bd6975ad642f2eb3cd8660c9fca794fb7b9aee49a59",
+      "executable_sha256": "95345db4bb52aafab9432210453e11841c7af00d7560d4863f5b6bf6126769e5",
+      "sha256": "21dfd2247bb206dad5c0c65d7fe1608d9f284a96ed47ae993b189a6b8b2dca55",
       "sources": {
         "crates/connect-installation-conformance/tests/orchestration_qualification/successive_interruption.rs": "ebfe9d3b67f8a1d1dffd905fc3306e97e2c1cd839617269e57d4ec8d364051ce",
         "crates/connect-installation-conformance/tests/orchestration_qualification.rs": "7568364f7fd7ce91dd0163eced294a173d421a15bc2ceb4e6aece7a421a6e27d"
@@ -278,7 +288,7 @@
           "symbol": "successive_interruption::co_r025_server_death_before_second_handoff_effect",
           "path": "crates/connect-installation-conformance/tests/orchestration_qualification/successive_interruption.rs",
           "log": "RTEST-1009.log",
-          "sha256": "226d592758c73d4c61de378f734e4bd39fd3f7ac2f84a87991dd0b007399891b",
+          "sha256": "0f99122d47c4e2f57ca472ca85890ded1545e75ea45be10339466be4f2ba3cb6",
           "result": "Passed",
           "split_diagnostic": true
         },
@@ -288,7 +298,7 @@
           "symbol": "successive_interruption::co_r025_server_death_after_second_handoff_cut_before_settlement",
           "path": "crates/connect-installation-conformance/tests/orchestration_qualification/successive_interruption.rs",
           "log": "RTEST-1010.log",
-          "sha256": "b687637a425c839c295ecea04aa559610b9f82accb560f2cdb6d81f0415257c2",
+          "sha256": "0ed5511b27142e27d651ef266c576a1241ae3f529b50dee55d49bf5c7214b1bf",
           "result": "Passed",
           "split_diagnostic": true
         },
@@ -298,7 +308,7 @@
           "symbol": "successive_interruption::co_r025_server_death_after_recorded_second_switch_before_completion",
           "path": "crates/connect-installation-conformance/tests/orchestration_qualification/successive_interruption.rs",
           "log": "RTEST-1011.log",
-          "sha256": "da18d8d079088642f60c040be1e5bc308a64cac2f4257f70904c6f177184d8cc",
+          "sha256": "ab897c685452f930e2b85cdc9863c9852b2f8b79216b65c1a72955f7bb743175",
           "result": "Passed",
           "split_diagnostic": true
         },
@@ -308,7 +318,7 @@
           "symbol": "successive_interruption::co_r025_fresh_connections_resume_audio_after_recorded_switch_restart",
           "path": "crates/connect-installation-conformance/tests/orchestration_qualification/successive_interruption.rs",
           "log": "RTEST-1012.log",
-          "sha256": "df74edd268254f7922ba530840cbfe506a20705aaa9b8a0029022c443062a822",
+          "sha256": "b0022b3a153a9bb4042d2c1b98e2e2e06859ba6c70952397a3c9fd727d32c99a",
           "result": "Passed",
           "split_diagnostic": true
         },
@@ -318,7 +328,7 @@
           "symbol": "successive_interruption::co_r025_outgoing_sendrecv_reconnect_while_handoff_unknown",
           "path": "crates/connect-installation-conformance/tests/orchestration_qualification/successive_interruption.rs",
           "log": "RTEST-1013.log",
-          "sha256": "221ce5d6e95f2d9a2c6b34fea40330236c0a6b7f5ebbb2797b67a8572c175ae2",
+          "sha256": "05e6ea24d43558dea9a99bb3e17adfbd4b8a69d9adb512e6e456e6f72f27d3f4",
           "result": "Passed",
           "split_diagnostic": true
         },
@@ -328,7 +338,7 @@
           "symbol": "successive_interruption::co_r025_committed_outgoing_observer_on_active_and_fresh_connections",
           "path": "crates/connect-installation-conformance/tests/orchestration_qualification/successive_interruption.rs",
           "log": "RTEST-1014.log",
-          "sha256": "62cba1520ac81afbe3008a3c2fc299fd79b3721fd3d29342f2f152b36484437b",
+          "sha256": "72faad194cb8c529c53e4f6a0781e3045bb2b0d61f58bb470119905c50129ab4",
           "result": "Passed",
           "split_diagnostic": true
         },
@@ -338,7 +348,7 @@
           "symbol": "co_r025_native_session_owner_handoff",
           "path": "crates/connect-installation-conformance/tests/orchestration_qualification.rs",
           "log": "orchestration_qualification-6.log",
-          "sha256": "0019181c277b288a50d11da2d59287b9a9c0afbe778a0c4b037fffcee04adb51",
+          "sha256": "35e8721ea0fa11a3b5d6339c4e40ca7cf43e8de51f3050f3a8cf7184a30105ca",
           "result": "Passed"
         },
         {
@@ -347,7 +357,7 @@
           "symbol": "co_r026_candidate_revocation_at_public_completion_refuses_publication",
           "path": "crates/connect-installation-conformance/tests/orchestration_qualification.rs",
           "log": "orchestration_qualification-7.log",
-          "sha256": "57b843201806a968939783ed9446e5d1991d6c8ea18fb718cbafa0319da125b2",
+          "sha256": "668a5a380d69dd90b15dc9d6911e8d39438a8462cde171de5e931794a79e3d92",
           "result": "Passed"
         },
         {
@@ -356,7 +366,7 @@
           "symbol": "co_r026_candidate_revocation_refuses_publication",
           "path": "crates/connect-installation-conformance/tests/orchestration_qualification.rs",
           "log": "orchestration_qualification-8.log",
-          "sha256": "0625f467146d23a57d5d02d78bc86320e67dd3551a6cf3d9ea30357e1eebb5a7",
+          "sha256": "a480a115f2fac8d0b497e9b4dd1514e2ff36859889ef79e716e26f472caf7af0",
           "result": "Passed"
         }
       ]

@@ -119,10 +119,37 @@ def check_media(verb, records):
 # consultation guards. Its results cannot qualify those subsequent changes.
 PRE_GUARD_REVISION = '21d610dc17464b670dad8f605e3bc09d58db6d75'
 # Replace only after an independent review of the exact private Linux run.
-WIRE_RECEIPT_SHA256 = '24b3188cf0027ccc180dfc749b2510a75492a600d15899855024b631267b7e10'
+WIRE_RECEIPT_SHA256 = 'd4db42077aa4955269e8cb2b3abd3e299c1523a20ee914241ed37d4d7a044413'
 
 
-def check_receipts(wire, raw=None):
+def verify_build_reports(receipt, raw):
+    # Direct Cargo runs save the compiler output alongside the libtest
+    # reports. A renamed binary or a failed build cannot qualify a profile.
+    import runtime_wire_receipts as linux
+    for name, group in receipt['groups'].items():
+        if receipt['mode'] == 'installed' and name == linux.SDK_BINARY:
+            continue
+        report = json.loads((raw / (name + '.json')).read_bytes(), object_pairs_hook=linux.unique)
+        binaries = []
+        last = None
+        finished = 0
+        with (raw / (name + '.cargo')).open() as stream:
+            for line in stream:
+                last = json.loads(line, object_pairs_hook=linux.unique)
+                if last.get('reason') == 'build-finished':
+                    finished += 1
+                if last.get('executable') and last['profile']['test']:
+                    kind = 'test' if '--test' in group['build'] else 'lib'
+                    features = ['cli', 'default', 'test-support'] if 'test-support' in group['build'] else []
+                    check(last.get('reason') == 'compiler-artifact' and last['target']['name'] == name
+                          and last['target']['kind'] == [kind] and sorted(last['features']) == features,
+                          'Wrong test target or feature scope for ' + name)
+                    binaries.append(last['executable'])
+        check(finished == 1 and last.get('reason') == 'build-finished' and last.get('success') is True
+              and binaries == [report['binary']], 'Missing exact test artifact for ' + name)
+
+
+def check_receipts(wire, raw=None, archived_logs=None):
     import runtime_wire_receipts as linux
     from runtime_validation_receipts import references, validate_receipts
     register = read('docs/developer/connect-validation-ids.json')
@@ -131,10 +158,21 @@ def check_receipts(wire, raw=None):
     outcomes = validate_receipts(manifest, register)
     hashes = manifest['sha256'] | manifest['unchanged_inputs']
     cases = linux.assignments(WIRE_CHECKS, MEDIA_PROOFS, manifest, refs)
+    past = linux.RECEIPT.with_name('connect-wire-linux-21d610dc1.json').read_bytes()
+    check(hashlib.sha256(past).hexdigest() == '24b3188cf0027ccc180dfc749b2510a75492a600d15899855024b631267b7e10',
+          'Historical wire evidence changed')
+    old = json.loads(past, object_pairs_hook=linux.unique)
+    check(old['source'] == PRE_GUARD_REVISION and old['mode'] == 'installed'
+          and all(v == 'Passed' for v in linux.verify(old, cases, archived_logs).values()),
+          'Missing historical Linux evidence')
+    if archived_logs:
+        print('Matched 29 historical Linux passes at 21d610dc1 to their separate reports and logs.')
     public = linux.RECEIPT.read_bytes()
     check(hashlib.sha256(public).hexdigest() == WIRE_RECEIPT_SHA256, 'Unreviewed Linux wire receipt')
     receipt = json.loads(public, object_pairs_hook=linux.unique)
     current = linux.verify(receipt, cases, raw)
+    if raw:
+        verify_build_reports(receipt, raw)
     methods = read('docs/developer/connect-runtime-contract-audit.json')['methods']
     same('Wire check assignments', (w['verb'] for w in wire if 'checks' in w.get('profile', {})),
          WIRE_CHECKS.keys())
@@ -169,10 +207,6 @@ def check_receipts(wire, raw=None):
                       'Stale test source for ' + key)
             check(receipt['source'] != PRE_GUARD_REVISION, 'Pre-guard evidence cannot qualify ' + verb)
             check(receipt['source'][:9] in profile['verification'], 'Missing Linux revision for ' + verb)
-        if receipt['source'] == PRE_GUARD_REVISION:
-            check(all(result == 'Passed' for result in current.values())
-                  and PRE_GUARD_REVISION[:9] in ' '.join(row['gaps']),
-                  'Missing historical Linux result for ' + verb)
     if raw:
         print(f"Matched {len(current)} exact wire results to Linux reports and raw logs. "
               f"{sum(v == 'Passed' for v in current.values())} passed.")
@@ -411,6 +445,7 @@ def verify(data):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--wire-logs', type=Path, help='Also verify the exact private Linux reports and logs')
+    parser.add_argument('--historical-wire-logs', type=Path, help='Also verify original Linux reports at 21d610dc1')
     args = parser.parse_args()
     text = PAGE.read_text()
     maps = re.findall(r'<script\b[^>]*\bid="map"[^>]*>(.*?)</script>', text, re.S)
@@ -434,8 +469,8 @@ def main():
     schema['verify']()
     data = json.loads(maps[0])
     verify(data)
-    if args.wire_logs:
-        check_receipts(data['wire'], args.wire_logs)
+    if args.wire_logs or args.historical_wire_logs:
+        check_receipts(data['wire'], args.wire_logs, args.historical_wire_logs)
     print(f'Checked {len(bindings)} runtime bindings.')
 
 

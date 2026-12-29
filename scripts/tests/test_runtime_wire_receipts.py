@@ -58,6 +58,34 @@ class WireProof(unittest.TestCase):
         self.assertNotIn('test-support', proof.build('orchestration_qualification',
                                                    'connect-installation-conformance', None))
 
+    def test_requires_the_exact_successful_cargo_artifact(self):
+        import runpy
+        import tempfile
+
+        check = runpy.run_path(str(proof.ROOT / 'scripts/check-session-runtime-transactions.py'))['verify_build_reports']
+        name = proof.SDK_BINARY
+        build = proof.build(name, 'connect-server', None)
+        receipt = {'mode': 'cargo', 'groups': {name: {'build': build}}}
+        exe = '/target/gate6_canonical_runtime-0123'
+        artifact = dict(reason='compiler-artifact', executable=exe, profile={'test': True},
+                        features=['cli', 'default', 'test-support'], target={'name': name, 'kind': ['test']})
+        done = dict(reason='build-finished', success=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = Path(tmp)
+            (raw / (name + '.json')).write_text(json.dumps(dict(binary=exe)))
+
+            def verify(*rows):
+                (raw / (name + '.cargo')).write_text('\n'.join(map(json.dumps, rows)))
+                check(receipt, raw)
+
+            verify(artifact, done)
+            for bad in ([artifact], [done], [artifact, artifact, done], [artifact, done, done],
+                        [artifact, dict(done, success=False)], [dict(artifact, executable='other'), done],
+                        [dict(artifact, features=['test-support']), done],
+                        [dict(artifact, target={'kind': ['test'], 'name': 'other'}), done]):
+                with self.subTest(report=bad), self.assertRaises(ValueError):
+                    verify(*bad)
+
     def test_interrupted_child_requires_independent_supervisor_receipt(self):
         name = 'module::name'
         point = 'before-effect'
