@@ -78,11 +78,16 @@ connect-server--behaviour_connection_replace	guest
 connect-server--behaviour_consult_after_handoff	guest
 connect-server--behaviour_consultation_answer	guest
 connect-server--behaviour_consultation_leaving	guest
+connect-server--behaviour_consultation_reservation	guest
 connect-server--behaviour_handoff_chain	guest
+connect-server--behaviour_handoff_revocation	guest
+connect-server--behaviour_linked_handoff	guest
+connect-server--behaviour_move_settled	guest
 connect-server--behaviour_native_routes	guest
 connect-server--behaviour_private_consultation	guest
 connect-server--behaviour_replace_mac	guest
 connect-server--behaviour_replace_revocation	guest
+connect-server--behaviour_return_after_departure	guest
 connect-server--behaviour_session_controls	guest
 connect-server--behaviour_session_delivery	guest
 connect-server--behaviour_session_end	guest
