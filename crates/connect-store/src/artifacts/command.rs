@@ -183,24 +183,37 @@ impl<'s, 'c> Transaction<'s, 'c> {
         let member =
             crate::membership::journal::member_rule::admit(proposal, &tx, current, reserved)?;
         let send = crate::messages::journal::rule::admit_staged(&group, current, reserved)?;
-        writer
+        if let Err(error) = writer
             .append_application_group(&tx, &group)
             .map_err(|e| match e {
                 connect_durable::Error::Conflict(_) => {
                     conflict("Application request ID is occupied")
                 }
                 _ => Error::storage(),
-            })?;
+            })
+        {
+            if let Some(member) = member {
+                member.rollback(tx, &group)?;
+            }
+            return Err(error);
+        }
         let state = if matches!(&pending, Some(Pending::Artifact(_))) {
             Some(bound.artifacts.state.lock().map_err(io)?)
         } else {
             None
         };
+        // A task can reject the paired effect before it invokes commit.
+        // Retain rollback custody only until the first commit attempt.
+        let mut uncommitted = Some(tx);
         let commit = || {
             if !owner.current() || now() >= deadline {
                 return Err(Error::forbidden());
             }
-            let seq = tx.commit().map_err(io)?;
+            let seq = uncommitted
+                .take()
+                .ok_or_else(Error::storage)?
+                .commit()
+                .map_err(io)?;
             debit.committed();
             if let Some(stored) = stored {
                 stored.committed();
@@ -210,10 +223,19 @@ impl<'s, 'c> Transaction<'s, 'c> {
             }
             Ok(seq)
         };
-        let seq = if let Some(v) = effect {
-            v.commit(commit)?
+        let outcome = if let Some(v) = effect {
+            v.commit(commit)
         } else {
-            commit()?
+            commit()
+        };
+        let seq = match outcome {
+            Ok(seq) => seq,
+            Err(error) => {
+                if let (Some(tx), Some(member)) = (uncommitted, member) {
+                    member.rollback(tx, &group)?;
+                }
+                return Err(error);
+            }
         };
         let pending = match pending {
             Some(Pending::Application { apply, .. }) => {

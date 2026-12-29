@@ -272,6 +272,13 @@ impl<'c> MovementTransaction<'c> {
         }
     }
 
+    /// A precommit caller needs positive evidence of non-application before
+    /// disposing a staged chart transition. A commit attempt consumes the
+    /// same transaction, so an uncertain commit can never take this path.
+    pub fn rollback(self) -> Result<()> {
+        self.tx.rollback().map_err(|_| Error::Storage)
+    }
+
     pub fn commit(self) -> Result<i64> {
         let claim = self
             .claim

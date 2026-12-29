@@ -51,7 +51,109 @@ fn membership_rows_require_current_revision_authority_capacity_and_witness() {
         assert!(settle(state, route, false, 9).is_err());
         assert!(settle(state, route, true, 0).is_err());
         settle(state, route, true, 9).unwrap();
+        let change = MemberChange { prior, state };
+        assert!(change.dispose(false, true).is_err());
+        assert!(change.dispose(true, false).is_err());
     }
+}
+
+thread_local! {
+    pub(super) static DISPOSED: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+#[test]
+fn failed_membership_writes_dispose_only_their_exact_prior_and_allow_the_same_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let store =
+        Store::initialize_owned_for_test(&dir.path().join("rollback.sqlite3"), Default::default())
+            .unwrap();
+    let alice = store.create_identity("alice").unwrap().id;
+    let bob = store.create_identity("bob").unwrap().id;
+    let carol = store.create_identity("carol").unwrap().id;
+    let key = store
+        .issue(&alice, Scope::operator(), crate::now() + 600)
+        .unwrap()
+        .id;
+    let Outcome::Conversation(room) = store
+        .execute(
+            &key,
+            &Operation::Create {
+                request_id: "open".into(),
+                request: CreateRequest::persistent(vec![bob]),
+            },
+        )
+        .unwrap()
+    else {
+        panic!("room")
+    };
+    let snapshot = || store.membership_snapshot(&key, &room.id).unwrap();
+    let add = MembershipAction::Add {
+        identity_id: carol,
+        kind: IdentityKind::Human,
+        role: "guest".into(),
+    };
+    let retry = |id: &str, change: MembershipAction, expected: &str| {
+        let before = snapshot();
+        let request = MembershipRequest {
+            operation_id: id.into(),
+            conversation_id: room.id.clone(),
+            expected_revision: before.revision,
+            change,
+        };
+        DISPOSED.set(None);
+        store
+            .connection()
+            .unwrap()
+            .execute_batch(
+                "CREATE TEMP TRIGGER reject_change AFTER INSERT ON main.durable_journal_facts
+             WHEN NEW.subject_kind=26 BEGIN SELECT RAISE(ABORT,'reject membership'); END;",
+            )
+            .unwrap();
+        assert!(store.execute_membership(&key, request.clone()).is_err());
+        store
+            .connection()
+            .unwrap()
+            .execute_batch("DROP TRIGGER temp.reject_change")
+            .unwrap();
+        assert_eq!(DISPOSED.take(), Some(expected));
+        assert_eq!(snapshot(), before);
+        let result = store.execute_membership(&key, request.clone()).unwrap();
+        assert_eq!(store.execute_membership(&key, request).unwrap(), result);
+        assert_eq!(snapshot().revision, before.revision + 1);
+        assert_eq!(
+            DISPOSED.take(),
+            None,
+            "commit and replay cannot be rollbacks"
+        );
+        let MembershipOutcome::Participant { participant, .. } = result else {
+            panic!("participant")
+        };
+        participant
+    };
+    let first = retry("add", add.clone(), "ORCH-MEMBER/rollback-absent");
+    let departed = retry(
+        "remove",
+        MembershipAction::Remove {
+            participant_id: first.participant_id.clone(),
+            reason: None,
+        },
+        "ORCH-MEMBER/rollback-active",
+    );
+    assert!(!departed.active);
+    let next = retry("readmit", add.clone(), "ORCH-MEMBER/rollback-removed");
+    assert_eq!(first.participant_id, next.participant_id);
+    assert_eq!(next.membership_epoch, first.membership_epoch + 1);
+    let stale = MembershipRequest {
+        operation_id: "stale".into(),
+        conversation_id: room.id,
+        expected_revision: room.revision,
+        change: add,
+    };
+    assert_eq!(
+        store.execute_membership(&key, stale).unwrap_err().code,
+        "conflict"
+    );
+    assert_eq!(DISPOSED.take(), None, "a refusal never enters changing");
 }
 
 #[test]
@@ -151,7 +253,10 @@ fn mounted_member_changes_recover_exact_epochs_with_only_journal_writes() {
             .unwrap();
             Changing {
                 proposal,
-                member: Some(state),
+                member: Some(MemberChange {
+                    prior: Membership::Absent,
+                    state,
+                }),
                 invitations: Vec::new(),
             }
         };
