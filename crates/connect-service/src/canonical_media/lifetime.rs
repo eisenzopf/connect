@@ -301,8 +301,8 @@ impl Policy {
 
 #[cfg(test)]
 mod tests {
-    use super::PhysicalRetirement;
-    use std::sync::Arc;
+    use super::*;
+    use std::{sync::mpsc, thread, time::Duration};
 
     #[test]
     fn projecting_a_joined_route_requires_its_own_physical_end() {
@@ -349,8 +349,6 @@ mod tests {
         );
     }
 
-    use super::*;
-    use std::{sync::mpsc, thread, time::Duration};
     #[test]
     fn replaced_selected_lifetime_refusal_is_retryable_and_next_successor_is_observed() {
         let original = Arc::new(1u64);
