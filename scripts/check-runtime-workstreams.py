@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter
 import csv
+from functools import cache
 import hashlib
 from html import escape
 import json
@@ -15,6 +16,12 @@ from runtime_validation_receipts import log_result, references, validate_receipt
 ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / "docs/developer"
 BASE = "connect-runtime-regression-baseline.json"
+SUPPLEMENTAL = "connect-runtime-supplemental.json"
+# Dec 26 local macOS arm64 run, recorded in connect-runtime-signoff-28.md.
+# The confirming tests and the later commit publishing the receipts differ.
+SOURCE_COMMIT = "7cec7255b228c4308b059d9876a11a3acc3c671e"
+RECEIPT_COMMIT = "c798459d1c84b1dbe09061a437f83ce5a59fdb42"
+SUPPLEMENTAL_DIGEST = "0aae6a0a74d693ffa03ce8a3bafbbc133b7e447fc7867d2a611c9a3253f5a916"
 BASE_DIGEST = "7211f0870dee5fdd19688c32d3e0ad9475cf7e90a976fc3055b1ee71ae174985"
 
 
@@ -112,8 +119,11 @@ def verify_registered_logs(manifest, register, log_dir):
 
 
 def supplemental(index, log_dir):
+    return verify_supplemental(index, log_dir, read(SUPPLEMENTAL), lambda path: (ROOT / path).read_bytes())
+
+
+def verify_supplemental(index, log_dir, records, source):
     rows = []
-    records = read("connect-runtime-supplemental.json")
     require(records, "Missing supplemental evidence")
     seen = set()
     for name, group in records.items():
@@ -124,14 +134,14 @@ def supplemental(index, log_dir):
             require(hashlib.sha256(data).hexdigest() == group["sha256"], f"Wrong log for {name}")
             log = data.decode()
         for path, digest in group["sources"].items():
-            require(hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == digest,
+            require(hashlib.sha256(source(path)).hexdigest() == digest,
                     f"Changed input to {name} in {path}")
         require(group["checks"] and group["sources"], name)
         for item in group["checks"]:
             path, symbol, state = item["path"], item["symbol"], item["result"]
             require(path in group["sources"] and state in {"Passed", "Failed"}, name)
             target = symbol.split("::")[-1]
-            require(re.search(r"\bfn\s+" + re.escape(target) + r"\s*\(", (ROOT / path).read_text()),
+            require(re.search(r"\bfn\s+" + re.escape(target) + r"\s*\(", source(path).decode()),
                     "Missing test " + symbol)
             if log_dir:
                 run = {"runner": "cargo", "integration_target": item["binary"],
@@ -154,6 +164,62 @@ def supplemental(index, log_dir):
                         f'<td><a href="../../{escape(path)}">{escape(symbol)}</a></td>'
                         f'<td>{state}</td><td>{escape(name)}</td></tr>')
     return "".join(rows)
+
+
+def historical_blob(commit, path):
+    spec = f"{commit}^{{commit}}:{path}"
+    result = subprocess.run(["git", "--no-replace-objects", "cat-file", "blob", spec],
+                            cwd=ROOT, capture_output=True)
+    require(result.returncode == 0, f"Missing historical input {spec}. Full Git history is required.")
+    return result.stdout
+
+
+def historical(log_dir):
+    """Audit only the published supplemental run. Never render or accept workstreams."""
+    raw = (DOC / SUPPLEMENTAL).read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == SUPPLEMENTAL_DIGEST, "Changed supplemental receipt")
+    require(historical_blob(RECEIPT_COMMIT, "docs/developer/" + SUPPLEMENTAL) == raw,
+            "Supplemental receipt differs from its publication commit")
+    records = json.loads(raw, object_pairs_hook=unique)
+    index = json.loads(historical_blob(RECEIPT_COMMIT, "docs/developer/connect-runtime-workstreams.json"),
+                       object_pairs_hook=unique)
+
+    @cache
+    def original(path):
+        return historical_blob(SOURCE_COMMIT, path)
+
+    verify_supplemental(index, log_dir, records, original)
+    checks = [item for group in records.values() for item in group["checks"]]
+    paths = {path for group in records.values() for path in group["sources"]}
+    changed = {}
+    for path in sorted(paths):
+        current = ROOT / path
+        if not current.is_file() or current.is_symlink():
+            changed[path] = "missing or replaced"
+        elif current.read_bytes() != original(path):
+            changed[path] = "changed"
+
+    report = ["Historical supplemental receipts only (macOS arm64, 2026-12-26)",
+              f"Source commit {SOURCE_COMMIT}", f"Receipt commit {RECEIPT_COMMIT}",
+              f"Verified receipt SHA-256 {SUPPLEMENTAL_DIGEST}",
+              f"{len(records)} groups, {len(checks)} recorded checks, {len(paths)} distinct historical inputs.",
+              "Raw logs verified." if log_dir else "Raw logs not supplied. Only recorded digests and source bindings verified.",
+              "Current working tree compared with the historical inputs:"]
+    affected = Counter()
+    groups = 0
+    for name, group in records.items():
+        stale = changed.keys() & group["sources"].keys()
+        if stale:
+            groups += 1
+            affected.update(item["stream"] for item in group["checks"])
+            report.append(f"  {name} ({len(group['checks'])} recorded checks)")
+            report.extend(f"    {changed[p]}  {p}" for p in sorted(stale))
+    report.append(f"{len(changed)} distinct inputs differ in {groups} groups affecting {sum(affected.values())} checks.")
+    if affected:
+        report.append("Requalification required: " + ", ".join(
+            f"{key} ({affected[key]})" for key in sorted(affected, key=lambda key: int(key.split("-")[1]))))
+    report.append("No current behavior, Linux qualification or workstream acceptance inferred.")
+    return "\n".join(report), bool(changed)
 
 
 def table(headings, body):
@@ -278,9 +344,20 @@ Across the full register, {counts(current)}. Each ID opens its evidence and reve
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--write", action="store_true")
-    parser.add_argument("--log-dir", type=Path, help="Recheck the 254 reruns, the full register and supplemental cases against raw logs")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--write", action="store_true")
+    mode.add_argument("--historical", action="store_true",
+                      help="Audit only the pinned Mac supplemental receipts. Exit 2 on current input drift, 1 on invalid history.")
+    parser.add_argument("--log-dir", type=Path,
+                        help="Verify raw logs for the selected scope (supplemental only with --historical)")
     args = parser.parse_args()
+    if args.historical:
+        try:
+            report, drift = historical(args.log_dir)
+        except (OSError, ValueError) as error:
+            parser.exit(1, f"Historical audit failed: {error}\n")
+        print(report)
+        raise SystemExit(2 if drift else 0)
     page = DOC / "connect-runtime-workstreams.html"
     text = render(args.log_dir)
     if args.write:
