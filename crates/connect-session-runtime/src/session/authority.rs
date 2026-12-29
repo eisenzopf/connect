@@ -13,7 +13,10 @@ impl Session {
         withdrawal: Withdrawal,
         epoch: u64,
     ) -> Vec<Effect> {
-        if epoch > self.epoch(participant) {
+        if epoch <= self.epoch(participant) {
+            return Vec::new();
+        }
+        {
             // Fail closed: the permission gate keeps this direction shut
             // until membership publishes a new epoch for the participant.
             let w = self.withdrawn.entry(participant.clone()).or_default();
@@ -29,7 +32,9 @@ impl Session {
         withdrawal: Withdrawal,
         epoch: u64,
     ) -> Vec<Effect> {
-        let current = self.epochs.get(participant).copied().unwrap_or(0);
+        // A public policy event must already have passed the strict epoch
+        // check. A local permit loss must also fence at a saturated epoch.
+        debug_assert!(epoch > self.epoch(participant) || epoch == u64::MAX);
         let mut effects = Vec::new();
         let involved: Vec<OriginalId> = self
             .moves
@@ -38,9 +43,6 @@ impl Session {
             .filter(|(_, m)| m.expected.epochs.iter().any(|(p, _)| p == participant))
             .map(|(o, _)| o.clone())
             .collect();
-        if epoch <= current {
-            return effects;
-        }
         self.epochs.insert(participant.clone(), epoch);
         if withdrawal == Withdrawal::All {
             self.forget_appearance(participant);

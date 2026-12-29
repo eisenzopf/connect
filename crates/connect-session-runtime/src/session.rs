@@ -605,6 +605,13 @@ impl Session {
             },
         };
         let next = previous.checked_add(1);
+        // At exhaustion even a demotion must remove the previous role.
+        // Refuse fresh grants once the last active role is gone.
+        let permit = if next.is_none() && before.is_some() {
+            None
+        } else {
+            permit
+        };
         let event = if permit.is_some() {
             Event::SessionPermit
         } else {
@@ -655,7 +662,7 @@ impl Session {
         };
         let mut effects = match withdrawal {
             Some(w) => {
-                let epoch = self.epoch(participant) + 1;
+                let epoch = self.epoch(participant).saturating_add(1);
                 self.withdraw_inner(participant, w, epoch)
             }
             None => Vec::new(),

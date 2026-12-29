@@ -704,3 +704,28 @@ fn permits_compare_route_revision_and_advance_only_on_role_change() {
     assert_eq!(s.permit_of(&who), None);
     assert_eq!(s.role_generations[&who], u64::MAX);
 }
+
+#[test]
+fn exhausted_permit_or_policy_epoch_cannot_leave_a_demoted_sender_live() {
+    for exhausted_role in [false, true] {
+        let mut s = session();
+        let who = p("customer");
+        s.withdraw(&who, Withdrawal::Receive, u64::MAX);
+        assert!(s.withdraw(&who, Withdrawal::All, u64::MAX).is_empty());
+        assert!(s.attachment(&c("r")).unwrap().sends);
+        if exhausted_role {
+            s.role_generations.insert(who.clone(), u64::MAX);
+        }
+        s.permit(
+            &who,
+            Some(Permit {
+                epoch: 1,
+                may_send: false,
+                may_receive: true,
+            }),
+        );
+        assert!(!s.attachment(&c("r")).unwrap().sends);
+        assert_eq!(s.permit_of(&who).is_none(), exhausted_role);
+        assert_eq!(s.epoch(&who), u64::MAX);
+    }
+}
