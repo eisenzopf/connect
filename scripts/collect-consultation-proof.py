@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Collect Linux server consultation traces for independent review.
+
+After scripts/prepare-dependencies.sh, run python3 scripts/collect-consultation-proof.py
+in a clean checkout. Exit 0 means the selected tests produced attributable traces,
+not that every Open rule was exercised. Never edits the proof list or master index.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+TESTS = Path("crates/connect-server/tests")
+MASTER = Path("docs/developer/connect-contract-master.html")
+MODEL = Path("orchestration/connect.yaml")
+TARGET = "connect_service::canonical_consultation"
+# Only tests which install a tracing subscriber in their own process. Each
+# selector maps directly to the source file#function used by the proof list.
+CASES = {
+    "behaviour_consultation_answer": [
+        "a_cancelled_consultation_takes_nobody",
+        "a_consultation_cancelled_after_the_claim_switches_nobody",
+        "a_revoked_agent_invites_nobody",
+        "an_agent_revoked_after_the_claim_switches_nobody",
+        "a_person_revoked_after_the_claim_is_not_switched_in",
+        "nobody_joins_after_the_deadline",
+    ],
+    "behaviour_consultation_leaving": [
+        "a_revocation_is_not_held_up_by_a_waiting_consultation",
+        "a_waiting_consultation_that_is_cancelled_gives_the_call_back",
+        "a_consultation_that_waited_too_long_ends_as_not_in_time",
+        "a_caller_revoked_during_the_shut_off_gets_nothing_back",
+        "a_caller_revoked_as_the_call_comes_back_hears_no_more",
+        "the_session_ends_when_the_shut_off_is_never_confirmed",
+    ],
+    "behaviour_private_consultation": [
+        "two_ordinary_callers_consult_return_and_hand_off_without_leaking_private_audio",
+    ],
+    "behaviour_consult_after_handoff": [
+        "ask_return_ask_and_hand_over_after_a_consulted_handoff",
+        "a_consultation_that_cannot_start_ends_as_failed_with_a_reason",
+    ],
+}
+
+
+def sha(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def revision():
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
+
+    if git("status", "--porcelain", "--untracked-files=all"):
+        raise ValueError("A clean checkout is required")
+    return git("rev-parse", "HEAD")
+
+
+def rules():
+    model = json.loads((ROOT / MODEL).read_text())
+    index = json.loads((ROOT / MASTER).read_text().split('id="data">', 1)[1].split("</script>", 1)[0])
+    consultation = {row["id"] for row in model["transitions"]
+                    if "Session.consultation" in {*row["from"], *row["assign"]}}
+    live = {row["id"] for row in index["rows"] if row["kind"] == "YAML v3"} & consultation
+    pending = {row["id"] for row in index["rows"] if row["status"] == "Open"} & live
+    if model["model_version"] != 3 or not pending:
+        raise ValueError("Expected Open consultation rules in the v3 master")
+    return live, pending
+
+
+def artifacts(output):
+    binaries = {}
+    for line in output.splitlines():
+        event = json.loads(line)
+        if event["reason"] != "compiler-artifact" or not event.get("executable"):
+            continue
+        target = event["target"]
+        suite = target["name"]
+        if suite not in CASES or "test" not in target["kind"]:
+            continue
+        source = ROOT / TESTS / f"{suite}.rs"
+        if (suite in binaries or not event["profile"]["test"]
+                or Path(target["src_path"]).resolve() != source):
+            raise ValueError(f"Ambiguous or wrong test artifact for {suite}")
+        binaries[suite] = Path(event["executable"]).resolve(strict=True)
+    if missing := CASES.keys() - binaries.keys():
+        raise ValueError(f"Missing test suites: {sorted(missing)}")
+    return binaries
+
+
+def decisions(raw, selector, live):
+    """Accept the named libtest success block only, never a test name or fixture dump."""
+    lines = re.sub(r"\x1b\[[0-9;]*m", "", raw).splitlines()
+    header = f"---- {selector} stdout ----"
+    results = [line for line in lines if line.startswith("test result:")]
+    if any(re.match(r"\s*\[?skip(?:ped|ping)?\b", line, re.I) for line in lines):
+        raise ValueError("Test reported a skip")
+    if ([line for line in lines if line.startswith("running ")] != ["running 1 test"]
+            or [line for line in lines if line.startswith("test ") and " ... " in line]
+            != [f"test {selector} ... ok"]
+            or [line for line in lines if line.endswith(" stdout ----")] != [header]
+            or len(results) != 1 or not re.fullmatch(
+                r"test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; \d+ filtered out; finished in [\d.]+s",
+                results[0])):
+        raise ValueError("Expected one exact passing libtest case with captured output")
+    found = {}
+    start, end = lines.index(header), lines.index(results[0])
+    trace = re.compile(
+        rf"(?:\d{{4}}-\S+\s+)?DEBUG\s+{re.escape(TARGET)}:\s+The Session decided\s+"
+        r'original=\S+\s+row="([^"]+)"\s+asked=(?:true|false)\s*')
+    for number, line in enumerate(lines, 1):
+        if "The Session decided" not in line:
+            continue
+        match = trace.fullmatch(line)
+        if (not start < number - 1 < end
+                or not match or match[1] not in live):
+            raise ValueError(f"Unexpected server decision on line {number}")
+        found.setdefault(match[1], []).append(number)
+    if not found:
+        raise ValueError("No server decisions in test output")
+    return found
+
+
+def collect(directory, report):
+    commit = report["commit"] = revision()
+    live, pending = rules()
+    report["open"] = sorted(pending)
+    report["inputs"] = {str(p): sha(ROOT / p) for p in (MASTER, MODEL, Path("Cargo.lock"))}
+    env = {**os.environ, "RUST_LOG": TARGET + "=debug"}
+    env.pop("RUST_TEST_NOCAPTURE", None)
+    report["environment"] = {k: env.get(k) for k in ("RUST_LOG", "RUST_MIN_STACK", "CARGO_NET_OFFLINE")}
+    build = ["cargo", "test", "--locked", "-p", "connect-server", "--features", "test-support",
+             "--no-run", "--message-format=json"]
+    for suite in CASES:
+        build.extend(["--test", suite])
+    report["build"] = build
+    with (directory / "cargo.jsonl").open("wb") as out, (directory / "cargo.stderr").open("wb") as err:
+        status = subprocess.run(build, cwd=ROOT, env=env, stdout=out, stderr=err).returncode
+    report["build_exit"] = status
+    report["build_logs"] = {p: sha(directory / p) for p in ("cargo.jsonl", "cargo.stderr")}
+    if status:
+        raise ValueError("Cargo failed, see cargo.stderr and cargo.jsonl")
+    binaries = artifacts((directory / "cargo.jsonl").read_text())
+    hashes = report["binaries"] = {suite: sha(path) for suite, path in binaries.items()}
+    if revision() != commit:
+        raise ValueError("Revision changed during build")
+    runs = report["runs"] = []
+    candidates = {}
+    for suite, selectors in CASES.items():
+        binary = binaries[suite]
+        for selector in selectors:
+            log = directory / f"{suite}.{selector}.log"
+            source = f"{TESTS}/{suite}.rs#{selector}"
+            cmd = [str(binary), "--exact", selector, "--show-output", "--test-threads=1", "--color=never"]
+            print(f"Running {suite}::{selector}", flush=True)
+            run = {"source": source, "command": cmd, "log": log.name}
+            runs.append(run)
+            try:
+                with log.open("xb") as output:
+                    run["exit"] = subprocess.run(cmd, cwd=ROOT / "crates/connect-server", env=env,
+                                                 stdout=output, stderr=subprocess.STDOUT, timeout=180).returncode
+                if run["exit"]:
+                    raise ValueError(f"Exit {run['exit']}")
+                rows = run["decision_lines"] = decisions(log.read_text(), selector, live)
+                for row in pending.intersection(rows):
+                    candidates.setdefault(row, []).append(source)
+            except (ValueError, subprocess.TimeoutExpired) as error:
+                run["error"] = str(error)
+                print(f"{source} failed: {error}", file=sys.stderr)
+            finally:
+                run["sha256"] = sha(log)
+        if sha(binary) != hashes[suite]:
+            raise ValueError(f"Binary changed during run: {suite}")
+    if revision() != commit:
+        raise ValueError("Revision changed during capture")
+    report["review_candidates"] = candidates
+    report["unobserved"] = sorted(pending - candidates.keys())
+    print(f"Observed {len(candidates)}/{len(pending)} Open rules in passing tests. Review required.")
+    if any("error" in run for run in runs):
+        raise ValueError("Incomplete capture. Inspect each failed test before review")
+
+
+def main():
+    if platform.system() != "Linux":
+        raise SystemExit("Linux required")
+    base = ROOT / ".local"
+    base.mkdir(exist_ok=True)
+    directory = Path(tempfile.mkdtemp(dir=base, prefix="consultation-proof-"))
+    print(directory, flush=True)
+    report = {"platform": platform.platform(), "machine": platform.machine(),
+              "started": time.time(), "complete": False}
+    try:
+        collect(directory, report)
+        report["complete"] = True
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        report["error"] = str(error)
+        raise SystemExit(str(error)) from error
+    finally:
+        report["finished"] = time.time()
+        (directory / "results.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+
+
+if __name__ == "__main__":
+    main()
