@@ -11855,7 +11855,7 @@
   }
  },
  "crates/connect-service/src/session_runtime/replace/admission.rs": {
-  "sha256": "5e20d0efe8f8d71ae8cb533a60e4194e0b15ceb382c03241600d3564dde0d0de",
+  "sha256": "ce1239dd1bbd7ffe5353bd6ae94eb9ebeaeadad504fef90bb31c636636bcb225",
   "sites": {
    "7": [
     [
@@ -12385,32 +12385,32 @@
   }
  },
  "crates/connect-service/src/session_runtime/replace_wiring.rs": {
-  "sha256": "71508470faae5da6e167a421c69fd0a1daa60f82fcf9e617522691c05383299b",
+  "sha256": "363c07a5fbfb1fa80db355afcc7d830deddcf3e3a8e854dbfd02eec60ef277ac",
   "sites": {
-   "88": [
+   "92": [
     null,
     []
    ],
-   "118": [
+   "122": [
     [
-     118,
-     135,
+     122,
+     139,
      "recover"
     ],
     []
    ],
-   "205": [
+   "209": [
     [
-     201,
-     293,
+     205,
+     298,
      "start_owner"
     ],
     []
    ],
-   "241": [
+   "246": [
     [
-     201,
-     293,
+     205,
+     298,
      "start_owner"
     ],
     []
@@ -16477,7 +16477,7 @@
   }
  },
  "crates/connect-store/src/peer_authority/connection_media/session_offer/read.rs": {
-  "sha256": "e9ca7fb18fb295f8bbd72e2178b5dae44c950adf30b9645f16a0a750a04ece24",
+  "sha256": "7da9065b8bbad56c7b90f7010f66b463ff0ef93834283ff51bb7d03cda71344e",
   "sites": {
    "76": [
     [
@@ -16487,18 +16487,18 @@
     ],
     []
    ],
-   "466": [
+   "468": [
     [
-     466,
-     476,
+     468,
+     478,
      "NativeMediaOrigin::session_signal_projection"
     ],
     []
    ],
-   "531": [
+   "533": [
     [
-     531,
-     562,
+     533,
+     564,
      "NativeMediaOrigin::held_signal_projection"
     ],
     []
@@ -16621,7 +16621,7 @@
   }
  },
  "crates/connect-store/src/peer_authority/native_streams.rs": {
-  "sha256": "097fb284b91930ba74f33e57afc529cd8d9f6d50f168c7481d2a9ad2e90d985d",
+  "sha256": "6e63b5261e611786cd519faf3f481761d2fca81d1e9c162a13176ba28d371f2c",
   "sites": {
    "28": [
     [
@@ -18005,12 +18005,12 @@
   }
  },
  "crates/connect-store/src/session_control/ending/budget/occupancy.rs": {
-  "sha256": "7f1827461ab89d7ebbaf1546d7a2fce9335b5d91ba173d717f0552f4afc39933",
+  "sha256": "8dd50724bd8433bc81b5a0a90c702b5626b6058ff8a1ab28ba3f1c382d1bfd50",
   "sites": {
-   "135": [
+   "160": [
     [
-     135,
-     140,
+     160,
+     165,
      "Store::reserve_application_receipt"
     ],
     []
@@ -18039,7 +18039,7 @@
   }
  },
  "crates/connect-store/src/session_control/ending/budget/shared.rs": {
-  "sha256": "21af8994def33e700be8743afe3cd97956e48821ee8774d7e894d698da14be26",
+  "sha256": "58594a4a29b2c6091bed02004635ed463533d7943f47bea5c435dd13a4b7799a",
   "sites": {
    "16": [
     [
@@ -18085,10 +18085,10 @@
      "self.usage"
     ]
    ],
-   "108": [
+   "123": [
     [
-     108,
-     128,
+     123,
+     136,
      "Totals::refill"
     ],
     []

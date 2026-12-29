@@ -200,7 +200,7 @@
       "contracts/connect-uctp.md:80",
       "crates/connect-service/src/session_runtime/membership_journal/close_journal/driver.rs:294",
       "crates/connect-service/src/session_runtime/membership_journal/close_journal/ordered.rs:404",
-      "crates/connect-service/src/session_runtime/replace_wiring.rs:88",
+      "crates/connect-service/src/session_runtime/replace_wiring.rs:92",
       "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:66",
       "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:120",
       "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:166",
@@ -237,7 +237,7 @@
       "crates/connect-store/src/membership/journal/idle_rule.rs:111",
       "crates/connect-store/src/membership/journal/idle.rs:190",
       "crates/connect-store/src/membership/journal/idle.rs:134",
-      "crates/connect-service/src/session_runtime/replace_wiring.rs:118"
+      "crates/connect-service/src/session_runtime/replace_wiring.rs:122"
     ],
     "first": "Model",
     "alignment": "The approved close, admission and children-joined selectors require a real owner and authorized recovery.",
@@ -2056,8 +2056,8 @@
       "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:251",
       "crates/connect-service/src/session_runtime/membership_journal/tests/retained_original.rs:1",
       "contracts/connect-operations.md:70",
-      "crates/connect-service/src/session_runtime/replace_wiring.rs:205",
-      "crates/connect-service/src/session_runtime/replace_wiring.rs:241",
+      "crates/connect-service/src/session_runtime/replace_wiring.rs:209",
+      "crates/connect-service/src/session_runtime/replace_wiring.rs:246",
       "crates/connect-session-runtime/src/membership/originals.rs:42",
       "crates/connect-session-runtime/src/membership/originals.rs:60",
       "crates/connect-session-runtime/src/membership/lifecycle/state.rs:108",
@@ -2100,8 +2100,8 @@
       "crates/connect-store/src/session_signal/read.rs:288",
       "crates/connect-store/src/peer_authority/connection_media/session_offer.rs:193",
       "crates/connect-store/src/peer_authority/connection_media/session_offer/read.rs:76",
-      "crates/connect-store/src/peer_authority/connection_media/session_offer/read.rs:466",
-      "crates/connect-store/src/peer_authority/connection_media/session_offer/read.rs:531",
+      "crates/connect-store/src/peer_authority/connection_media/session_offer/read.rs:468",
+      "crates/connect-store/src/peer_authority/connection_media/session_offer/read.rs:533",
       "crates/connect-service/src/canonical_media/lifetime.rs:180",
       "crates/connect-service/src/canonical_media/lifetime.rs:190"
     ],
@@ -2155,7 +2155,7 @@
       "crates/connect-store/src/authority_facts/statements.rs:13",
       "crates/connect-store/src/session_control/ending/budget/shared.rs:69",
       "crates/connect-store/src/session_control/ending/budget/shared.rs:39",
-      "crates/connect-store/src/session_control/ending/budget/shared.rs:108",
+      "crates/connect-store/src/session_control/ending/budget/shared.rs:123",
       "crates/connect-store/src/session_control/ending/budget/shared.rs:59",
       "crates/connect-store/src/tasks/budget.rs:58",
       "crates/connect-store/src/tasks/budget.rs:115",
@@ -2182,7 +2182,7 @@
       "crates/connect-store/src/session_control/ending/budget.rs:401",
       "crates/connect-store/src/session_control/ending/budget.rs:419",
       "crates/connect-store/src/session_control/ending/budget/offers.rs:68",
-      "crates/connect-store/src/session_control/ending/budget/occupancy.rs:135"
+      "crates/connect-store/src/session_control/ending/budget/occupancy.rs:160"
     ],
     "first": "Server",
     "alignment": "Keep the capacity guarantee. Give one Rust owner responsibility for reservations, releases and recovery across task and media writers. Retire per-request SQL counts only after every writer participates. A cache of earlier query results cannot enforce this invariant.",
