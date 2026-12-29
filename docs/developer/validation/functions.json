@@ -6147,12 +6147,12 @@
   }
  },
  "crates/connect-server/tests/runtime_offer_cost.rs": {
-  "sha256": "827f26c8f3542f52bf1933f488d21b307650196b12cb78a54348e5663da2fb8a",
+  "sha256": "e2e8202531235a27102a0b98d0fd97edaa1857ebab1380330e482f7bba2f7af4",
   "sites": {
    "168": [
     [
      168,
-     357,
+     371,
      "signed_offer_counts_durable_and_store_work_through_retirement"
     ],
     []
@@ -16413,7 +16413,7 @@
   }
  },
  "crates/connect-store/src/peer_authority/admission/checks.rs": {
-  "sha256": "0ad20284b94d325d4fb101e09b87890645b1b312b9d459c7807212664e5bf138",
+  "sha256": "0295d19a25627c13eabdd2d1ffecc3acb8d1695179729cc588cd382ef0189892",
   "sites": {
    "64": [
     [
@@ -16434,7 +16434,7 @@
    "158": [
     [
      158,
-     532,
+     538,
      "collect"
     ],
     []
