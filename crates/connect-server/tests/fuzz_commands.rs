@@ -103,7 +103,7 @@ async fn judge(case: &Case, chart: &Chart) -> (Vec<Finding>, Vec<connect_fuzz::O
 async fn examine(case: Case, chart: &Chart, label: &str, replay: Option<&Path>) -> Vec<Finding> {
     let (findings, observations) = judge(&case, chart).await;
     if let Some(path) = replay {
-        driver::verify_replay(path, &case, &observations).unwrap_or_else(|e| panic!("C10: {e}"));
+        driver::verify_replay(path, &case, &observations).unwrap_or_else(|e| panic!("replay: {e}"));
     }
     if findings.is_empty() {
         return findings;
@@ -218,7 +218,7 @@ async fn regressions_replay_as_recorded() {
         expected.dedup();
         let (findings, observations) = judge(&case, &chart).await;
         if let Err(error) = driver::verify_replay(&file, &case, &observations) {
-            wrong.push(format!("{}: C10: {error}", file.display()));
+            wrong.push(format!("{}: replay: {error}", file.display()));
         }
         let mut got: Vec<String> = findings
             .iter()

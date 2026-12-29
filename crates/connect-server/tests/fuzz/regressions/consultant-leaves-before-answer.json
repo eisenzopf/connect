@@ -1,0 +1,72 @@
+{
+  "format": 1,
+  "seed": 8,
+  "extras": 2,
+  "steps": [
+    {
+      "actor": 0,
+      "transport": "signed",
+      "kind": "@connect",
+      "payload": null,
+      "connection": "a0-c0",
+      "operation": "op-1",
+      "revision": "none"
+    },
+    {
+      "actor": 1,
+      "transport": "signed",
+      "kind": "@connect",
+      "payload": null,
+      "connection": "a1-c0",
+      "operation": "op-2",
+      "revision": "none"
+    },
+    {
+      "actor": 2,
+      "transport": "signed",
+      "kind": "@connect",
+      "payload": null,
+      "connection": "a2-c0",
+      "operation": "op-3",
+      "revision": "none"
+    },
+    {
+      "actor": 2,
+      "transport": "signed",
+      "kind": "@prepare",
+      "payload": null,
+      "connection": "a2-c1",
+      "operation": "op-4",
+      "revision": "none"
+    },
+    {
+      "actor": 1,
+      "transport": "http",
+      "kind": "session.consult",
+      "payload": {
+        "hold_treatment": "silence",
+        "private_participants": [
+          "$p1",
+          "$p0"
+        ],
+        "retained_connid": "a2-c0"
+      },
+      "connection": "a1-c0",
+      "operation": "op-5",
+      "revision": "current"
+    },
+    {
+      "actor": 0,
+      "transport": "http",
+      "kind": "session.update",
+      "payload": {
+        "details": {
+          "participant_id": "$p0"
+        },
+        "kind": "participant-leave"
+      },
+      "operation": "op-18",
+      "revision": "current"
+    }
+  ]
+}

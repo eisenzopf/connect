@@ -2043,8 +2043,37 @@ pub(super) fn verify_replay(
     case: &Case,
     run: &[Observation],
 ) -> Result<(), String> {
-    if path.file_name().and_then(|name| name.to_str()) == Some("data-to-a-moved-device.json") {
-        data::prove_move(case, run)?;
+    let observation = |at: usize, kind: &str| {
+        case.steps
+            .get(at)
+            .filter(|s| s.kind == kind)
+            .and_then(|_| run.iter().find(|o| o.step == at))
+            .ok_or_else(|| format!("missing {kind} at step {at}"))
+    };
+    match path.file_name().and_then(|name| name.to_str()) {
+        Some("data-to-a-moved-device.json") => data::prove_move(case, run)?,
+        Some("consultant-leaves-before-answer.json") => {
+            let consult = observation(4, "session.consult")?;
+            let leave = observation(5, "session.update")?;
+            if !matches!(&consult.outcome, Outcome::Reply { state, record: Some(_), .. } if state == "accepted")
+                || !matches!(&leave.outcome, Outcome::Reply { state, .. } if state == "completed")
+                || consult.settled.as_deref() != Some("failed")
+            {
+                return Err(format!("C5: expected an admitted consultation, completed departure and failed original, got {consult:?}, {leave:?}"));
+            }
+        }
+        Some("offer-at-full-journal.json") => {
+            let fill = observation(0, FILL)?;
+            let offer = observation(1, CONNECT)?;
+            if fill.outcome != Outcome::Done
+                || !matches!(&offer.outcome, Outcome::Refused { code } if code == "capacity-exceeded")
+            {
+                return Err(format!(
+                    "C11: expected full journal then capacity refusal, got {fill:?}, {offer:?}"
+                ));
+            }
+        }
+        _ => {}
     }
     Ok(())
 }
