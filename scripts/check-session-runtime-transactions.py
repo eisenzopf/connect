@@ -121,6 +121,7 @@ def check_receipts(wire):
     refs = references(register)
     outcomes = validate_receipts(manifest, register)
     hashes = manifest['sha256'] | manifest['unchanged_inputs']
+    methods = read('docs/developer/connect-runtime-contract-audit.json')['methods']
     same('Wire check assignments', (w['verb'] for w in wire if 'checks' in w.get('profile', {})),
          WIRE_CHECKS.keys())
     for row in wire:
@@ -129,6 +130,12 @@ def check_receipts(wire):
             check(row['gaps'] and not profile.get('verification'), 'Missing signed observation proof')
         if verb not in WIRE_CHECKS:
             continue
+        method = methods[verb]
+        check(method['rust'] in {f"{r['path']}:{r['line']}" for r in row['sdk']},
+              'Missing Rust binding for ' + verb)
+        for field, languages in [('managed_sdk', ('ts', 'python')), ('browser_sdk', ('browser',))]:
+            same(field + ' bindings for ' + verb,
+                 (f"{r['path']}:{r['line']}" for r in row[field]), (method[k] for k in languages))
         ids = profile['checks']
         same('Required checks for ' + verb, ids, WIRE_CHECKS[verb])
         proof = profile['proof']
@@ -312,7 +319,7 @@ def verify(data):
               f'Unexplained gap {verb}')
         same(verb, ((r['id'], r['event']) for r in item['chart']),
              ((rid, event) for _, rid, event, _ in rules if event == verb or event.startswith(verb + ':')))
-        for field in ('sdk', 'service', 'server', 'browser_sdk', 'related_application', 'chart'):
+        for field in ('sdk', 'service', 'server', 'browser_sdk', 'managed_sdk', 'related_application', 'chart'):
             for ref in item.get(field, []):
                 reference(ref['path'], ref['line'], ref.get('symbol') or ref['id'])
 

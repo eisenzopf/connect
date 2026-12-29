@@ -1165,7 +1165,26 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "line": 9867
     }
    ],
-   "flow": "room"
+   "flow": "room",
+   "managed_sdk": [
+    {
+     "symbol": "SdkConversation.close",
+     "path": "sdk/typescript/src/node_sdk.ts",
+     "line": 1724
+    },
+    {
+     "symbol": "Conversation.close",
+     "path": "sdk/python/connect_sdk/client.py",
+     "line": 575
+    }
+   ],
+   "browser_sdk": [
+    {
+     "symbol": "BrowserConversation.close",
+     "path": "sdk/typescript/src/browser_sdk.ts",
+     "line": 2702
+    }
+   ]
   },
   {
    "verb": "conversation.list",
@@ -1403,7 +1422,26 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "line": 9777
     }
    ],
-   "flow": "invite"
+   "flow": "invite",
+   "managed_sdk": [
+    {
+     "symbol": "SdkSessions.invite",
+     "path": "sdk/typescript/src/node_sessions.ts",
+     "line": 163
+    },
+    {
+     "symbol": "Sessions.invite",
+     "path": "sdk/python/connect_sdk/sdk_sessions.py",
+     "line": 112
+    }
+   ],
+   "browser_sdk": [
+    {
+     "symbol": "BrowserConversation.sessions.invite",
+     "path": "sdk/typescript/src/browser_sdk.ts",
+     "line": 2671
+    }
+   ]
   },
   {
    "verb": "session.accept",
@@ -1523,7 +1561,26 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "line": 4212
     }
    ],
-   "flow": "reply"
+   "flow": "reply",
+   "managed_sdk": [
+    {
+     "symbol": "SdkSession.accept",
+     "path": "sdk/typescript/src/node_sessions.ts",
+     "line": 257
+    },
+    {
+     "symbol": "Session.accept",
+     "path": "sdk/python/connect_sdk/sdk_sessions.py",
+     "line": 156
+    }
+   ],
+   "browser_sdk": [
+    {
+     "symbol": "BrowserSession.accept",
+     "path": "sdk/typescript/src/browser_sdk.ts",
+     "line": 3531
+    }
+   ]
   },
   {
    "verb": "session.reject",
@@ -1648,7 +1705,26 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "line": 4261
     }
    ],
-   "flow": "reply"
+   "flow": "reply",
+   "managed_sdk": [
+    {
+     "symbol": "SdkSession.reject",
+     "path": "sdk/typescript/src/node_sessions.ts",
+     "line": 278
+    },
+    {
+     "symbol": "Session.reject",
+     "path": "sdk/python/connect_sdk/sdk_sessions.py",
+     "line": 164
+    }
+   ],
+   "browser_sdk": [
+    {
+     "symbol": "BrowserSession.reject",
+     "path": "sdk/typescript/src/browser_sdk.ts",
+     "line": 3579
+    }
+   ]
   },
   {
    "verb": "session.cancel",
@@ -1779,7 +1855,26 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "line": 4310
     }
    ],
-   "flow": "reply"
+   "flow": "reply",
+   "managed_sdk": [
+    {
+     "symbol": "SdkSession.cancelInvitation",
+     "path": "sdk/typescript/src/node_sessions.ts",
+     "line": 289
+    },
+    {
+     "symbol": "Session.cancel_invitation",
+     "path": "sdk/python/connect_sdk/sdk_sessions.py",
+     "line": 167
+    }
+   ],
+   "browser_sdk": [
+    {
+     "symbol": "BrowserSession.cancelInvitation",
+     "path": "sdk/typescript/src/browser_sdk.ts",
+     "line": 3589
+    }
+   ]
   },
   {
    "verb": "session.end",
@@ -2161,7 +2256,26 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "line": 10218
     }
    ],
-   "flow": "change"
+   "flow": "change",
+   "managed_sdk": [
+    {
+     "symbol": "SdkSession.update",
+     "path": "sdk/typescript/src/node_sessions.ts",
+     "line": 339
+    },
+    {
+     "symbol": "Session.update",
+     "path": "sdk/python/connect_sdk/sdk_sessions.py",
+     "line": 173
+    }
+   ],
+   "browser_sdk": [
+    {
+     "symbol": "BrowserSession.update",
+     "path": "sdk/typescript/src/browser_sdk.ts",
+     "line": 3515
+    }
+   ]
   },
   {
    "verb": "session.participant.joined",
@@ -3379,7 +3493,26 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "line": 3690
     }
    ],
-   "flow": "receipt"
+   "flow": "receipt",
+   "managed_sdk": [
+    {
+     "symbol": "SdkConversation.reportRead",
+     "path": "sdk/typescript/src/node_sdk.ts",
+     "line": 1745
+    },
+    {
+     "symbol": "Conversation.report_read",
+     "path": "sdk/python/connect_sdk/client.py",
+     "line": 583
+    }
+   ],
+   "browser_sdk": [
+    {
+     "symbol": "BrowserConversation.reportRead",
+     "path": "sdk/typescript/src/browser_sdk.ts",
+     "line": 2746
+    }
+   ]
   },
   {
    "verb": "message.history",
@@ -3475,7 +3608,26 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     "Verify bounded pages after the reader loses membership."
    ],
    "chart": [],
-   "flow": "history"
+   "flow": "history",
+   "managed_sdk": [
+    {
+     "symbol": "SdkConversation.history",
+     "path": "sdk/typescript/src/node_sdk.ts",
+     "line": 1735
+    },
+    {
+     "symbol": "Conversation.history",
+     "path": "sdk/python/connect_sdk/client.py",
+     "line": 579
+    }
+   ],
+   "browser_sdk": [
+    {
+     "symbol": "BrowserConversation.history",
+     "path": "sdk/typescript/src/browser_sdk.ts",
+     "line": 2719
+    }
+   ]
   },
   {
    "verb": "capability.advertise",
@@ -4980,7 +5132,26 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "line": 8213
     }
    ],
-   "flow": "consult"
+   "flow": "consult",
+   "managed_sdk": [
+    {
+     "symbol": "SdkSession.consult",
+     "path": "sdk/typescript/src/node_sessions.ts",
+     "line": 228
+    },
+    {
+     "symbol": "Session.consult",
+     "path": "sdk/python/connect_sdk/sdk_sessions.py",
+     "line": 135
+    }
+   ],
+   "browser_sdk": [
+    {
+     "symbol": "BrowserSession.consult",
+     "path": "sdk/typescript/src/browser_sdk.ts",
+     "line": 3458
+    }
+   ]
   },
   {
    "verb": "session.handoff",
@@ -5130,7 +5301,26 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "line": 11230
     }
    ],
-   "flow": "handoff"
+   "flow": "handoff",
+   "managed_sdk": [
+    {
+     "symbol": "SdkSession.handoff",
+     "path": "sdk/typescript/src/node_sessions.ts",
+     "line": 222
+    },
+    {
+     "symbol": "Session.handoff",
+     "path": "sdk/python/connect_sdk/sdk_sessions.py",
+     "line": 139
+    }
+   ],
+   "browser_sdk": [
+    {
+     "symbol": "BrowserSession.handoff",
+     "path": "sdk/typescript/src/browser_sdk.ts",
+     "line": 3379
+    }
+   ]
   },
   {
    "verb": "connection.replace",
@@ -5621,7 +5811,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     }
    },
    "gaps": [
-    "The registry reserves signed Session observations. No installed UCTP producer or decoder is qualified."
+    "A signed UCTP producer and an authorized decoder are still required. Verify the transient audience, provenance and revocation boundary before exposing observations."
    ],
    "related_application": [
     {
@@ -5638,6 +5828,16 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "symbol": "Service::publish_session_observation",
      "path": "crates/connect-service/src/lib.rs",
      "line": 1772
+    },
+    {
+     "symbol": "Operations.sessionObservations",
+     "path": "sdk/typescript/src/operations.ts",
+     "line": 68
+    },
+    {
+     "symbol": "Operations.session_observations",
+     "path": "sdk/python/connect_sdk/operations.py",
+     "line": 26
     }
    ],
    "chart": [],
@@ -5742,7 +5942,26 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "line": 5293
     }
    ],
-   "flow": "consult"
+   "flow": "consult",
+   "managed_sdk": [
+    {
+     "symbol": "SdkOperation.returnToRetained",
+     "path": "sdk/typescript/src/node_sdk.ts",
+     "line": 1902
+    },
+    {
+     "symbol": "Operation.return_to_retained",
+     "path": "sdk/python/connect_sdk/client.py",
+     "line": 227
+    }
+   ],
+   "browser_sdk": [
+    {
+     "symbol": "BrowserOperation.returnToRetained",
+     "path": "sdk/typescript/src/browser_sdk.ts",
+     "line": 1682
+    }
+   ]
   },
   {
    "verb": "stream.epoch",
@@ -5833,7 +6052,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "ReceiverVideoDelivery::publication_attempt",
      "path": ".deps/rvoip/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release/publication_receipt.rs",
-     "line": 118
+     "line": 130
     },
     {
      "symbol": "drive",
@@ -5906,7 +6125,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "ReceiptAttempt::accept",
      "path": ".deps/rvoip/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release/publication_receipt.rs",
-     "line": 197
+     "line": 209
     },
     {
      "symbol": "drive",
@@ -5979,7 +6198,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "ReceiptAttempt::accept_presented",
      "path": ".deps/rvoip/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release/publication_receipt.rs",
-     "line": 258
+     "line": 276
     },
     {
      "symbol": "drive",
@@ -10170,7 +10389,7 @@ function render(x,show){
      field('Local verification',esc(x.profile.verification||'')) : '')+
    field('Variants',ref(x.variants))+
    field('Rust SDK and library',ref(x.sdk)||'No Rust binding identified')+
-   field('Browser',ref(x.browser_sdk))+field('Related application API',ref(x.related_application))+
+   field('Node and Python',ref(x.managed_sdk))+field('Browser',ref(x.browser_sdk))+field('Related application API',ref(x.related_application))+
    field('Server',ref(x.server))+field('Service',ref(x.service))+
    field('Direct YAML rules',directRules(x))+
    field('Gaps',x.gaps.length?'<p class="alert">'+esc(x.gaps.join(" "))+'</p>':'')+

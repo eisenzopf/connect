@@ -309,7 +309,9 @@ def generate():
         rows.append(('wire-'+name,[f'<b>{escape(name)}</b>'+para((entry['id'] or 'Connect extension')+' · '+escape(entry['direction'])),
                    links(dict.fromkeys([entry['flow'],*[owners[k['id']] for k in entry['chart']]]))+
                    para(links([k['id'] for k in entry['chart']],'rule-'))+para('HTTP command' if entry['http'] else 'Outside HTTP command input'),
-                   sites('sdk','browser_sdk'),sites('server','service'),escape(entry['notes'])+
+                   sites('sdk','managed_sdk','browser_sdk'),sites('server','service'),escape(entry['notes'])+
+                   (para(escape(entry['profile']['verification'])) if entry.get('profile',{}).get('verification') else '')+
+                   (para('Separate application API · '+sites('related_application')) if entry.get('related_application') else '')+
                    ''.join(para('<strong>'+escape(g)+'</strong>') for g in entry['gaps'])]))
     add(table(['Type / direction','Transaction','Client','Server / service','Scope and gaps'],rows))
     add('</section>')

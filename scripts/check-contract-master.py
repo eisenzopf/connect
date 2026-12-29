@@ -331,7 +331,7 @@ def graph():
         verb=w['verb']
         bound,flows=wire_links(verb)
         flows+= [family[k['id'].split('/')[0].removeprefix('ORCH-')] for k in w['chart'] if k['id'] not in retired]
-        refs=evidence([i for group in ('sdk','browser_sdk','service','server') for i in w.get(group,[])])
+        refs=evidence([i for group in ('sdk','managed_sdk','browser_sdk','service','server','related_application') for i in w.get(group,[])])
         fields, assertions=wire_fields[verb]
         add('UCTP/'+verb,'Wire',verb,'contracts/schemas/uctp-envelope-2.schema.json#/properties/type/enum',
             bound,flows,'Open' if w['gaps'] else ('Source' if bound else 'Boundary'),
