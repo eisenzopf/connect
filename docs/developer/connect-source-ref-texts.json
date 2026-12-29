@@ -3374,8 +3374,8 @@
   },
   "crates/connect-service/src/session_runtime/offer_journal.rs": {
    "async fn reserve(": 10,
-   "let answer = tx.accept_device_with_source(": 1,
-   "pub(super) fn terminal(": 10
+   "pub(super) fn terminal(": 10,
+   "tx.accept_device_with_source(intent, &self.source, scope)?": 1
   },
   "crates/connect-service/src/session_runtime/offer_journal/attempt.rs": {
    "let (handle, effect) = tx.begin_effect_kept(": 2,
@@ -3631,6 +3631,7 @@
   "crates/connect-store/src/artifacts/command.rs": {
    "*pending = Some(Pending::Artifact(Prepared {": 1,
    ".append_application_group(&tx, &group)": 2,
+   ".commit()": 2,
    ".verified_blob(&a, revision, at, at < deadline)?;": 1,
    "Operation::ArtifactAppend { offset, .. }": 1,
    "a.state = \"ready\".into();": 1,
@@ -3642,7 +3643,6 @@
    "let opening = crate::membership::journal::opening_rule::admit(&group, current, reserved)?;": 1,
    "let result = (|| -> Result<Artifact> {": 1,
    "let send = crate::messages::journal::rule::admit_staged(&group, current, reserved)?;": 1,
-   "let seq = tx.commit().map_err(io)?;": 2,
    "pub(crate) fn commit(mut self) -> Result<()> {": 4,
    "pub(crate) fn stage_application(": 2,
    "super::rules::request(": 1
@@ -6280,9 +6280,9 @@
    "if control::issuer(&self.source, command).map(|a| &a.initiator_identity)": 1,
    "journal.append_in(tx, &[row])?;": 3,
    "let actor = control::issuer(&self.source, command)": 1,
-   "let answer = tx.accept_device_with_source(": 3,
    "let command = self.command()?;": 4,
-   "let digest = self.record_digest()?;": 4
+   "let digest = self.record_digest()?;": 4,
+   "tx.accept_device_with_source(intent, &self.source, scope)?": 3
   },
   "crates/connect-service/src/session_runtime/offer_journal/attempt.rs": {
    "let (handle, effect) = tx.begin_effect_kept(": 3,
@@ -6318,8 +6318,8 @@
   "crates/connect-service/src/session_runtime/replace/dispatch.rs": {
    "Err(": 1,
    "Err(DurableError::Unknown) => DurableOutcome::Unknown,": 1,
-   "Ok(Accept::Conflict) => {": 1,
    "Ok(Accept::Replay(existing)) => {": 1,
+   "Ok(reason @ (Accept::Conflict | Accept::Capacity)) => {": 1,
    "if native {": 1,
    "let attempt = ExternalAttempt::takeover(&plan.attempt);": 1,
    "let me = self.me.clone();": 1,
@@ -7613,6 +7613,12 @@
    "\"id\": \"ORCH-STREAM-INTENT/stream.subscribe\",": 1,
    "\"id\": \"ORCH-STREAM-INTENT/stream.unsubscribe\",": 1
   },
+  "sdk/python/connect_sdk/client.py": {
+   "async def close(self, input: ConversationCloseOptions, options: MutationOptions) -> Operation[Conversation]:": 1,
+   "async def history(self, query: MessageHistoryQuery, options: RequestOptions) -> CanonicalHistoryPage:": 1,
+   "async def report_read(self, message_id: MessageId, read_at: str, options: MutationOptions) -> Operation[ReceiptAcknowledgement]:": 1,
+   "async def return_to_retained(self: Operation[ConsultationResult], expected_topology_revision: TopologyRevision, options: MutationOptions) -> Operation[Session]:": 1
+  },
   "sdk/python/connect_sdk/http.py": {
    "def download_artifact_chunk(self, conversation_id, artifact_id, offset, limit):": 1,
    "def request(self, operation, *, task_binding=None):": 1,
@@ -7651,13 +7657,22 @@
    "def provider_status(self, conversation_id):": 1,
    "def receipt_preferences(self, conversation_id):": 1,
    "def resolve(self, address):": 1,
-   "def session_observations(self, conversation_id, session_id, query=None):": 1,
+   "def session_observations(self, conversation_id, session_id, query=None):": 2,
    "def set_receipt_preferences(self, request_id, conversation_id, delivery, read):": 1,
    "def sip_release(self, request_id, conversation_id, sip_leg_id, attestation,": 1,
    "def sip_status(self, conversation_id, sip_leg_id):": 1
   },
   "sdk/python/connect_sdk/sdk_http.py": {
    "async def request(self,type: str,payload: Mapping[str,Json],scope: HttpCommandScope,options: RequestOptions) -> Sequence[HttpEnvelope]:": 1
+  },
+  "sdk/python/connect_sdk/sdk_sessions.py": {
+   "async def accept(self, capabilities: Json, expected_topology_revision: TopologyRevision, options: MutationOptions) -> Operation[Session]:": 1,
+   "async def cancel_invitation(self, reason_code: int, reason: str, expected_topology_revision: TopologyRevision, options: MutationOptions) -> Operation[SessionDecision]:": 1,
+   "async def consult(self, input: ConsultInput, options: MutationOptions) -> ConsultationOperation:": 1,
+   "async def handoff(self, input: HandoffInput, options: MutationOptions) -> Operation[HandoffResult]:": 1,
+   "async def invite(self, session_id: SessionId, to: Sequence[ParticipantId], medium: InviteMedium, intent: str, capabilities: Json, options: MutationOptions) -> Operation[Session]:": 1,
+   "async def reject(self, reason_code: int, reason: str, expected_topology_revision: TopologyRevision, options: MutationOptions) -> Operation[SessionDecision]:": 1,
+   "async def update(self, input: SessionUpdate, expected_topology_revision: TopologyRevision, options: MutationOptions) -> Operation[Session]:": 1
   },
   "sdk/python/connect_sdk/task_operations.py": {
    "def task(self, command: TaskCommand) -> TaskOutcome:": 1
@@ -7674,6 +7689,19 @@
    "async request(": 1,
    "async uploadArtifactChunk(": 1
   },
+  "sdk/typescript/src/browser_sdk.ts": {
+   "accept(": 1,
+   "async handoff(": 1,
+   "async history(": 1,
+   "async returnToRetained(": 1,
+   "cancelInvitation(": 1,
+   "close(": 1,
+   "consult(": 1,
+   "invite: (": 1,
+   "reportRead(": 1,
+   "}\nreject(\ninput: {": 1,
+   "}\nupdate(\ninput: BrowserSessionUpdate,": 1
+  },
   "sdk/typescript/src/browser_webrtc_signaling.ts": {
    "private receive(frame: Envelope): void {": 1
   },
@@ -7687,6 +7715,21 @@
    "async downloadArtifactChunk(": 1,
    "async request(": 1,
    "async uploadArtifactChunk(": 1
+  },
+  "sdk/typescript/src/node_sdk.ts": {
+   "close(": 1,
+   "history(": 1,
+   "reportRead(": 1,
+   "returnToRetained(": 1
+  },
+  "sdk/typescript/src/node_sessions.ts": {
+   "accept(": 1,
+   "cancelInvitation(": 1,
+   "consult(": 1,
+   "invite: (input: SdkSessionInvite, options: SdkMutationOptions) => {": 1,
+   "reject(": 1,
+   "update(": 1,
+   "}\nhandoff(\ninput: SdkHandoffInput,": 1
   },
   "sdk/typescript/src/operations.ts": {
    "artifactAppend(": 1,
@@ -7721,7 +7764,7 @@
    "providerStatus(conversation_id: string) {": 1,
    "receiptPreferences(conversation_id: string) {": 1,
    "resolve(address: string) {": 1,
-   "sessionObservations(": 1,
+   "sessionObservations(": 2,
    "setReceiptPreferences(": 1,
    "sipRelease(": 1,
    "sipStatus(conversation_id: string, sip_leg_id: string) {": 1
@@ -7731,6 +7774,9 @@
   }
  },
  "scripts/check-contract-master.py": {
+  "contracts/private-consultation.md": {
+   "## Answer a consultation": 2
+  },
   "crates/connect-client/src/application/administration.rs": {
    "pub async fn provision_with_cancel(": 1
   },
@@ -7845,6 +7891,10 @@
    "object.__setattr__(self, \"_helper\", _SdkHelper(config, executable))": 1,
    "session_codec_reconcile: OperationKind[CodecReconciliationOutcome] = field(": 1
   },
+  "sdk/python/connect_sdk/sdk_connections.py": {
+   "async def answer_consultation(self, connection_id: ConnectionId, consultation: OperationRecordId, audio: OfferedStream, options: MutationOptions) -> Operation[Connection]:": 1,
+   "prepared_consultation: OperationRecordId | None = None": 1
+  },
   "sdk/python/connect_sdk/sdk_http.py": {
    "helper=_SdkHelper(\"explicit-http\",sys.executable,http=True)": 1
   },
@@ -7856,6 +7906,7 @@
   },
   "sdk/typescript/src/browser_sdk.ts": {
    ".beginControl(": 1,
+   "answerConsultation: async (": 1,
    "async restartIce(": 1,
    "codecReconciliation(): BrowserOperation<SdkCodecReconciliationOutcome> | undefined {": 1,
    "const finish = (error: unknown, value?: T) => {": 1,
@@ -7865,6 +7916,10 @@
   },
   "sdk/typescript/src/browser_webrtc_signaling.ts": {
    "restartIce(": 1
+  },
+  "sdk/typescript/src/node_connections.ts": {
+   "answerConsultation: (": 1,
+   "readonly preparedConsultation?: OperationRecordId,": 1
   },
   "sdk/typescript/src/node_sdk.ts": {
    "session_codec_reconcile: kind(\"session_codec_reconcile\", codecCommand,": 1,
@@ -8013,6 +8068,13 @@
    "| conversation.send/history/reportRead | message.send/history/read | accepted message, authorized history with cursor, explicit opt-in read receipt |": 1,
    "| session.join | session.invite with existing sid, then accept | participant.joined and ready connection |": 1,
    "| sessions.invite/accept/reject/cancel/end | session.invite/accept/reject/cancel/end | accepted operation, started/ended facts |": 1
+  },
+  "contracts/native-lifecycle-profile.md": {
+   "A transport EOF may prevent final hints from being written. Explicit Connection": 1,
+   "For codec replacement, an announced transport produces one adjacent": 1,
+   "Reliable data has separate observation points: accepted contextual native data": 1,
+   "`connection.ready` is emitted once for the Connection, after the native graph's": 1,
+   "`native_lifecycle_registration` seals the exact successful source offer, retained": 1
   }
  },
  "scripts/runtime-edit-plan-template.html": {

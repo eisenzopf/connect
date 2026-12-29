@@ -508,7 +508,7 @@
         "crates/connect-store/src/transitions/native_handoffs.rs:671",
         "crates/connect-store/src/transitions/native_handoffs.rs:679",
         "crates/connect-store/src/transitions/native_handoffs.rs:680",
-        "crates/connect-durable/src/movement.rs:313"
+        "crates/connect-durable/src/movement.rs:320"
       ],
       "authority": {
         "model": "Participant take over and hand off",
@@ -554,7 +554,7 @@
         "crates/connect-store/src/membership/journal/opening.rs:326",
         "crates/connect-store/src/artifacts/command.rs:47",
         "crates/connect-store/src/artifacts/command.rs:117",
-        "crates/connect-durable/src/movement.rs:351",
+        "crates/connect-durable/src/movement.rs:358",
         "crates/connect-durable/src/session_journal.rs:1256",
         "crates/connect-durable/src/session_journal.rs:1326",
         "crates/connect-store/src/membership/journal/opening.rs:147",
@@ -618,7 +618,7 @@
         "crates/connect-store/src/membership/journal.rs:266",
         "crates/connect-store/src/artifacts/command.rs:47",
         "crates/connect-store/src/artifacts/command.rs:117",
-        "crates/connect-durable/src/movement.rs:351",
+        "crates/connect-durable/src/movement.rs:358",
         "crates/connect-durable/src/session_journal.rs:1256",
         "crates/connect-durable/src/session_journal.rs:1326",
         "crates/connect-store/src/membership/journal.rs:395",
@@ -666,7 +666,7 @@
         "crates/connect-store/src/messages/journal/command.rs:262",
         "crates/connect-store/src/messages/journal/command.rs:111",
         "crates/connect-store/src/messages.rs:15",
-        "crates/connect-durable/src/movement.rs:334",
+        "crates/connect-durable/src/movement.rs:341",
         "crates/connect-durable/src/session_journal.rs:1256",
         "crates/connect-durable/src/session_journal.rs:1326",
         "crates/connect-store/src/messages/journal.rs:826"
@@ -714,7 +714,7 @@
         "crates/connect-store/src/messages/journal/reports.rs:14",
         "crates/connect-store/src/messages/journal/reports.rs:87",
         "crates/connect-store/src/messages/journal.rs:380",
-        "crates/connect-durable/src/movement.rs:334",
+        "crates/connect-durable/src/movement.rs:341",
         "crates/connect-durable/src/session_journal.rs:1256",
         "crates/connect-durable/src/session_journal.rs:1326",
         "crates/connect-store/src/messages/journal.rs:826",
@@ -798,7 +798,7 @@
       "guard": "Retry the same chunk after interruption. Reject a different payload at the same offset and stale upload generations. Verify final digest.",
       "refs": [
         "crates/connect-store/src/artifacts/rules.rs:75",
-        "crates/connect-store/src/artifacts/command.rs:459",
+        "crates/connect-store/src/artifacts/command.rs:481",
         "crates/connect-store/migrations/027_event_provenance.sql:11",
         "crates/connect-store/migrations/027_event_provenance.sql:13"
       ],
@@ -1380,7 +1380,7 @@
             "crates/connect-store/src/operations/mod.rs:209",
             "crates/connect-store/src/operations/mod.rs:356",
             "crates/connect-store/src/artifacts/command.rs:117",
-            "crates/connect-durable/src/movement.rs:351",
+            "crates/connect-durable/src/movement.rs:358",
             "crates/connect-durable/src/session_journal.rs:1256",
             "crates/connect-durable/src/session_journal.rs:1326",
             "crates/connect-store/src/membership/journal/opening.rs:147",
@@ -1490,7 +1490,7 @@
           "guard": "Failure before commit leaves no message or event. The returned message ID must match the submitted ID.",
           "refs": [
             "crates/connect-store/src/messages/journal.rs:380",
-            "crates/connect-durable/src/movement.rs:334",
+            "crates/connect-durable/src/movement.rs:341",
             "crates/connect-durable/src/session_journal.rs:1256",
             "crates/connect-durable/src/session_journal.rs:1326",
             "crates/connect-store/src/messages/journal.rs:826",
@@ -1523,7 +1523,7 @@
           ]
         }
       ],
-      "route_sha256": "14438c5ac4a7083fc4c2b05fa66eb6dcdd51dc38584dff0b95369af2ffeb1555"
+      "route_sha256": "ed0251570f43004fd9a61c0f2d5dd46da4da053adcf17946310aae52694d5a64"
     },
     "conversation.snapshot": {
       "stages": [
@@ -1697,7 +1697,7 @@
             "crates/connect-store/src/membership/journal.rs:266",
             "crates/connect-store/src/artifacts/command.rs:47",
             "crates/connect-store/src/artifacts/command.rs:117",
-            "crates/connect-durable/src/movement.rs:351",
+            "crates/connect-durable/src/movement.rs:358",
             "crates/connect-durable/src/session_journal.rs:1256",
             "crates/connect-durable/src/session_journal.rs:1326",
             "crates/connect-store/src/membership/journal.rs:395",
@@ -1829,7 +1829,7 @@
             "crates/connect-store/src/membership/journal.rs:266",
             "crates/connect-store/src/artifacts/command.rs:47",
             "crates/connect-store/src/artifacts/command.rs:117",
-            "crates/connect-durable/src/movement.rs:351",
+            "crates/connect-durable/src/movement.rs:358",
             "crates/connect-durable/src/session_journal.rs:1256",
             "crates/connect-durable/src/session_journal.rs:1326",
             "crates/connect-store/src/membership/journal.rs:395",
@@ -1961,7 +1961,7 @@
             "crates/connect-store/src/membership/journal.rs:266",
             "crates/connect-store/src/artifacts/command.rs:47",
             "crates/connect-store/src/artifacts/command.rs:117",
-            "crates/connect-durable/src/movement.rs:351",
+            "crates/connect-durable/src/movement.rs:358",
             "crates/connect-durable/src/session_journal.rs:1256",
             "crates/connect-durable/src/session_journal.rs:1326",
             "crates/connect-store/src/membership/journal.rs:395",
@@ -2272,12 +2272,12 @@
           "guard": "Revoke before the gate or fail the outer commit and confirm that no success is published. Also exercise revocation while a grouped commit is pending.",
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:276",
-            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:461",
+            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:486",
             "crates/connect-durable/src/worker_commit.rs:376",
             "crates/connect-durable/src/worker_commit.rs:496",
             "crates/connect-durable/src/worker_commit.rs:332",
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:282",
-            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:119",
+            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:121",
             "crates/connect-durable/src/worker_commit.rs:391"
           ]
         },
@@ -2299,7 +2299,7 @@
           "guard": "On projection failure block stale readers. On success expose the roster before waking consumers. Dropping the caller must not drop the completion.",
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:62",
-            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:492",
+            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:517",
             "crates/connect-service/src/session_runtime/membership_journal.rs:958",
             "crates/connect-service/src/session_runtime/membership_journal/host.rs:611"
           ]
@@ -2354,7 +2354,7 @@
           ]
         }
       ],
-      "route_sha256": "b2f9ede58e5e4178bf892be07810286ccffb43d79396833b44f94d53d222ad5c"
+      "route_sha256": "3a9a39d97a4c921c68c7a16c774e3c91a69a99170d68c8a45d8a329f5c5fc75a"
     },
     "session.accept": {
       "stages": [
@@ -2605,12 +2605,12 @@
           "guard": "Revoke before the gate or fail the outer commit and confirm that no success is published. Also exercise revocation while a grouped commit is pending.",
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:276",
-            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:461",
+            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:486",
             "crates/connect-durable/src/worker_commit.rs:376",
             "crates/connect-durable/src/worker_commit.rs:496",
             "crates/connect-durable/src/worker_commit.rs:332",
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:282",
-            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:119",
+            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:121",
             "crates/connect-durable/src/worker_commit.rs:391"
           ]
         },
@@ -2632,7 +2632,7 @@
           "guard": "On projection failure block stale readers. On success expose the roster before waking consumers. Dropping the caller must not drop the completion.",
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:62",
-            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:492",
+            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:517",
             "crates/connect-service/src/session_runtime/membership_journal.rs:958",
             "crates/connect-service/src/session_runtime/membership_journal/host.rs:611"
           ]
@@ -2676,7 +2676,7 @@
           ]
         }
       ],
-      "route_sha256": "42ab0443916c59ac1a36b07664615dd6f4d35fd8d9582593b5b6c884da759d08"
+      "route_sha256": "70cdb680839e9fba1c3713d910ee0244f75d723f2293459e1eee857df259c58a"
     },
     "session.reject": {
       "stages": [
@@ -2937,12 +2937,12 @@
           "guard": "Revoke before the gate or fail the outer commit and confirm that no success is published. Also exercise revocation while a grouped commit is pending.",
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:276",
-            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:461",
+            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:486",
             "crates/connect-durable/src/worker_commit.rs:376",
             "crates/connect-durable/src/worker_commit.rs:496",
             "crates/connect-durable/src/worker_commit.rs:332",
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:282",
-            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:119",
+            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:121",
             "crates/connect-durable/src/worker_commit.rs:391"
           ]
         },
@@ -2964,7 +2964,7 @@
           "guard": "On projection failure block stale readers. On success expose the roster before waking consumers. Dropping the caller must not drop the completion.",
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:62",
-            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:492",
+            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:517",
             "crates/connect-service/src/session_runtime/membership_journal.rs:958",
             "crates/connect-service/src/session_runtime/membership_journal/host.rs:611"
           ]
@@ -3008,7 +3008,7 @@
           ]
         }
       ],
-      "route_sha256": "b9724d61d1ee9a951985bb5c4d105f400e1a01f737b318bb395b6ac4be00c30d"
+      "route_sha256": "a5dcf4d497d229b3ce47a397a71aac426b217701c0fdec1130b44ad674cb48fe"
     },
     "session.cancel": {
       "stages": [
@@ -3247,12 +3247,12 @@
           "guard": "Revoke before the gate or fail the outer commit and confirm that no success is published. Also exercise revocation while a grouped commit is pending.",
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:276",
-            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:461",
+            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:486",
             "crates/connect-durable/src/worker_commit.rs:376",
             "crates/connect-durable/src/worker_commit.rs:496",
             "crates/connect-durable/src/worker_commit.rs:332",
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:282",
-            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:119",
+            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:121",
             "crates/connect-durable/src/worker_commit.rs:391"
           ]
         },
@@ -3274,7 +3274,7 @@
           "guard": "On projection failure block stale readers. On success expose the roster before waking consumers. Dropping the caller must not drop the completion.",
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:62",
-            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:492",
+            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:517",
             "crates/connect-service/src/session_runtime/membership_journal.rs:958",
             "crates/connect-service/src/session_runtime/membership_journal/host.rs:611"
           ]
@@ -3318,7 +3318,7 @@
           ]
         }
       ],
-      "route_sha256": "d18ee29548ffff89d6645be7155d2003ce09f09e1dc84b704d46240a80cafc74"
+      "route_sha256": "855346a924e1c50126f15be47191e54d727581b1bdc4746d263ecd66f51e0c3b"
     },
     "session.consult": {
       "stages": [
@@ -3422,7 +3422,7 @@
           "why": "Append every fact in one statement. Only addressed recipients require the second statement.",
           "guard": "Keep the exact original, issuer and monotonic topology stamp. A failed commit cannot publish the candidate.",
           "refs": [
-            "crates/connect-durable/src/movement.rs:324",
+            "crates/connect-durable/src/movement.rs:331",
             "crates/connect-durable/src/session_journal.rs:1256",
             "crates/connect-durable/src/session_journal.rs:1326"
           ]
@@ -3451,7 +3451,7 @@
           ]
         }
       ],
-      "route_sha256": "ae09c62eef2ad20210c787f0335ff1527c09c5350d6e5db57ac3afb2fe9a6d28"
+      "route_sha256": "8d89f0d559a697154ae124af9faa4b376acbd043585f0f0f4457e5d874d43254"
     },
     "session.consult.return": {
       "stages": [
@@ -3555,7 +3555,7 @@
           "why": "Append every fact in one statement. Only addressed recipients require the second statement.",
           "guard": "Keep the exact original, issuer and monotonic topology stamp. A failed commit cannot publish the candidate.",
           "refs": [
-            "crates/connect-durable/src/movement.rs:324",
+            "crates/connect-durable/src/movement.rs:331",
             "crates/connect-durable/src/session_journal.rs:1256",
             "crates/connect-durable/src/session_journal.rs:1326"
           ]
@@ -3584,7 +3584,7 @@
           ]
         }
       ],
-      "route_sha256": "0428e99a280e8f4499d32f53116cf2ab5aea99f1043f1c1fbc84406f5f175569"
+      "route_sha256": "725085d96c1158b37ba40b7b954bfcf3cd8543adbed07c001c2681c5372e74d3"
     },
     "session.handoff": {
       "stages": [
@@ -3688,7 +3688,7 @@
           "why": "Append every fact in one statement. Only addressed recipients require the second statement.",
           "guard": "Keep the exact original, issuer and monotonic topology stamp. A failed commit cannot publish the candidate.",
           "refs": [
-            "crates/connect-durable/src/movement.rs:324",
+            "crates/connect-durable/src/movement.rs:331",
             "crates/connect-durable/src/session_journal.rs:1256",
             "crates/connect-durable/src/session_journal.rs:1326"
           ]
@@ -3717,7 +3717,7 @@
           ]
         }
       ],
-      "route_sha256": "789ada1b61f939aca8f4bc6dfc90bfcd97992158b644c64cd8095d0c6a8b2926"
+      "route_sha256": "26131dd1ae008d903f0d1a7eea961ccfc50348fe8d50d84249bbc288d8c41301"
     },
     "session.update": {
       "stages": [
@@ -3958,12 +3958,12 @@
           "guard": "Revoke before the gate or fail the outer commit and confirm that no success is published. Also exercise revocation while a grouped commit is pending.",
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:276",
-            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:461",
+            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:486",
             "crates/connect-durable/src/worker_commit.rs:376",
             "crates/connect-durable/src/worker_commit.rs:496",
             "crates/connect-durable/src/worker_commit.rs:332",
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:282",
-            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:119",
+            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:121",
             "crates/connect-durable/src/worker_commit.rs:391"
           ]
         },
@@ -3985,7 +3985,7 @@
           "guard": "On projection failure block stale readers. On success expose the roster before waking consumers. Dropping the caller must not drop the completion.",
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:62",
-            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:492",
+            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:517",
             "crates/connect-service/src/session_runtime/membership_journal.rs:958",
             "crates/connect-service/src/session_runtime/membership_journal/host.rs:611"
           ]
@@ -4041,7 +4041,7 @@
           ]
         }
       ],
-      "route_sha256": "a122d854fa357b600957049eb4d9d7d39664829a57d99800f60b214aa69dbb6e"
+      "route_sha256": "e585be0c7f71cd876aa8050d469da47e80061a3dbc701d37d763ace092299436"
     },
     "session.end": {
       "stages": [
@@ -4303,12 +4303,12 @@
           "guard": "Revoke before the gate or fail the outer commit and confirm that no success is published. Also exercise revocation while a grouped commit is pending.",
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:276",
-            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:461",
+            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:486",
             "crates/connect-durable/src/worker_commit.rs:376",
             "crates/connect-durable/src/worker_commit.rs:496",
             "crates/connect-durable/src/worker_commit.rs:332",
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:282",
-            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:119",
+            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:121",
             "crates/connect-durable/src/worker_commit.rs:391"
           ]
         },
@@ -4330,7 +4330,7 @@
           "guard": "On projection failure block stale readers. On success expose the roster before waking consumers. Dropping the caller must not drop the completion.",
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:62",
-            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:492",
+            "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:517",
             "crates/connect-service/src/session_runtime/membership_journal.rs:958",
             "crates/connect-service/src/session_runtime/membership_journal/host.rs:611"
           ]
@@ -4374,7 +4374,7 @@
           ]
         }
       ],
-      "route_sha256": "5fe255ee2cd0a81280e7061bd2493dbb5337c38a659e99b02cb29dca1e8e60f4"
+      "route_sha256": "085ec1fe02b325d1c3e8135beb352288b79155438841060d77fa6317972731c5"
     },
     "connection.offer": {
       "stages": [
@@ -5611,7 +5611,7 @@
           ]
         }
       ],
-      "route_sha256": "b83efc45b9ff121212bba8c68f994db58d5ffabedd968a28a47a8aae560435ef"
+      "route_sha256": "e0f4c72a16d0076229969f99b0400ec8292674e7a5e83e5698e656365dc607e1"
     },
     "operation.reconcile": {
       "stages": [
@@ -5755,7 +5755,7 @@
           ]
         }
       ],
-      "route_sha256": "f3985114ec52d4faf6076bc4391f6183aa85945b71c4cccf954b9afead533fb9"
+      "route_sha256": "595cb9f9a258fe401e9329043519a5496b310801ab8a48b59a8f4bd586c3d3f0"
     },
     "events": {
       "stages": [
@@ -6318,7 +6318,7 @@
             "crates/connect-store/src/messages/journal/rule.rs:71",
             "crates/connect-store/src/messages/journal/reports.rs:87",
             "crates/connect-store/src/messages/journal.rs:380",
-            "crates/connect-durable/src/movement.rs:334",
+            "crates/connect-durable/src/movement.rs:341",
             "crates/connect-durable/src/session_journal.rs:1256",
             "crates/connect-durable/src/session_journal.rs:1326",
             "crates/connect-store/src/messages/journal.rs:826",
@@ -6359,7 +6359,7 @@
           ]
         }
       ],
-      "route_sha256": "184cef632c589b9e9d248e56265bd1b490d6e79e2ba6fc2bb7e838f807bcfb0f"
+      "route_sha256": "d4118565a68fa9eba97fbfd2b454138a99c931ddac1ac666624203e292a5fa38"
     }
   }
 }

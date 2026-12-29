@@ -244,7 +244,7 @@
       {
         "layer": "durable",
         "fn": "Durable::append_application",
-        "ref": "crates/connect-durable/src/movement.rs:334",
+        "ref": "crates/connect-durable/src/movement.rs:341",
         "note": "Insert a single fact batch and at most one delivery batch. Check the source, deadline and current installation before commit.",
         "branch_refs": [
           "crates/connect-store/src/messages/journal/command.rs:311",
@@ -1123,7 +1123,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::stage",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:251",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:260",
         "note": "Decide against a private preview and retain an exact proposal stamp for a new mutation.",
         "branch_refs": [
           "crates/connect-session-runtime/src/membership/lifecycle/staging/proposal.rs:42"
@@ -1259,7 +1259,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::reserve_commit",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:461",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:486",
         "note": "Verify proposal, suspension, deadline and base. Publication still requires the final guard and COMMIT."
       },
       {
@@ -1295,7 +1295,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::finish",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:492",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:517",
         "note": "Only a confirmed commit publishes the staged membership."
       },
       {
@@ -1709,7 +1709,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::stage",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:251",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:260",
         "note": "Decide against a private preview and retain an exact proposal stamp for a new mutation.",
         "branch_refs": [
           "crates/connect-session-runtime/src/membership/lifecycle/staging/proposal.rs:42"
@@ -1842,7 +1842,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::reserve_commit",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:461",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:486",
         "note": "Verify proposal, suspension, deadline and base. Publication still requires the final guard and COMMIT."
       },
       {
@@ -1878,7 +1878,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::finish",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:492",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:517",
         "note": "Only a confirmed commit publishes the staged membership."
       },
       {
@@ -2235,7 +2235,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::stage",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:251",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:260",
         "note": "Decide against a private preview and retain an exact proposal stamp for a new mutation.",
         "branch_refs": [
           "crates/connect-session-runtime/src/membership/lifecycle/staging/proposal.rs:42"
@@ -2368,7 +2368,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::reserve_commit",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:461",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:486",
         "note": "Verify proposal, suspension, deadline and base. Publication still requires the final guard and COMMIT."
       },
       {
@@ -2404,7 +2404,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::finish",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:492",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:517",
         "note": "Only a confirmed commit publishes the staged membership."
       },
       {
@@ -2755,7 +2755,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::stage",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:251",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:260",
         "note": "Decide against a private preview and retain an exact proposal stamp for a new mutation.",
         "branch_refs": [
           "crates/connect-session-runtime/src/membership/lifecycle/staging/proposal.rs:42"
@@ -2870,7 +2870,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::reserve_commit",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:461",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:486",
         "note": "Verify proposal, suspension, deadline and base. Publication still requires the final guard and COMMIT."
       },
       {
@@ -2906,7 +2906,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::finish",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:492",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:517",
         "note": "Only a confirmed commit publishes the staged membership."
       },
       {
@@ -3184,7 +3184,7 @@
       {
         "layer": "durable",
         "fn": "Durable::append_confirmed_movement_group",
-        "ref": "crates/connect-durable/src/movement.rs:324",
+        "ref": "crates/connect-durable/src/movement.rs:331",
         "note": "Append the complete confirmed group in the active Store transaction.",
         "branch_refs": [
           "crates/connect-store/src/runtime_membership/topology.rs:526",
@@ -3393,7 +3393,7 @@
       {
         "layer": "durable",
         "fn": "Durable::append_confirmed_movement_group",
-        "ref": "crates/connect-durable/src/movement.rs:324",
+        "ref": "crates/connect-durable/src/movement.rs:331",
         "note": "Append the complete confirmed group in the active Store transaction.",
         "branch_refs": [
           "crates/connect-store/src/runtime_membership/topology.rs:526",
@@ -3596,7 +3596,7 @@
       {
         "layer": "durable",
         "fn": "Durable::append_confirmed_movement_group",
-        "ref": "crates/connect-durable/src/movement.rs:324",
+        "ref": "crates/connect-durable/src/movement.rs:331",
         "note": "Append the complete confirmed group in the active Store transaction.",
         "branch_refs": [
           "crates/connect-store/src/runtime_membership/topology.rs:526",
@@ -3882,7 +3882,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::stage",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:251",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:260",
         "note": "Decide against a private preview and retain an exact proposal stamp for a new mutation.",
         "branch_refs": [
           "crates/connect-session-runtime/src/membership/lifecycle/staging/proposal.rs:42"
@@ -4029,7 +4029,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::reserve_commit",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:461",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:486",
         "note": "Verify proposal, suspension, deadline and base. Publication still requires the final guard and COMMIT."
       },
       {
@@ -4065,7 +4065,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::finish",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:492",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:517",
         "note": "Only a confirmed commit publishes the staged membership."
       },
       {
@@ -4446,7 +4446,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::stage",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:251",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:260",
         "note": "Decide against a private preview and retain an exact proposal stamp for a new mutation.",
         "branch_refs": [
           "crates/connect-session-runtime/src/membership/lifecycle/staging/proposal.rs:42"
@@ -4612,7 +4612,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::reserve_commit",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:461",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:486",
         "note": "Verify proposal, suspension, deadline and base. Publication still requires the final guard and COMMIT."
       },
       {
@@ -4648,7 +4648,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::finish",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:492",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:517",
         "note": "Only a confirmed commit publishes the staged membership."
       },
       {
@@ -6337,7 +6337,7 @@
         "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1479",
         "note": "Append the control fact once and check the current guard before commit. Publish the signed decision only after success.",
         "branch_refs": [
-          "crates/connect-durable/src/movement.rs:334",
+          "crates/connect-durable/src/movement.rs:341",
           "crates/connect-durable/src/session_journal.rs:1256"
         ]
       },
@@ -6550,7 +6550,7 @@
         "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1479",
         "note": "Append the control fact once and check the current guard before commit. Publish the signed decision only after success.",
         "branch_refs": [
-          "crates/connect-durable/src/movement.rs:334",
+          "crates/connect-durable/src/movement.rs:341",
           "crates/connect-durable/src/session_journal.rs:1256"
         ]
       },
@@ -7494,7 +7494,7 @@
       {
         "layer": "durable",
         "fn": "Durable::append_application",
-        "ref": "crates/connect-durable/src/movement.rs:334",
+        "ref": "crates/connect-durable/src/movement.rs:341",
         "note": "Append the signed decision with at most one batch of eligible deliveries. Suppressed or unchanged rank does not emit a new report.",
         "branch_refs": [
           "crates/connect-store/src/messages/journal/command.rs:311",
