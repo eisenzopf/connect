@@ -27,8 +27,8 @@ LINUX = "e00052ee33303bd00429de31b952dffd0961589230056167660f86b6fb4282ed"
 # Fingerprint the separate, independently reviewed supplemental receipt.
 # A successful --review is a candidate only. Pinning requires a code review.
 SUPPLEMENT = "507b1162160771300cfb66ba9eea29df42530675e16a347a797f8da2c33a44ee"
-ADDITIONAL_PINS = ()
-LINKED_PIN = None
+ADDITIONAL_PINS = ("bd864efc8533da54070e83efa682d87519a3129c7e0dfd1edb980bf2d1a55e38",)
+LINKED_PIN = "158ed0312980a871f202773b3c489494afb65eed91807bf3733fdd3e5f384554"
 # Exact (tested commit, caller path) -> (reviewed current SHA-256, reviewer,
 # reason). A later edit needs fresh review. Never exempt YAML, Cargo, or the
 # test selectors. These approvals preserve historical execution links only.
