@@ -7,7 +7,9 @@
 //! `synchronous=FULL`), VM steps and pages written (WAL frames).
 //!
 //! Cold cache: the file is closed after the bulk load and reopened, so
-//! SQLite's page cache is empty. The OS cache is dropped with `purge` when
+//! SQLite's page cache is empty. On Linux request eviction of this closed
+//! fixture alone, then compare the two read probes. No global cache drop.
+//! On macOS the OS cache is dropped with `purge` when
 //! the process may (it needs root on macOS). Without root, set
 //! `OP_INDEX_EVICT_DIR` to a directory of other files: before each run the
 //! test reads 1.25 x `hw.memsize` bytes of them, which evicts the database
@@ -105,6 +107,7 @@ fn bulk_load(path: &Path, ids: Ids, owners: &[PrincipalKey]) -> Duration {
 }
 
 /// Physical memory, from `sysctl -n hw.memsize`.
+#[cfg(not(target_os = "linux"))]
 fn memsize() -> u64 {
     std::process::Command::new("sysctl")
         .args(["-n", "hw.memsize"])
@@ -116,6 +119,7 @@ fn memsize() -> u64 {
 }
 
 /// Read `budget` bytes of the regular files under `dir` (never `skip`).
+#[cfg(not(target_os = "linux"))]
 fn read_other_files(dir: &Path, skip: &Path, budget: u64) -> (u64, u64, Duration) {
     use std::io::Read;
     let started = Instant::now();
@@ -153,6 +157,7 @@ fn read_other_files(dir: &Path, skip: &Path, budget: u64) -> (u64, u64, Duration
 }
 
 /// Evict the database from the OS cache by reading other files.
+#[cfg(not(target_os = "linux"))]
 fn evict(path: &Path) -> String {
     let Some(dir) = std::env::var_os("OP_INDEX_EVICT_DIR") else {
         return "evict: OP_INDEX_EVICT_DIR unset".into();
@@ -186,6 +191,7 @@ fn probe(path: &Path, seed: u64) -> Duration {
 }
 
 /// Try to drop the OS file cache. Returns what happened.
+#[cfg(not(target_os = "linux"))]
 fn drop_os_cache() -> String {
     match std::process::Command::new("purge").output() {
         Ok(out) if out.status.success() => "purge: dropped".into(),
@@ -195,6 +201,28 @@ fn drop_os_cache() -> String {
         ),
         Err(_) => "purge: unavailable; OS cache not dropped".into(),
     }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn reopen_cache(path: &Path) -> String {
+    format!("{}; {}", drop_os_cache(), evict(path))
+}
+
+// GNU dd with count=0 and iflag=nocache asks the kernel to discard the
+// clean pages of the input file. A successful request is advisory. Retain
+// both probe times so readers can see whether the latency changed.
+#[cfg(target_os = "linux")]
+fn reopen_cache(path: &Path) -> String {
+    let fixture = std::fs::File::open(path).expect("open closed benchmark database");
+    fixture.sync_all().expect("flush benchmark database");
+    let status = std::process::Command::new("dd")
+        .args(["iflag=nocache", "count=0", "status=none"])
+        .stdin(fixture)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .expect("run GNU dd for the benchmark database");
+    assert!(status.success(), "fixture eviction request failed");
+    "Linux fixture-only eviction requested".into()
 }
 
 struct Run {
@@ -275,10 +303,10 @@ async fn operation_id_index_at_ten_million_rows_cold() {
         let load = bulk_load(&path, ids, &owners);
         let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         let warm_probe = probe(&path, 1);
-        let cache = format!("{}; {}", drop_os_cache(), evict(&path));
+        let cache = reopen_cache(&path);
         let cold_probe = probe(&path, 2);
         let cold = accepts(&path, ids, &owners, false, EXISTING as u64 + 1).await;
-        let cache_metered = format!("{}; {}", drop_os_cache(), evict(&path));
+        let cache_metered = reopen_cache(&path);
         let metered_run = accepts(
             &path,
             ids,
