@@ -332,20 +332,35 @@
       "commit": "c03abcc61f7f6142c17df71fc67c2a8662e36495",
       "tree": "80d2c44d12ad5df4443150f8f4f7d87ea9aadd65",
       "scope": "Three running server programs passed 13 tests, including fixture checks. Five named tests cover the signed offer, subscription, device move and refusal paths. Individual append samples exist for offer and move only."
+    },
+    "CUT": {
+      "file": "handoff-bf08.log",
+      "sha256": "9cf364cdb788c8dc6b7df6bb41154c7ed037ba5ebf30cc10bbcf68cca485d471",
+      "commit": "bf0861608faa6d453c58e54c713d08f70ae4097c",
+      "tree": "ef793b182bf19a342b11080dbb2f7ed3cdc9a76a",
+      "scope": "Consultation and handoff portion of a shared Linux run. Five tests passed, including abandonment after caller loss, departure during a move and revocation at a confirmed cut. Both handoff tests also apply to TX-010."
+    },
+    "T2R": {
+      "file": "handoff-bf08.log",
+      "sha256": "9cf364cdb788c8dc6b7df6bb41154c7ed037ba5ebf30cc10bbcf68cca485d471",
+      "commit": "bf0861608faa6d453c58e54c713d08f70ae4097c",
+      "tree": "ef793b182bf19a342b11080dbb2f7ed3cdc9a76a",
+      "repeat": "T2",
+      "scope": "Telephone portion of the same Linux run. All 27 registered telephone cases passed again. Excludes the combined private hold and phone take-back case."
     }
   },
   "component_totals": {
-    "links": 262,
-    "selectors": 260,
-    "observed": 260,
-    "passed": 254,
+    "links": 269,
+    "selectors": 265,
+    "observed": 265,
+    "passed": 259,
     "failed": 6,
     "unrun": 0,
     "pass_roles": {
       "positive": 27,
       "refusal": 27,
       "recovery": 27,
-      "supplemental": 175
+      "supplemental": 182
     }
   },
   "historical_product": "950e310f6361258d22dd73e2de8d0ff08b4a01cb",
@@ -2903,6 +2918,56 @@
           "source_sha256": "55f0eb7fd6143f906301a22cf2e99377d34a0dd01d95c66d136e9cb408ad746d",
           "run": "T2",
           "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::tones_and_a_private_consultation_work_before_the_call_moves_to_a_phone --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "behaviour_consultation_reservation",
+          "selector": "reservation_loss::remote_loss_abandons_a_reservation_before_commit",
+          "path": "crates/connect-server/tests/behaviour/reservation_loss.rs",
+          "result": "Passed",
+          "source_sha256": "bb715e0f9b7db7a4960ba8d6c7896a646386f2c3d9db91ca9c6224e976ebbfbe",
+          "run": "CUT",
+          "command": "cargo test --locked --offline -p connect-server -p connect-service --features test-support,fault-injection --test behaviour_consultation_reservation -- --exact reservation_loss::remote_loss_abandons_a_reservation_before_commit --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "behaviour_consultation_reservation",
+          "selector": "reservation_loss::remote_loss_abandons_a_reservation_before_rollback",
+          "path": "crates/connect-server/tests/behaviour/reservation_loss.rs",
+          "result": "Passed",
+          "source_sha256": "bb715e0f9b7db7a4960ba8d6c7896a646386f2c3d9db91ca9c6224e976ebbfbe",
+          "run": "CUT",
+          "command": "cargo test --locked --offline -p connect-server -p connect-service --features test-support,fault-injection --test behaviour_consultation_reservation -- --exact reservation_loss::remote_loss_abandons_a_reservation_before_rollback --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "behaviour_handoff_revocation",
+          "selector": "signed_handoff_credential_revocation_at_cut_with_the_caller_gone",
+          "path": "crates/connect-server/tests/behaviour_handoff_revocation.rs",
+          "result": "Passed",
+          "source_sha256": "a2d3a5cca2da6f91a4ecc57be8410dcf5afecf4e7075a2734f2bb1399b9b5233",
+          "run": "CUT",
+          "command": "cargo test --locked --offline -p connect-server -p connect-service --features test-support,fault-injection --test behaviour_handoff_revocation -- --exact signed_handoff_credential_revocation_at_cut_with_the_caller_gone --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "behaviour_handoff_revocation",
+          "selector": "signed_handoff_credential_revocation_at_cut_with_the_caller_present",
+          "path": "crates/connect-server/tests/behaviour_handoff_revocation.rs",
+          "result": "Passed",
+          "source_sha256": "a2d3a5cca2da6f91a4ecc57be8410dcf5afecf4e7075a2734f2bb1399b9b5233",
+          "run": "CUT",
+          "command": "cargo test --locked --offline -p connect-server -p connect-service --features test-support,fault-injection --test behaviour_handoff_revocation -- --exact signed_handoff_credential_revocation_at_cut_with_the_caller_present --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "behaviour_move_settled",
+          "selector": "a_departing_agent_with_a_pending_move_leaves_the_caller_alone_after_return",
+          "path": "crates/connect-server/tests/behaviour_move_settled.rs",
+          "result": "Passed",
+          "source_sha256": "51e2a87425c51c95c593786ce1256c7d7bd9db585fd76e2f5c57f9211a208e78",
+          "run": "CUT",
+          "command": "cargo test --locked --offline -p connect-server -p connect-service --features test-support,fault-injection --test behaviour_move_settled -- --exact a_departing_agent_with_a_pending_move_leaves_the_caller_alone_after_return --include-ignored --test-threads=1 --show-output --color=never"
         }
       ],
       "linux_scope": "The public Rust SDK and private replacement cases exercise real media. Still correlate each authorized return and its SQL from ingress to delivery."
@@ -3167,6 +3232,26 @@
           "source_sha256": "d38522b6fce7c6a41bfd6f1d07bd006c8a804fc2486d67bfb44a3b64b425dd4c",
           "run": "L3",
           "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::tests::transfer::only_the_published_record_and_its_client_operation_can_consume_the_revision --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "behaviour_handoff_revocation",
+          "selector": "signed_handoff_credential_revocation_at_cut_with_the_caller_gone",
+          "path": "crates/connect-server/tests/behaviour_handoff_revocation.rs",
+          "result": "Passed",
+          "source_sha256": "a2d3a5cca2da6f91a4ecc57be8410dcf5afecf4e7075a2734f2bb1399b9b5233",
+          "run": "CUT",
+          "command": "cargo test --locked --offline -p connect-server -p connect-service --features test-support,fault-injection --test behaviour_handoff_revocation -- --exact signed_handoff_credential_revocation_at_cut_with_the_caller_gone --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "behaviour_handoff_revocation",
+          "selector": "signed_handoff_credential_revocation_at_cut_with_the_caller_present",
+          "path": "crates/connect-server/tests/behaviour_handoff_revocation.rs",
+          "result": "Passed",
+          "source_sha256": "a2d3a5cca2da6f91a4ecc57be8410dcf5afecf4e7075a2734f2bb1399b9b5233",
+          "run": "CUT",
+          "command": "cargo test --locked --offline -p connect-server -p connect-service --features test-support,fault-injection --test behaviour_handoff_revocation -- --exact signed_handoff_credential_revocation_at_cut_with_the_caller_present --include-ignored --test-threads=1 --show-output --color=never"
         }
       ],
       "linux_scope": "Interrupted switches and candidate withdrawal were exercised. The signed consultation trace at d4abcc9dc confirms both admissions and replay for one agent pair. Still verify all scope and disposition combinations and distinguish residence from historical lookups."

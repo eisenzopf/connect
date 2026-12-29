@@ -331,5 +331,20 @@
     "commit": "c03abcc61f7f6142c17df71fc67c2a8662e36495",
     "tree": "80d2c44d12ad5df4443150f8f4f7d87ea9aadd65",
     "scope": "Three running server programs passed 13 tests, including fixture checks. Five named tests cover the signed offer, subscription, device move and refusal paths. Individual append samples exist for offer and move only."
+  },
+  "CUT": {
+    "file": "handoff-bf08.log",
+    "sha256": "9cf364cdb788c8dc6b7df6bb41154c7ed037ba5ebf30cc10bbcf68cca485d471",
+    "commit": "bf0861608faa6d453c58e54c713d08f70ae4097c",
+    "tree": "ef793b182bf19a342b11080dbb2f7ed3cdc9a76a",
+    "scope": "Consultation and handoff portion of a shared Linux run. Five tests passed, including abandonment after caller loss, departure during a move and revocation at a confirmed cut. Both handoff tests also apply to TX-010."
+  },
+  "T2R": {
+    "file": "handoff-bf08.log",
+    "sha256": "9cf364cdb788c8dc6b7df6bb41154c7ed037ba5ebf30cc10bbcf68cca485d471",
+    "commit": "bf0861608faa6d453c58e54c713d08f70ae4097c",
+    "tree": "ef793b182bf19a342b11080dbb2f7ed3cdc9a76a",
+    "repeat": "T2",
+    "scope": "Telephone portion of the same Linux run. All 27 registered telephone cases passed again. Excludes the combined private hold and phone take-back case."
   }
 }

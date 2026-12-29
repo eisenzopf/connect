@@ -15,8 +15,8 @@ PREFIX = ROOT / 'docs/releases/v0.1.1-linux-transactions'
 SELECTORS = Path(str(PREFIX) + '.selectors.tsv')
 REPORTS = Path(str(PREFIX) + '.runs.json')
 # Review the selector, role, source and report together before changing either digest.
-SELECTOR_SHA = '266ebea30ba1c45b13c4726009fb05ed48f594ff451c2862f3f31bb983945423'
-REPORT_SHA = '56873b18c67922a4b8ff33cd01262400e3e2c257dde45db118eafd9c57d1fcdc'
+SELECTOR_SHA = '058b117d7cbaf5dc860db790e8c39370ced6e09dd51634370c41af1ce88df2c2'
+REPORT_SHA = 'c08953230adf471808964a1d3f9594210e05696c7777266ec38a3aec0b6f9e33'
 ROLES = ['positive', 'refusal', 'recovery']
 TRACE = {'device_trace': ('JRN-011', [2, 1, 2]), 'movement_trace': ('JRN-066', [1] * 8 + [2])}
 
@@ -32,7 +32,13 @@ def sha(blob):
 
 def command(package, program, selector):
     args = ['cargo', 'test', '--locked', '--offline', '-p', package]
-    if package == 'connect-server' and program in ('runtime_offer_cost', 'runtime_subscription_cost', 'runtime_replace_cost'):
+    if package == 'connect-server' and program in (
+        'behaviour_consultation_reservation', 'behaviour_handoff_revocation', 'behaviour_move_settled'
+    ):
+        args += ['-p', 'connect-service', '--features', 'test-support,fault-injection']
+    elif package == 'connect-server' and program in (
+        'runtime_offer_cost', 'runtime_subscription_cost', 'runtime_replace_cost'
+    ):
         args += ['--features', 'test-support,fault-injection']
     elif package not in ('connect-client', 'connect-installation-conformance', 'connect-session-runtime'):
         args += ['--features', 'test-support']
