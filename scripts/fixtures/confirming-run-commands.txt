@@ -29,3 +29,7 @@ node --test sdk/tests/
 # Gate 6 row of its own yet; when it has one, this line changes by a patch.
 python3 scripts/run-named-evidence.py --place guest --out .local/gate-6/named-evidence --before-final 'python3 scripts/check-gate6-incoming-calls.py --carried-by G6-100 --refusal-only'
 python3 scripts/check-named-evidence-ran.py --final --results .local/gate-6/named-evidence --results .local/gate-6/named-evidence-cloud
+# Very last: no step of the run may have changed a tracked file or left a file that is not ignored (some
+# gate checks rewrite their evidence record when run without arguments; a changed record changes what the
+# final check reads). The final check refuses a tree that is not clean at its start; this refuses one at the end.
+sh -c 'changed=$(git status --porcelain); test -z "$changed" || { echo "FAIL: the run changed the tree:"; echo "$changed"; exit 1; }'
