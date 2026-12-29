@@ -296,11 +296,6 @@ impl Completion {
                         let stopped = successor
                             .stopped_after_loss(&runtime, root, &published, true, true)
                             .await;
-                        let generation = successor
-                            .entry
-                            .session_attachment()
-                            .map(|(_, g)| g)
-                            .unwrap_or(0);
                         let historical = stopped.then(|| {
                             physical["activation_state"] = "stopped".into();
                             physical["readiness"] = serde_json::Value::Null;
@@ -315,7 +310,7 @@ impl Completion {
                             &original,
                             &accepted,
                             &successor.id,
-                            generation,
+                            successor.entry.registered_attachment().map(Arc::as_ref),
                             historical,
                         ) {
                             runtime.retirement_failed.store(true, Ordering::Release);

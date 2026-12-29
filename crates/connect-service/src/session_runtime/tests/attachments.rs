@@ -388,6 +388,17 @@ async fn installed_target_withdrawal_survives_setup_release_and_leaves_the_old_d
         );
         assert!(!owner.read(slot, |s| s.is_fenced(&target)).unwrap());
         owner.withdraw_installed_target(&target, &binding).unwrap();
+        // A delayed result still belongs to the original switch, while
+        // ordinary authority must use the new, fenced generation.
+        assert_ne!(binding.snapshot().1, generation);
+        assert_eq!(binding.publication_generation(slot, &id), Some(generation));
+        assert_eq!(binding.publication_generation(slot, &o("different")), None);
+        let other = owner.open(key("other")).unwrap();
+        assert_eq!(binding.publication_generation(other, &id), None);
+        assert_eq!(
+            NativeAttachment::new(slot, generation).publication_generation(slot, &id),
+            None
+        );
         owner
             .read(slot, |s| {
                 assert_eq!(

@@ -32,6 +32,18 @@ impl NativeAttachment {
         })
     }
 
+    /// The publication and physical registration share the generation at
+    /// the cut. Revocation advances the live fence before physical retirement.
+    /// Only historical settlement may use this original generation.
+    pub(super) fn publication_generation(
+        &self,
+        slot: SlotRef,
+        original: &OriginalId,
+    ) -> Option<u64> {
+        (self.slot == slot && self.replacement.as_ref() == Some(original))
+            .then_some(self.registered)
+    }
+
     pub(crate) fn snapshot(&self) -> (SlotRef, u64) {
         (self.slot, self.current.load(Ordering::Acquire))
     }

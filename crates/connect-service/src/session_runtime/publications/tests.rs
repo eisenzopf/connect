@@ -55,6 +55,29 @@ fn setup() -> (Arc<SessionRuntime>, SlotRef, Observation) {
 }
 
 #[tokio::test]
+async fn stopped_history_needs_the_exact_pending_native_publication_and_never_restores_access() {
+    let (owner, slot, cut) = setup();
+    let index = &owner.publications;
+    assert!(index.stage(slot, 12, "room", "exact", cut.clone()));
+    let retire = |record, target, generation| {
+        index.stopped_after_seal(slot, "session", record, target, generation)
+    };
+    let other = ConnectionId::new("other").unwrap();
+    assert!(!retire("foreign", &cut.runtime, cut.generation));
+    assert!(!retire("exact", &other, cut.generation));
+    assert!(!retire("exact", &cut.runtime, cut.generation + 1));
+    assert!(retire("exact", &cut.runtime, cut.generation));
+    assert!(!retire("exact", &cut.runtime, cut.generation));
+    assert!(index.live(&owner, 12, "room", "session").is_err());
+    index.committed("session", "exact");
+    let history = index.live(&owner, 12, "room", "session").unwrap().unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].target.state, "stopped");
+    assert!(history[0].current_identity.is_none());
+    owner.close(slot).unwrap();
+}
+
+#[tokio::test]
 async fn a_slow_finish_has_no_early_or_misattributed_snapshot_and_disposal_needs_its_own_ack() {
     let (owner, slot, cut) = setup();
     let index = &owner.publications;

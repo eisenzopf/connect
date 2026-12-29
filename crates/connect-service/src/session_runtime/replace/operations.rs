@@ -140,7 +140,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         original: &OriginalId,
         accepted: &AcceptedRef,
         target: &ConnectionId,
-        generation: u64,
+        registration: Option<&crate::session_runtime::NativeAttachment>,
         stopped: Option<String>,
     ) -> bool {
         let sid = {
@@ -162,13 +162,17 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
             entry.record.session.clone()
         };
         let recorded = stopped.is_some()
-            && self.owner.publications.stopped_after_seal(
-                slot,
-                &sid,
-                &accepted.record_id,
-                target,
-                generation,
-            );
+            && registration
+                .and_then(|binding| binding.publication_generation(slot, original))
+                .is_some_and(|generation| {
+                    self.owner.publications.stopped_after_seal(
+                        slot,
+                        &sid,
+                        &accepted.record_id,
+                        target,
+                        generation,
+                    )
+                });
         let mut live = self.carriers.lock();
         let Some(entry) = live.get_mut(original).filter(|e| {
             e.accepted.as_ref() == Some(accepted)
