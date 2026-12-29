@@ -1,5 +1,6 @@
 """Exact per-transaction Linux selectors, immutable historical evidence and recheck tools."""
 from collections import Counter
+from itertools import chain
 import csv
 import hashlib
 import json
@@ -20,6 +21,35 @@ REPORT_SHA = 'c08953230adf471808964a1d3f9594210e05696c7777266ec38a3aec0b6f9e33'
 ROLES = ['positive', 'refusal', 'recovery']
 TRACE = {'device_trace': ('JRN-011', [2, 1, 2]), 'movement_trace': ('JRN-066', [1] * 8 + [2])}
 
+# The receipt covers one complete Cargo invocation. Only the binding and
+# lifetime cases contribute to TX-024. The last test checks room disclosure.
+PEER_PROGRAM = 'gate6_store_peer_authority'
+PEER_SOURCE = 'crates/connect-service/tests/gate6_store_peer_authority.rs'
+PEER_SOURCE_SHA = 'f6865ae5ef94a6b3a51243e306107deba44aa748fddd602df744ce5b63db00bf'
+PEER_REPORT = dict(
+    file='peer-authority-c03a.log',
+    sha256='922ef7607aec459e48a54421a635acd5f4e9bae6d9381fd9a02f6848f931c598',
+    commit='c03abcc61f7f6142c17df71fc67c2a8662e36495',
+    tree='80d2c44d12ad5df4443150f8f4f7d87ea9aadd65',
+    scope='Linux ARM64 peer authority. All 13 passed. TX-024 uses 12 binding and lifetime checks. '
+          'Room disclosure is excluded. The TCP fixture does not verify TLS or listener installation.',
+)
+PEER_CASES = (
+    'actual_tcp_blocked_signed_response_holds_revocation_until_key_deadline_closes_socket_and_releases_proof',
+    'actual_tcp_idle_signed_peers_retire_for_store_key_device_credential_identity_root_and_key_expiry',
+    'refresh_union_honors_shorter_old_source_expiry_but_successor_lifetime_uses_renewed_credential',
+    'refreshed_store_lifetime_is_independent_of_retired_old_credential_incarnation',
+    'retired_peer_transport_lease_holds_real_root_until_cleanup_and_old_policy_cannot_adopt_restart',
+    'revocation_between_lifetime_checks_sends_no_delivery_that_comes_due',
+    'signed_handler_rejects_facts_only_public_carrier_without_resource_mutation',
+    'signed_verification_retains_original_store_lease_through_async_lookup_and_queued_revocation',
+    'store_peer_key_deadline_invalidates_retained_transport_lease_without_new_store_poll',
+    'store_peer_lifetime_capacity_follows_last_clone_and_reclaims_dropped_registration',
+    'store_peer_lifetime_waits_for_authority_commits_instead_of_polling',
+    'store_peer_rejects_forged_bearer_snapshot_device_and_foreign_policy_lifetime',
+)
+PEER_HISTORY = 'unavailable_history_is_temporary_for_a_member_and_a_plain_refusal_for_a_stranger'
+
 
 def require(value, message):
     if not value:
@@ -32,7 +62,9 @@ def sha(blob):
 
 def command(package, program, selector):
     args = ['cargo', 'test', '--locked', '--offline', '-p', package]
-    if package == 'connect-server' and program in (
+    if package == 'connect-service' and program == PEER_PROGRAM:
+        args += ['-p', 'connect-server', '--features', 'test-support,fault-injection']
+    elif package == 'connect-server' and program in (
         'behaviour_consultation_reservation', 'behaviour_handoff_revocation', 'behaviour_move_settled'
     ):
         args += ['-p', 'connect-service', '--features', 'test-support,fault-injection']
@@ -149,6 +181,8 @@ def ledger(rows):
     require(sha(REPORTS.read_bytes()) == REPORT_SHA, 'Unreviewed Linux reports')
     require(sha(SELECTORS.read_bytes()) == SELECTOR_SHA, 'Unreviewed transaction assignments')
     runs = json.loads(REPORTS.read_bytes(), object_pairs_hook=wire.unique)
+    require('PEER' not in runs, 'Duplicate peer receipt')
+    runs['PEER'] = PEER_REPORT.copy()
     public = wire.RECEIPT.read_bytes()
     require(sha(public) == runs['W']['sha256'], 'Review wire scope and revision')
     receipt = json.loads(public, object_pairs_hook=wire.unique)
@@ -159,8 +193,10 @@ def ledger(rows):
     seen = set()
     for row in rows.values():
         row['linux_cases'] = []
+    peers = (dict(transaction='TX-024', role='supplemental', run='PEER', program=PEER_PROGRAM,
+                  selector=name, path=PEER_SOURCE, sha256=PEER_SOURCE_SHA) for name in PEER_CASES)
     with SELECTORS.open(newline='') as stream:
-        for item in csv.DictReader(stream, delimiter='\t'):
+        for item in chain(csv.DictReader(stream, delimiter='\t'), peers):
             tx, program, name = item['transaction'], item['program'], item['selector']
             key = (program, name, item['path'])
             run = item['run']
@@ -273,6 +309,22 @@ def verify_case(block, program, selector, report):
         require(entries == [prefix + expected], 'Unconfirmed case ' + selector)
 
 
+def verify_peer_log(output):
+    """Check both libtest verdicts and its independent --show-output list."""
+    lines = output.splitlines()
+    require(lines.count('Linux aarch64') == lines.count(PEER_REPORT['commit']) == 1,
+            'Wrong Linux peer checkout')
+    names = (*PEER_CASES, PEER_HISTORY)
+    require(len(set(names)) == len(names) == 13, 'Unexpected peer suite membership')
+    block = extract(output, PEER_PROGRAM)
+    require(re.fullmatch(r' +Running tests/' + PEER_PROGRAM + r'\.rs \((?:[^\n]*/)?'
+                         + PEER_PROGRAM + r'-[a-f0-9]+\)', block.splitlines()[0]),
+            'Wrong peer authority test binary')
+    expected = ['running 13 tests', *(f'test {name} ... ok' for name in names),
+                'successes:', 'successes:', *(f'    {name}' for name in names)]
+    require([s for s in block.splitlines()[1:] if s] == expected, 'Wrong peer authority results')
+
+
 def verify_raw(register, raw):
     rows = register['transactions']
     checked = set()
@@ -286,6 +338,9 @@ def verify_raw(register, raw):
             verify_wire(json.loads(path.read_bytes(), object_pairs_hook=wire.unique), rows, path.parent / 'raw')
         else:
             output = path.read_text()
+            if tag == 'PEER':
+                require(report == PEER_REPORT, 'Unreviewed peer authority receipt')
+                verify_peer_log(output)
             require(re.search('(?m)^' + commit[:9] + '(?: .+|' + commit[9:] + ')$', output),
                     'Missing source marker ' + report['file'])
             if report.get('interrupted'):
@@ -351,7 +406,7 @@ SCOPE = {
     'history': 'Mixed Session and message pages resumed in installation order after restart. Still trace a mounted page for legacy reads, retention loss and changed audience.',
     'notice': 'A grace fence woke delivery before join and duplicate fences stayed quiet. Still meter idle clients, lost hints and reconnect through the actual SDK.',
     'identity': 'Tests exercise scope, group withdrawal and active route fencing. Still trace a blocked commit and recovery with a reused identity across all adapters.',
-    'transport': 'Physical peer renewal and late disconnect were exercised. Still verify wrong-direction frames and a restart requiring a fresh authenticated binding.',
+    'transport': 'Peer renewal, key expiry, revocation before delivery and refusal of an old policy after restart were exercised. Still test wrong-direction frames and a fresh authenticated binding on a restarted listener. Measure the complete request for unexpected appends.',
     'external': 'The telephone cut recovered without redial. Still trace assistant withdrawal and stale acceptance through two restarts. No live provider rehearsal is implied.',
     'admin': 'The provider setup tests exercise delegated grants. Still trace task effects, record retention and paired Session recovery independently.',
     'recovery': 'Bounded loads, crossed identities and failed group rollback were exercised. Still measure a complete installation restart with mixed pending operations and no duplicated grants.',
@@ -378,6 +433,22 @@ def self_test():
             continue
         raise AssertionError('Accepted conflicting or incomplete test result')
     print('Rejected 9 binary, selector and result mutations.')
+    names = (*PEER_CASES, PEER_HISTORY)
+    peer = ('Linux aarch64\n' + PEER_REPORT['commit'] + '\n'
+            f'     Running tests/{PEER_PROGRAM}.rs (debug/deps/{PEER_PROGRAM}-0123456789abcdef)\n'
+            '\nrunning 13 tests\n' + ''.join(f'test {n} ... ok\n' for n in names)
+            + '\nsuccesses:\n\nsuccesses:\n' + ''.join(f'    {n}\n' for n in names)
+            + '\ntest result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.0s\n')
+    verify_peer_log(peer)
+    for altered in (peer.replace('aarch64', 'x86_64'), peer.replace(PEER_REPORT['commit'], 'other'),
+                    peer.replace('tests/' + PEER_PROGRAM, 'tests/other'), peer.replace(names[0], names[1]),
+                    peer.replace('    ' + names[1] + '\n', ''), peer.replace(PEER_HISTORY, 'other')):
+        try:
+            verify_peer_log(altered)
+        except ValueError:
+            continue
+        raise AssertionError('Accepted changed peer authority evidence')
+    print('Rejected 6 changes to the peer authority receipt.')
     source = (ROOT / CONTROL).read_bytes()
     item = dict(transaction='TX-018', program='connect_store', selector=CANCEL, run='S', sha256=CONTROL_BEFORE)
     control_review(item, source)
