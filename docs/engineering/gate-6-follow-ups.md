@@ -179,9 +179,13 @@ Store unit tests ported off the old device-move set-up (28 December)
 - `connect setup demo` and the documented `connect voice-route` refuse on a current installation.
 - The wording of the release notice; the list of public error codes.
 - Hosted assistant: text written in the conversation during a call reaches the running provider
-  call (today a call gets the text that exists when it is created; the lower-level update exists and
-  has no caller in the server). Two tests of the assistant group stay red and named until then:
-  `the_same_call_goes_on_when_someone_leaves` and `two_people_who_join_together_get_one_new_call`.
+  call. Today a call gets the text that exists when it is created; the lower-level update exists and
+  has no caller in the server. This is a later capability, outside what G6-044 asks. Two tests say
+  what it must do and fail until it exists. They are the test program
+  `connect-server` `behaviour_assistant_written_text`, which the confirming run does not run:
+  `written_text::the_same_call_goes_on_when_someone_leaves` and
+  `written_text::two_people_who_join_together_get_one_new_call`. The change that builds the
+  capability moves them back into `behaviour_assistant`.
 - Hosted assistant: the reason it stopped, readable by an application for the causes that lie
   before any provider is asked (`assistant-not-assigned`, `reachability-refused`, the host's own
   credential). Today the word is in the server's log and the host's status; a failure at the
