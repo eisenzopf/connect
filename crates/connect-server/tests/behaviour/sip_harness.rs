@@ -75,6 +75,14 @@ impl Default for Carrier {
     }
 }
 
+#[derive(Clone)]
+struct InfoFinal {
+    from: SocketAddr,
+    call: String,
+    sequence: u32,
+    status: u16,
+}
+
 /// A loopback SIP phone.
 pub struct Phone {
     socket: Arc<UdpSocket>,
@@ -86,6 +94,8 @@ pub struct Phone {
     pub invites: Arc<Mutex<Vec<String>>>,
     /// Final responses the server sent to our own requests: (CSeq method, status).
     pub responses: Arc<Mutex<Vec<(String, u16)>>>,
+    info_finals: tokio::sync::broadcast::Sender<InfoFinal>,
+    method_seen: Arc<tokio::sync::Notify>,
     /// Audio port in each successful answer to a refresh INVITE of ours.
     pub refresh_ports: Arc<Mutex<Vec<u16>>>,
     pub answered: Arc<tokio::sync::Notify>,
@@ -132,6 +142,8 @@ impl Phone {
         let methods = Arc::new(Mutex::new(Vec::new()));
         let invites = Arc::new(Mutex::new(Vec::new()));
         let responses = Arc::new(Mutex::new(Vec::new()));
+        let (info_finals, _) = tokio::sync::broadcast::channel(16);
+        let method_seen = Arc::new(tokio::sync::Notify::new());
         let refresh_ports = Arc::new(Mutex::new(Vec::new()));
         let refreshed = Arc::new(Mutex::new(Vec::new()));
         let offered = Arc::new(Mutex::new(Vec::new()));
@@ -154,6 +166,8 @@ impl Phone {
             let methods = methods.clone();
             let invites = invites.clone();
             let responses = responses.clone();
+            let info_finals = info_finals.clone();
+            let method_seen = method_seen.clone();
             let refresh_ports = refresh_ports.clone();
             let answer = answer.clone();
             let media_target = media_target.clone();
@@ -182,6 +196,22 @@ impl Phone {
                             if let Some(value) = response.raw_header_value(&HeaderName::CSeq) {
                                 let method =
                                     value.split_whitespace().nth(1).unwrap_or("").to_owned();
+                                if method == "INFO" && response.status.as_u16() >= 200 {
+                                    if let (Some(sequence), Some(call)) = (
+                                        value
+                                            .split_whitespace()
+                                            .next()
+                                            .and_then(|v| v.parse().ok()),
+                                        response.raw_header_value(&HeaderName::CallId),
+                                    ) {
+                                        let _ = info_finals.send(InfoFinal {
+                                            from,
+                                            call: call.trim().to_owned(),
+                                            sequence,
+                                            status: response.status.as_u16(),
+                                        });
+                                    }
+                                }
                                 if method == "INVITE" && response.status.is_success() {
                                     let sdp = std::str::from_utf8(&response.body).unwrap_or("");
                                     if let Some(port) = audio_port(sdp) {
@@ -199,6 +229,7 @@ impl Phone {
                         }
                     };
                     methods.lock().unwrap().push(request.method());
+                    method_seen.notify_waiters();
                     if Arc::ptr_eq(wire, &elsewhere) {
                         strayed.lock().unwrap().push(request.method());
                     }
@@ -362,6 +393,8 @@ impl Phone {
             methods,
             invites,
             responses,
+            info_finals,
+            method_seen,
             refresh_ports,
             refreshed,
             offered,
@@ -400,13 +433,17 @@ impl Phone {
     }
     pub async fn wait_for(&self, method: Method, within: Duration) -> bool {
         let until = Instant::now() + within;
-        while Instant::now() < until {
+        loop {
+            let seen = self.method_seen.notified();
+            tokio::pin!(seen);
+            seen.as_mut().enable();
             if self.received(method.clone()) {
                 return true;
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            if tokio::time::timeout_at(until, seen).await.is_err() {
+                return self.received(method);
+            }
         }
-        self.received(method)
     }
     pub async fn wait_for_call(&self, within: Duration) {
         let until = Instant::now() + within;
@@ -420,7 +457,7 @@ impl Phone {
         method: &str,
         body: &str,
         content_type: Option<&str>,
-    ) -> (SocketAddr, String) {
+    ) -> (SocketAddr, String, u32, String) {
         let d = self
             .dialog
             .lock()
@@ -441,7 +478,7 @@ impl Phone {
             call = d.call_id,
             len = body.len(),
         );
-        (d.remote, message)
+        (d.remote, message, sequence, d.call_id)
     }
     /// Refresh the call the way a carrier with session timers does. Asks for
     /// the media with `Refresh::Offerless`, and names another Contact with
@@ -461,7 +498,7 @@ impl Phone {
             }
         };
         let content_type = (!body.is_empty()).then_some("application/sdp");
-        let (remote, message) = self.in_dialog(method, &body, content_type);
+        let (remote, message, ..) = self.in_dialog(method, &body, content_type);
         let contact = match kind {
             Refresh::MovedContact => format!("127.0.0.2:{}", self.address.port()),
             _ => self.address.to_string(),
@@ -492,7 +529,7 @@ impl Phone {
     /// Somebody else sends an UPDATE or INVITE that belongs to this call, from
     /// another address, and names that address as the Contact.
     pub async fn forge(&self, method: &str) -> Option<u16> {
-        let (remote, message) = self.in_dialog(method, "", None);
+        let (remote, message, ..) = self.in_dialog(method, "", None);
         let own = self.elsewhere.local_addr().unwrap();
         let message = message
             .replace(&format!("UDP {}", self.address), &format!("UDP {own}"))
@@ -524,12 +561,34 @@ impl Phone {
     }
     /// Send one DTMF digit as SIP INFO (application/dtmf-relay).
     pub async fn digit(&self, digit: &str) {
+        self.send_digit(digit).await;
+    }
+    async fn send_digit(&self, digit: &str) -> (SocketAddr, u32, String) {
         let body = format!("Signal={digit}\r\nDuration=160\r\n");
-        let (remote, message) = self.in_dialog("INFO", &body, Some("application/dtmf-relay"));
+        let (remote, message, sequence, call) =
+            self.in_dialog("INFO", &body, Some("application/dtmf-relay"));
         self.socket
             .send_to(message.as_bytes(), remote)
             .await
             .unwrap();
+        (remote, sequence, call)
+    }
+    /// A confirmation digit may still have a reply in flight. Only the
+    /// server's final response to this INFO proves ingress of this digit.
+    pub async fn acknowledged_digit(&self, digit: &str) {
+        let mut finals = self.info_finals.subscribe();
+        let (remote, sequence, call) = self.send_digit(digit).await;
+        let status = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let reply = finals.recv().await.expect("lost SIP INFO response");
+                if reply.from == remote && reply.call == call && reply.sequence == sequence {
+                    return reply.status;
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("missing final response to CSeq {sequence} INFO"));
+        assert_eq!(status, 200, "CSeq {sequence} INFO was refused");
     }
     /// The person on the phone hangs up.
     pub async fn hang_up(&self) {
@@ -537,7 +596,7 @@ impl Phone {
     }
     /// The same, to run while a test holds the rest of the call.
     pub fn hanging_up(&self) -> impl std::future::Future<Output = ()> {
-        let (remote, message) = self.in_dialog("BYE", "", None);
+        let (remote, message, ..) = self.in_dialog("BYE", "", None);
         let socket = self.socket.clone();
         async move {
             socket.send_to(message.as_bytes(), remote).await.unwrap();

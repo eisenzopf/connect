@@ -760,7 +760,7 @@ async fn received_tone(client: &mut CanonicalClient) -> Envelope {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn tones_keyed_on_the_phone_reach_the_other_person_after_the_move() {
     let mut m = Moved::new().await;
-    m.route.phone.digit("7").await;
+    m.route.phone.acknowledged_digit("7").await;
     let received = tokio::time::timeout(
         Duration::from_secs(5),
         received_tone(&mut m.call.remote.client),
@@ -812,7 +812,7 @@ async fn a_moved_phone_without_send_permission_cannot_publish_a_tone() {
             .wait_for(Method::Info, Duration::from_secs(2))
             .await
     );
-    m.route.phone.digit("7").await;
+    m.route.phone.acknowledged_digit("7").await;
     // The final read expires and retires this test peer.
     assert!(tokio::time::timeout(
         Duration::from_secs(2),
