@@ -53,7 +53,7 @@ for(const port of [spec.assetPort,spec.debugPort])if(port!==undefined&&(!Number.
 spec.browser??="chrome";
 if(!["chrome","firefox"].includes(spec.browser))throw Error("Unknown designated installed browser");
 const videoObserver=spec.browser==="chrome"?"native-decoded-frames/1":"render-callback/1";
-const chromium=spec.browser==="firefox"?undefined:(await import(moduleInput ? pathToFileURL(moduleInput).href : "playwright")).chromium;
+
 spec.profileMode??="clean";
 if(!["clean","impairment","mute"].includes(spec.profileMode))throw Error("Unknown browser measurement scenario");
 if(Boolean(spec.muteRecovery)!==(spec.profileMode==="mute") || (spec.muteRecovery&&spec.seconds<20))
@@ -126,6 +126,16 @@ const cleanup=()=>cleanupPromise??=(async()=>{
 })();
 process.once("SIGTERM",()=>{cleanup().finally(()=>process.exit(1));});
 try {
+    let chromium;
+    if (spec.browser === "chrome") {
+        // The ESM entry names chromium. Importing Playwright's CommonJS
+        // re-export via an explicit path can expose only module.exports.
+        const selected = await import(moduleInput ? pathToFileURL(moduleInput).href : "playwright");
+        chromium = selected.chromium ?? selected.default?.chromium;
+        const method = spec.debugPort !== undefined ? "connectOverCDP" : "launch";
+        if (typeof chromium?.[method] !== "function")
+            throw Error("Selected Playwright entry does not provide chromium." + method);
+    }
     browser=spec.browser==="firefox"?
         await connectFirefoxBidi(process.env.CONNECT_PUPPETEER_MODULE,spec.debugPort):
         spec.debugPort!==undefined?await chromium.connectOverCDP(`http://127.0.0.1:${spec.debugPort}`):
