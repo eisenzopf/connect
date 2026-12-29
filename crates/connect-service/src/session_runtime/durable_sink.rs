@@ -134,9 +134,6 @@ pub(crate) enum Finish {
         problem: connect_media::replace::FinishProblem,
     },
     Cancelled,
-    /// A cancellation admitted before issue, applied after definitive
-    /// nonpublication. The journal knows if the operation reached Committing.
-    CancelledAfterNonpublication,
     /// An external attempt's outcome could not be established.
     Unknown,
     /// The exact SIP cut was applied but the successor was not certified.
@@ -154,17 +151,6 @@ pub(crate) enum Finish {
 }
 
 impl Finish {
-    pub(crate) fn resolved_cancel(&self, begun: bool) -> Option<Self> {
-        matches!(self, Self::CancelledAfterNonpublication).then_some(if begun {
-            // Committing cannot transition to Cancelled (connect-operations).
-            Self::Failed {
-                problem: connect_media::replace::FinishProblem::NotPublished,
-            }
-        } else {
-            Self::Cancelled
-        })
-    }
-
     pub(crate) fn expired() -> Self {
         Self::Failed {
             problem: connect_media::replace::FinishProblem::Expired,
@@ -189,7 +175,7 @@ impl Finish {
             Self::Failed { .. } | Self::ExpiredAfterTeardown | Self::Interrupted => {
                 DurableState::Failed
             }
-            Self::Cancelled | Self::CancelledAfterNonpublication => DurableState::Cancelled,
+            Self::Cancelled => DurableState::Cancelled,
             Self::Unknown | Self::UnknownAfterCut => DurableState::Unknown,
         }
     }

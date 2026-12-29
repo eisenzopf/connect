@@ -245,9 +245,9 @@ struct Live {
     closed: bool,
     /// Owner signal after the private cancellation decision commits.
     cancel_requested: bool,
-    // The owner retains a cancellation across an issued physical cut.
-    // Only its eventual Cancelled settlement proves nonpublication.
-    cancel_during_cut: bool,
+    // Publication became observable as Committing. Replanning must
+    // never rewind public progress, even before a durable begin.
+    cut_issued: bool,
     /// A finish attempt is running; another waits for it.
     finishing: bool,
     /// The decided outcome whose finish did not commit. The accepted handle

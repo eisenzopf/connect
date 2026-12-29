@@ -246,7 +246,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                         result_json: Arc::default(),
                         closed: false,
                         cancel_requested: false,
-                        cancel_during_cut: false,
+                        cut_issued: false,
                         revision: 0,
                         media_effects: Vec::new(),
                         finishing: false,

@@ -132,8 +132,8 @@ fn admitted_cancel_after_nonpublication_respects_committing_even_on_restart() {
     let reason = Finish::Failed {
         problem: connect_media::replace::FinishProblem::NotPublished,
     };
-    let signal = Finish::CancelledAfterNonpublication;
     for (accepted, expected) in [(&early, Finish::Cancelled), (&late, reason.clone())] {
+        let signal = expected.clone();
         let done = f.sink.finish(accepted, &signal, &[note(&owner())]).unwrap();
         assert_eq!(done.outcome.as_ref(), Some(&expected));
         let replay = f.sink.finish(accepted, &signal, &[note(&owner())]).unwrap();

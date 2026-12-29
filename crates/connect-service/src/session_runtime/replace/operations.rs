@@ -225,6 +225,9 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         receipt: Option<&ReceiptState>,
         waiting: bool,
     ) -> OperationState {
+        if entry.cut_issued {
+            return OperationState::Committing;
+        }
         match receipt {
             None if entry.accepted.is_some()
                 && (waiting || entry.finishing || entry.owed.is_some()) =>
@@ -317,7 +320,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                     // A deferred request must not hide the exact native
                     // binding from revocation while the cut is outstanding.
                     Ok(effects) if session.issued_cut(original).is_some() => {
-                        entry.cancel_during_cut = true;
+                        entry.cut_issued = true;
                         (true, effects)
                     }
                     Ok(effects) => {

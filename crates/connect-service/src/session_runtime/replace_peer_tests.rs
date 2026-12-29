@@ -439,6 +439,11 @@ async fn command_replay_racing_the_finish_latches_a_single_recovery_hint() {
 
 #[tokio::test]
 async fn committed_cancel_signal_arriving_after_issue_stops_a_new_switch_plan() {
+    cancel_near_replan(false).await;
+    cancel_near_replan(true).await;
+}
+
+async fn cancel_near_replan(between_plans: bool) {
     let r = rig();
     let (request, _) = with_command("late-cancel");
     let key = request.key.clone();
@@ -459,9 +464,16 @@ async fn committed_cancel_signal_arriving_after_issue_stops_a_new_switch_plan() 
     }
     eventually("takeover sent", || !r.media.cuts.lock().unwrap().is_empty()).await;
     let attempt = r.media.cuts.lock().unwrap()[0].attempt.clone();
-    signal.publish();
-    assert!(!r.carriers.lock()[&original].cancel_requested);
-    let stopped = replacer
+    assert_eq!(
+        replacer.status(r.slot, &original),
+        ReplaceStatus::Committing
+    );
+    let mut pending = Some(signal);
+    if !between_plans {
+        pending.take().unwrap().publish();
+        assert!(!r.carriers.lock()[&original].cancel_requested);
+    }
+    replacer
         .owner()
         .turn(r.slot, |s| {
             assert_eq!(s.issued_cut(&original), Some(&attempt));
@@ -472,16 +484,24 @@ async fn committed_cancel_signal_arriving_after_issue_stops_a_new_switch_plan() 
                     3,
                 )
                 .unwrap();
-            (
-                matches!(
-                    s.phase(&original),
-                    Some(connect_session_runtime::MovePhase::Cancelled)
-                ),
-                effects,
-            )
+            assert_eq!(
+                s.phase(&original),
+                Some(&if between_plans {
+                    connect_session_runtime::MovePhase::Preparing
+                } else {
+                    connect_session_runtime::MovePhase::Cancelled
+                })
+            );
+            ((), effects)
         })
         .unwrap();
-    assert!(stopped);
+    if let Some(signal) = pending {
+        assert_eq!(
+            replacer.status(r.slot, &original),
+            ReplaceStatus::Committing
+        );
+        signal.publish();
+    }
     eventually("unpublished settlement", || r.sink.writes().finishes == 1).await;
     let done = replacer.stored(&key).unwrap().unwrap();
     assert_eq!(done.state, DurableState::Failed);

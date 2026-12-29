@@ -30,16 +30,17 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
         // sent; the fresh check, when needed, runs in the same blocking step.
         let original = plan.attempt.original.clone();
         let (accepted, credential, fresh, native) = {
-            let live = self.lock();
-            match live.get(&original) {
-                Some(entry) => (
-                    entry.accepted.clone(),
-                    entry.credential.clone(),
-                    entry.fresh_at_switch,
-                    entry.scope.native.is_some() || entry.telephone.is_some(),
-                ),
-                None => (None, String::new(), false, false),
-            }
+            let mut live = self.lock();
+            let Some(entry) = live.get_mut(&original).filter(|entry| entry.slot == slot) else {
+                return;
+            };
+            entry.cut_issued = true;
+            (
+                entry.accepted.clone(),
+                entry.credential.clone(),
+                entry.fresh_at_switch,
+                entry.scope.native.is_some() || entry.telephone.is_some(),
+            )
         };
         let snapshot = self.snapshot(Some(&original));
         let me = self.me.clone();
@@ -175,7 +176,12 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
                         Effect::Settle {
                             state: connect_session_runtime::ReceiptState::Cancelled,
                             ..
-                        } if entry.cancel_during_cut => Finish::CancelledAfterNonpublication,
+                        } if entry.cut_issued => Finish::Failed {
+                            // A cancelled preparation after issue has a
+                            // definitive negative answer. Published and
+                            // uncertain outcomes never select this branch.
+                            problem: connect_media::replace::FinishProblem::NotPublished,
+                        },
                         Effect::Settle { state, .. } => {
                             finish_for(state, entry.result_json.get().cloned())
                         }
