@@ -1989,6 +1989,35 @@ pub(super) async fn run(case: &Case, replay: Option<&std::path::Path>) -> Run {
                 }
             }
         }
+        // A transport failure cannot prove absence. Check the original
+        // caller's view before cleanup, alongside the durable no-row test.
+        if replay.and_then(|p| p.file_name()).and_then(|n| n.to_str())
+            == Some("offer-at-full-journal.json")
+        {
+            let offer = &case.steps[1];
+            let read = async {
+                let member = &world.members[offer.actor];
+                let mut client = CanonicalHttpClient::open(world.http(&member.http_token)).await?;
+                client
+                    .operation_get(
+                        offer.operation.as_deref().unwrap(),
+                        CommandScope {
+                            conversation_id: Some(world.cid.clone()),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+            };
+            let result = tokio::time::timeout(STEP_DEADLINE, read).await;
+            if !matches!(&result, Ok(Err(ClientError::Application(error))) if error.code == "forbidden")
+            {
+                findings.push(Finding {
+                    check: "C11".into(),
+                    step: 1,
+                    what: format!("expected a non-disclosing refusal for the unadmitted offer, got {result:?}"),
+                });
+            }
+        }
         let ended = end_session(&world, &revoked).await;
         if std::env::var_os("CONNECT_FUZZ_TRACE").is_some() {
             eprintln!("fuzz end: Session ended={ended} restarted={restarted}");
