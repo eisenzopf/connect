@@ -242,7 +242,7 @@ mod session_lifecycle;
 mod session_media;
 pub use session_media::{
     RuntimeConversationClose, RuntimeReplacementAdmission, RuntimeSessionMedia,
-    RuntimeSessionStatus, RuntimeTelephoneFlow,
+    RuntimeSessionStatus, RuntimeTelephoneFlow, RuntimeTelephoneRights,
 };
 mod session_participant_lifecycle;
 mod session_reconnect;

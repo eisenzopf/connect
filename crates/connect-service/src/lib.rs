@@ -1241,6 +1241,18 @@ impl Service {
             hold,
         )
     }
+    /// Keep the watcher of one called phone from looking, or let it look again.
+    #[cfg(feature = "test-support")]
+    pub fn hold_initial_sip_watcher_for_test(&self, id: &str, held: bool) -> Result<()> {
+        self.canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .media
+            .hold_initial_sip_watcher_for_test(
+                &rvoip_core::ids::ConnectionId::from_string(id),
+                held,
+            )
+    }
     #[cfg(feature = "test-support")]
     pub fn initial_sip_watcher_turns_for_test(&self, id: &str) -> Result<u64> {
         self.canonical_runtime
