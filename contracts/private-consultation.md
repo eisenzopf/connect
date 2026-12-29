@@ -242,9 +242,10 @@ the line was shared with. A `system` identity counts as an assistant here.
 After the private audience is applied, the remote party's departure or loss of
 access ends only its own connection. The consultation stays open and its private
 members keep hearing each other until a return, a handoff or the end of the
-Session (`ORCH-CONSULT/remote-fenced`, `ORCH-END/remote-end`). A later return
-reports no continuing remote call. Before the private audience is applied, the
-same departure ends the preparation (`ORCH-CONSULT/connection-ended-preparing`).
+Session (`ORCH-CONSULT/remote-fenced`, `ORCH-END/remote-end`). A later return reports
+no continuing remote call. During reservation, the departure abandons the request
+(`ORCH-CONSULT/anyone-gone-reserving`). During preparation, it ends the attempt
+(`ORCH-CONSULT/anyone-gone-preparing`).
 
 This also holds when the remote leaves before the first private sound. If they
 are gone before the switch is recorded, the consultation's result does not list
