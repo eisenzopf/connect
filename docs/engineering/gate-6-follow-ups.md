@@ -38,6 +38,12 @@ Device moves and browser calls
   hold, with its two planted faults.
 - A test that turns red when only the switch question is removed; the fault "alone" at the switch.
 - Coverage by current tests for eleven outdated browser move tests.
+- A stream selection with ephemeral storage while another writer holds the database for longer
+  than the journal worker's busy timeout of five seconds: a test. Shorter holds are tested; the wait
+  there is SQLite's busy handler, which sleeps in 20 ms steps.
+- The older stream worker (`ledger_stream_worker`): a statement, by test or by reading, of which
+  commands still reach it and whether a `stream.subscribe` among them can succeed there; code that
+  nothing reaches is then listed for removal.
 - The move refusal code named in the contract as the code sends it.
 - A test of the settled stream revision when a private candidate is revoked; "selection withdrawn"
   at the last step, one test.
