@@ -94,8 +94,6 @@
         "consultation::groups::replacement::activation::continuation::production_paused_replacement_projection_writer_preserves_native_duplex",
         "consultation::groups::replacement::activation::continuation::production_paused_replacement_projection_target_revocation_refuses_without_old_revival",
         "consultation::groups::replacement::activation::continuation::production_paused_replacement_projection_original_target_grant_expiry_stops_without_replay",
-        "consultation::groups::replacement::managed_final_metadata_busy_releases_actual_store_writer_and_keeps_original_media_until_same_cut",
-        "consultation::groups::replacement::managed_final_metadata_busy_original_publication_expiry_never_becomes_not_submitted_or_replayed",
         "consultation::groups::replacement::activation::private_continuation::production_paused_private_replacement_refusal_never_falls_back_to_public_media",
         "consultation::groups::replacement::activation::private_continuation::publication_retirement::production_private_partner_revocation_after_core_move_captures_once_stops_and_releases_live_server_owners",
         "consultation::groups::replacement::activation::private_continuation::publication_retirement::production_private_held_remote_revocation_after_core_move_captures_once_stops_and_releases_live_server_owners",
@@ -121,8 +119,8 @@
       "target": "gate6_canonical_webtransport",
       "cases": [
         "canonical_websocket_control::webrtc::subscriptions::av::replacement_av::established::signed_webrtc_established_av_decodes_new_duplex_markers_while_matching_writer_is_held",
-        "canonical_websocket_control::webrtc::subscriptions::av::replacement_av::signed_webrtc_av_replacement_waits_for_decoded_target_before_retiring_original_eddsa",
-        "canonical_websocket_control::webrtc::subscriptions::av::replacement_av::signed_webrtc_av_ready_busy_releases_exact_custody_before_real_credential_revocation",
+        "canonical_websocket_control::webrtc::subscriptions::av::replacement_av::owner::a_signed_owner_decodes_private_and_public_video",
+        "canonical_websocket_control::webrtc::subscriptions::av::replacement_av::owner::a_signed_owner_revoked_at_a_busy_ready_never_takes_the_call",
         "canonical_websocket_control::webrtc::subscriptions::av::configured_signed_av_picture_requests_follow_current_selection_eddsa",
         "canonical_webtransport_mixed::actual_signed_webtransport_and_native_decode_new_duplex_audio_while_matching_writer_is_held"
       ],
@@ -268,5 +266,31 @@
     "Signed published browser release is wired in Service/UCTP, public SDK and observation fixture. Synthetic SDK and observer controls pass. The bounded delivery pressure fix passes eight UCTP and three Service controls; the actual held-first-completion Firefox evidence remains pending.",
     "The historical three missing Firefox RTP sequences still need capture attribution if the same sender-switch failure reproduces.",
     "The eight fresh Mac-local verdicts remain pending. Mac remote-profile and Linux ARM rows require separate authorizations and real evidence. Full exit remains 32 original passing cells and 432 passing checks."
+  ],
+  "replaced_cases": [
+    {
+      "target": "gate6_canonical_runtime",
+      "case_removed": "canonical_native_connections::consultation::groups::replacement::managed_final_metadata_busy_releases_actual_store_writer_and_keeps_original_media_until_same_cut",
+      "replaced_by": "behaviour_replace_mac replace_native::a_move_whose_switch_meets_a_busy_database_switches_once_when_it_is_free (scripts/fixtures/required-tests-by-name.tsv; run by the confirming run, not by the component step)",
+      "no_longer_proven": "The custody counters of the retired move path (taken only in Runtime::prepare_replacement, which has no caller)."
+    },
+    {
+      "target": "gate6_canonical_runtime",
+      "case_removed": "canonical_native_connections::consultation::groups::replacement::managed_final_metadata_busy_original_publication_expiry_never_becomes_not_submitted_or_replayed",
+      "replaced_by": "behaviour_replace_mac replace_native::a_move_whose_switch_outwaits_the_journal_keeps_the_old_sound_and_ends (scripts/fixtures/required-tests-by-name.tsv; run by the confirming run, not by the component step)",
+      "no_longer_proven": "The custody counters of the retired move path (taken only in Runtime::prepare_replacement, which has no caller)."
+    },
+    {
+      "target": "gate6_canonical_webtransport",
+      "case_removed": "canonical_websocket_control::webrtc::subscriptions::av::replacement_av::signed_webrtc_av_replacement_waits_for_decoded_target_before_retiring_original_eddsa",
+      "replaced_by": "canonical_websocket_control::webrtc::subscriptions::av::replacement_av::owner::a_signed_owner_decodes_private_and_public_video (was not in this inventory before; enters in this case's place)",
+      "no_longer_proven": "That the reservation row of the old move tables stays equal until the target is decoded, and the ES256 twin of that check. The move itself is read over HTTP operation.get."
+    },
+    {
+      "target": "gate6_canonical_webtransport",
+      "case_removed": "canonical_websocket_control::webrtc::subscriptions::av::replacement_av::signed_webrtc_av_ready_busy_releases_exact_custody_before_real_credential_revocation",
+      "replaced_by": "canonical_websocket_control::webrtc::subscriptions::av::replacement_av::owner::a_signed_owner_revoked_at_a_busy_ready_never_takes_the_call",
+      "no_longer_proven": "The old custody counters. The server keeps no busy Ready, so a late acceptance cannot occur: a Ready sent while the conversation is held is answered busy or not at all, and the revoked device is told goodbye."
+    }
   ]
 }
