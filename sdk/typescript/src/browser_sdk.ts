@@ -165,6 +165,7 @@ import {
 import { browserIceConfiguration } from "./browser_ice.js";
 import {
     BrowserTransportClient,
+    invitationPageOptions,
     type BrowserTransportState,
     type BrowserTransportClientOptions,
     type BrowserOperationReference,
@@ -1267,6 +1268,7 @@ class State {
     async snapshot(
         cid: ConversationId,
         options: BrowserSdkRequestOptions,
+        purpose: "shared" | "invitation" = "shared",
     ): Promise<Snapshot> {
         const budget = new Budget(options),
             peer = this.peer,
@@ -1287,7 +1289,9 @@ class State {
                 try {
                     batch = await this.owner.recoverConversation(
                         { conversationId: cid, page, limit: 63 },
-                        budget.options(),
+                        purpose === "invitation"
+                            ? invitationPageOptions(budget.options())
+                            : budget.options(),
                     );
                     break;
                 } catch (e) {
@@ -3727,9 +3731,11 @@ function incoming(
                         if (s.invitationFailure) throw s.invitationFailure;
                         if (s.inbox.peek() !== queued) continue;
                     }
-                    const work = s.snapshot(f.cid as ConversationId, {
-                        timeoutMs: 2000,
-                    });
+                    const work = s.snapshot(
+                        f.cid as ConversationId,
+                        { timeoutMs: 2000 },
+                        "invitation",
+                    );
                     s.invitationRead = work;
                     const release = () => {
                         if (s.invitationRead === work)
