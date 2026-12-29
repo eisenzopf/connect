@@ -1119,3 +1119,32 @@ fn acceptance_publication_requires_the_original_invite_and_a_matching_commit() {
     assert_eq!(live.phase, Phase::Invited);
     staged.confirm_acceptance(&live, &intent, true).unwrap();
 }
+
+#[test]
+fn interrupt_after_the_first_acceptance_write_never_reopens_routes() {
+    for result in [MembershipWrite::Committed, MembershipWrite::RolledBack] {
+        let (r, slot) = setup();
+        commit(&r, slot, open(&["guest"]));
+        let stamp = write(
+            &r,
+            slot,
+            command("guest", "accept", 0, MembershipAction::Accept),
+        );
+        r.precommit_membership(&stamp, 5, true).unwrap();
+        let (held, _) = r
+            .turn(slot, 6, |s| s.interrupt_member_session())
+            .unwrap()
+            .unwrap();
+        let decided = r.finish_membership(&stamp, 7, result).unwrap();
+        assert_eq!(decided.is_some(), result == MembershipWrite::Committed);
+        assert!(r.read(slot, |s| s.fenced_for_end()).unwrap());
+        assert!(!r
+            .read_membership(slot, |m| m.permits(&p("guest"), Permission::Send))
+            .unwrap());
+        r.turn(slot, 8, |s| {
+            s.member_interruption_joined(&held, &orig(crate::membership::INTERRUPTED).id)
+        })
+        .unwrap()
+        .unwrap();
+    }
+}

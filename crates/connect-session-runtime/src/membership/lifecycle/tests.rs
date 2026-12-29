@@ -1137,3 +1137,27 @@ fn a_failed_device_move_leaves_no_ghost_no_extra_grace_and_the_waiting_handoff()
         m.grace_expiry(&mut s, &timer, false).unwrap();
     }
 }
+
+#[test]
+fn revocation_of_an_invitee_closes_only_the_matching_grant_once() {
+    let (mut roster, mut routes, _) = opened("alice", &["bob", "carol"]);
+    let mut event = revocation("bob", 1);
+    event.conversation = cid("unrelated");
+    assert!(roster.revoke(&mut routes, &event).unwrap().intent.is_none());
+    assert_eq!(roster.closed_epoch(&p("bob")), 0);
+    event.conversation = cid("c1");
+    let decision = roster.revoke(&mut routes, &event).unwrap();
+    assert!(matches!(
+        decision.intent.unwrap().fact,
+        Fact::ParticipantRemoved { epoch: 1, .. }
+    ));
+    assert_eq!(
+        roster.presence(&p("bob")).unwrap().state,
+        PresenceState::Removed
+    );
+    assert_eq!(
+        roster.presence(&p("carol")).unwrap().state,
+        PresenceState::Invited
+    );
+    assert!(roster.revoke(&mut routes, &event).unwrap().intent.is_none());
+}

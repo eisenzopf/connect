@@ -332,14 +332,18 @@ impl SessionMembership {
             },
         )
         .map_err(|_| Refusal::WrongState)?;
-        if next.participant_appearance != ParticipantAppearance::Accepted || !row.effects.is_empty()
+        if row.id != "ORCH-INVITE-DECISION/commit-accept"
+            || next.participant_appearance != ParticipantAppearance::Accepted
+            || !row.effects.is_empty()
         {
             return Err(Refusal::WrongState);
         }
         if *session_accepted {
             let (next, row) = engagement::step(
                 engagement::State {
-                    session_engagement: previous.chart_engagement(),
+                    // The first acceptance was written against Invited. A
+                    // later end fence still wins on live route publication.
+                    session_engagement: engagement::SessionEngagement::Inviting,
                     ..Default::default()
                 },
                 engagement::Event::SessionAcceptanceRecorded,
@@ -350,7 +354,8 @@ impl SessionMembership {
                 },
             )
             .map_err(|_| Refusal::WrongState)?;
-            if next.session_engagement != engagement::SessionEngagement::Negotiating
+            if row.id != "ORCH-SESSION-START/negotiate"
+                || next.session_engagement != engagement::SessionEngagement::Negotiating
                 || !row.effects.is_empty()
             {
                 return Err(Refusal::WrongState);
