@@ -291,7 +291,7 @@ async fn withdrawn_history(
             .await?
             .ok_or("original prepared subscription disappeared")?;
         let second = history(reader, cid, SECOND, "overlap-connection-2").await?;
-        if matches!(first.state.as_str(), "unknown" | "failed")
+        if first.state == "failed"
             && second
                 .as_ref()
                 .is_none_or(|record| matches!(record.state.as_str(), "failed" | "unknown"))
@@ -306,9 +306,9 @@ async fn withdrawn_history(
         }) {
             return Err("waiting original entered an unsupported withdrawal outcome".into());
         }
-        if !matches!(first.state.as_str(), "preparing" | "unknown" | "failed") {
+        if !matches!(first.state.as_str(), "preparing" | "failed") {
             return Err(format!(
-                "the prepared original may only end refused or unknown: {first:?}; second {second:?}"
+                "the prepared original may only end refused: {first:?}; second {second:?}"
             )
             .into());
         }
@@ -338,29 +338,21 @@ fn assert_withdrawal(
             .as_ref()
             .is_some_and(|p| p["code"] == "forbidden");
     assert!(
-        told_failed
-            || public_problem(first, 403, "auth", "forbidden")
-            || public_problem(first, 409, "state", "reconciliation_required"),
+        told_failed || public_problem(first, 403, "auth", "forbidden"),
         "prepared original must return its semantic fresh-current/activation refusal: {first:?}"
     );
     let (record, pending) = evidence;
     assert_eq!(record.record, initial);
     // The subscriber answered the one offer and the server itself refused
-    // to activate it, so the failure is known and the record may say
-    // "failed" with that refusal. "unknown" stays allowed for a refusal the
-    // server could not attribute.
-    match record.state.as_str() {
-        "unknown" => {}
-        "failed" => {
-            assert_eq!(
-                record.problem.as_ref().map(|p| &p["code"]),
-                Some(&json!("forbidden")),
-                "a known failure names the refusal: {record:?}"
-            );
-            assert!(told_failed || public_problem(first, 403, "auth", "forbidden"));
-        }
-        other => panic!("the prepared original ended {other}: {record:?}"),
-    }
+    // to activate it, so the failure is known: the record says "failed"
+    // with that refusal, never "unknown".
+    assert_eq!(record.state, "failed", "{record:?}");
+    assert_eq!(
+        record.problem.as_ref().map(|p| &p["code"]),
+        Some(&json!("forbidden")),
+        "a known failure names the refusal: {record:?}"
+    );
+    assert!(told_failed || public_problem(first, 403, "auth", "forbidden"));
     assert!(record.result.is_none());
     if let Some(pending) = pending {
         if pending.state == "unknown" {
