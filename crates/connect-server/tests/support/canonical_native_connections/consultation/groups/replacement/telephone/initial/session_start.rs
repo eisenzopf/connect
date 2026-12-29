@@ -719,3 +719,70 @@ async fn a_refused_save_on_the_called_phones_endpoint_does_not_keep_the_session_
     assert!(!call.peer.methods.lock().unwrap().contains(&Method::Bye));
     call.finish().await;
 }
+
+/// A writer that takes nothing from the phone holds the conversation for two
+/// full seconds while the inviter's sound arrives. The phone's rights are not
+/// published while it holds. No start comes in that time, nobody has less
+/// than before, and when the writer lets go the start comes by itself: from
+/// then on the test sends no packet, no command and no read.
+///
+/// What this shows: a start held back by such a writer always comes, by
+/// itself. What it does not show: that the wait was for the phone's rights.
+/// Under a held conversation nothing of a start can be saved, so the test
+/// passes with or without the check of the phone's rights. A writer on the
+/// phone's own identity cannot make the difference either: while it holds,
+/// the inviter's connection is not saved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_held_back_by_a_writer_on_the_conversation_comes_by_itself() {
+    use connect_store::{AuthorityMode, AuthorityScope, AuthorityWait};
+    let mut call = called("start-held-writer-room").await;
+    call.recorded(1).await;
+    let handle = call.inviter_connects("held-writer-inviter").await;
+    let store = call.f.server.store.clone();
+    let scope = AuthorityScope::conversation(&call.room, AuthorityMode::Write).unwrap();
+    let (entered, waiting) = tokio::sync::oneshot::channel();
+    let (release, retained) = tokio::sync::oneshot::channel::<()>();
+    let writer = tokio::task::spawn_blocking(move || {
+        let guard = store
+            .acquire_authority(&[scope], &AuthorityWait::new(Duration::from_secs(2)))
+            .unwrap();
+        entered.send(()).unwrap();
+        let _ = retained.blocking_recv();
+        drop(guard);
+    });
+    waiting.await.unwrap();
+    crate::canonical_native_connections::participants::flow(&call.client, handle, 1).await;
+    // The writer keeps the conversation for its full two seconds. This is
+    // the length of the hold, not a wait for an answer.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let (view, connections, start) = call.recorded(1).await;
+    // Waiting takes nothing away: the phone is in the record and in its
+    // call, and the Session is where it was.
+    assert!(
+        start.is_none(),
+        "started beside rights that were not published"
+    );
+    assert_eq!(view.state, "accepted");
+    assert!(connections.contains(&call.phone_connection()));
+    assert_eq!(
+        call.admission.read(&call.db).as_ref(),
+        Some(&call.connected)
+    );
+    assert!(!call.peer.methods.lock().unwrap().contains(&Method::Bye));
+    assert!(call.journal().0.is_empty());
+    drop(release);
+    writer.await.unwrap();
+    // Only listening from here on.
+    tokio::time::timeout(Duration::from_secs(4), async {
+        while call.client.receive().await.unwrap().kind() != "session.started" {}
+    })
+    .await
+    .expect("the waiting start did not come by itself");
+    let (view, connections, start) = call.recorded(2).await;
+    assert_eq!(view.state, "active");
+    let start = start.expect("the start that waited");
+    assert!(start.participants_present.contains(&call.phone));
+    assert!(connections.contains(&call.phone_connection()));
+    assert_eq!(call.journal().0, vec![start]);
+    call.finish().await;
+}
