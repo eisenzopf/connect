@@ -72,6 +72,42 @@ class NamedEvidence(unittest.TestCase):
         self.assertEqual(len(failures), 1)
         self.assertIn("never passes the final run", failures[0])
 
+    def required(self, results, listed, exceptions=None):
+        root, read = self.tree("# names nothing", results)
+        (root / named_evidence.REQUIRED_BY_NAME).write_text("# crate, program, test, reason\n" + listed)
+        return named_evidence.judge(str(root), read, exceptions or {}, exact=self.exact, final=True)[:2]
+
+    def test_a_test_required_by_name_must_be_there_once_and_pass_and_takes_no_exception(self):
+        line = f"connect-server\tgate9_sample_program\t{LONG}\treplaces an older test\n"
+        both = f"{LONG}\tpass\nother_case\tpass\n"
+        lines, failures = self.required(both, line)
+        self.assertEqual(failures, [])
+        self.assertTrue(any(l.startswith("REQUIRED TEST") and "\tpass\t" in l for l in lines))
+        self.assertTrue(any(l.startswith("EVIDENCE pass") and LONG in l for l in lines))
+        for results, word in ((f"{LONG}\tfail\nother_case\tpass\n", "\tred\t"),
+                              (f"{LONG}\tignored\nother_case\tpass\n", "ignored, so it did not run"),
+                              ("other_case\tpass\n", "not in the binary's listing"),
+                              (f"a::{LONG}\tpass\nb::{LONG}\tpass\n", "2 tests match"),
+                              (None, "no result file")):
+            _, failures = self.required(results, line)
+            self.assertTrue(any(l.startswith("REQUIRED TEST") and word in l for l in failures), (word, failures))
+        _, failures = self.required(both, "connect-server\tgate9_no_such_program\tsome_test_name\twhy\n")
+        self.assertTrue(any("no such program" in l for l in failures))
+        # No exception excuses it: neither for the test nor for its whole program.
+        _, failures = self.required(f"{LONG}\tfail\nother_case\tpass\n", line, red())
+        self.assertTrue(any("takes no exception" in l for l in failures))
+        _, failures = self.required(f"{LONG}\tignored\nother_case\tpass\n", line, ignored(LONG, "a.log"))
+        self.assertTrue(any("takes no exception" in l for l in failures))
+        whole = {PROGRAM + ("*",): ("not-evidence", "why", "owner", "where", "independent validator; adversarial validator")}
+        _, failures = self.required(both, line, whole)
+        self.assertTrue(any("its program is taken out" in l for l in failures))
+
+    def test_a_malformed_or_repeated_line_of_the_required_list_stops_the_check(self):
+        for listed in ("connect-server\tgate9_sample_program\tname_only\n",
+                       f"connect-server\tgate9_sample_program\t{LONG}\twhy\nconnect-server\tgate9_sample_program\t{LONG}\twhy\n"):
+            with self.assertRaises(SystemExit):
+                self.required(f"{LONG}\tpass\n", listed)
+
     def taken_out(self, results, exceptions, page, final=True):
         root, read = self.tree(NAMED, results)
         if page is not None:
