@@ -202,6 +202,9 @@ impl Attempt for Owned {
     async fn shutdown(&self) -> Result<()> {
         self.0.shutdown().await
     }
+    async fn transport_lost(&self) {
+        self.0.transport_loss.cancelled().await;
+    }
     async fn closed(&self) -> Result<()> {
         self.0.completion.clone().await
     }

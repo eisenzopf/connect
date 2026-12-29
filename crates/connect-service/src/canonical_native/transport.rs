@@ -225,10 +225,10 @@ impl Transport {
             .get()
             .ok_or_else(Error::forbidden)?
             .turn(self.slot, |session| {
-                (
-                    session.remote_offer_ended(&self.negotiation, true),
-                    Vec::new(),
-                )
+                match session.remote_offer_ended(&self.negotiation, true) {
+                    Ok(effects) => (Ok(()), effects),
+                    Err(error) => (Err(error), Vec::new()),
+                }
             })
             .map_err(denied)?
             .map_err(denied)

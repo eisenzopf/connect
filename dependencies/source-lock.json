@@ -4568,6 +4568,12 @@
       "path": "patches/rvoip/connect-publication-receipt-write-fence.patch",
       "sha256": "5e7a6f447b44b53ce9dc113a0f586541599eca6c6d4ca3cdd6626ea830f1b4cb",
       "source": "Stop queued receiver video retries when a signed receipt wins before submission. Preserve an in-flight flush and store only verified receipt times inside the original deadline."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-rtc-driver-loss.patch",
+      "sha256": "37d0aa1c3bde8c7bd07b89e8c4aeefe562069a6b1e5d29aaea378592e259d6f5",
+      "source": "Expose terminal transport loss only for the current original RTC peer, excluding local close intent and owner cancellation."
     }
   ]
 }

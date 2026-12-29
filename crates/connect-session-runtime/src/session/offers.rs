@@ -188,9 +188,10 @@ impl Session {
         &mut self,
         n: &Negotiation,
         confirmed: bool,
-    ) -> Result<(), ConnectionError> {
+    ) -> Result<Vec<Effect>, ConnectionError> {
         self.live_offer(n)?
-            .remote_end(&n.runtime, n.attempt, &n.original, confirmed)
+            .remote_end(&n.runtime, n.attempt, &n.original, confirmed)?;
+        Ok(self.fence_connection(&n.attachment))
     }
 
     /// Only after confirmed absence. Disconnect may already have advanced

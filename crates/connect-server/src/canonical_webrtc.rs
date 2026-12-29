@@ -78,6 +78,7 @@ pub struct Peer {
     stop: CancellationToken,
     state: watch::Receiver<State>,
     completion: Completion,
+    transport_loss: CancellationToken,
     initial: InitialRead,
     #[cfg(test)]
     close_gate: CloseGateSlot,
@@ -100,6 +101,7 @@ impl Peer {
         let attempt = Arc::new(attempt);
         #[cfg(test)]
         let close_gate = CloseGateSlot::default();
+        let transport_loss = CancellationToken::new();
         let task = tokio::spawn(worker(
             store.clone(),
             origin.clone(),
@@ -109,6 +111,7 @@ impl Peer {
             binding,
             deadline,
             state_tx,
+            transport_loss.clone(),
             initial.clone(),
             #[cfg(test)]
             close_gate.clone(),
@@ -128,6 +131,7 @@ impl Peer {
             stop,
             state,
             completion,
+            transport_loss,
             initial,
             #[cfg(test)]
             close_gate,
@@ -392,6 +396,7 @@ async fn worker(
     binding: Arc<WebRtcPhysicalBinding>,
     deadline: Instant,
     state: watch::Sender<State>,
+    transport_loss: CancellationToken,
     initial: InitialRead,
     #[cfg(test)] close_gate: CloseGateSlot,
     #[cfg(test)] reservation: Option<tests::reservation::Reservation>,
@@ -436,6 +441,11 @@ async fn worker(
                 if peer.wait_connected().await {
                     state.send_replace(State::Connected(answer));
                     peer.wait_failed().await;
+                    // Report the original driver edge before cleanup. Local
+                    // ownership loss and a dropped notifier do not qualify.
+                    if !stop.is_cancelled() && peer.confirmed_transport_loss() {
+                        transport_loss.cancel();
+                    }
                 }
             } => Err(engine_error()),
         }

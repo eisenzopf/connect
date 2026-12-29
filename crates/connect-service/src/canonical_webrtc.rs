@@ -92,6 +92,11 @@ pub trait Attempt: Send + Sync {
     async fn answer(&self, deadline: Instant) -> Result<ConnectionAnswer>;
     /// Joins the original worker; a cancelled observer must not detach cleanup.
     async fn shutdown(&self) -> Result<()>;
+    /// A positively attributed peer failure. Cleanup and local cancellation
+    /// alone do not qualify, including on drivers without a loss observer.
+    async fn transport_lost(&self) {
+        std::future::pending::<()>().await;
+    }
     /// Observes spontaneous transport retirement without requesting a new close.
     async fn closed(&self) -> Result<()>;
 }
@@ -361,11 +366,9 @@ impl Runtime {
             // Only the idle wait can lose to the driver closing by itself.
             // Our own end also closes the driver, before Core has answered.
             tokio::select! { biased;
-                closed = attempt.closed() => {
-                    // A local close, an error or a replaced driver is not evidence
-                    // of spontaneous loss. Even a stale worker still joins its
-                    // own adapter below, never a replacement or the Session.
-                    if closed.is_ok() && !locally_issued && !self.stop.is_cancelled()
+                _ = attempt.transport_lost(), if !locally_issued => {
+                    // Even a stale worker joins only its own adapter below.
+                    if !self.stop.is_cancelled()
                         && !stop.is_cancelled() && !physical.lifetime.is_cancelled()
                         && !entry.physical_retirement.end.pending()
                         && self.media.entry(id).is_ok_and(|current|
@@ -379,6 +382,7 @@ impl Runtime {
                     }
                     return None;
                 },
+                _ = attempt.closed() => return None,
                 _ = self.follow_live_offer(
                     id, physical, Some(stop), &entry.physical_retirement, None, live
                 ) => {},
