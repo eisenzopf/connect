@@ -1,0 +1,6 @@
+# Three people hear each other. One hands the call to a consultant, retaining
+# the second. By contract (connect-transitions.md, "A later handoff consumes
+# the current actual source audience") the third, whom the handoff does not
+# name, receives nothing afterwards and nothing of it reaches the two who
+# remain. The case must run clean: a finding here means the third still hears,
+# is still heard, or the two who remain do not hear each other.

@@ -682,6 +682,12 @@ pub(super) async fn room(guest: Scope, extras: Vec<Scope>) -> Room {
 /// Session grants bound any future codec change. Connection offers and
 /// answers continue to advertise only PCMU at physical installation.
 pub(super) async fn room_with_audio(guest: Scope, extras: Vec<Scope>, audio: &[&str]) -> Room {
+    room_with_offer(guest, extras, json!({"audio":audio})).await
+}
+
+/// The same room with the given Session capabilities in the invitation and
+/// in every acceptance.
+pub(super) async fn room_with_offer(guest: Scope, extras: Vec<Scope>, capabilities: Value) -> Room {
     let f = Fixture::with_native_end_scope("EdDSA", 16).await;
     identities::ready_endpoint_with_capabilities(&f, vec!["audio".into()]).await;
     let guest_config =
@@ -716,7 +722,6 @@ pub(super) async fn room_with_audio(guest: Scope, extras: Vec<Scope>, audio: &[&
     // Keep the signed caller's envelope ID. A decision is a reply to that
     // request, even when an independent guest command makes the decision.
     const INVITE: &str = "offer-invite";
-    let capabilities = json!({"audio":audio});
     let sent = host
         .request_value(
             "session.invite",

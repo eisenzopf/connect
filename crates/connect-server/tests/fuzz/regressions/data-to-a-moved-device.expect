@@ -1,0 +1,6 @@
+# Two people in a started call with a data stream each. Messages arrive both
+# ways. One moves to a second device (the move completes, both still hear each
+# other). A message to the moved person is then answered "completed" and never
+# reaches the new device. (The message from the moved person ends as a recorded
+# failure, which this check allows.)
+C10 @inbox
