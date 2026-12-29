@@ -1560,7 +1560,7 @@
       "responsibility": "Hold the private audience, leg and return evidence separately from the public Conversation. The new signed join binds its invitation, acceptance and private parent in the same Session batch. The historical native_consultation_joins table has no runtime writer.",
       "owners": [
         {
-          "source": "crates/connect-store/src/transitions/native_consultations.rs:842",
+          "source": "crates/connect-store/src/transitions/native_consultations.rs:864",
           "symbol": "Store::begin_native_consultation"
         },
         {
@@ -3700,21 +3700,21 @@
       "responsibility": "Reserve the logical identity, authorize the handoff and settle a decision against its recorded basis. Reconstruct original IDs and current issuer progress before reading snapshots.",
       "owners": [
         {
-          "source": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1208",
+          "source": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1218",
           "symbol": "admit"
         },
         {
-          "source": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1454",
+          "source": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1515",
           "symbol": "Pending::commit"
         },
         {
-          "source": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1356",
+          "source": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1417",
           "symbol": "settle"
         }
       ],
       "readers": [
         {
-          "source": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:749",
+          "source": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:759",
           "symbol": "State::replay"
         },
         {
@@ -3722,7 +3722,7 @@
           "symbol": "Original::row"
         },
         {
-          "source": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:894",
+          "source": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:904",
           "symbol": "snapshot_ids"
         }
       ],
@@ -5606,7 +5606,7 @@
     {
       "group": "WR-021",
       "method": "stage_confirmed_topology",
-      "source": "crates/connect-store/src/transitions/native_consultations.rs:489",
+      "source": "crates/connect-store/src/transitions/native_consultations.rs:511",
       "symbol": "Store::complete_native_consultation"
     },
     {
@@ -6020,7 +6020,7 @@
     {
       "group": "WR-056",
       "method": "append_application",
-      "source": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1479",
+      "source": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1540",
       "symbol": "Pending::commit"
     },
     {

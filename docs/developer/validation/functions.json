@@ -17756,36 +17756,36 @@
   }
  },
  "crates/connect-store/src/runtime_membership/topology/attempts/control.rs": {
-  "sha256": "a1b7699afe972ba04f0ef7ba9dc8da6aacadf368fa08b6097877a85c7ae6a131",
+  "sha256": "38c247dd0c50a81a214bff8c9c9a075de5297cfe09b1bea4a7471f0b31110148",
   "sites": {
-   "1208": [
+   "1218": [
     [
-     1208,
-     1250,
+     1218,
+     1260,
      "admit"
     ],
     []
    ],
-   "1262": [
+   "1323": [
     [
-     1262,
-     1332,
+     1323,
+     1393,
      "cancel_outcome"
     ],
     []
    ],
-   "1356": [
+   "1417": [
     [
-     1356,
-     1365,
+     1417,
+     1426,
      "settle"
     ],
     []
    ],
-   "1479": [
+   "1540": [
     [
-     1454,
-     1529,
+     1515,
+     1590,
      "Pending::commit"
     ],
     [
@@ -19400,76 +19400,76 @@
   }
  },
  "crates/connect-store/src/transitions/native_consultations.rs": {
-  "sha256": "64a5c51630229b2bb9cbd11b783f6fd08894aa270f6e83e98fdcc0345f0fdd5b",
+  "sha256": "89b533fddb0aab9d3f406d650531b3756808cf0b4d8cde46250b34cb1771cc16",
   "sites": {
-   "482": [
+   "504": [
     [
      396,
-     500,
+     522,
      "Store::complete_native_consultation"
     ],
     [
      "completed"
     ]
    ],
-   "489": [
+   "511": [
     [
      396,
-     500,
+     522,
      "Store::complete_native_consultation"
     ],
     [
      "self.stage_confirmed_topology"
     ]
    ],
-   "494": [
+   "516": [
     [
      396,
-     500,
+     522,
      "Store::complete_native_consultation"
     ],
     []
    ],
-   "495": [
+   "517": [
     [
      396,
-     500,
+     522,
      "Store::complete_native_consultation"
     ],
     [
      "Some"
     ]
    ],
-   "498": [
+   "520": [
     [
      396,
-     500,
+     522,
      "Store::complete_native_consultation"
     ],
     [
      "pending.commit"
     ]
    ],
-   "732": [
-    [
-     664,
-     775,
-     "Store::prepare_native_consultation"
-    ],
-    []
-   ],
    "754": [
     [
-     664,
-     775,
+     686,
+     797,
      "Store::prepare_native_consultation"
     ],
     []
    ],
-   "892": [
+   "776": [
     [
-     842,
-     910,
+     686,
+     797,
+     "Store::prepare_native_consultation"
+    ],
+    []
+   ],
+   "914": [
+    [
+     864,
+     932,
      "Store::begin_native_consultation"
     ],
     []
