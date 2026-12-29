@@ -1,11 +1,147 @@
-//! Opt-in native proof in a child process and a disposable file-based keychain.
-#![cfg(target_os = "macos")]
+//! Linux protected environment references and opt-in disposable macOS Keychain proof.
+#![cfg(any(target_os = "macos", target_os = "linux"))]
 use connect_server::secrets::{
     MutableSecretStore, NativeSecretStore, SecretReference, SecretStore, SecretValue,
 };
+#[cfg(target_os = "macos")]
 use security_framework::os::macos::keychain::{CreateOptions, SecKeychain};
 use std::{path::PathBuf, process::Command};
 
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::*;
+    use connect_server::{
+        cli::init::private_write,
+        secrets::{optional, resolve, SecretReferences},
+    };
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    fn scratch() -> tempfile::TempDir {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.local");
+        std::fs::create_dir_all(&root).expect("private scratch root");
+        tempfile::Builder::new()
+            .prefix("linux-references-")
+            .tempdir_in(root)
+            .expect("isolated references")
+    }
+
+    // docs/hosting/remote.md and docs/SETUP.md. Exercise the process-wide
+    // resolver only in a child with no inherited credentials or configuration.
+    #[test]
+    fn protected_references_select_only_the_configured_environment() {
+        const CHECKED: &str = "checked isolated Linux references";
+        if std::env::var_os("CONNECT_ISOLATED_REFERENCE_CHILD").is_some() {
+            // Refuse an accidental invocation with the host's configuration.
+            let cwd = std::env::current_dir().expect("fixture directory");
+            assert!(cwd
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("linux-references-")));
+            assert!(
+                std::env::var_os("CONNECT_SECRET_REFERENCES")
+                    == Some(cwd.join("references.toml").into_os_string())
+            );
+            let value = resolve("RTC_TURN_PASSWORD").expect("mapped value");
+            assert!(value.expose() == "  fixture password  ");
+            assert!(optional("RTC_TURN_USER").expect("not configured").is_none());
+            assert!(resolve("RTC_TURN_USER").is_err());
+            assert!(optional("TELNYX_API_KEY").is_err());
+            assert!(optional("VAPI_PRIVATE_KEY").is_err());
+            println!("{CHECKED}");
+            return;
+        }
+        let dir = scratch();
+        let path = dir.path().join("references.toml");
+        private_write(
+            &path,
+            br#"version = 1
+[references.RTC_TURN_PASSWORD]
+storage = "environment"
+variable = "FIXTURE_PASSWORD"
+[references.TELNYX_API_KEY]
+storage = "environment"
+variable = "MISSING_FIXTURE_KEY"
+[references.VAPI_PRIVATE_KEY]
+storage = "keychain"
+service = "Connect/fixture"
+account = "fixture"
+"#,
+        )
+        .expect("protected references");
+        let output = Command::new(std::env::current_exe().expect("test binary"))
+            .env_clear()
+            .current_dir(dir.path())
+            .env("CONNECT_ISOLATED_REFERENCE_CHILD", "1")
+            .env(
+                "CONNECT_SECRET_REFERENCES",
+                path.canonicalize().expect("private file"),
+            )
+            .env("FIXTURE_PASSWORD", "  fixture password  ")
+            .env("RTC_TURN_PASSWORD", "unselected")
+            .env("RTC_TURN_USER", "unselected")
+            .env("TELNYX_API_KEY", "unselected")
+            .env("VAPI_PRIVATE_KEY", "unselected")
+            .args([
+                "--exact",
+                "linux::protected_references_select_only_the_configured_environment",
+                "--nocapture",
+            ])
+            .output()
+            .expect("isolated Linux resolver");
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains(CHECKED));
+    }
+
+    #[test]
+    fn protected_file_required_and_neither_backend_allows_linux_mutations() {
+        let dir = scratch();
+        let path = dir.path().join("references.toml");
+        let link = dir.path().join("linked.toml");
+        let keychain = dir.path().join("unused.keychain");
+        let refs = SecretReferences {
+            version: 1,
+            references: [
+                (
+                    "RTC_TURN_PASSWORD".into(),
+                    SecretReference::Environment {
+                        variable: "FIXTURE_PASSWORD".into(),
+                    },
+                ),
+                (
+                    "VAPI_PRIVATE_KEY".into(),
+                    SecretReference::Keychain {
+                        service: "Connect/fixture".into(),
+                        account: "fixture".into(),
+                        keychain: Some(keychain.clone()),
+                    },
+                ),
+            ]
+            .into(),
+        };
+        let text = toml::to_string(&refs).expect("identifiers only");
+        private_write(&path, text.as_bytes()).expect("protected file");
+        let loaded = SecretReferences::load(&path).expect("private references");
+        assert_eq!(loaded.references, refs.references);
+        assert!(NativeSecretStore
+            .read(&loaded.references["VAPI_PRIVATE_KEY"])
+            .is_err());
+        let value = SecretValue::new("synthetic-value".into()).expect("synthetic value");
+        assert_eq!(format!("{value:?}"), "[REDACTED]");
+        for reference in loaded.references.values() {
+            assert!(NativeSecretStore.insert_new(reference, &value).is_err());
+            assert!(NativeSecretStore.replace(reference, &value).is_err());
+            assert!(NativeSecretStore.remove(reference).is_err());
+        }
+        assert!(!keychain.exists());
+        assert_eq!(std::fs::read_to_string(&path).expect("unchanged"), text);
+        symlink(&path, &link).expect("local link");
+        assert!(SecretReferences::load(&link).is_err());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640))
+            .expect("group-readable fixture");
+        assert!(SecretReferences::load(&path).is_err());
+    }
+}
+
+#[cfg(target_os = "macos")]
 #[test]
 #[ignore = "native Keychain qualification; disposable keychain only"]
 fn isolated_native_keychain() {
@@ -21,6 +157,7 @@ fn isolated_native_keychain() {
         .expect("child");
     assert!(status.success());
 }
+#[cfg(target_os = "macos")]
 #[test]
 #[ignore = "run only via isolated_native_keychain"]
 fn native_keychain_child() {
@@ -195,6 +332,7 @@ fn native_keychain_child() {
     );
 }
 
+#[cfg(target_os = "macos")]
 fn checkpoint_vault_lifecycle(root: &std::path::Path, keychain: &std::path::Path, password: &str) {
     use connect_connectors::setup::SetupSecretStore;
     use connect_server::{
@@ -314,6 +452,7 @@ fn checkpoint_vault_lifecycle(root: &std::path::Path, keychain: &std::path::Path
     println!("Native checkpoint vault: legacy migration/restart/lock/missing/correct-only restore/current revocation passed");
 }
 
+#[cfg(target_os = "macos")]
 fn public_cli_vault_lifecycle(root: &std::path::Path, keychain: &std::path::Path, password: &str) {
     use std::{io::Write, process::Stdio};
     let binary = std::env::var_os("CONNECT_TEST_BINARY")
