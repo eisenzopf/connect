@@ -583,10 +583,27 @@ impl DeliveryIndex {
     fn claim_own_end(&self, sid: &str) -> bool {
         self.events.get().is_some_and(|events| {
             let mut queue = events.lock();
-            queue.sessions.get_mut(sid).is_some_and(|live| {
-                !live.terminal && !std::mem::replace(&mut live.own_end, true)
-            })
+            queue
+                .sessions
+                .get_mut(sid)
+                .is_some_and(|live| !live.terminal && !std::mem::replace(&mut live.own_end, true))
         })
+    }
+
+    /// Invalidate every pre-fence snapshot at the commit guard. Physical
+    /// disconnect still owns resource release and its exact registration.
+    pub(crate) fn fence_observations(&self, sid: &str) {
+        let Some(events) = self.events.get() else {
+            return;
+        };
+        let mut queue = events.lock();
+        let Some(live) = queue.sessions.get_mut(sid) else {
+            return;
+        };
+        live.generation += 1;
+        queue.dirty(sid);
+        drop(queue);
+        events.wake.notify_one();
     }
 
     pub(crate) fn signal(&self, sid: &str) {

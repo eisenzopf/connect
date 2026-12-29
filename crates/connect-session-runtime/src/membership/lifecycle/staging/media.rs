@@ -75,12 +75,14 @@ impl Session {
         })
     }
 
-    /// The generation changes once per last public loss, even when two
-    /// losses share a tick. A duplicate fence does not re-arm the clock.
-    pub fn armed_reconnect_grace(&self) -> Option<(&crate::SessionId, u64)> {
+    /// A physical fence invalidates a queued appearance even when another
+    /// device remains online. A confirmed cut can also arm a new grace timer.
+    pub fn delivery_fence(&self) -> Option<(&crate::SessionId, (usize, u64))> {
         let roster = &self.roster.as_ref()?.live;
-        roster.grace_timer()?;
-        Some((roster.session(), roster.grace_generation))
+        Some((
+            roster.session(),
+            (self.fence_count(), roster.grace_generation),
+        ))
     }
 
     pub fn has_membership_owner(&self) -> bool {

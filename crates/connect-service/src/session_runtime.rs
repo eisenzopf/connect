@@ -488,36 +488,33 @@ impl SessionRuntime {
         slot: SlotRef,
         f: impl FnOnce(&mut Session) -> (T, Vec<Effect>),
     ) -> Result<T, RuntimeError> {
-        let (((value, effects), release, joined, grace), changed) = self
-            .runtime
-            .turn_with_deadline(slot, self.now(), |session| {
-                let before = session
-                    .armed_reconnect_grace()
-                    .map(|(_, generation)| generation);
-                let (value, mut effects) = f(session);
-                // Whatever this turn changed, it may have taken away one
-                // of the people of a private consultation.
-                effects.extend(session.consultations_changed());
-                (
-                    (value, effects),
-                    session.can_release() && !session.membership_holds_slot(),
-                    session.awaiting_terminal_commit()
-                        || (session.can_release() && session.membership_holds_slot()),
-                    session
-                        .armed_reconnect_grace()
-                        .filter(|(_, generation)| Some(*generation) != before)
-                        .map(|(sid, _)| sid.clone()),
-                )
-            })?;
+        let (((value, effects), release, joined), changed) =
+            self.runtime
+                .turn_with_deadline(slot, self.now(), |session| {
+                    let before = session.delivery_fence().map(|(_, generation)| generation);
+                    let (value, mut effects) = f(session);
+                    // Whatever this turn changed, it may have taken away one
+                    // of the people of a private consultation.
+                    effects.extend(session.consultations_changed());
+                    // Invalidate a queued join under the same owner turn as the
+                    // fence. Observation snapshots also take owner before queue.
+                    // A slow adapter join cannot delay the actual grace deadline.
+                    if let (Some(previous), Some((sid, now))) = (before, session.delivery_fence()) {
+                        if previous != now {
+                            if let Some(writer) = self.membership.get() {
+                                writer.delivery.fence_observations(sid.as_str());
+                            }
+                        }
+                    }
+                    (
+                        (value, effects),
+                        session.can_release() && !session.membership_holds_slot(),
+                        session.awaiting_terminal_commit()
+                            || (session.can_release() && session.membership_holds_slot()),
+                    )
+                })?;
         if changed {
             self.deadlines.wake(slot.shard());
-        }
-        // Delivery owns the actual grace deadline. A blocked adapter join
-        // cannot delay it. A later disconnect reports physical absence only.
-        if let Some(sid) = grace {
-            if let Some(writer) = self.membership.get() {
-                writer.delivery.signal(sid.as_str());
-            }
         }
         route(&self.lanes, slot, effects);
         if joined {

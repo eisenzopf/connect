@@ -918,6 +918,11 @@ impl Session {
         effects
     }
 
+    // Permanent fences only grow for this Session incarnation.
+    pub(crate) fn fence_count(&self) -> usize {
+        self.fenced.len()
+    }
+
     /// Whether `connection` was fenced by its credential binding.
     pub fn is_fenced(&self, connection: &ConnectionId) -> bool {
         self.fenced.contains(connection)

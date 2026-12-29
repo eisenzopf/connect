@@ -1404,12 +1404,15 @@ async fn a_grace_fence_wakes_delivery_before_join_and_duplicate_fences_stay_quie
     })
     .unwrap();
     events.lock().ready.clear();
+    let generation = events.lock().sessions["call"].generation;
     host.turn(slot, |s| ((), s.fence_connection(&connection)))
         .unwrap();
     // No call to disconnected. The physical worker can still be joining.
     assert!(events.lock().ready.remove("call"));
+    assert_eq!(events.lock().sessions["call"].generation, generation + 1);
     host.turn(slot, |s| ((), s.fence_connection(&connection)))
         .unwrap();
     assert!(events.lock().ready.is_empty());
+    assert_eq!(events.lock().sessions["call"].generation, generation + 1);
     stop.cancel();
 }
