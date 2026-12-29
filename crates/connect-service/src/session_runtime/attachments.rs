@@ -342,6 +342,35 @@ impl SessionRuntime {
         self.detach_current(slot, connection, Some(generation), None)
     }
 
+    /// The immediate route fence advances the generation. Preserve custody
+    /// for the matching physical disconnect without granting it to a stale Arc.
+    pub(crate) fn remote_offer_ended(
+        &self,
+        bound: &Arc<NativeAttachment>,
+        offer: &connect_session_runtime::Negotiation,
+    ) -> Result<(), RuntimeError> {
+        let connection = offer.attachment_id();
+        self.turn(bound.slot, |s| {
+            let owners = self.owners.lock().unwrap_or_else(|p| p.into_inner());
+            if !owners
+                .native(bound.slot, connection)
+                .is_some_and(|current| Arc::ptr_eq(current, bound))
+                || !s
+                    .attachment(connection)
+                    .is_some_and(|a| a.generation == bound.snapshot().1)
+            {
+                return (Err(RuntimeError::Stale), Vec::new());
+            }
+            let Ok(effects) = s.remote_offer_ended(offer, true) else {
+                return (Err(RuntimeError::Stale), Vec::new());
+            };
+            if let Some(a) = s.attachment(connection) {
+                bound.current.store(a.generation, Ordering::Release);
+            }
+            (Ok(()), effects)
+        })?
+    }
+
     /// The original replacement record may already have left the hot
     /// service index. Its installed registration owns this physical stay.
     pub(crate) fn withdraw_installed_target(

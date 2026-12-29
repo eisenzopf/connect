@@ -376,7 +376,7 @@ impl Runtime {
                             Arc::ptr_eq(&entry.physical_retirement, &current.physical_retirement))
                     {
                         if let Some(transport) = transport {
-                            if let Err(error) = transport.remote_ended(self) {
+                            if let Err(error) = transport.remote_ended(self,entry) {
                                 tracing::debug!(code=%error.code, "Original RTC offer no longer owns the remote loss");
                             }
                         }

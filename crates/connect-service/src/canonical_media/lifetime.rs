@@ -88,6 +88,11 @@ impl PhysicalRetirement {
 }
 
 impl Connection {
+    pub(crate) fn registered_attachment(
+        &self,
+    ) -> Option<&Arc<crate::session_runtime::NativeAttachment>> {
+        self.owner_attachment.get()
+    }
     pub(crate) fn session_attachment(&self) -> Option<(connect_session_runtime::SlotRef, u64)> {
         self.owner_attachment.get().map(|a| a.snapshot())
     }

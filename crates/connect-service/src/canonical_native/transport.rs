@@ -219,18 +219,16 @@ impl Transport {
         }
     }
 
-    pub(crate) fn remote_ended(&self, runtime: &Runtime) -> Result<()> {
+    pub(crate) fn remote_ended(&self, runtime: &Runtime, entry: &Connection) -> Result<()> {
+        let bound = entry.registered_attachment().ok_or_else(Error::forbidden)?;
+        if bound.slot != self.slot {
+            return Err(Error::forbidden());
+        }
         runtime
             .session_owner
             .get()
             .ok_or_else(Error::forbidden)?
-            .turn(self.slot, |session| {
-                match session.remote_offer_ended(&self.negotiation, true) {
-                    Ok(effects) => (Ok(()), effects),
-                    Err(error) => (Err(error), Vec::new()),
-                }
-            })
-            .map_err(denied)?
+            .remote_offer_ended(bound, &self.negotiation)
             .map_err(denied)
     }
 

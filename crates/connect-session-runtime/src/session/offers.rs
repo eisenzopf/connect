@@ -26,6 +26,11 @@ pub struct Negotiation {
 }
 
 impl Negotiation {
+    /// Exact physical attachment assigned when this offer was accepted.
+    pub fn attachment_id(&self) -> &ConnectionId {
+        &self.attachment
+    }
+
     pub fn original(&self) -> &OriginalId {
         &self.original
     }
