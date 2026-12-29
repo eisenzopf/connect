@@ -4538,6 +4538,12 @@
       "path": "patches/rvoip/connect-webrtc-resource-witness-test.patch",
       "sha256": "a040f138f867a758f192389e880597a948ae09d8714cc50496976ba392ebe2f3",
       "source": "Tests only: a WebRTC resource witness stays current when the same preparation is observed again, goes stale when its resources retire, and every witness refuses after the publication is poisoned."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-referred-by-content-id-test.patch",
+      "sha256": "5a809635e19e87af7ed4c4558fad3ed2e100cca3cfe7862f6b239e41f77610c0",
+      "source": "Referred-By content ID: a test that the content ID of a Referred-By header is returned however its value is stored. Tests only."
     }
   ]
 }
