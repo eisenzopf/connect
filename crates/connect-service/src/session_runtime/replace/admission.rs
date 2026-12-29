@@ -22,6 +22,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         submit: ReplaceSubmit,
         until: Option<i64>,
     ) -> Result<ReplaceStatus, ReplaceRefusal> {
+        let native = submit.scope.native.clone();
         let (original, request) = self.reserve_command_until(slot, grant, submit, until)?;
         let Some(request) = request else {
             return Ok(self.status(slot, &original));
@@ -42,7 +43,12 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 Err(refused) => (Err(refused), Vec::new()),
             });
         let refused = match decision {
-            Ok(Ok(())) => return Ok(self.status(slot, &original)),
+            Ok(Ok(())) => {
+                if let Some(plan) = native {
+                    plan.watch_authority(&self.carriers.runtime);
+                }
+                return Ok(self.status(slot, &original));
+            }
             Ok(Err(MoveError::Conflict | MoveError::StaleRevision)) => ReplaceRefusal::Conflict,
             Ok(Err(MoveError::NotPermitted)) => ReplaceRefusal::Forbidden,
             Ok(Err(MoveError::Busy)) => ReplaceRefusal::Busy,

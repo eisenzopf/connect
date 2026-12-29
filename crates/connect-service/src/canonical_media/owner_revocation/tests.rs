@@ -47,7 +47,7 @@ async fn rtc_without_a_native_route_still_waits_for_its_own_physical_or_credenti
     }
     revoked.cancel();
     physical.cancel();
-    assert_eq!(wait.await, Loss::Withdrawn);
+    assert_eq!(wait.await, Loss::TargetWithdrawn);
 }
 
 fn preparation() -> (
@@ -119,11 +119,11 @@ fn loss_while_preparing_only_discards_the_candidate_and_settles_once() {
         let (mut session, original, old, new, _, _) = preparation();
         let generation = session.attachment(&old).unwrap().generation;
         assert_eq!(
-            loss.effects(&mut session, &original),
+            loss.effects(&mut session, &original, &new),
             [
                 Effect::Discard {
                     original: original.clone(),
-                    candidate: new
+                    candidate: new.clone()
                 },
                 Effect::ReleaseReservation {
                     original: original.clone()
@@ -135,7 +135,9 @@ fn loss_while_preparing_only_discards_the_candidate_and_settles_once() {
             ]
         );
         assert_eq!(session.move_transition(&original), Some(rule));
-        assert!(Loss::Refused.effects(&mut session, &original).is_empty());
+        assert!(Loss::Refused
+            .effects(&mut session, &original, &new)
+            .is_empty());
         let live = session.attachment(&old).unwrap();
         assert_eq!(live.generation, generation);
         assert_eq!(live.state, AttachmentState::Active);
@@ -147,12 +149,16 @@ fn late_target_loss_cannot_roll_back_an_issued_or_published_cut() {
     let (mut session, original, _, new, track, generation) = preparation();
     session.observe_ready(&original, &track, generation);
     let cut = session.begin_cut(&original, 2).unwrap();
-    assert!(Loss::Refused.effects(&mut session, &original).is_empty());
+    assert!(Loss::Refused
+        .effects(&mut session, &original, &new)
+        .is_empty());
     assert_eq!(session.issued_cut(&original), Some(&cut.attempt));
     session
         .complete_cut(&cut.attempt, CutOutcome::Published, 3)
         .unwrap();
-    assert!(Loss::Withdrawn.effects(&mut session, &original).is_empty());
+    assert!(Loss::Withdrawn
+        .effects(&mut session, &original, &new)
+        .is_empty());
     assert_eq!(
         session.attachment(&new).unwrap().state,
         AttachmentState::Active
@@ -180,4 +186,80 @@ async fn target_loss_wakes_start_before_waiting_for_its_journal_observation() {
     drop(first.before_refusal().await);
     let _start = first.start_observation().await;
     assert!(first.target_refused().is_cancelled());
+}
+
+#[test]
+fn only_the_exact_target_credential_finishes_the_reserved_move_once() {
+    let (mut session, original, old, new, _, _) = preparation();
+    assert!(Loss::TargetWithdrawn
+        .effects(&mut session, &original, &old)
+        .is_empty());
+    assert!(!session.is_fenced(&old));
+    let effects = Loss::TargetWithdrawn.effects(&mut session, &original, &new);
+    assert_eq!(
+        session.move_transition(&original),
+        Some("ORCH-REPLACE/withdraw-pre-cut")
+    );
+    assert!(session.is_fenced(&new));
+    assert!(effects.contains(&Effect::Discard {
+        original: original.clone(),
+        candidate: new.clone()
+    }));
+    let writes: Vec<_> = effects
+        .into_iter()
+        .filter(|e| {
+            matches!(
+                e,
+                Effect::ReleaseReservation { .. }
+                    | Effect::Settle { .. }
+                    | Effect::Reconcile { .. }
+            )
+        })
+        .collect();
+    assert_eq!(
+        writes,
+        [Effect::Settle {
+            original: original.clone(),
+            state: ReceiptState::Revoked
+        }]
+    );
+    assert!(Loss::TargetWithdrawn
+        .effects(&mut session, &original, &new)
+        .is_empty());
+    assert_eq!(
+        session.attachment(&old).unwrap().state,
+        AttachmentState::Active
+    );
+}
+
+#[test]
+fn target_credential_loss_joins_the_issued_cut_before_any_durable_answer() {
+    let (mut session, original, old, new, track, generation) = preparation();
+    session.observe_ready(&original, &track, generation);
+    let cut = session.begin_cut(&original, 2).unwrap();
+    let effects = Loss::TargetWithdrawn.effects(&mut session, &original, &new);
+    assert!(!effects.iter().any(|e| matches!(
+        e,
+        Effect::ReleaseReservation { .. } | Effect::Settle { .. } | Effect::Reconcile { .. }
+    )));
+    assert_eq!(
+        session.move_transition(&original),
+        Some("ORCH-REPLACE/withdraw-during-cut")
+    );
+    assert!(session.is_fenced(&new));
+    assert_eq!(
+        session.attachment(&old).unwrap().state,
+        AttachmentState::Active
+    );
+    let effects = session
+        .complete_cut(&cut.attempt, CutOutcome::Unpublished, 3)
+        .unwrap();
+    assert!(effects.contains(&Effect::Settle {
+        original: original.clone(),
+        state: ReceiptState::Revoked
+    }));
+    assert_eq!(
+        session.attachment(&old).unwrap().state,
+        AttachmentState::Active
+    );
 }

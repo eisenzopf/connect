@@ -257,6 +257,10 @@ pub(crate) struct Move {
     /// Whether the exact issued cut had a successor sender to fence. This
     /// survives uncertainty and is never a current grant.
     pub(crate) issued_sender: bool,
+    /// The target's exact stay, independent of a change of speaking role.
+    pub(crate) target_stay: u64,
+    /// A withdrawal joined the original cut before its physical answer.
+    pub(crate) target_report_due: bool,
     /// A followed Store publication may have projected its revision before
     /// the physical acknowledgement reaches this Session.
     pub(crate) projected_cut: bool,

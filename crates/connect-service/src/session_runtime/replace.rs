@@ -67,6 +67,31 @@ use connect_media::replace::{
     OwnerConnection, OwnerScope, OwnerSnapshot, ReplaceContext, TargetEndpoint,
 };
 
+/// The carrier releases a reservation with a single terminal finish.
+/// While the original writer is outstanding, its existing AwaitingIntent
+/// gate holds the ticket until the exact commit or refusal. No second
+/// reservation or separate release write is submitted.
+pub(crate) fn withdraw_target(
+    session: &mut connect_session_runtime::Session,
+    original: &OriginalId,
+    target: &ConnectionId,
+) -> Vec<Effect> {
+    use connect_session_runtime::MovePhase;
+    let before_cut = matches!(
+        session.phase(original),
+        Some(MovePhase::Reserving | MovePhase::Preparing)
+    );
+    let mut effects = session.withdraw_move_target(original, target);
+    if before_cut && matches!(session.phase(original), Some(MovePhase::Revoked)) {
+        effects.retain(|e| !matches!(e, Effect::ReleaseReservation {original: released} if released == original));
+        effects.push(Effect::Settle {
+            original: original.clone(),
+            state: ReceiptState::Revoked,
+        });
+    }
+    effects
+}
+
 /// The one fresh durable permission check at the switch.
 pub(crate) trait FreshAuthority: Send + Sync + 'static {
     fn still_authorized(&self, credential: &str) -> bool;

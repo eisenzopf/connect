@@ -16,6 +16,7 @@ mod gate_tests;
 mod publication;
 mod retirement;
 mod selected;
+mod target;
 mod topology;
 use selected::EdgeVersion;
 pub use selected::{DirectedEdgeWitness, ProjectionEpoch};

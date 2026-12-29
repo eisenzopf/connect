@@ -255,6 +255,7 @@ impl Session {
                 .collect(),
         };
         let candidate_generation = suc.generation;
+        let target_stay = suc.stay;
         let original = request.original.clone();
         let mut effects = Vec::with_capacity(step.effects.len() + 1);
         for command in step.effects {
@@ -309,6 +310,8 @@ impl Session {
                 expected,
                 plan: None,
                 issued_sender: false,
+                target_stay,
+                target_report_due: false,
                 projected_cut: false,
                 public_claim: None,
                 deferred: Vec::new(),
