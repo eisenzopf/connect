@@ -314,6 +314,9 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                     return (true, Vec::new());
                 }
                 match session.request_cancel(original) {
+                    // A deferred request must not hide the exact native
+                    // binding from revocation while the cut is outstanding.
+                    Ok(effects) if session.issued_cut(original).is_some() => (true, effects),
                     Ok(effects) => {
                         entry.cancel_requested = true;
                         let _ = self.carriers.capacity().cancel_requested(original);

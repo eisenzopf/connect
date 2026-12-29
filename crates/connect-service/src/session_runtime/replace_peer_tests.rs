@@ -460,6 +460,7 @@ async fn committed_cancel_signal_arriving_after_issue_stops_a_new_switch_plan() 
     eventually("takeover sent", || !r.media.cuts.lock().unwrap().is_empty()).await;
     let attempt = r.media.cuts.lock().unwrap()[0].attempt.clone();
     signal.publish();
+    assert!(!r.carriers.lock()[&original].cancel_requested);
     let stopped = replacer
         .owner()
         .turn(r.slot, |s| {

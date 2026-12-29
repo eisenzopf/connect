@@ -117,6 +117,15 @@ fn target_withdrawal_requires_exact_original_and_stay_before_discard() {
 
 #[test]
 fn target_withdrawal_preserves_the_incumbent_until_the_issued_cut_answers() {
+    withdrawal_during_cut(false);
+}
+
+#[test]
+fn admitted_cancel_does_not_mask_target_withdrawal_or_override_the_physical_answer() {
+    withdrawal_during_cut(true);
+}
+
+fn withdrawal_during_cut(cancel: bool) {
     for already_unknown in [false, true] {
         for result in [CutOutcome::Published, CutOutcome::Unpublished] {
             let (mut s, id, target, attempt) = cut(false);
@@ -128,6 +137,11 @@ fn target_withdrawal_preserves_the_incumbent_until_the_issued_cut_answers() {
                     s.complete_cut(&attempt, CutOutcome::Uncertain, 2).unwrap(),
                     report
                 );
+            }
+            if cancel {
+                assert!(s.request_cancel(&id).unwrap().is_empty());
+                assert!(s.request_cancel(&id).unwrap().is_empty());
+                assert_eq!(s.issued_cut(&id), Some(&attempt));
             }
             let effects = s.withdraw_move_target(&id, &target);
             assert!(s.is_fenced(&target));
