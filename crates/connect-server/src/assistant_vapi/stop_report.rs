@@ -40,6 +40,7 @@ impl Step {
 /// so that no text of a provider or a peer can reach the log through a code.
 const REASONS: &[&str] = &[
     "assistant-native-ended",
+    "assistant-not-assigned",
     "authority-busy",
     "authority-unavailable",
     "cancelled",
@@ -75,6 +76,7 @@ const REASONS: &[&str] = &[
     "public-native-peer-failed",
     "public-native-subscription-failed",
     "public-provider-unconfirmed",
+    "reachability-refused",
     "reconciliation-required",
     "recovery-required",
     "storage-unavailable",

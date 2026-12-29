@@ -45,6 +45,8 @@ pub(super) struct Provider {
     pub(super) confirm_end: Arc<tokio::sync::Notify>,
     /// Answer creations with an error.
     pub(super) refuse: Arc<std::sync::atomic::AtomicBool>,
+    /// Take the call's socket and close it before anything is said.
+    pub(super) hang_up: Arc<std::sync::atomic::AtomicBool>,
     /// What each call was told and how much it heard, by creation number.
     calls: Arc<std::sync::Mutex<BTreeMap<usize, Record>>>,
     recorded: Arc<tokio::sync::Notify>,
@@ -148,6 +150,9 @@ async fn upgrade(
     ws.on_upgrade(move |ws| socket(s, call, ws))
 }
 async fn socket(s: Provider, call: usize, mut ws: WebSocket) {
+    if s.hang_up.load(Ordering::SeqCst) {
+        return;
+    }
     while let Some(Ok(frame)) = ws.recv().await {
         match frame {
             Message::Text(text) => {
@@ -354,13 +359,46 @@ pub(super) async fn add_unrouted_assistant(r: &mut Room, scope: Scope) -> Assist
 /// Install the server's assistant host for this assistant (the composition a
 /// server does at start-up from its public assistant configuration).
 pub(super) fn host_assistant(f: &Fixture, a: &Assistant) -> Arc<PublicVapiCoordinator> {
-    let endpoints = EndpointRuntime::new(vec![EndpointProfile {
+    host_assistant_with(f, a, ReachabilityPolicy::AllowUnknown, false)
+}
+
+/// The same with the reachability setting named, and, when `bound`, with the
+/// binding a server makes at start-up between this host and the assistant's
+/// provider Endpoint.
+pub(super) fn host_assistant_with(
+    f: &Fixture,
+    a: &Assistant,
+    reachability: ReachabilityPolicy,
+    bound: bool,
+) -> Arc<PublicVapiCoordinator> {
+    let mut endpoints = EndpointRuntime::new(vec![EndpointProfile {
         transport: EndpointTransport::VapiVoice,
         media: vec![RouteMedium::Audio],
     }])
     .unwrap()
     .with_secret_refs(vec![(EndpointTransport::VapiVoice, SECRET_REF.into())])
     .unwrap();
+    if bound {
+        let credential_id = f
+            .server
+            .store
+            .authenticate(&a.config.credential)
+            .unwrap()
+            .credential_id;
+        endpoints = endpoints
+            .with_assistant_hosts(vec![connect_store::AssistantEndpointHost {
+                endpoint_id: a.endpoint.clone(),
+                identity_id: a.identity.clone(),
+                credential_id,
+                native_device_id: a.config.device_id.clone(),
+                native_device_kind: a.config.device_kind.clone(),
+                native_device_platform: a.config.device_platform.clone(),
+                signing_key_id: a.config.signing_key_id.clone(),
+                signing_algorithm: a.config.signing_algorithm.clone(),
+                secret_ref: SECRET_REF.into(),
+            }])
+            .unwrap();
+    }
     let secrets: ProviderSecrets = Arc::new(|reference| {
         if reference != SECRET_REF {
             return Err(connect_protocol::Error::forbidden());
@@ -388,7 +426,7 @@ pub(super) fn host_assistant(f: &Fixture, a: &Assistant) -> Arc<PublicVapiCoordi
                 endpoints,
                 ..Default::default()
             },
-            reachability: ReachabilityPolicy::AllowUnknown,
+            reachability,
         }],
         secrets,
     )

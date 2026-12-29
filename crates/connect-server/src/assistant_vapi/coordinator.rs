@@ -195,6 +195,30 @@ impl SessionInitializer for PublicVapiCoordinator {
         let Some(join) = service.store.assistant_join(&actor, &invocation.request)? else {
             return Ok(());
         };
+        // Any current credential of the assistant may accept. The job reads
+        // with the credential this host was configured with, never with the
+        // one that accepted, so an application needs no credential of the host.
+        let (store, peer) = (service.store.clone(), target.native_peer.credential.clone());
+        let reader = blocking(move || store.authenticate(&peer))
+            .await
+            .and_then(|reader| {
+                (reader.identity_id == actor.identity_id)
+                    .then_some(reader.credential_id)
+                    .ok_or_else(Error::forbidden)
+            });
+        let reader = match reader {
+            Ok(reader) => reader,
+            Err(error) => {
+                // The accept stands. The host's own credential is the cause.
+                stop_report::step_failed(
+                    &invocation.request.conversation_id,
+                    &invocation.request.session_id,
+                    stop_report::Step::NativePeer,
+                    &error,
+                );
+                return Err(error);
+            }
+        };
         let id = key(
             &invocation.request.conversation_id,
             &invocation.request.session_id,
@@ -269,7 +293,7 @@ impl SessionInitializer for PublicVapiCoordinator {
                 secrets,
                 conversation: invocation.request.conversation_id,
                 session: invocation.request.session_id,
-                credential: invocation.credential_id,
+                credential: reader,
                 id: job_id,
                 stop: stop.clone(),
                 state: state.clone(),
