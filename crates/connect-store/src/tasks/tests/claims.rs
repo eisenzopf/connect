@@ -380,6 +380,9 @@ fn installed_renewal_and_release_replace_imported_slots_once_across_restart() {
 #[test]
 fn lease_expiry_is_capped_by_the_claiming_credential() {
     let f = Fixture::new();
+    // The credential lives ten seconds. Hold the clock, so that a slow or
+    // loaded machine cannot let it lapse before the claim is made.
+    let _clock = crate::test_clock::Clock::at(f.now);
     let task = f.task();
     let short = f
         .store
