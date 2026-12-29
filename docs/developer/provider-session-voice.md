@@ -126,7 +126,8 @@ One answer may hold up to 16,384 calls and 16 MiB. It is recorded oldest call
 first in journal groups of at most 128 calls and 1 MiB, and the cursor moves
 only with the last group, so it never passes a call that is not recorded.
 
-A round that imports nothing saves nothing: its cursor moves in memory only.
+A round that imports nothing saves nothing: its cursor moves in memory only,
+after reads alone, and no write transaction is opened.
 The cursor is saved inside a group that is written anyway (an import, or the
 first capture of a held contact), and by an empty round only once it is more
 than one day ahead of the saved one. After a restart the next round reads the

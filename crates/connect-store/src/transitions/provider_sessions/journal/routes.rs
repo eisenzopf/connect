@@ -340,6 +340,34 @@ pub(in crate::transitions::provider_sessions) fn configure(
         .routes
         .insert(route, (tenant, actor, room), digest, Some(role.id.clone()))
 }
+/// A round without a call whose cursor need not be saved: the cursor moves
+/// in memory and no transaction is opened. False when the cursor is more
+/// than [`PROVIDER_VOICE_SAVE_SPAN_MS`] ahead of the saved one; the caller
+/// then saves it in a transaction, which decides again.
+pub(in crate::transitions::provider_sessions) fn reached(
+    store: &Store,
+    cursor: &Cursor,
+    current: impl Fn() -> bool,
+) -> Result<bool> {
+    let owner = store.require_runtime_owner()?;
+    let writer = owner.session_writer.get().ok_or_else(Error::storage)?;
+    let mut state = writer.voice.0.write().map_err(err)?;
+    let scope = state
+        .routes
+        .ids
+        .get(&cursor.route)
+        .ok_or_else(Error::storage)?
+        .scope;
+    state.routes.require(cursor, scope)?;
+    if state.routes.unsaved(cursor)? > super::super::ingress::PROVIDER_VOICE_SAVE_SPAN_MS {
+        return Ok(false);
+    }
+    if !owner.current() || !current() {
+        return Err(Error::forbidden());
+    }
+    state.routes.reach(cursor)?;
+    Ok(true)
+}
 /// The end of a round that imported nothing and holds nothing new. The
 /// cursor moves in memory. It is saved only once it is more than
 /// [`PROVIDER_VOICE_SAVE_SPAN_MS`] ahead of the saved one.

@@ -583,6 +583,36 @@ impl Store {
             },
         )?;
         let mut c = self.connection_with_authority(&held)?;
+        if receipts.is_empty() && last {
+            // An answer without a call has nothing to save. Decide that with
+            // reads alone and move the cursor in memory, so that a round
+            // beside running calls takes no write lock. Only a cursor that
+            // must be saved goes on to the transaction, which checks again.
+            scan.worker.require(self)?;
+            current(&c, &scan.worker, &scan.ingress, &scan.binding)?;
+            if !self.authority_covers(&held, &custody::scopes(&c, scan, receipts)?) {
+                return Err(Error::forbidden());
+            }
+            let (_, cursor) =
+                journal::routes::current(&c, &scan.ingress, &scan.binding, &scan.worker.id)?
+                    .ok_or_else(Error::forbidden)?;
+            if cursor != scan.scanned_until {
+                return Err(conflict());
+            }
+            let reached =
+                match journal::routes::Cursor::advance(&scan.ingress.id, cursor, scan.advance_to) {
+                    Some(advance) => journal::routes::reached(self, &advance, || scan.current())?,
+                    None => scan.current() || return Err(Error::forbidden()),
+                };
+            if reached {
+                return Ok(ProviderVoiceImport {
+                    calls: vec![],
+                    imported: 0,
+                    scanned_until: scan.advance_to,
+                    present: scan.present,
+                });
+            }
+        }
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;

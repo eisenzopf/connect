@@ -352,3 +352,56 @@ fn a_restart_drops_the_unsaved_cursor_and_a_saved_cursor_far_ahead_replays() {
     assert_eq!(attempts.load(Ordering::SeqCst), 1);
     drop(later);
 }
+
+thread_local! {
+    static TRACED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+// Only the first words of a statement, never bound values.
+fn traced(text: &str) {
+    let words = text
+        .split_whitespace()
+        .take(2)
+        .collect::<Vec<_>>()
+        .join(" ");
+    TRACED.with(|t| t.borrow_mut().push(words.to_ascii_uppercase()));
+}
+
+#[test]
+fn a_round_without_a_call_reads_only_and_opens_no_write_transaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Mounted::new(&dir.path().join("state.sqlite3"), 1);
+    let _attempts = f.host();
+    f.trace_all(traced);
+    let statements = || TRACED.with(|t| std::mem::take(&mut *t.borrow_mut()));
+    // The round of a callback that finds no call: at once, after two quiet
+    // hours, and again.
+    for quiet_ms in [0, 2 * HOUR, 0] {
+        if quiet_ms > 0 {
+            quiet(&f, quiet_ms);
+        }
+        let (before, saved) = cursors(&f);
+        statements();
+        assert_eq!(round(&f, vec![]).imported, 0);
+        let seen = statements();
+        assert!(!seen.is_empty(), "the trace does not work");
+        for statement in &seen {
+            assert!(statement.starts_with("SELECT "), "{seen:?}");
+        }
+        // The cursor moved in memory when there was anything to move to.
+        let (after, still) = cursors(&f);
+        assert!(after >= before && still == saved);
+        assert!(quiet_ms == 0 || after > before);
+    }
+    // A cursor that must be saved is saved in one write transaction.
+    quiet(&f, PROVIDER_VOICE_SAVE_SPAN_MS + 2 * HOUR);
+    statements();
+    round(&f, vec![]);
+    let seen = statements();
+    assert_eq!(seen.iter().filter(|s| *s == "BEGIN IMMEDIATE").count(), 1);
+    assert_eq!(seen.iter().filter(|s| s.starts_with("INSERT ")).count(), 1);
+    let (cursor, saved) = cursors(&f);
+    assert_eq!(cursor, saved);
+    // And the round after it reads only again.
+    round(&f, vec![]);
+    assert!(statements().iter().all(|s| s.starts_with("SELECT ")));
+}
