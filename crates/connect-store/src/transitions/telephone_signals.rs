@@ -339,7 +339,7 @@ impl Store {
                 TelephoneSignalDirection::ToTelephone => handed.phone_hears,
             },
             None => {
-                self.require_sip_native_pair_context(c, phone, native, private)?;
+                self.require_unhanded_pair_context(c, phone, native, private)?;
                 invited && !view.handoff_preparation
             }
         };
@@ -359,13 +359,26 @@ impl Store {
         native: &NativeMediaOrigin,
         private_record: Option<&str>,
     ) -> Result<()> {
-        use crate::connection_control::private_consultation::replacement_lineage::open_floor;
-        use crate::transitions::private_execution::links::media::registration;
         // The handoff that kept this phone decides who it talks with. The
         // private invitation of the person who took over is spent by then.
         if crate::peer_authority::handed_phone_pair(self, c, native, phone)?.is_some() {
             return Ok(());
         }
+        self.require_unhanded_pair_context(c, phone, native, private_record)
+    }
+
+    // The caller has already resolved handoff direction under this authority
+    // interval. A second lookup must never replace that direction with a
+    // generic successful pair check.
+    fn require_unhanded_pair_context(
+        &self,
+        c: &Connection,
+        phone: &str,
+        native: &NativeMediaOrigin,
+        private_record: Option<&str>,
+    ) -> Result<()> {
+        use crate::connection_control::private_consultation::replacement_lineage::open_floor;
+        use crate::transitions::private_execution::links::media::registration;
         let phone_floor = open_floor(c, phone)?;
         let native_floor = open_floor(c, native.connection_id())?;
         if phone_floor.is_none() && native_floor.is_none() {
