@@ -1,5 +1,6 @@
 from collections import Counter
 import importlib.util
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -87,6 +88,42 @@ class Verdict(unittest.TestCase):
             built = {(test.binary, function): ['scene::' + function]}
             for paths in (built, {}):
                 self.assertFalse(runner.run_one(programs, paths, {}, output, 'views', function)['passed'])
+
+
+    def test_strict_sdk_evidence_is_bound_to_the_candidate_and_every_log(self):
+        with tempfile.TemporaryDirectory() as work:
+            directory = Path(work)
+            (directory / 'logs').mkdir()
+            tests = results()
+            for item in tests:
+                function = item['function']
+                log = directory / 'logs' / f"{item['lane']}-{function}.log"
+                log.write_text(f"test example::{function} ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored;\n")
+                item.update(exit=0, log_sha256=runner.digest(log))
+            table = runner.table(tests)
+            report = dict(schema='connect-gate6-sdk-parity/1', task='G6-070', platform='Linux aarch64',
+                          preparation_only=False, source_unchanged=True, commit='test-commit', passed=True,
+                          packages={k: 'a'*64 for k in ('npm_archive_sha256', 'installed_node_sha256', 'python_wheel_sha256')},
+                          programs={k: 'b'*64 for k in [*runner.BINARIES, 'connect']}, table=table, tests=tests,
+                          cells=Counter(c['state'] for row in table.values() for c in row.values()))
+
+            def verify(**overrides):
+                (directory / 'result.json').write_text(json.dumps(report | overrides))
+                with mock.patch.object(runner, 'git', side_effect=['test-commit', '']):
+                    return runner.verify_evidence(directory)
+
+            self.assertEqual(verify(), len(tests))
+            for changes in (dict(commit='old'), dict(platform='Linux x86_64'), dict(source_unchanged=False),
+                            dict(preparation_only=True), dict(tests=tests[1:] + [tests[1]]), dict(table={}),
+                            dict(packages={}), dict(programs={}), dict(passed=False)):
+                with self.subTest(fields=list(changes)), self.assertRaises(ValueError):
+                    verify(**changes)
+            log.write_text("test other ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored;\n")
+            with self.assertRaisesRegex(ValueError, 'changed log'):
+                verify()
+            tests[-1]['log_sha256'] = runner.digest(log)
+            with self.assertRaisesRegex(ValueError, 'named test'):
+                verify()
 
 
 if __name__ == '__main__':

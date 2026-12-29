@@ -1059,6 +1059,7 @@ def main():
     p.add_argument('--write',action='store_true')
     p.add_argument('--allocate',action='store_true',help='Append reviewed new identifiers, never renumber existing ones')
     p.add_argument('--self-test',action='store_true')
+    p.add_argument('--sdk-results', help='Verify the installed G6-070 SDK run against this commit')
     p.add_argument('--strict',action='store_true',help='Require behavior qualification in the underlying master')
     args = p.parse_args()
     require(not args.allocate or args.write,'Use --allocate with --write')
@@ -1088,9 +1089,12 @@ def main():
     print(f'{len(index.items)} numbered items in eight linked chapters. '+
           ', '.join(f'{counts[lang+" function"]} {lang}' for lang in ('Rust','TypeScript','Python'))+
           ' function definitions. Document integrity only.')
-    if args.strict:
-        raise SystemExit(subprocess.run([sys.executable,'-B',str(ROOT/'scripts/check-contract-master.py'),
-                                         '--strict'],cwd=ROOT).returncode)
+    if args.strict or args.sdk_results:
+        flags = ['--strict'] if args.strict else []
+        if args.sdk_results:
+            flags += ['--sdk-results', args.sdk_results]
+        raise SystemExit(subprocess.run([sys.executable, '-B', str(ROOT/'scripts/check-contract-master.py'),
+                                         *flags], cwd=ROOT).returncode)
 
 
 if __name__=='__main__':

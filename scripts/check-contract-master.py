@@ -1559,6 +1559,7 @@ def verify_http_references(self_test):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--write',action='store_true',help='Render reviewed inputs, including their source fingerprints')
+    parser.add_argument('--sdk-results', type=Path, help='G6-070 output folder with result.json and test logs')
     parser.add_argument('--strict',action='store_true',help='Also require no open or unqualified obligations')
     parser.add_argument('--self-test',action='store_true',help='Run negative controls on an in-memory copy')
     args=parser.parse_args()
@@ -1593,10 +1594,16 @@ def main():
         require(target.read_text()==text,'Stale '+target.name+'. Review changed links and sources before --write.')
     calls=sum(v for k,v in counts.items() if k.startswith('Call · '))
     print(f'{len(rows)} rows including {calls} route steps, {len(paths)} fingerprinted sources. Reference checks only.')
+    if args.sdk_results:
+        tests = runpy.run_path(str(ROOT/'scripts/check-gate-6-sdks.py'))['verify_evidence'](args.sdk_results)
+        print(f'G6-070 verified {tests} installed SDK results against this commit.')
     if args.strict:
+        # The frozen API describes promises. Its historical implementation flags must stay false.
         unresolved=Counter(x['kind'] for x in rows.values() if x['status'] in ('Conflict','Partial','Open'))
-        if unresolved or review['validation']['unbound'] or any(not x['implementation_qualified'] for x in read(FROZEN)['methods']):
-            raise SystemExit(f'Not qualified. Review unresolved links {dict(unresolved)} and frozen method evidence. {review["validation"]["unbound"]} unbound ledger cases.')
+        if unresolved or review['validation']['unbound'] or not args.sdk_results:
+            sdk = 'SDK evidence verified.' if args.sdk_results else 'Missing --sdk-results from G6-070.'
+            raise SystemExit(f'Not qualified. Review unresolved links {dict(unresolved)}. '
+                             f'{review["validation"]["unbound"]} unbound ledger cases. {sdk}')
 
 
 if __name__=='__main__':

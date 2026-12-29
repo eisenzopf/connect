@@ -147,6 +147,45 @@ def verdict(states, unchanged):
     return unchanged and not states['unresolved']
 
 
+def verify_evidence(directory):
+    """Reconstruct SDK coverage from one clean ARM64 run and its individual test logs."""
+    def require(condition, reason):
+        if not condition:
+            raise ValueError(f'G6-070: {reason}')
+
+    report = json.loads((directory / 'result.json').read_text())
+    require(report.get('schema') == 'connect-gate6-sdk-parity/1' and report.get('task') == 'G6-070',
+            'wrong evidence format')
+    require(report.get('platform') == 'Linux aarch64' and report.get('preparation_only') is False,
+            'requires native ARM Linux')
+    require(report.get('source_unchanged') is True and report.get('commit') == git('rev-parse', 'HEAD')
+            and not git('status', '--porcelain'), 'candidate differs from the tested clean source')
+    require(not parity.problems(ROOT) and not parity.gaps(), 'incomplete SDK method bindings')
+    for field, keys in [('packages', {'npm_archive_sha256', 'installed_node_sha256', 'python_wheel_sha256'}),
+                        ('programs', set(BINARIES) | {'connect'})]:
+        hashes = report[field]
+        require(set(hashes) == keys and all(isinstance(h, str) and re.fullmatch(r'[0-9a-f]{64}', h)
+                                            for h in hashes.values()), f'missing or malformed {field} hashes')
+    tests = report['tests']
+    require(Counter((t['lane'], t['function']) for t in tests) == Counter(parity.functions()),
+            'wrong, missing or duplicate SDK test')
+    for test in tests:
+        lane, function = test['lane'], test['function']
+        log = directory / 'logs' / f'{lane}-{function}.log'
+        require(test.get('passed') is True and test.get('exit') == 0 and
+                digest(log) == test.get('log_sha256'), f'failed or changed log for {lane}/{function}')
+        text = log.read_text(errors='replace')
+        require(len(re.findall(r'^test result:', text, re.M)) == 1 and
+                re.search(r'^test result: ok\. 1 passed; 0 failed; 0 ignored;', text, re.M) and
+                re.search(r'^test (?:\S+::)?' + re.escape(function) + r' \.\.\.', text, re.M),
+                f'log must show the named test passing exactly once for {lane}/{function}')
+    rows = table(tests)
+    states = Counter(c['state'] for row in rows.values() for c in row.values())
+    require(report['table'] == rows and report['cells'] == dict(states) and
+            report.get('passed') is True and not states['unresolved'], 'report disagrees with SDK evidence')
+    return len(tests)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check', action='store_true', help='only compare the table with the contract and the sources')
