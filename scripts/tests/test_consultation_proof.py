@@ -98,12 +98,18 @@ class ReviewedConsultationProof(unittest.TestCase):
         self.checker = checker
         self.verify = checker["verify"]
         self.proof = json.loads(checker["PROOF"].read_text())
-        self.live = set(self.proof["rows"]) | {"ORCH-CONSULT/withdrawn-preparing"}
+        self.live, self.pending = collector["rules"]()
 
     def test_distinct_tests_and_multiple_decisions(self):
         rows, linux = self.verify(self.proof, self.live)
-        self.assertEqual(len(linux), 5)
-        self.assertNotIn("ORCH-CONSULT/withdrawn-preparing", rows)
+        self.assertEqual(len(linux), 17)
+        supplemental = self.proof["supplement"]
+        self.assertEqual(len(supplemental["rows"]), 12)
+        self.assertEqual(len(supplemental["linux"]["runs"]), 24)
+        self.assertEqual(self.live - rows.keys(), self.pending)
+        self.assertNotIn("ORCH-CONSULT/withdrawn-reserving", rows)
+        self.assertEqual(linux["ORCH-CONSULT/withdrawn-preparing"], supplemental["linux"]["commit"])
+        self.assertEqual(linux[ROW], self.proof["linux"]["commit"])
         key = "ORCH-HANDOFF/begin-linked-heard"
         self.assertEqual(len(rows[key]), 2)
         self.assertEqual(sum(len(r["decision_lines"].get(key, []))
@@ -115,7 +121,7 @@ class ReviewedConsultationProof(unittest.TestCase):
             self.verify(self.proof, self.live)
 
     def test_an_unobserved_rule_cannot_borrow_a_test(self):
-        self.proof["rows"]["ORCH-CONSULT/withdrawn-preparing"] = self.proof["rows"][ROW]
+        self.proof["rows"]["ORCH-CONSULT/withdrawn-reserving"] = self.proof["rows"][ROW]
         with self.assertRaisesRegex(ValueError, "unobserved"):
             self.verify(self.proof, self.live)
 
@@ -130,6 +136,17 @@ class ReviewedConsultationProof(unittest.TestCase):
         with patch.object(Path, "read_bytes", return_value=b"changed"):
             with self.assertRaisesRegex(ValueError, "Stale consultation binding"):
                 self.verify(self.proof, self.live)
+
+    def test_a_retired_supplemental_decision_cannot_keep_a_live_binding(self):
+        with self.assertRaisesRegex(ValueError, "Wrong supplemental coverage"):
+            self.verify(self.proof, self.live - {"ORCH-RETURN/unknown"})
+
+    def test_supplement_logs_and_row_selection_are_pinned_together(self):
+        extra = self.proof["supplement"]
+        for record in (extra["rows"], extra["linux"]["runs"][0]["decision_lines"]):
+            with patch.dict(record, {"ORCH-RETURN/unknown": [123456]}):
+                with self.assertRaisesRegex(ValueError, "unreviewed supplement"):
+                    self.verify(self.proof, self.live)
 
     def test_unreviewed_supplement_is_never_accepted(self):
         self.proof["supplement"] = {"rows": {}, "linux": self.proof["linux"]}
