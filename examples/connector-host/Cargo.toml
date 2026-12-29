@@ -1,0 +1,30 @@
+[package]
+name = "connect-connector-host"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.97.1"
+publish = false
+
+# A server program that carries one contributed message connector. It is a
+# package of its own, with ordinary dependencies only, so that it is built as a
+# contributor builds theirs: without any test feature of the server's crates.
+[workspace]
+
+[dependencies]
+connect-server = { path = "../../crates/connect-server" }
+connect-connector-template = { path = "../connector-template" }
+anyhow = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# The server's workspace builds four registry crates from prepared sources
+# (scripts/prepare-dependencies.sh). A program outside that workspace names
+# the same sources.
+[patch.crates-io]
+rtc-dtls = { path = "../../.deps/rtc-dtls" }
+rtc-interceptor = { path = "../../.deps/rtc-interceptor" }
+quinn-proto = { path = "../../.deps/quinn-proto" }
+web-transport-proto = { path = "../../.deps/web-transport-proto" }
+
+[lints.rust]
+unsafe_code = "forbid"

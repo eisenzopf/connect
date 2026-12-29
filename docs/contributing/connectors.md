@@ -119,8 +119,15 @@ connect_server::cli::serve::serve_canonical(
 ).await?;
 ```
 
-Copy [`connector_host.rs`](../../crates/connect-server/examples/connector_host.rs),
-which does this for the template. The installation comes from `connect init`.
+Copy the package [`examples/connector-host`](../../examples/connector-host/src/main.rs),
+which does this for the template. Build it as you will build yours, from the repository root:
+
+```sh
+bash scripts/prepare-dependencies.sh
+cargo build --release --locked --manifest-path examples/connector-host/Cargo.toml
+```
+
+The program is then `examples/connector-host/target/release/connect-connector-host`. The installation comes from `connect init`.
 The operator names your connector's account, Endpoint and routes under
 `[provider_messages]` in `server.toml`; the
 [connector reference](../CONNECTORS.md#current-canonical-message-hosting) shows the lines.

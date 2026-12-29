@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 //! A server program that carries one contributed message connector.
 //!
 //! `connect serve` runs only the connectors compiled into it. A contributor
@@ -7,9 +8,13 @@
 //! connector's account, endpoint and routes under `[provider_messages]`.
 //!
 //! ```sh
-//! cargo run -p connect-server --example connector_host -- \
+//! cargo run --release --locked --manifest-path examples/connector-host/Cargo.toml -- \
 //!   --config state/server.toml --fixture state/provider.json
 //! ```
+//!
+//! This package depends on the server crate as any program outside the
+//! workspace does, so it carries no test feature. The server crate also
+//! builds this file as its example `connector_host`, for its own tests.
 use anyhow::{bail, Context, Result};
 use connect_connector_template::LocalProvider;
 use connect_server::{canonical::CanonicalConnectors, cli::serve::serve_canonical};

@@ -28,7 +28,7 @@ secret references in a real provider adapter. Preserve uncertainty and use curre
 host authorization rather than granting authority to external IDs or context.
 
 To run the template in a server, see
-`crates/connect-server/examples/connector_host.rs`. It is a server program that
+`examples/connector-host`. It is a server program that
 names this connector and calls the function `connect serve` calls, on an
 installation made by `connect init`. `crates/connect-server/tests/connector_host.rs`
 starts it, stops it and starts it again, and

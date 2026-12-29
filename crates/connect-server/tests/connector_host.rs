@@ -2,7 +2,7 @@
 //! A contributor's connector in a server program of its own.
 //!
 //! The installation is made by the installed `connect init`. The server is
-//! the built host example (`examples/connector_host.rs`), which carries the
+//! the built host program (`examples/connector-host`), which carries the
 //! template connector and calls the function `connect serve` calls. Build
 //! both before this program:
 //!

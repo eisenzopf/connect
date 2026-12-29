@@ -200,8 +200,10 @@ connect_server::cli::serve::serve_canonical(
 .await?;
 ```
 
-[`crates/connect-server/examples/connector_host.rs`](../crates/connect-server/examples/connector_host.rs)
-is such a program for the template; copy it and change the connector it opens.
+[`examples/connector-host`](../examples/connector-host/src/main.rs) is such a
+program for the template, as a package of its own; copy it and change the
+connector it opens. Its `Cargo.toml` shows the dependencies and the four
+prepared sources a program outside the server's workspace names.
 The installation is the one `connect init` makes. The operator names the
 connector's account, its verified Endpoint and its routes under
 `[provider_messages]` in `server.toml`, as described under
