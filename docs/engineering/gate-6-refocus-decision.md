@@ -58,9 +58,11 @@ a carrier meets it. The list says "not run since the migration" and must never b
 [gate-6-tests-not-ported.md](gate-6-tests-not-ported.md) names the tests and test programs that
 are not run since the migration. A thread that stops a port adds its tests there.
 
-## What still needs the owner's yes
+## Linux evidence decision, December 29, 2026
 
-The evidence list of Gate 6 names some of these tests as evidence. Trimming that list to what is
-run is a change to the gate's definition. It is drafted separately and lands only with the
-owner's yes. Until then the gate's checks keep counting every named test that is not run as not
-run.
+In the Connect release conversation the owner approved exclusions only for retired
+or platform-inapplicable checks, with each reason documented. Every current contract
+and regression remains mandatory. Keep the original test identities and report a
+remaining Linux obligation separately, even when a historical driver cannot run.
+[Review the Linux decisions](gate-6-tests-not-ported.md#linux-arm64-platform-decisions).
+A failure, ignored test or unported interface by itself does not qualify for exclusion.

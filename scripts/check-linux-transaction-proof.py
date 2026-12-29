@@ -263,7 +263,13 @@ writes per append including trigger work. Exact replay and transient operations 
                    f'<h3>Linux scope</h3><p>{escape(row["linux_scope"])}</p>')
         for case in row['linux_cases']:
             drift = case.get('source_drift')
-            if drift:
+            if drift and case['path'] == evidence.PHONE:
+                if case == next(c for c in row['linux_cases'] if c['path'] == evidence.PHONE):
+                    out.append(f'<p><strong>Historical results only.</strong> '
+                               f'<a href="../../{case["path"]}">telephone.rs</a> changed at '
+                               f'<code>{drift["change"]}</code>. The five recorded tests are in an unchanged '
+                               f'section. Their earlier results do not verify the revised unanswered call checks.</p>')
+            elif drift:
                 out.append(f'<p><strong>Historical result only.</strong> '
                            f'<a href="../../{case["path"]}">control.rs</a> changed at '
                            f'<code>{drift["change"]}</code> to add the reservation rollback hook. '

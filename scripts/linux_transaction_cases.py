@@ -149,7 +149,7 @@ def legacy_signals(cases):
     require(found == set(SIGNALS), 'Incomplete migration review for gateway tests')
 
 
-# This is the single reviewed drift in passing case sources. The reservation
+# The reservation
 # test hook changes Pending::commit, outside the entire unchanged test module.
 # Preserve the old SHA in the manifest and require both digests in raw audits.
 CONTROL = 'crates/connect-store/src/runtime_membership/topology/attempts/control.rs'
@@ -174,6 +174,30 @@ def control_review(item, source):
             and sha(source) == CONTROL_AFTER, 'Review changed control source or binding')
     return dict(current_source_sha256=CONTROL_AFTER, test_sha256=sha(cancel_test(source)),
                 change='750ccafc7', qualification='Historical only')
+
+
+PHONE = 'crates/connect-server/tests/behaviour/telephone.rs'
+PHONE_BEFORE = 'a2b2b049fc5a136c169080a04232d0755f63a12d747a3164fc7a6ba17689ea39'
+PHONE_AFTER = 'c2b4e8bfb520c60a2f23a0351a656f960aad5d2c54706f6764ab790de86cf3ac'
+
+
+def phone_tests(source):
+    # All five registered TX-009 selectors follow the edited no-answer tests.
+    _, marker, tests = source.partition(b'/// The controller cancels while the phone rings:')
+    require(marker and sha(tests) == '8c1ecd65e007890b0f4a541e90be00a5d60865ee608bf2383244cb126de40911',
+            'Changed telephone test section')
+    return tests
+
+
+def phone_review(item, source):
+    require((item['transaction'], item['program'], item['run'], item['sha256']) ==
+            ('TX-009', 'behaviour_telephone', 'T', PHONE_BEFORE)
+            and sha(source) == PHONE_AFTER, 'Review changed telephone source or binding')
+    tests = phone_tests(source)
+    signature = b'async fn ' + item['selector'].split('::')[-1].encode() + b'() {'
+    require(tests.count(signature) == 1, 'Missing telephone selector in unchanged section')
+    return dict(current_source_sha256=PHONE_AFTER, section_sha256=sha(tests),
+                change='5e7c70070', qualification='Historical only')
 
 
 def ledger(rows):
@@ -207,6 +231,8 @@ def ledger(rows):
             source = path.read_bytes()
             failed = name in runs.get(run, {}).get('failed', [])
             drift = control_review(item, source) if item['path'] == CONTROL else None
+            if item['path'] == PHONE:
+                drift = phone_review(item, source)
             if not failed and not drift:
                 require(sha(source) == item['sha256'], 'Check changed selector source ' + item['path'])
             symbol = name.split('::')[-1]
@@ -359,8 +385,9 @@ def verify_raw(register, raw):
                 blob = subprocess.check_output(['git', 'show', commit + ':' + case['path']], cwd=ROOT)
                 require(sha(blob) == case['source_sha256'], 'Test changed since ' + commit)
                 if 'source_drift' in case:
-                    require(cancel_test(blob) == cancel_test((ROOT / case['path']).read_bytes()),
-                            'Historical cancellation selector changed')
+                    section = {CONTROL: cancel_test, PHONE: phone_tests}[case['path']]
+                    require(section(blob) == section((ROOT / case['path']).read_bytes()),
+                            'Historical test section changed for ' + case['selector'])
                 program = case['program']
                 if program not in blocks:
                     blocks[program] = extract(output, program, report)

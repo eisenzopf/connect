@@ -2635,7 +2635,13 @@
           "result": "Passed",
           "source_sha256": "a2b2b049fc5a136c169080a04232d0755f63a12d747a3164fc7a6ba17689ea39",
           "run": "T",
-          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::a_listener_who_comes_while_the_phone_rings_stops_the_switch --include-ignored --test-threads=1 --show-output --color=never"
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::a_listener_who_comes_while_the_phone_rings_stops_the_switch --include-ignored --test-threads=1 --show-output --color=never",
+          "source_drift": {
+            "current_source_sha256": "c2b4e8bfb520c60a2f23a0351a656f960aad5d2c54706f6764ab790de86cf3ac",
+            "section_sha256": "8c1ecd65e007890b0f4a541e90be00a5d60865ee608bf2383244cb126de40911",
+            "change": "5e7c70070",
+            "qualification": "Historical only"
+          }
         },
         {
           "role": "supplemental",
@@ -2645,7 +2651,13 @@
           "result": "Passed",
           "source_sha256": "a2b2b049fc5a136c169080a04232d0755f63a12d747a3164fc7a6ba17689ea39",
           "run": "T",
-          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::a_listener_who_joins_after_admission_prevents_the_first_invite --include-ignored --test-threads=1 --show-output --color=never"
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::a_listener_who_joins_after_admission_prevents_the_first_invite --include-ignored --test-threads=1 --show-output --color=never",
+          "source_drift": {
+            "current_source_sha256": "c2b4e8bfb520c60a2f23a0351a656f960aad5d2c54706f6764ab790de86cf3ac",
+            "section_sha256": "8c1ecd65e007890b0f4a541e90be00a5d60865ee608bf2383244cb126de40911",
+            "change": "5e7c70070",
+            "qualification": "Historical only"
+          }
         },
         {
           "role": "supplemental",
@@ -2655,7 +2667,13 @@
           "result": "Passed",
           "source_sha256": "a2b2b049fc5a136c169080a04232d0755f63a12d747a3164fc7a6ba17689ea39",
           "run": "T",
-          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::no_phone_is_called_for_a_person_who_hears_somebody_else --include-ignored --test-threads=1 --show-output --color=never"
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::no_phone_is_called_for_a_person_who_hears_somebody_else --include-ignored --test-threads=1 --show-output --color=never",
+          "source_drift": {
+            "current_source_sha256": "c2b4e8bfb520c60a2f23a0351a656f960aad5d2c54706f6764ab790de86cf3ac",
+            "section_sha256": "8c1ecd65e007890b0f4a541e90be00a5d60865ee608bf2383244cb126de40911",
+            "change": "5e7c70070",
+            "qualification": "Historical only"
+          }
         },
         {
           "role": "supplemental",
@@ -2665,7 +2683,13 @@
           "result": "Passed",
           "source_sha256": "a2b2b049fc5a136c169080a04232d0755f63a12d747a3164fc7a6ba17689ea39",
           "run": "T",
-          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::no_phone_is_called_for_a_person_whom_somebody_else_hears --include-ignored --test-threads=1 --show-output --color=never"
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::no_phone_is_called_for_a_person_whom_somebody_else_hears --include-ignored --test-threads=1 --show-output --color=never",
+          "source_drift": {
+            "current_source_sha256": "c2b4e8bfb520c60a2f23a0351a656f960aad5d2c54706f6764ab790de86cf3ac",
+            "section_sha256": "8c1ecd65e007890b0f4a541e90be00a5d60865ee608bf2383244cb126de40911",
+            "change": "5e7c70070",
+            "qualification": "Historical only"
+          }
         },
         {
           "role": "supplemental",
@@ -2675,7 +2699,13 @@
           "result": "Passed",
           "source_sha256": "a2b2b049fc5a136c169080a04232d0755f63a12d747a3164fc7a6ba17689ea39",
           "run": "T",
-          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::the_phone_hears_and_is_heard_after_a_transfer_with_a_third_person_in_the_call --include-ignored --test-threads=1 --show-output --color=never"
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::the_phone_hears_and_is_heard_after_a_transfer_with_a_third_person_in_the_call --include-ignored --test-threads=1 --show-output --color=never",
+          "source_drift": {
+            "current_source_sha256": "c2b4e8bfb520c60a2f23a0351a656f960aad5d2c54706f6764ab790de86cf3ac",
+            "section_sha256": "8c1ecd65e007890b0f4a541e90be00a5d60865ee608bf2383244cb126de40911",
+            "change": "5e7c70070",
+            "qualification": "Historical only"
+          }
         },
         {
           "role": "supplemental",
