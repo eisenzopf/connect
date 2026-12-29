@@ -716,9 +716,9 @@ export class BrowserTransportClient {
         const request = async (type: string, payload: JsonObject) => {
             const frames = await client.request(
                 type, payload, { cid: conversationId },
-                invitation && type === "conversation.get"
-                    ? { timeoutMs: budget.remaining(), signal }
-                    : conversationReadOptions(budget.remaining(), signal),
+                conversationReadOptions(
+                    budget.remaining(), signal, invitation ? "invitation" : "shared",
+                ),
             );
             this.observed(client, epoch);
             return frames;

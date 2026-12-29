@@ -272,3 +272,54 @@ test('reconnect retires a pending old status response instead of adopting it int
   await owner.reconnect();blocked=false;release.resolve();const result=await settled;
   assert.ok(result instanceof Error);assert.equal(owner.status.physicalEpoch,2);assert.equal(owner.status.state,'connected');owner.close();
 }));
+
+// Exercise the signed transport and the same committed-owner registration
+// used by RTC and native media. No decoder or actual playback is simulated.
+for(const change of ['commits','ends'])test(`a stalled invitation checks the current owner when media ${change} mid-read`,async t=>{
+  const {invitationPageOptions}=await import('../typescript/dist/browser_transport_client.js');
+  const {publishBrowserMediaOwner}=await import('../typescript/dist/browser_client.js');
+  const submitted=deferred();
+  let stalled;
+  await fixture(async f=>{
+    const owner=await BrowserTransportClient.connect(config(f));
+    const client=owner.client, media={}, events=[];
+    const stop=client.onEvent(frame=>events.push(frame));
+    const clock=Object.getOwnPropertyDescriptor(globalThis,'performance');
+    let now=Math.ceil(performance.now());
+    try{
+      if(change==='ends')publishBrowserMediaOwner(client,media,true);
+      Object.defineProperty(globalThis,'performance',{configurable:true,value:{now:()=>now}});
+      t.mock.timers.enable({apis:['setTimeout']});
+      const advance=async ms=>{now+=ms;t.mock.timers.tick(ms);await new Promise(setImmediate);};
+      const expired=assert.rejects(owner.recoverConversation(
+        {conversationId:'room'},invitationPageOptions({timeoutMs:2000}),
+      ),{code:'timeout'});
+      await submitted.promise;
+      await advance(1999);
+      assert.equal(client.closed,false);
+      publishBrowserMediaOwner(client,media,change==='commits');
+      await advance(1);
+      await expired;
+      assert.equal(f.sent.filter(frame=>frame.type==='conversation.get').length,1);
+      assert.equal(owner.status.state,change==='commits'?'connected':'disconnected');
+      assert.equal(client.closed,change==='ends');
+      if(change==='commits'){
+        await respond(stalled.peer,stalled.frame,'conversation.snapshot',snapshot({cursor:'late'}));
+        const fresh=await owner.recoverConversation({conversationId:'room'});
+        assert.equal(fresh.cursor,'cursor-current');
+        assert.equal(owner.client,client);
+        assert.deepEqual(events,[],'neither late response nor ACK escapes to an event reader');
+      }
+    }finally{
+      t.mock.timers.reset();
+      Object.defineProperty(globalThis,'performance',clock);
+      publishBrowserMediaOwner(client,media,false);
+      stop();
+      owner.close();
+    }
+  },{wtMode:'ok',handler:async({peer,frame})=>{
+    if(frame.type!=='conversation.get')return false;
+    if(stalled)return respond(peer,frame,'conversation.snapshot',snapshot());
+    stalled={peer,frame};submitted.resolve();return true;
+  }});
+});

@@ -675,8 +675,8 @@ One client-owned snapshot read may continue under its separate, fixed two-second
 deadline. A subsequent wait drains any earlier read and performs a fresh
 current-authorized read; an abandoned result is never delivered as cached
 permission. Repeated short waits cannot create parallel reads or reset that
-original physical read's deadline. A permanent transport stall still retires
-the physical connection at the owned deadline.
+original physical read's deadline. A stall retires that physical connection
+at the deadline only if it has no committed media owner at that instant.
 
 Physical retirement or explicit reconnect clears its old notification metadata.
 A late read from an old physical cannot populate the new inbox. Reconnect never

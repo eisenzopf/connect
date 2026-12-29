@@ -38,11 +38,11 @@ export function takeBusyRead(error: unknown): boolean {
 
 // A typed snapshot or journal reader shares the physical writer even when
 // no media is open. Give only that one read a bounded late-reply slot.
-const sharedConversationReads = new WeakSet<RequestOptions>();
+const sharedConversationReads = new WeakMap<RequestOptions, "shared" | "invitation">();
 /** @internal For typed conversation readers, never raw commands or mutations. */
-export function conversationReadOptions(timeoutMs: number, signal?: AbortSignal): RequestOptions {
+export function conversationReadOptions(timeoutMs: number, signal?: AbortSignal, mode: "shared" | "invitation" = "shared"): RequestOptions {
     const options = { timeoutMs, signal };
-    sharedConversationReads.add(options);
+    sharedConversationReads.set(options, mode);
     return options;
 }
 
@@ -555,7 +555,7 @@ export class BrowserClient {
         work: Promise<T>,
         until: number,
         signal?: AbortSignal,
-        retirePhysical = true,
+        retirePhysical = true, retireIdleOnTimeout = false,
     ): Promise<T> {
         return new Promise((resolve, reject) => {
             const abort = () => {
@@ -574,7 +574,7 @@ export class BrowserClient {
                         "timeout",
                         "Browser request deadline; retain its logical operation ID",
                     );
-                    if (retirePhysical) this.close(e);
+                    if (retirePhysical || (retireIdleOnTimeout && !mediaOwners.has(this))) this.close(e);
                     reject(e);
                 },
                 Math.max(0, until - performance.now()),
@@ -1017,9 +1017,14 @@ export class BrowserClient {
                 "cancelled",
                 "Browser request cancelled before submission",
             );
+        const mode = sharedConversationReads.get(options);
         const sharedRead = signed && sharedConversationReads.delete(options) &&
             (frame.type === "conversation.subscribe" || frame.type === "conversation.get") &&
             frame.cid !== undefined && frame.operation_id === undefined;
+        // Reserve a late-reply slot even if media commits only after dispatch.
+        // Only the invitation owner retires an idle peer at its own deadline.
+        const invitation = sharedRead && mode === "invitation" &&
+            frame.type === "conversation.get";
         const retainPeer = retainMediaOnReplyTimeout || sharedRead;
         if (retainPeer) {
             this.expireAbandonedReplies(Date.now());
@@ -1037,12 +1042,7 @@ export class BrowserClient {
             reject = no;
         });
         // Attach before asynchronous signing/writing: close can reject at any await.
-        const result = this.bound(
-            reply,
-            until,
-            options.signal,
-            !retainPeer,
-        );
+        const result = this.bound(reply, until, options.signal, !retainPeer, invitation);
         let received = false;
         void result.catch(() => {});
         this.pending.set(frame.id, {
@@ -1061,7 +1061,7 @@ export class BrowserClient {
                 ? () => this.pending.has(frame.id) && performance.now() < until && !options.signal?.aborted
                 : undefined;
             const write = this.write(frame, signed, shouldSubmit);
-            await this.bound(write, until, options.signal, !isolatedRead);
+            await this.bound(write, until, options.signal, !isolatedRead, invitation);
             const frames = await result;
             received = true;
             if (validateCanonical) {
