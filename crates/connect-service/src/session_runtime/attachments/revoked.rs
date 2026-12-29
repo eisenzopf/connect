@@ -53,13 +53,21 @@ async fn revoked_handoff_still_unlinks_the_observer_or_departing_agent() {
             .unwrap();
             assert_eq!(shadow.decide(), Decision::Cut);
             shadow.store_began_commit();
+            assert!(incoming.matches_cut(slot, incoming.registered, Some(&incoming)));
+            assert!(!incoming.matches_cut(slot, incoming.registered, None));
             if detached {
                 owner.disconnect_native(&candidate, &incoming).unwrap();
                 let generation = owner
                     .read(slot, |s| s.attachment(&candidate).unwrap().generation)
                     .unwrap();
                 assert_ne!(generation, incoming.registered);
-                assert_eq!(incoming.detached.get(), Some(&generation));
+                assert!(incoming.matches_cut(slot, generation, None));
+                assert!(!incoming.matches_cut(slot, incoming.registered, None));
+                assert!(!incoming.matches_cut(
+                    slot,
+                    generation,
+                    Some(&NativeAttachment::new(slot, generation))
+                ));
             }
             owner
                 .turn(slot, |s| ((), s.fence_connection(&candidate)))
@@ -68,6 +76,15 @@ async fn revoked_handoff_still_unlinks_the_observer_or_departing_agent() {
                 ("agent", 1, role.map(String::from)),
                 ("candidate", 1, Some("speaker".into())),
             ]);
+            assert!(owner
+                .read(slot, |s| matches!(
+                    s.phase(&OriginalId::new("handoff").unwrap()),
+                    Some(connect_session_runtime::MovePhase::Alone {
+                        retired: connect_session_runtime::RetireReason::Revoked,
+                        ..
+                    })
+                ))
+                .unwrap());
             assert_ne!(owner.role_of(&candidate).as_deref(), Some("speaker"));
             assert_eq!(owner.role_of(&agent).as_deref(), role);
             assert_ne!(outgoing.snapshot().1, outgoing.registered);

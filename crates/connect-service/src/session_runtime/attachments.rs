@@ -18,6 +18,19 @@ pub(crate) struct NativeAttachment {
 }
 
 impl NativeAttachment {
+    fn matches_cut(
+        self: &Arc<Self>,
+        slot: SlotRef,
+        generation: u64,
+        live: Option<&Arc<Self>>,
+    ) -> bool {
+        self.slot == slot
+            && match live {
+                Some(current) => Arc::ptr_eq(current, self) && self.snapshot().1 == generation,
+                None => self.detached.get() == Some(&generation),
+            }
+    }
+
     pub(crate) fn new(slot: SlotRef, generation: u64) -> Arc<Self> {
         Self::registered(slot, generation, None)
     }
@@ -303,19 +316,15 @@ impl SessionRuntime {
                 let old = prior[1].as_ref()?;
                 if s.issued_cut(&attempt.original) != Some(attempt)
                     || entry.origin.runtime_connection_id() != target.as_str()
-                    || bound.slot != slot
                     || !entry.origin.handoff_credential_fenced()
-                    || self
-                        .owners
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .native(slot, target)
-                        .map_or_else(
-                            || bound.detached.get() != Some(&old.generation),
-                            |live| {
-                                !Arc::ptr_eq(live, bound) || bound.snapshot().1 != old.generation
-                            },
-                        )
+                    || !bound.matches_cut(
+                        slot,
+                        old.generation,
+                        self.owners
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .native(slot, target),
+                    )
                 {
                     return None;
                 }
@@ -337,14 +346,10 @@ impl SessionRuntime {
             let Some(roles) = roles else {
                 return (Ok(()), effects);
             };
-            let phase = s.phase(&attempt.original);
-            let lost = matches!(phase, Some(connect_session_runtime::MovePhase::Revoked));
-            if lost
-                || matches!(
-                    phase,
-                    Some(connect_session_runtime::MovePhase::Alone { .. })
-                )
+            if let Some(connect_session_runtime::MovePhase::Alone { retired, .. }) =
+                s.phase(&attempt.original)
             {
+                let lost = *retired == connect_session_runtime::RetireReason::Revoked;
                 let mut owners = self.owners.lock().unwrap_or_else(|p| p.into_inner());
                 for ((id, before), (participant, epoch, role)) in
                     endpoints.into_iter().zip(prior).zip(roles)
