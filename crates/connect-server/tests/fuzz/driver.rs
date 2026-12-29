@@ -320,7 +320,7 @@ async fn snapshot(world: &World) -> Option<(Snapshot, u64)> {
         .enumerate()
         .filter(|(_, member)| !member.consultant)
         .all(|(actor, _)| of(actor).any(|(_, state)| state == "ready"));
-    drop(of);
+    let _ = of;
     let disturbed = world.disturbed.load(std::sync::atomic::Ordering::Relaxed);
     seen.session = match public.as_deref() {
         Some("ended") => Some("ended".into()),
