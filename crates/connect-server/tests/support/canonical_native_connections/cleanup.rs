@@ -65,6 +65,30 @@ impl HeldDatabase {
     }
 }
 
+/// The journal's own entries that say this connection retired, read from the
+/// file while no server runs. Only for the question of who saved them: what
+/// people are told is read with `told_state`.
+fn saved_retirements(database: &std::path::Path, connection: &str) -> usize {
+    use rusqlite::types::ValueRef;
+    let db = rusqlite::Connection::open(database).unwrap();
+    let mut facts = db.prepare("SELECT * FROM durable_journal_facts").unwrap();
+    let columns = facts.column_count();
+    let named = format!(r#"\"connection_id\":\"{connection}\""#);
+    let mut rows = facts.query([]).unwrap();
+    let mut found = 0;
+    while let Some(row) = rows.next().unwrap() {
+        let retired = (0..columns).any(|column| match row.get_ref(column).unwrap() {
+            ValueRef::Text(bytes) | ValueRef::Blob(bytes) => {
+                let text = String::from_utf8_lossy(bytes);
+                text.contains(r#""kind":"connection_retired""#) && text.contains(&named)
+            }
+            _ => false,
+        });
+        found += usize::from(retired);
+    }
+    found
+}
+
 fn in_use(state: &std::result::Result<Option<String>, String>) -> bool {
     matches!(
         state.as_ref().map(|s| s.as_deref()),
@@ -331,6 +355,7 @@ async fn shutdown_with_cleanup_contention(release_after_first_attempt: bool) {
     for connection in ["codec-source", "codec-target"] {
         let told = told_state(http, &credential, &cid, connection).await;
         assert!(in_use(&told), "{connection}: {told:?}");
+        assert_eq!(saved_retirements(&config.database, connection), 0);
     }
     let hold = HeldDatabase::hold(config.database.clone()).await;
     let started = tokio::time::Instant::now();
@@ -367,6 +392,14 @@ async fn shutdown_with_cleanup_contention(release_after_first_attempt: bool) {
     );
     if release_after_first_attempt {
         result.unwrap();
+        // No server runs now, so these entries are the shutdown's own.
+        let saved = ["codec-source", "codec-target"]
+            .map(|connection| saved_retirements(&config.database, connection));
+        assert_eq!(
+            saved,
+            [1, 1],
+            "successful shutdown abandoned the original native retirement records"
+        );
         // The server that shut down answers nobody, so the next one is asked.
         let successor = connect_server::canonical::RunningCanonicalServer::start(config)
             .await
