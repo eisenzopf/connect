@@ -16,11 +16,51 @@ pub struct RecordSourceEpoch {
     pub participant_id: String,
     pub membership_epoch: u64,
 }
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+/// Trusted local worker totals. Never retain the order of refusals, record
+/// identifiers, diagnostic messages or arbitrary strings from a transform.
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub struct RecordIntentBatch {
     pub examined: usize,
     pub stored: usize,
     pub failed: usize,
+    pub refusal_codes: std::collections::BTreeMap<&'static str, usize>,
+}
+impl RecordIntentBatch {
+    /// Count a single attempted item. An already resolved intent is a no-op.
+    pub fn observe(&mut self, outcome: Result<bool>) {
+        self.examined += 1;
+        match outcome {
+            Ok(true) => self.stored += 1,
+            Ok(false) => (),
+            Err(error) => {
+                const CODES: &[&str] = &[
+                    "authority-busy",
+                    "authority-unavailable",
+                    "cancelled",
+                    "capacity-exceeded",
+                    "conflict",
+                    "forbidden",
+                    "invalid-request",
+                    "storage-unavailable",
+                    "unauthorized",
+                ];
+                let code = CODES
+                    .iter()
+                    .copied()
+                    .find(|code| *code == error.code.as_str())
+                    .unwrap_or("other");
+                self.failed += 1;
+                *self.refusal_codes.entry(code).or_default() += 1;
+            }
+        }
+    }
+
+    /// A mixed refusal must never be mistaken for transient contention.
+    pub fn only_authority_busy(&self) -> bool {
+        self.failed > 0
+            && self.refusal_codes.len() == 1
+            && self.refusal_codes.get("authority-busy") == Some(&self.failed)
+    }
 }
 pub(super) fn intent(c: &Connection, uuid: &str) -> Result<Option<RecordIntent>> {
     if objects::installed(c).is_some() {

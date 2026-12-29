@@ -195,7 +195,8 @@ fn encode(
 }
 impl Service {
     /// Trusted local finalization of at most 32 original terminal intents. It
-    /// exposes counts only, grants no record access and performs no provider IO.
+    /// returns aggregate counts including bounded refusal codes, grants no
+    /// record access and performs no provider IO.
     /// A storage error leaves unconfirmed intents durable for the next attempt.
     pub async fn finalize_record_outcomes(
         &self,
@@ -207,17 +208,9 @@ impl Service {
         let result = tokio::task::spawn_blocking(move || {
             crate::canonical_consultation::in_scope(scope, || {
                 let pending = store.pending_record_intents(limit)?;
-                let mut batch = durable::RecordIntentBatch {
-                    examined: pending.len(),
-                    stored: 0,
-                    failed: 0,
-                };
+                let mut batch = durable::RecordIntentBatch::default();
                 for id in pending {
-                    match store.finalize_record_intent(&id, encode) {
-                        Ok(true) => batch.stored += 1,
-                        Ok(false) => (),
-                        Err(_) => batch.failed += 1,
-                    }
+                    batch.observe(store.finalize_record_intent(&id, encode));
                 }
                 Ok::<_, Error>(batch)
             })

@@ -77,11 +77,7 @@ impl Service {
             crate::canonical_consultation::in_scope(scope, || {
                 let cutoff = chrono::Utc::now().timestamp();
                 let pending = store.pending_record_retention(limit, cutoff)?;
-                let mut batch = durable::RecordIntentBatch {
-                    examined: pending.len(),
-                    stored: 0,
-                    failed: 0,
-                };
+                let mut batch = durable::RecordIntentBatch::default();
                 for uuid in pending {
                     let apply = || -> ConnectResult<bool> {
                         let Some(operation) =
@@ -91,11 +87,7 @@ impl Service {
                         };
                         store.apply_record_retention(&operation, transform)
                     };
-                    match apply() {
-                        Ok(true) => batch.stored += 1,
-                        Ok(false) => (),
-                        Err(_) => batch.failed += 1,
-                    }
+                    batch.observe(apply());
                 }
                 Ok::<_, Error>(batch)
             })
