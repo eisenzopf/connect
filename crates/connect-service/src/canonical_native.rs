@@ -11,6 +11,8 @@ mod negotiation;
 mod refusal;
 mod retirement;
 mod target;
+mod target_preparation;
+pub(crate) use target_preparation::TargetPreparation;
 mod transport;
 mod worker;
 pub(crate) mod workers;

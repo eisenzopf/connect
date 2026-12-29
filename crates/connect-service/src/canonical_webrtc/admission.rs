@@ -162,6 +162,9 @@ impl Runtime {
         let prepared = owned
             .quarantined
             .take()
+            .filter(|staged| {
+                !entry.original_view.handoff_preparation || staged.belongs_to(&controller)
+            })
             .ok_or_else(Error::forbidden)?
             .prepare()
             .await
@@ -241,6 +244,9 @@ impl Runtime {
             }
             operation.committing()?;
         }
+        if owned.target_preparation.is_some() != handoff_preparation {
+            return Err(Error::forbidden());
+        }
         if handoff_preparation {
             prepared
                 .activate_muted_with_held(Arc::new(invocation.clone()))
@@ -252,10 +258,21 @@ impl Runtime {
                 .await
                 .map_err(denied)?;
         }
+        let activated = controller.active_bindings();
+        if let Some(target) = owned.target_preparation.take() {
+            target.finish(
+                self,
+                &lease,
+                &invocation.read,
+                &physical,
+                &activated,
+                &controller,
+            )?;
+        }
         if let Some(offer) = &owned.transport {
             // The host wrote a validated SDP answer on the original socket.
             // Bind the actual activated ports, before participant admission.
-            offer.answered(self, &controller.active_bindings())?;
+            offer.answered(self, &activated)?;
         }
         let mut admitted = None;
         for _ in 0..8 {

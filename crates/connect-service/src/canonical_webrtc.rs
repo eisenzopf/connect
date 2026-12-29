@@ -233,6 +233,7 @@ impl ReplacementSource for InitialResourceSource {
 struct Owned {
     lease: Option<OfferAttempt>,
     transport: Option<OfferTransport>,
+    target_preparation: Option<crate::canonical_native::TargetPreparation>,
     attempt: Option<Arc<dyn Attempt>>,
     binding: Option<Arc<WebRtcPhysicalBinding>>,
     id: Option<ConnectionId>,
@@ -468,7 +469,7 @@ impl Runtime {
         entry.physical_retirement.bind(&physical.lifetime);
         owned.entry = Some(entry.clone());
         owned.peer = Some(peer.clone());
-        owned.register_offer(self, physical, prepared_offer)?;
+        owned.register_offer(self, physical, prepared_offer, &read)?;
         if operation_stop.is_cancelled() {
             return Err(Error::forbidden());
         }

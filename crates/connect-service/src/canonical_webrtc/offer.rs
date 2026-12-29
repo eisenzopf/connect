@@ -45,6 +45,7 @@ impl Owned {
         runtime: &Runtime,
         physical: &Physical,
         prepared: Box<PreparedOffer>,
+        read: &connect_store::NativeMediaRead,
     ) -> Result<()> {
         let Some(lease @ OfferAttempt::Session(operation)) = self.lease.as_ref() else {
             return Err(Error::forbidden());
@@ -61,6 +62,10 @@ impl Owned {
         if self.transport.is_none() {
             return Err(Error::forbidden());
         }
-        operation.registered()
+        operation.registered()?;
+        self.target_preparation = crate::canonical_native::TargetPreparation::start(
+            runtime, entry, lease, &prepared, read, physical,
+        )?;
+        Ok(())
     }
 }

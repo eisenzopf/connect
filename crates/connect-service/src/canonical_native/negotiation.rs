@@ -113,6 +113,7 @@ impl Runtime {
             _read: read.clone(),
         };
 
+        let target = TargetPreparation::start(self, &entry, lease, &prepared, &read, &physical)?;
         *stage = "prepare-engine";
         self.core
             .prepare_peer_native_connection(
@@ -298,12 +299,25 @@ impl Runtime {
             lease.operation_id(),
         );
         *stage = "activate-resources";
+        if target.is_some() != handoff_preparation {
+            return Err(Error::forbidden());
+        }
         let outcome = if isolated {
             prepared.activate_muted(invocation.clone()).await
         } else {
             prepared.activate(invocation.clone()).await
         }
         .map_err(denied)?;
+        if let Some(target) = target {
+            target.finish(
+                self,
+                lease,
+                &current,
+                &physical,
+                &outcome.bindings,
+                &controller,
+            )?;
+        }
         if let Some(offer) = &custody.transport {
             *stage = "session-answer";
             offer.answered(self, &outcome.bindings)?;
