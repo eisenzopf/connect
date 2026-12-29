@@ -6,6 +6,7 @@ use connect_store::ControlOrigin;
 
 pub(in crate::canonical_media) struct End {
     claim: Box<dyn Claim>,
+    issued: Arc<Connection>,
     reference: ControlOrigin,
     runtime: connect_session_runtime::ConnectionId,
     attachment: (connect_session_runtime::SlotRef, u64),
@@ -49,6 +50,7 @@ impl End {
             .ok()?;
         current.then_some(Self {
             claim,
+            issued: entry.clone(),
             reference,
             runtime,
             attachment,
@@ -61,6 +63,14 @@ impl End {
         id: &ConnectionId,
         entry: &Arc<Connection>,
     ) {
+        // A reused ID cannot supply evidence about this physical join.
+        if !host
+            .media
+            .entry(id)
+            .is_ok_and(|live| same_successor(entry, &live))
+        {
+            return;
+        }
         // The successful Core response must agree with every adapter.
         if host.native_connection_live(id) {
             host.retirement_failed.store(true, Ordering::Release);
@@ -68,10 +78,16 @@ impl End {
         }
         let Some(removed) = host
             .media
-            .take_selected(id, |live| live.is_some_and(|e| Arc::ptr_eq(e, entry)))
+            .take_selected(id, |live| live.is_some_and(|e| same_successor(entry, e)))
         else {
             return;
         };
+        // The physical join belongs to this registration. Only the exact
+        // credential view that began the claim may confirm its receipt.
+        if !Arc::ptr_eq(&removed, &self.issued) {
+            host.media.project_detach(&removed);
+            return;
+        }
         let (slot, generation) = self.attachment;
         if let Some(fact) = host.session_owner.get().and_then(|owner| {
             owner.release_successor(slot, &self.runtime, generation, &self.reference)
@@ -85,6 +101,12 @@ impl End {
     }
 }
 
+// Evaluate under the same registry writer that can install a new credential.
+// A terminal driver belongs to the physical owner, even after renewal.
+fn observed_retirement<T>(observed: &Arc<T>, installed: &Arc<T>, driver_ended: bool) -> bool {
+    driver_ended || Arc::ptr_eq(observed, installed)
+}
+
 impl Runtime {
     /// Both native and RTC physical custodians wake on the installed
     /// credential or endpoint. A replaced credential on the same physical
@@ -93,7 +115,7 @@ impl Runtime {
         let Ok(current) = self.media.entry(id) else {
             return;
         };
-        if !Arc::ptr_eq(&current.physical_retirement, &prior.physical_retirement)
+        if !Arc::ptr_eq(&current, prior)
             || !current.origin.runtime_target_withdrawn()
             || self.media.credential_install_pending(id, &current)
         {
@@ -124,24 +146,53 @@ impl Runtime {
             // Only the idle wait can lose to spontaneous driver closure.
             // After begin, our own End can wake that closure before Core
             // has returned its result. Keep custody until the join finishes.
-            tokio::select! { biased;
-                _ = &mut terminal => {
-                    self.fence_withdrawn_successor(id, entry);
-                    return None;
-                },
-                _ = self.follow_installed_successor(id, entry, physical) => {
-                    self.fence_withdrawn_successor(id, entry);
-                },
-            }
-            let claim = custody.0.end.take()?;
-            let Some(mut pending) = End::prepare(self, entry, claim) else {
+            let selected = self
+                .media
+                .entry(id)
+                .ok()
+                .filter(|live| same_successor(entry, live))?;
+            let terminal_loss = tokio::select! { biased;
+                _ = &mut terminal => true,
+                _ = self.follow_installed_successor(id, &selected, physical) => false,
+            };
+            // A physical driver exit survives rotation. A credential observation
+            // belongs only to the Arc we followed. Serialize this decision with
+            // install_successors, without holding a registry lock across IO.
+            let (current, claim) = {
+                let entries = self.media.entries.lock().ok()?;
+                let live = entries.get(id).filter(|live| same_successor(entry, live))?;
+                if !observed_retirement(&selected, live, terminal_loss)
+                    || (!terminal_loss
+                        && !self.stop.is_cancelled()
+                        && !physical.lifetime.is_cancelled()
+                        && self.media.credential_install_pending(id, live))
+                {
+                    // follow_installed_successor arms the registry change
+                    // signal before checking the pending installation again.
+                    continue;
+                }
+                let claim = if terminal_loss {
+                    None
+                } else {
+                    custody.0.end.take()
+                };
+                if claim.is_none() {
+                    live.physical_retirement.reserve_successor_retirement();
+                }
+                (live.clone(), claim)
+            };
+            let Some(claim) = claim else {
+                self.fence_withdrawn_successor(id, &current);
+                return None;
+            };
+            let Some(mut pending) = End::prepare(self, &current, claim) else {
                 continue;
             };
             if !self.native_connection_live(id)
                 || !self
                     .media
                     .entry(id)
-                    .is_ok_and(|current| Arc::ptr_eq(&current, entry))
+                    .is_ok_and(|live| Arc::ptr_eq(&live, &current))
                 || pending.claim.begin(self, physical).is_err()
             {
                 continue;
@@ -158,5 +209,34 @@ impl Runtime {
             // The claim drops as uncertain. A still-live attachment keeps
             // its custodian until an independent terminal observation.
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_selected_credential_can_win_retirement_against_renewal() {
+        let physical = PhysicalRetirement::default();
+        let previous = Arc::new("identity");
+        let next = Arc::new("identity");
+        let registry = Published::new(previous.clone());
+        // The same principal renewed while its old loss observation waited.
+        *registry.lock().unwrap() = next.clone();
+        {
+            let installed = registry.lock().unwrap();
+            assert!(!observed_retirement(&previous, &installed, false));
+            assert!(observed_retirement(&previous, &installed, true));
+            assert!(!physical.can_install_credential(&previous, Some(&installed)));
+            assert!(physical.can_install_credential(&next, Some(&installed)));
+            assert!(observed_retirement(&next, &installed, false));
+            physical.reserve_successor_retirement();
+        }
+        // A late credential writer sees the reservation before the IO join.
+        let installed = registry.lock().unwrap();
+        assert!(Arc::ptr_eq(&installed, &next));
+        assert!(!physical.can_install_credential(&next, Some(&installed)));
+        assert!(!physical.ended());
     }
 }

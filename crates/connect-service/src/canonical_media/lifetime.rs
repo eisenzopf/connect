@@ -25,6 +25,9 @@ fn observe_selected_entry<T, R>(
 pub(crate) struct PhysicalRetirement {
     pub(crate) end: crate::canonical_native_streams::end::Mailbox,
     projection: projection::Projection,
+    // Serialized with credential installation by the media registry writer.
+    // This is a retirement reservation, never proof of a physical join.
+    retiring_successor: AtomicBool,
     /// Same physical endpoint, including a credential successor.
     pub(crate) changed: tokio::sync::Notify,
     physical: std::sync::OnceLock<tokio_util::sync::CancellationToken>,
@@ -34,6 +37,18 @@ pub(crate) struct PhysicalRetirement {
 }
 
 impl PhysicalRetirement {
+    pub(super) fn can_install_credential<T>(&self, prior: &Arc<T>, live: Option<&Arc<T>>) -> bool {
+        !self
+            .retiring_successor
+            .load(std::sync::atomic::Ordering::Acquire)
+            && live.is_some_and(|installed| Arc::ptr_eq(installed, prior))
+    }
+
+    pub(super) fn reserve_successor_retirement(&self) {
+        self.retiring_successor
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
     pub(crate) fn before_projection(&self) -> Option<tokio_util::sync::DropGuard> {
         self.projection.reserve()
     }

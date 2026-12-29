@@ -305,7 +305,10 @@ impl Policy {
         let mut entries = self.entries.lock().map_err(denied)?;
         for (old, _) in pairs {
             let id = ConnectionId::from_string(old.origin.runtime_connection_id());
-            if !entries.get(&id).is_some_and(|e| Arc::ptr_eq(e, old)) {
+            if !old
+                .physical_retirement
+                .can_install_credential(old, entries.get(&id))
+            {
                 return Err(StreamControlError::Authority);
             }
         }
