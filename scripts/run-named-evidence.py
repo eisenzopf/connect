@@ -249,7 +249,7 @@ def main():
             handle.write(text)
         if measurement:
             issue = named_evidence.measurement_problem(result_path, text.partition("\n")[0], (crate, program),
-                                                       {test: states.get(test) for test in listed}, commit, tree)
+                                                       {test: states.get(test) for test in listed}, commit, tree, data)
             if issue:
                 print(f"{issue}\t{name}", flush=True)
                 bad += 1

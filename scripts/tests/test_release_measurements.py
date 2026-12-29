@@ -16,6 +16,43 @@ spec.loader.exec_module(runner)
 COMMIT, TREE, RUN = "1" * 40, "2" * 40, "3" * 32
 
 
+def captured_rows(selector):
+    if selector == "ten_thousand_accept_finish_pairs":
+        return (["slow_ack queued_at_ms=61.3 latency_ms=4.5 group=256"] * 12
+                + ["group_detail acks=20000 over_20ms=0 over_50ms=0 over_100ms=0 steady_after_50ms_acks=12736 "
+                   "steady_p50_us=3954 steady_p99_us=4318 mean_group_seen_by_job=254.0",
+                   "wall_time pairs=10000 sequential_ms=3083 sequential_ack_p50_us=119 sequential_ack_p99_us=395 "
+                   "group512_ms=152 widest_group=256 group_ack_p50_us=3873 group_ack_p99_us=4344"])
+    rows = []
+    for n in [1, 2, 16, 256]:
+        if selector == "pages_per_fact_through_the_v3_writer":
+            rows.append(f"writer recipients={n} data_statements/fact=2.00 vm_steps/fact=69.0 pages_written/fact=3.216")
+        else:
+            for layout in ["v2_recipient_clustered", "v3_seq_clustered", "v3_inline_small_fanout"]:
+                cost = "1.00" if n <= 2 and "inline" in layout else "2.00"
+                rows.append(f"layout recipients={n} {layout} statements/fact={cost} vm_steps/fact=61.0 "
+                            "pages_written/fact=2.169 stored_pages/fact=0.017 catchup_statements/recipient=1.00 "
+                            "catchup_vm_steps/recipient=71.8 catchup_rows/recipient=5.2 catchup_us/recipient=4.0")
+    if selector == "pages_per_fact_through_the_v3_writer":
+        rows.append("writer accept+finish pages_written/pair=10.913")
+    return rows
+
+
+def cargo_output(program, names):
+    lines = [f"# connect-durable--{program} commit {COMMIT} tree {TREE} time limit 3600 s run {RUN}",
+             "    Finished `release` profile [optimized] target(s) in 0.07s",
+             f"     Running tests/{program}.rs (target/release/deps/{program})",
+             "warning: `--logfile` is deprecated", "running 1 test" if len(names) == 1 else "running 2 tests"]
+    lines.extend(f"test {name} ... ok" for name in names)
+    lines.append("successes:")
+    for name in names:
+        lines.extend([f"---- {name} stdout ----", *captured_rows(name)])
+    lines.extend(["successes:", *names,
+                  f"test result: ok. {len(names)} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.19s",
+                  "# cargo exit 0"])
+    return "\n".join(lines) + "\n"
+
+
 class ReleaseMeasurements(unittest.TestCase):
     def test_exact_programs_and_commands(self):
         required = set(named_evidence.must_run(str(SCRIPTS.parent)))
@@ -39,15 +76,14 @@ class ReleaseMeasurements(unittest.TestCase):
                 logs.mkdir()
                 report = logs / (name + ".log")
                 command = " ".join(runner.command(*key, 1))
-                rows = ("".join(f"writer recipients={i} data_statements/fact=2.00 vm_steps/fact=69.0 pages_written/fact=3.000\n"
-                                for i in (1, 2, 16, 256)) if key[1] == "pages" else
-                        "wall_time pairs=10000 sequential_ms=3000 sequential_ack_p99_us=300 group_ack_p99_us=6000\n")
-                output = f"# {name} commit {COMMIT} tree {TREE} time limit 3600 s run {RUN}\n{rows}# cargo exit 0\n"
+                selectors = sorted(tests)
+                output = cargo_output(key[1], selectors)
+                original = "".join(f"ok {test}\n" for test in selectors)
 
-                def write(text=output, invocation=command, names=tests, state="pass"):
+                def write(text=output, invocation=command, names=selectors, state="pass", verdicts=None):
                     report.write_text(text)
                     verdict = "ok" if state == "pass" else state
-                    raw = "".join(f"{verdict} {test}\n" for test in names).encode()
+                    raw = (verdicts if verdicts is not None else "".join(f"{verdict} {test}\n" for test in names)).encode()
                     (logs / (name + ".libtest.log")).write_bytes(raw)
                     proof = runner.result_file(*key, COMMIT, TREE, names, dict.fromkeys(names, state), invocation,
                                                hashlib.sha256(raw).hexdigest(), guest_run=RUN,
@@ -70,8 +106,23 @@ class ReleaseMeasurements(unittest.TestCase):
                     write(invocation=command.replace(fragment, ""))
                     self.assertFalse(accepted())
                 for changed in (output.replace(RUN, "4" * 32), output.replace("exit 0", "exit 1"),
-                                output.replace(rows.splitlines()[0], "")):
+                                output.replace("... ok", "... FAILED"), output.replace("0 failed", "1 failed"),
+                                output.replace("`release`", "`test`"), output + "# cargo exit 0\n"):
                     write(text=changed)
+                    self.assertFalse(accepted())
+                for selector in selectors:
+                    for extra in (f"ok {selector}\n", f"failed {selector}\n", "ok extra\n"):
+                        write(verdicts=original + extra)
+                        self.assertFalse(accepted())
+                    for row in captured_rows(selector):
+                        for replacement in ("", row + "\n" + row, row.rsplit(" ", 1)[0]):
+                            write(text=output.replace(row + "\n", replacement + "\n", 1))
+                            self.assertFalse(accepted(), row)
+                if key[1] == "wall_time":
+                    write(text=output.replace(" group512_ms=152", ""))
+                    self.assertFalse(accepted())
+                else:
+                    write(text=output.replace("recipients=256", "recipients=16"))
                     self.assertFalse(accepted())
                 write(names={"different"})
                 self.assertFalse(accepted())

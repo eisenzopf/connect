@@ -196,15 +196,71 @@ RELEASE_MEASUREMENTS = {
 }
 
 
-def measurement_problem(path, head, key, tests, commit, tree):
+def measurement_rows(selector):
+    """Every stdout row of each dedicated measurement, in the order the test emits it."""
+    if selector == "pages_per_fact_through_the_v3_writer":
+        for n in (1, 2, 16, 256):
+            yield (rf"writer recipients={n} data_statements/fact=2\.00 "
+                   r"vm_steps/fact=\d+\.\d pages_written/fact=\d+\.\d{3}")
+        yield r"writer accept\+finish pages_written/pair=\d+\.\d{3}"
+    elif selector == "pages_per_fact_v2_recipient_clustered_against_v3_seq_clustered":
+        for n in (1, 2, 16, 256):
+            for layout in ("v2_recipient_clustered", "v3_seq_clustered", "v3_inline_small_fanout"):
+                statements = 1 if layout == "v3_inline_small_fanout" and n <= 2 else 2
+                yield (rf"layout recipients={n} {layout} statements/fact={statements}\.00 "
+                       r"vm_steps/fact=\d+\.\d pages_written/fact=\d+\.\d{3} stored_pages/fact=\d+\.\d{3} "
+                       r"catchup_statements/recipient=\d+\.\d{2} catchup_vm_steps/recipient=\d+\.\d "
+                       r"catchup_rows/recipient=\d+\.\d catchup_us/recipient=\d+\.\d")
+    elif selector == "ten_thousand_accept_finish_pairs":
+        # Acks can legitimately round to identical values. Require exactly twelve.
+        for _ in range(12):
+            yield r"slow_ack queued_at_ms=\d+\.\d latency_ms=\d+\.\d group=\d+"
+        yield (r"group_detail acks=20000 over_20ms=\d+ over_50ms=\d+ over_100ms=\d+ "
+               r"steady_after_50ms_acks=\d+ steady_p50_us=\d+ steady_p99_us=\d+ mean_group_seen_by_job=\d+\.\d")
+        yield (r"wall_time pairs=10000 sequential_ms=\d+ sequential_ack_p50_us=\d+ sequential_ack_p99_us=\d+ "
+               r"group512_ms=\d+ widest_group=\d+ group_ack_p50_us=\d+ group_ack_p99_us=\d+")
+    else:
+        raise ValueError(f"No measurement format for {selector}")
+
+
+def measurement_output(text, program, names):
+    """Require one complete Cargo run, each row under its own libtest success header."""
+    lines = [line.strip() for line in re.sub(r"\x1b\[[0-9;]*m", "", text).splitlines() if line.strip()]
+    starts = [i for i, line in enumerate(lines) if line.startswith("running ")]
+    if len(starts) != 1:
+        return False
+    before = lines[1:starts[0]]
+    # Cargo can emit build warnings. They cannot supply another result or measurement.
+    if (len([s for s in before if s.startswith("Finished ")]) != 1
+            or not any(s.startswith("Finished `release` profile ") for s in before)
+            or [s.split(" (", 1)[0] for s in before if s.startswith("Running ")] != [f"Running tests/{program}.rs"]
+            or any(s.startswith(("test ", "---- ", "successes:", "writer ", "layout ", "slow_ack ",
+                                 "group_detail ", "wall_time ", "# cargo exit ")) for s in before)):
+        return False
+    count = len(names)
+    expected = [f"running {count} test" + ("s" if count != 1 else "")]
+    expected.extend(rf"test {name} \.\.\. ok" for name in names)
+    expected.append("successes:")
+    for name in names:
+        expected.append(f"---- {name} stdout ----")
+        expected.extend(measurement_rows(name))
+    expected.extend(["successes:", *names,
+                     rf"test result: ok\. {count} passed; 0 failed; 0 ignored; 0 measured; "
+                     r"0 filtered out; finished in \d+(?:\.\d+)?s", "# cargo exit 0"])
+    actual = lines[starts[0]:]
+    return len(expected) == len(actual) and all(re.fullmatch(pattern, row) for pattern, row in zip(expected, actual))
+
+
+def measurement_problem(path, head, key, tests, commit, tree, libtest):
     crate, program = key
     expected = (f"cargo test --locked --offline --no-fail-fast --release -p {crate} --features test-support "
                 f"--test {program} -- --show-output --test-threads=1")
     prefix, _, command = head.partition(" command ")
     if command != expected:
         return "MEASUREMENT WITHOUT ITS EXACT RELEASE COMMAND"
-    if not all(tests.get(name) == "pass" for name in RELEASE_MEASUREMENTS[key]):
-        return "MEASUREMENT TEST MISSING OR NOT PASSED"
+    names = sorted(RELEASE_MEASUREMENTS[key])
+    if tests != dict.fromkeys(names, "pass") or libtest.splitlines() != [f"ok {name}".encode() for name in names]:
+        return "MEASUREMENT REQUIRES EXACTLY ONE LIBTEST SUCCESS FOR EACH ASSIGNED TEST"
     log = os.path.join(os.path.dirname(path), "logs", f"{crate}--{program}.log")
     if not os.path.isfile(log) or os.path.islink(log):
         return "MEASUREMENT LOG MISSING"
@@ -219,13 +275,8 @@ def measurement_problem(path, head, key, tests, commit, tree):
     if (not re.fullmatch(re.escape(header) + r"\d+ s" + stamp, text.partition("\n")[0])
             or not text.endswith("# cargo exit 0\n")):
         return "MEASUREMENT LOG FROM ANOTHER RUN OR UNSUCCESSFUL COMMAND"
-    if program == "pages":
-        rows = re.findall(r"^writer recipients=(\d+) data_statements/fact=2\.00 "
-                          r"vm_steps/fact=\d+\.\d pages_written/fact=\d+\.\d{3}$", text, re.M)
-        if rows != ["1", "2", "16", "256"]:
-            return "MEASUREMENT WITHOUT ALL FOUR WRITER COSTS"
-    elif len(re.findall(r"^wall_time pairs=10000 sequential_ms=\d+ .* group_ack_p99_us=\d+$", text, re.M)) != 1:
-        return "MEASUREMENT WITHOUT PAIR TIMINGS"
+    if not measurement_output(text, program, names):
+        return "MEASUREMENT WITHOUT ONE COMPLETE PASSING CARGO REPORT"
     return None
 
 
@@ -301,7 +352,7 @@ def read_results(directories, commit=None, tree=None, not_before=None, problems=
                         elif any(state != ran_states.get(test, "fail") for test, state in tests.items()):
                             wrong = "RESULT DIFFERS FROM LIBTEST'S OWN FILE"
                 if not wrong and with_logs and (crate, program) in RELEASE_MEASUREMENTS:
-                    wrong = measurement_problem(path, head, (crate, program), tests, commit, tree)
+                    wrong = measurement_problem(path, head, (crate, program), tests, commit, tree, data)
                 if wrong:
                     problems.append(f"{wrong}\t{crate}\t{program}\t{where}")
                     continue
