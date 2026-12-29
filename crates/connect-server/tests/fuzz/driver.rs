@@ -13,6 +13,8 @@ use tokio::sync::Mutex;
 
 #[path = "data.rs"]
 mod data;
+#[path = "wake.rs"]
+mod wake;
 use data::{inbox, note};
 
 const STEP_DEADLINE: Duration = Duration::from_secs(15);
@@ -676,30 +678,18 @@ async fn connect(world: &World, member: &Member, step: &Step) -> Outcome {
 
 /// The offer's own record once the server has finished installing it.
 async fn offered(world: &World, member: &Member, operation: &str) -> Outcome {
-    let until = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        let read = async {
-            let mut client = CanonicalHttpClient::open(world.http(&member.http_token)).await?;
-            client
-                .operation_get(
-                    operation,
-                    CommandScope {
-                        conversation_id: Some(world.cid.clone()),
-                        ..Default::default()
-                    },
-                )
-                .await
-        };
-        let seen = match tokio::time::timeout(Duration::from_secs(10), read).await {
-            Ok(Ok(record)) => reply(&serde_json::to_value(&record).unwrap_or_default()),
-            Ok(Err(error)) => return client_error(error),
-            Err(_) => return Outcome::Timeout,
-        };
-        let open = matches!(&seen, Outcome::Reply { state, .. } if matches!(state.as_str(), "accepted" | "preparing" | "ready" | "committing"));
-        if !open || tokio::time::Instant::now() >= until {
-            return seen;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    match wake::observe(
+        world,
+        member,
+        operation,
+        None,
+        wake::Phase::Finish,
+        Duration::from_secs(10),
+    )
+    .await
+    {
+        Ok(status) => reply(&status),
+        Err(outcome) => outcome,
     }
 }
 
@@ -923,11 +913,13 @@ async fn record(
         .await
         .ok()?
         .ok()?;
-    batch
+    batch.ack().ok()?;
+    let mut updates = batch
         .frames
         .iter()
-        .find(|frame| frame.kind() == "operation.updated")
-        .map(|frame| frame.original()["payload"].clone())
+        .filter(|frame| frame.kind() == "operation.updated");
+    let payload = &updates.next()?.original()["payload"];
+    (updates.next().is_none() && payload["operation_id"] == operation).then(|| payload.clone())
 }
 
 /// A device move, as the device move tests drive one: the command, then the
@@ -993,21 +985,22 @@ async fn relocate(world: &World, member: &Member, step: &Step, topology: u64) ->
             return Outcome::Timeout;
         }
     };
-    let closed = |state: &str| !matches!(state, "accepted" | "preparing" | "ready" | "committing");
-    // The server says when the new device may allocate.
-    let until = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        let Some(seen) = record(world, member, operation, &own).await else {
-            return Outcome::Timeout;
-        };
-        if seen["native_replacement_prepared"] == true {
-            break;
+    // A Preparing notice grants nothing. Only the authorized original
+    // with the captured preparation marker permits the allocation.
+    match wake::observe(
+        world,
+        member,
+        operation,
+        Some(&own),
+        wake::Phase::Prepare,
+        Duration::from_secs(10),
+    )
+    .await
+    {
+        Ok(seen) if seen["state"] == "preparing" && seen["native_replacement_prepared"] == true => {
         }
-        let state = seen["state"].as_str().unwrap_or("none");
-        if closed(state) || tokio::time::Instant::now() >= until {
-            return reply(&seen);
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        Ok(seen) => return reply(&seen),
+        Err(outcome) => return outcome,
     }
     let offer = device_offer(world, alias);
     let work = async {
@@ -1105,17 +1098,21 @@ async fn relocate(world: &World, member: &Member, step: &Step, topology: u64) ->
         }
         Err(_) => return Outcome::Timeout,
     };
-    let until = tokio::time::Instant::now() + STEP_DEADLINE;
-    let last = loop {
-        let Some(seen) = record(world, member, operation, &own).await else {
+    let last = match wake::observe(
+        world,
+        member,
+        operation,
+        Some(&own),
+        wake::Phase::Finish,
+        STEP_DEADLINE,
+    )
+    .await
+    {
+        Ok(seen) => seen,
+        Err(outcome) => {
             device.close();
-            return Outcome::Timeout;
-        };
-        if closed(seen["state"].as_str().unwrap_or("none")) || tokio::time::Instant::now() >= until
-        {
-            break seen;
+            return outcome;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
     };
     if last["state"] == "completed" {
         let actor = world
