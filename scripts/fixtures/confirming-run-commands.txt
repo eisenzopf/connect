@@ -6,28 +6,18 @@
 # The last step decides: where a comment here and scripts/check-named-evidence-ran.py --final differ, the
 # check is right. It knows no list of known failures.
 
-cargo test --locked --offline --no-fail-fast -p connect-client --features test-support --lib --test sdk_contract -- --test-threads=1 --show-output
-cargo test --locked --offline --no-fail-fast -p connect-connectors --lib -- --test-threads=1 --show-output
-cargo test --locked --offline --no-fail-fast -p connect-durable --features test-support --test budgets --test counters --test device_ledger --test device_trace --test installation_integrity --test movement --test movement_ledger --test movement_trace --test offer_source --test operation_append --test original_namespace --test pages --test published --test purge_trace --test rules --test session_invitations --test session_journal --test stream_reconcile --test wall_time -- --test-threads=1 --show-output
-cargo test --locked --offline --no-fail-fast -p connect-installation-conformance --test orchestration_qualification -- --test-threads=1 --show-output
 cargo test --locked --offline --no-fail-fast -p connect-media --lib -- --test-threads=1 --show-output
-cargo test --locked --offline --no-fail-fast -p connect-orchestration --features docs-validation --test native_handoff_model_versions -- --test-threads=1 --show-output
-cargo test --locked --offline --no-fail-fast -p connect-protocol --lib -- --test-threads=1 --show-output
-cargo test --locked --offline --no-fail-fast -p connect-server --features test-support,fault-injection --lib --test artifact_recovery --test gate6_canonical_webtransport --test behaviour_assistant --test behaviour_connection_offer --test behaviour_connection_replace --test behaviour_consult_after_handoff --test behaviour_consultation_answer --test behaviour_consultation_leaving --test behaviour_handoff_chain --test behaviour_native_routes --test behaviour_private_consultation --test behaviour_replace_mac --test behaviour_replace_revocation --test behaviour_session_controls --test behaviour_session_delivery --test behaviour_session_end --test behaviour_session_future --test behaviour_session_presence --test behaviour_successor_control --test behaviour_telephone --test connector_stock --test durable_installation_recovery --test first_run --test first_run_schema_boundary --test gate3_media_authorization --test gate3_media_faults --test gate3_webrtc_security --test gate4_native_media_revocation --test gate6_events --test gate6_video_feedback --test gate6_voice_worker --test linux_installer_start --test provider_flow --test provider_message_routes --test runtime_offer_cost --test runtime_replace_cost --test secrets_native --test setup_vault_auth --test voice_flow -- --test-threads=1 --show-output
-# own command (needs the larger stack). Every test in it must pass: the last step accepts no known failure.
-RUST_MIN_STACK=67108864 cargo test --locked --offline --no-fail-fast -p connect-server --features test-support,fault-injection --test gate6_canonical_runtime -- --test-threads=1 --show-output
-cargo test --locked --offline --no-fail-fast -p connect-service --features test-support,fault-injection --lib --test gate6_membership -- --test-threads=1 --show-output
-cargo test --locked --offline --no-fail-fast -p connect-session-runtime --lib --test connection_controls --test model --test routes --test runtime --test transfer_traces -- --test-threads=1 --show-output
-cargo test --locked --offline --no-fail-fast -p connect-store --features test-support --test contact_pairing --test decision_journal --test discovery --test durable_startup --test gate3_sip_legs --test gate6_messages --test identity --test mixed_runtime --test providers --test setup_snapshot --test signal_witness --test voice -- --test-threads=1 --show-output
-# own command (about 2 h 40). Every test in it must pass: the last step accepts no known failure.
-cargo test --locked --offline --no-fail-fast -p connect-store --features test-support --lib -- --test-threads=1 --show-output
+# The 87 programs that stood here in twelve cargo commands until 2026-12-29 are named in
+# scripts/fixtures/confirming-run-programs.txt. The last step runs each of them once, with the same features,
+# environment and thread count; before, each ran twice. The check fails when one of them has no result file or is
+# taken out by a line of the exceptions file. Every test in them must pass: the last step accepts no known failure.
 
 # The checkers' own unit tests, the SDK folder and the video scripts (ruled 2026-12-28; none is left out in silence).
 python3 -m unittest discover -s scripts/tests -p 'test_*.py'
 node --test scripts/tests/*.test.mjs scripts/video/*.test.mjs
 node --test sdk/tests/
 
-# Last: every named evidence program and library once more by name, the gate checks that write the dedicated
+# Last: every named evidence program and library by name, the gate checks that write the dedicated
 # logs of ignored tests, and the final check. Red, missing, ignored without its log, or 'not run' fails the run.
 # G6-100 is a label the incoming-call check copies into its report; it decides nothing. The check has no
 # Gate 6 row of its own yet; when it has one, this line changes by a patch.
