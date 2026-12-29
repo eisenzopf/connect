@@ -109,3 +109,5 @@ export declare class BrowserTransportClient {
      * notifications and old physical leases are never replayed as authority. */
     recoverConversation(point: BrowserConversationRecoveryPoint, options?: RequestOptions): Promise<BrowserConversationRecoveryPage>;
 }
+/** @internal Mark only the next recovery page for an incoming invitation. */
+export declare function invitationPageOptions(options: RequestOptions): RequestOptions;

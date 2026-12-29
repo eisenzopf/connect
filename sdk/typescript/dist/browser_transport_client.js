@@ -440,6 +440,7 @@ export class BrowserTransportClient {
      * notifications and old physical leases are never replayed as authority. */
     async recoverConversation(point, options = {}) {
         const { conversationId, cursor, page } = point, limit = point.limit ?? 32;
+        const invitation = invitationPages.delete(options) && cursor === undefined;
         if (!identifier(conversationId) ||
             !Number.isInteger(limit) ||
             limit < 1 ||
@@ -451,7 +452,9 @@ export class BrowserTransportClient {
         const budget = new Budget(duration(options.timeoutMs, this.timeoutMs)), signal = options.signal;
         const client = this.client, epoch = this.epoch;
         const request = async (type, payload) => {
-            const frames = await client.request(type, payload, { cid: conversationId }, conversationReadOptions(budget.remaining(), signal));
+            const frames = await client.request(type, payload, { cid: conversationId }, invitation && type === "conversation.get"
+                ? { timeoutMs: budget.remaining(), signal }
+                : conversationReadOptions(budget.remaining(), signal));
             this.observed(client, epoch);
             return frames;
         };
@@ -534,4 +537,13 @@ export class BrowserTransportClient {
             frames: Object.freeze([snapshot]),
         });
     }
+}
+// Invitation admission owns its finite physical read. A waiter's shorter
+// deadline never reaches this layer. Preserve the physical owner's normal
+// timeout policy here, including protection for committed media.
+const invitationPages = new WeakSet();
+/** @internal Mark only the next recovery page for an incoming invitation. */
+export function invitationPageOptions(options) {
+    invitationPages.add(options);
+    return options;
 }

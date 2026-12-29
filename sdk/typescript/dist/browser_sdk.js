@@ -22,7 +22,7 @@ import { fields, nonEmpty, sessionInviteBody, sessionUpdateBody, sessionCapabili
 import { subscribeBody, unsubscribeBody, updateBody, selectionResult, updateResult, } from "./browser_sdk_streams.js";
 import { BrowserRtcConnection, } from "./browser_sdk_webrtc.js";
 import { browserIceConfiguration } from "./browser_ice.js";
-import { BrowserTransportClient, } from "./browser_transport_client.js";
+import { BrowserTransportClient, invitationPageOptions, } from "./browser_transport_client.js";
 import { BrowserAuthorityRetired, takeBusyRead } from "./browser_client.js";
 import { CanonicalError, } from "./canonical_error.js";
 import { BrowserMediaPeer, } from "./browser_media.js";
@@ -693,7 +693,7 @@ class State {
             throw translated(e, key ? "uncertain" : "read-only", key);
         }
     }
-    async snapshot(cid, options) {
+    async snapshot(cid, options, purpose = "shared") {
         const budget = new Budget(options), peer = this.peer, epoch = this.owner.status.physicalEpoch;
         let page, cursor, revision, bytes = 0;
         const facts = [], pages = new Set();
@@ -705,7 +705,7 @@ class State {
             let batch;
             for (;;) {
                 try {
-                    batch = await this.owner.recoverConversation({ conversationId: cid, page, limit: 63 }, budget.options());
+                    batch = await this.owner.recoverConversation({ conversationId: cid, page, limit: 63 }, purpose === "invitation" ? invitationPageOptions(budget.options()) : budget.options());
                     break;
                 }
                 catch (e) {
@@ -2361,9 +2361,7 @@ function incoming(client, options) {
                         if (s.inbox.peek() !== queued)
                             continue;
                     }
-                    const work = s.snapshot(f.cid, {
-                        timeoutMs: 2000,
-                    });
+                    const work = s.snapshot(f.cid, { timeoutMs: 2000 }, "invitation");
                     s.invitationRead = work;
                     const release = () => {
                         if (s.invitationRead === work)
