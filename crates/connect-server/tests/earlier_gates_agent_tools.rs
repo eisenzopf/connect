@@ -2535,7 +2535,26 @@ async fn the_export_holds_no_secret_of_the_operator_a_provider_or_another_identi
     for file in &installation {
         let name = file.file_name().unwrap().to_str().unwrap().to_owned();
         if name.ends_with(".der") && name != "certificate.der" {
-            secrets.push((name, std::fs::read(file).unwrap()));
+            // A private key as it is, and as text: base64 in both alphabets
+            // with and without padding, and hex in both cases. An exported
+            // file is also searched with its white space taken out, so a
+            // copy wrapped over lines, as in a PEM file, is found too.
+            use base64::engine::general_purpose::{
+                STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD,
+            };
+            use base64::Engine;
+            let key = std::fs::read(file).unwrap();
+            for (form, text) in [
+                ("base64", STANDARD_NO_PAD.encode(&key)),
+                ("base64 with padding", STANDARD.encode(&key)),
+                ("URL base64", URL_SAFE_NO_PAD.encode(&key)),
+                ("URL base64 with padding", URL_SAFE.encode(&key)),
+                ("hex", hex::encode(&key)),
+                ("upper case hex", hex::encode_upper(&key)),
+            ] {
+                secrets.push((format!("{name} as {form}"), text.into_bytes()));
+            }
+            secrets.push((name, key));
             keys_read += 1;
         } else if name.ends_with(".toml") {
             let Ok(text) = std::fs::read_to_string(file) else {
@@ -2570,8 +2589,17 @@ async fn the_export_holds_no_secret_of_the_operator_a_provider_or_another_identi
     for file in &files {
         let name = file.file_name().unwrap().to_str().unwrap();
         let bytes = std::fs::read(file).unwrap();
+        let unwrapped: Vec<u8> = bytes
+            .iter()
+            .copied()
+            .filter(|byte| !byte.is_ascii_whitespace())
+            .collect();
         for (secret_name, secret) in &secrets {
             assert!(!holds(&bytes, secret), "{name} holds {secret_name}");
+            assert!(
+                !holds(&unwrapped, secret),
+                "{name} holds {secret_name} over several lines"
+            );
             assert!(
                 !holds(file.to_str().unwrap().as_bytes(), secret),
                 "a file name holds {secret_name}"
