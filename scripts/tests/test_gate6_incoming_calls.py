@@ -3,7 +3,9 @@ import copy
 import importlib.util
 import re
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -178,6 +180,37 @@ class Refusal(unittest.TestCase):
         for output in (self.lines('ignored'), self.lines('ok', **{self.names[0]: 'FAILED'}),
                        'test %s ... ok\n' % self.names[1]):
             self.assertFalse(ic.refusal_log_shows(ic.refusal_log_text('c0ffee', 'beef', [], output), self.document, 'c0ffee'))
+
+    def test_live_refusal_does_not_publish_passing_lines_after_bad_exit_or_summary(self):
+        spec = importlib.util.spec_from_file_location('hook', ROOT / 'scripts/check-gate6-incoming-calls.py')
+        hook = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hook)
+        ok = 'test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out\n'
+
+        def run(args, **kwargs):
+            if args[0] == 'git':
+                return hook.subprocess.CompletedProcess(args, 0, stdout='abc')
+            self.assertEqual(args[0], 'cargo')
+            kwargs['stdout'].write(self.lines('ok') + summary)
+            return hook.subprocess.CompletedProcess(args, code)
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            clauses = root / 'clauses.json'
+            clauses.write_bytes(ic.CLAUSES.read_bytes())
+            with patch.object(hook, 'ROOT', root), patch.object(ic, 'CLAUSES', clauses), \
+                    patch.object(ic, 'program_sources', return_value=[]), \
+                    patch.object(ic, 'outside_address_present', return_value=True), \
+                    patch.object(hook.platform, 'system', return_value='Linux'), \
+                    patch.object(hook.subprocess, 'run', side_effect=run), patch('builtins.print'), \
+                    patch.dict(hook.os.environ, {}, clear=True), \
+                    patch.object(sys, 'argv', ['hook', '--carried-by', 'G6-100', '--refusal-only']):
+                for code, summary in [(0, ok), (1, ok), (-9, ok), (0, ''), (0, ok * 2), (0, ok.replace('2 passed', '1 passed'))]:
+                    passed = code == 0 and summary == ok
+                    with self.subTest(exit_code=code, summary=summary):
+                        self.assertEqual(hook.main(), 0 if passed else 1)
+                        text = (root / ic.REFUSAL_LOG).read_text()
+                        self.assertEqual(ic.refusal_log_shows(text, self.document, 'abc'), passed)
 
     def test_the_command_names_the_tests_exactly_and_asks_for_the_ignored_ones(self):
         source = (ROOT / 'scripts/check-gate6-incoming-calls.py').read_text()

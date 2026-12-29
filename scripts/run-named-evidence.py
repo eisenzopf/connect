@@ -204,6 +204,9 @@ def main():
             print(f"NOT BUILT\t{name}\tno result file is written; the check reads the program as missing")
             bad += 1
             continue
+        dedicated_av = guest_run and (crate, program) == guest_dedicated.AV_PROGRAM
+        if dedicated_av:
+            listed_digest = guest_dedicated.binary_digest(binary)
         listing = subprocess.run([binary, "--list", "--format=terse", "--include-ignored"], cwd=args.repo, env=env,
                                  capture_output=True, text=True, check=True).stdout
         listed = [line[:-len(": test")] for line in listing.splitlines() if line.endswith(": test")]
@@ -231,8 +234,8 @@ def main():
         counts = {state: sum(1 for test in listed if states.get(test, "fail") == state) for state in named_evidence.STATES}
         print(f"RAN\t{name}\texit {code}\t" + "\t".join(f"{counts[state]} {state}" for state in named_evidence.STATES), flush=True)
         bad += bool(counts["fail"]) or code != 0
-        if guest_run and (crate, program) == guest_dedicated.AV_PROGRAM:
-            bad += not guest_dedicated.av(args.repo, folder, binary, exceptions, commit)
+        if dedicated_av:
+            bad += not guest_dedicated.av(args.repo, folder, binary, listed_digest, exceptions, commit)
     for extra in args.before_final:
         code = (guest_dedicated.refusal(args.repo, folder) if guest_run
                 else subprocess.run(extra, shell=True, cwd=args.repo).returncode)

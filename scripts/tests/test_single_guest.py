@@ -1,6 +1,7 @@
 """Synthetic named-evidence receipts. No product tests or builds."""
 import hashlib
 import importlib.util
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -19,6 +20,35 @@ spec.loader.exec_module(runner)
 COMMIT, TREE = "1" * 40, "2" * 40
 EXCEPTIONS = named_evidence.read_exceptions(SCRIPTS / "fixtures/named-evidence-exceptions.tsv")
 PLACES = {("sample", "a"): "guest", ("sample", "b"): "cloud"}
+
+
+def dedicated_logs(folder):
+    check = guest_dedicated.components()
+    ic = guest_dedicated.incoming_calls
+    refusal = folder / ic.REFUSAL_LOG
+    refusal.parent.mkdir(parents=True)
+    names = ic.refusal_names(ic.load_clauses())
+    refusal.write_text(f"# commit {COMMIT} tree {TREE} run {folder.name}\n# cargo exits [0]\n"
+                       + "".join(f"test {name} ... ok\n" for name in names)
+                       + "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out\n")
+    cases = []
+    target = guest_dedicated.AV_PROGRAM[1]
+    for index, selector in enumerate(guest_dedicated.av_cases(EXCEPTIONS)):
+        directory = folder / f"av-{index}"
+        directory.mkdir()
+        log = directory / "test.log"
+        log.write_text(f"test {selector} ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out\n")
+        case = dict(test=selector, passed=True, target=target, ignored_selector=True, guest_run=folder.name,
+                    binary_sha256="a" * 64, source=COMMIT, archive_log_sha256=check.digest(log),
+                    source_lock_sha256=check.digest(check.ROOT / "dependencies/source-lock.json"),
+                    exit_code=0, timed_out=False, interrupted=False, fault=None, outer_group_drained=True,
+                    fixture_child_joined=True, custody=dict(original_supervisor_joined=True,
+                                                           original_workers_joined=True, forced=False))
+        (directory / "receipt.json").write_text(json.dumps(case))
+        cases.append(dict(case, receipt_sha256=check.digest(directory / "receipt.json")))
+    summary = {"scratch": "synthetic", "listed_binary_sha256": "a" * 64, "targets": {target: {"cases": cases}}}
+    with patch.object(check.subprocess, "check_output", return_value=TREE):
+        check.write_cases_log(SCRIPTS.parent, COMMIT, summary, guest_folder=folder)
 
 
 class GuestTests(unittest.TestCase):
@@ -46,13 +76,7 @@ class GuestTests(unittest.TestCase):
             root = Path(folder)
             run = single_guest.start(root)
             folder = root / run
-            for path in guest_dedicated.LOGS:
-                log = folder / path
-                log.parent.mkdir(parents=True)
-                lines = [f"# commit {COMMIT} tree {TREE} run {run}"]
-                lines += [f"ok {test}" for (_, _, test), row in EXCEPTIONS.items()
-                          if row[0] == "ignored-by-design" and row[3] == path]
-                log.write_text("\n".join(lines) + "\n")
+            dedicated_logs(folder)
             with self.assertRaises(SystemExit):
                 single_guest.start(root)
             with self.assertRaises(SystemExit):
@@ -77,10 +101,10 @@ class GuestTests(unittest.TestCase):
                 log = folder / path
                 original = log.read_text()
                 log.write_text(original + "# substituted\n")
-                with self.assertRaisesRegex(SystemExit, "changed guest dedicated"):
+                with self.assertRaises(SystemExit):
                     single_guest.verify(root, PLACES, EXCEPTIONS, COMMIT, TREE)
                 for changed in (original.replace(run, "stale"), original.replace(COMMIT, "old"),
-                                original.replace("ok ", "failed "), original.splitlines()[0]):
+                                original.replace("... ok", "... FAILED"), original.splitlines()[0]):
                     log.write_text(changed)
                     with self.assertRaises(SystemExit):
                         single_guest.finish(root, run, files, True, EXCEPTIONS, COMMIT, TREE)
@@ -109,6 +133,73 @@ class GuestTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 single_guest.verify(root, PLACES, EXCEPTIONS, COMMIT, TREE)
 
+    def test_every_original_av_capture_and_receipt_must_survive_unchanged(self):
+        with tempfile.TemporaryDirectory() as td, patch.object(single_guest, "require_guest"):
+            root = Path(td)
+            run = single_guest.start(root)
+            folder = root / run
+            dedicated_logs(folder)
+
+            def hashes():
+                return guest_dedicated.digests(folder.resolve(), EXCEPTIONS, COMMIT, TREE)
+
+            expected = hashes()
+            self.assertEqual(len(expected), 12)
+            for index in range(5):
+                for filename in ("test.log", "receipt.json"):
+                    path = folder / f"av-{index}" / filename
+                    original = path.read_bytes()
+                    path.unlink()
+                    with self.subTest(missing=path), self.assertRaises(SystemExit):
+                        hashes()
+                    path.write_bytes(b"changed")
+                    with self.subTest(changed=path), self.assertRaises(SystemExit):
+                        hashes()
+                    path.write_bytes(original)
+            path = folder / "av-2/receipt.json"
+            original = json.loads(path.read_text())
+            for key, bad in (("guest_run", "old"), ("source", "old"), ("source_lock_sha256", "old"),
+                             ("target", "another"), ("test", "another"), ("ignored_selector", False),
+                             ("archive_log_sha256", "0"*64), ("binary_sha256", "0"*64), ("passed", False),
+                             ("interrupted", True), ("timed_out", True), ("fault", "problem"), ("exit_code", 1),
+                             ("fixture_child_joined", False), ("outer_group_drained", False),
+                             ("custody", original["custody"] | {"forced": True})):
+                path.write_text(json.dumps(original | {key: bad}))
+                with self.subTest(field=key), self.assertRaises(SystemExit):
+                    hashes()
+            path.write_text(json.dumps(original) + "\n")
+            with self.assertRaises(SystemExit):
+                hashes()
+
+    def test_cargo_artifact_cannot_change_between_listing_and_seal(self):
+        with tempfile.TemporaryDirectory() as td:
+            folder = Path(td)
+            binary = folder / "cargo-binary"
+            binary.write_bytes(b"listed")
+            listed = guest_dedicated.binary_digest(binary)
+            binary.write_bytes(b"replacement")
+            check = guest_dedicated.components()
+            with patch.object(guest_dedicated, "components", return_value=check), \
+                    patch.object(check, "source_identity", return_value=(COMMIT, "lock")), \
+                    patch.object(guest_dedicated, "inputs", return_value={}), \
+                    patch.object(tempfile, "mkdtemp", return_value=td), \
+                    self.assertRaisesRegex(ValueError, "compiler receipt"):
+                guest_dedicated.av(SCRIPTS.parent, folder, binary, listed, EXCEPTIONS, COMMIT)
+
+    def test_phone_hook_needs_the_successful_exit_and_one_complete_summary(self):
+        with tempfile.TemporaryDirectory() as td:
+            folder = Path(td).resolve() / ("3" * 32)
+            dedicated_logs(folder)
+            refusal = folder / guest_dedicated.incoming_calls.REFUSAL_LOG
+            original = refusal.read_text()
+            summary = original.splitlines()[-1]
+            for changed in (original.replace("[0]", "[1]"), original.replace(summary, ""),
+                            original + summary, original.replace("2 passed", "1 passed"),
+                            original.replace("0 failed", "1 failed"), original.replace("0 ignored", "1 ignored")):
+                refusal.write_text(changed)
+                with self.assertRaises(SystemExit):
+                    guest_dedicated.digests(folder, EXCEPTIONS, COMMIT, TREE)
+
     def test_only_the_assigned_ignored_cases_are_dedicated(self):
         av = guest_dedicated.av_cases(EXCEPTIONS)
         self.assertEqual(len(av), 5)
@@ -127,8 +218,8 @@ class GuestTests(unittest.TestCase):
             old.parent.mkdir(parents=True)
             old.write_text("old")
             folder = root / ("a" * 32)
-            summary = {"scratch": "example", "targets": {"webtransport": {"cases": [
-                {"test": "case", "passed": True, "archive_log_sha256": "0" * 64}]}}}
+            summary = {"scratch": "example", "listed_binary_sha256": "e" * 64, "targets": {"webtransport": {"cases": [
+                {"test": "case", "passed": True, "archive_log_sha256": "0" * 64, "receipt_sha256": "b" * 64}]}}}
             log = check.write_cases_log(root, COMMIT, summary, guest_folder=folder)
             self.assertEqual(log, folder / guest_dedicated.AV_LOG)
             self.assertTrue(log.read_text().splitlines()[0].endswith(" run " + folder.name))

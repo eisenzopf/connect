@@ -131,6 +131,15 @@ def refusal_log_text(commit, tree, commands, output):
     return head + output
 
 
+def live_refusal_passed(output, exits, names):
+    """A live refusal run is one successful Cargo command covering both exact selectors."""
+    summaries = re.findall(r'^test result:.*$', output, re.M)
+    return (exits == [0] and len(set(names)) == len(names) == 2
+            and len(summaries) == 1
+            and summaries[0].startswith('test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured;')
+            and sorted(RESULT.findall(output)) == sorted((name, 'ok') for name in names))
+
+
 def refusal_log_shows(text, document, commit):
     """True when the log is of `commit` and holds each named test's own passing line."""
     first = text.split('\n', 1)[0].split()

@@ -90,7 +90,12 @@ def main():
             tree = subprocess.run(['git', 'rev-parse', 'HEAD^{tree}'], cwd=ROOT, capture_output=True, text=True).stdout.strip()
             guest = os.environ.get('CONNECT_NAMED_GUEST_LOG_ROOT')
             dedicated = (Path(guest) if guest else ROOT) / ic.REFUSAL_LOG
-            log_text = ic.refusal_log_text(commit, tree, command, text)
+            # A late crash can leave both passing lines behind. Keep that
+            # output in the private log, never as a passing dedicated result.
+            if not ic.live_refusal_passed(text, exit_code, ic.refusal_names(document)):
+                report.update(status='failed', reason='Expected one successful run of both exact refusal tests')
+                text = f'# failed refusal run, see {private_log}\n'
+            log_text = ic.refusal_log_text(commit, tree, command, f'# cargo exits {exit_code}\n' + text)
             if guest:
                 dedicated.parent.mkdir(parents=True, exist_ok=True)
                 log_text = log_text.replace('\n', f' run {Path(guest).name}\n', 1)

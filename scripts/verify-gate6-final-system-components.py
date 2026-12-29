@@ -64,8 +64,10 @@ def write_cases_log(root, source, summary, *, guest_folder=None):
         for case in record['cases']:
             lines.append(f'test {case["test"]} ... {"ok" if case["passed"] else "FAILED"}')
             lines.append(f'# {target} log sha256 {case["archive_log_sha256"]}')
+            if guest_folder is not None:
+                lines.append(f'# {target} receipt sha256 {case["receipt_sha256"]}')
     if guest_folder is not None:
-        lines[0] += f' run {guest_folder.name}'
+        lines[0] += f' listed binary sha256 {summary["listed_binary_sha256"]} run {guest_folder.name}'
         path = guest_folder / CASES_LOG
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open('x') as handle:
