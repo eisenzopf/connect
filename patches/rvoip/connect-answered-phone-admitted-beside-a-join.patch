@@ -1,0 +1,101 @@
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
+@@ -1685,7 +1685,11 @@
+             if tokio::time::Instant::now() >= deadline {
+                 return Err(ParticipantControlError::Deadline);
+             }
+-            if state.controller.revision() != mutation.expected_revision {
++            // An answered outbound call is admitted at the current revision
++            // and carried at its commit, like two people joining at once.
++            let carried = outbound.is_some()
++                && matches!(&mutation.change, ParticipantChange::Admit { .. });
++            if state.controller.revision() != mutation.expected_revision && !carried {
+                 return Err(ParticipantTransitionError::Conflict.into());
+             }
+             match &mutation.change {
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/outbound.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/outbound.rs
+@@ -565,7 +565,12 @@
+         invocation_current(&cancellation, Some(&control), None, deadline)?;
+         let pending = {
+             let state = runtime.state.lock().unwrap_or_else(|p| p.into_inner());
+-            if state.ended || state.controller.revision() != mutation.expected_revision {
++            // Somebody else may have joined, left or changed role since the
++            // host read the revision. This admission is prepared at the
++            // current one under this lock, and the final commit carries it
++            // past any later change. Refusing here would hang up on a phone
++            // that has just answered.
++            if state.ended {
+                 return Err(ParticipantTransitionError::Conflict.into());
+             }
+             if state
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound.rs
+@@ -468,6 +468,18 @@
+         crate::orchestrator::participant_control::ActivatedInitialParticipant,
+         Grant,
+     ) {
++        self.activated_as("private-initial", 1, private_audio).await
++    }
++    /// The `calls`-th answered call of this Session, under its own operation.
++    async fn activated_as(
++        &self,
++        operation: &str,
++        calls: usize,
++        private_audio: bool,
++    ) -> (
++        crate::orchestrator::participant_control::ActivatedInitialParticipant,
++        Grant,
++    ) {
+         let p = self
+             .orch
+             .prepare_outbound_connection(OriginateRequest {
+@@ -486,8 +498,8 @@
+             private_revision: None,
+             private_audio,
+             mutation: ParticipantMutation {
+-                operation_id: "private-initial".into(),
+-                correlation_id: "private-initial".into(),
++                operation_id: operation.into(),
++                correlation_id: operation.into(),
+                 expected_revision: self.orch.participant_revision(&self.session).unwrap(),
+                 participant: self.domain.member.participant().clone(),
+                 change: ParticipantChange::Admit {
+@@ -517,8 +529,8 @@
+         }
+         .unwrap();
+         assert!(self.orch.session_of(active.connection_id()).is_none());
+-        assert_eq!(self.route.allocations.load(Ordering::SeqCst), 1);
+-        assert_eq!(self.route.signals.load(Ordering::SeqCst), 1);
++        assert_eq!(self.route.allocations.load(Ordering::SeqCst), calls);
++        assert_eq!(self.route.signals.load(Ordering::SeqCst), calls);
+         (active, grant)
+     }
+     async fn commit(
+@@ -696,6 +708,26 @@
+     assert!(!f.route.is_connection_live(&id));
+ }
+ 
++/// The host reads the revision when the phone has answered and commits a
++/// little later. Whoever joins in between must not cost the phone its call.
++#[tokio::test]
++async fn an_answered_call_is_admitted_although_somebody_joined_since_its_revision_was_read() {
++    let f = Setup::new().await;
++    let (first, first_grant) = f.activated_as("first-call", 1, false).await;
++    let (second, second_grant) = f.activated_as("second-call", 2, false).await;
++    let read = second_grant.mutation.expected_revision;
++    assert_eq!(first_grant.mutation.expected_revision, read);
++    let (_first, _) = f.commit(first, first_grant, false).await.unwrap();
++    assert_ne!(f.orch.participant_revision(&f.session).unwrap(), read);
++    // This fixture's media authority knows one call at a time.
++    *f.domain.proof.lock().unwrap() = None;
++    let id = second.connection_id().clone();
++    let (_second, observed) = f.commit(second, second_grant, false).await.unwrap();
++    assert!(observed.admitted.contains(&id));
++    assert_eq!(f.orch.session_of(&id), Some(f.session.clone()));
++    assert_eq!(f.route.ends.load(Ordering::SeqCst), 0);
++}
++
+ #[cfg(feature = "test-support")]
+ #[path = "private_outbound/managed_adoption_quantum.rs"]
+ mod managed_adoption_quantum;
