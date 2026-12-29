@@ -6726,7 +6726,7 @@
   }
  },
  "crates/connect-service/src/canonical_handoff.rs": {
-  "sha256": "ff759909a9246a79a0a33b9693b4cdc862097bfa8d1cac9210ded5cdf142125a",
+  "sha256": "43b112cea0259a403d7a83e79da5290ecb74b70d20cec03f0af47704bdbf8cae",
   "sites": {
    "320": [
     [
@@ -6739,15 +6739,15 @@
    "622": [
     [
      622,
-     1028,
+     1039,
      "Runtime::apply_handoff"
     ],
     []
    ],
-   "1171": [
+   "1182": [
     [
-     1171,
-     1233,
+     1182,
+     1244,
      "Runtime::settle_original_handoff"
     ],
     []
@@ -6938,7 +6938,7 @@
   }
  },
  "crates/connect-service/src/canonical_media/lifetime.rs": {
-  "sha256": "5429f03ace55f3c2a902bd83a1e17934e34357c451947c4e71778ea97f7c5bd6",
+  "sha256": "6df5af2ea869e43af7e5bea41afaf98a6230fd0bb36f2d85976fd85cba02d179",
   "sites": {
    "224": [
     [
@@ -9716,20 +9716,20 @@
   }
  },
  "crates/connect-service/src/session_runtime.rs": {
-  "sha256": "08f2e6704fc0ef87799736bf6ef5db65a842fd2ce73f2969a810123ce88318dc",
+  "sha256": "26383765a475c59bf24eac104a3a68d50cd3b7595c95fa585ecce55cc901a030",
   "sites": {
-   "148": [
+   "151": [
     [
-     148,
-     165,
+     151,
+     168,
      "SessionRuntime::wake_reservation"
     ],
     []
    ],
-   "656": [
+   "666": [
     [
-     656,
-     667,
+     666,
+     677,
      "SessionRuntime::runnable"
     ],
     []
