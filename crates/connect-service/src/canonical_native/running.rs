@@ -33,6 +33,7 @@ fn rejected(error: durable::Error) -> Error {
         durable::Error::Gone => Error::new("gone", "The original operation result expired"),
         durable::Error::Conflict(_) => Error::new("conflict", "Original offer conflicts"),
         durable::Error::Busy => Error::new("authority-busy", "Offer writer is busy"),
+        durable::Error::Capacity => Error::new("capacity-exceeded", "Offer journal is full"),
         durable::Error::Forbidden(_) => Error::forbidden(),
         _ => Error::storage(),
     }
@@ -311,4 +312,14 @@ impl Running {
         }
         retry(runtime, &key, row)
     }
+}
+
+#[test]
+fn no_offer_room_is_distinct_from_contention_and_authority_loss() {
+    assert_eq!(rejected(durable::Error::Capacity).code, "capacity-exceeded");
+    assert_eq!(rejected(durable::Error::Busy).code, "authority-busy");
+    assert_eq!(
+        rejected(durable::Error::Forbidden("withdrawn")).code,
+        "forbidden"
+    );
 }

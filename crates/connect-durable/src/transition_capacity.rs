@@ -304,10 +304,14 @@ impl Tx<'_> {
             // sibling rollback, both reported outside this call.
             if matches!(error, Error::Busy)
                 && self.transition.is_some_and(|j| {
-                    if intent.command == Command::ConnectionReplace {
-                        j.movement
-                    } else {
-                        j.device && source.is_some_and(|s| s.control(intent.command).is_some())
+                    match intent.command {
+                        Command::ConnectionReplace => j.movement,
+                        // reserve_offer checks the offer and its lifetime
+                        // under a distinct authority from stream controls.
+                        Command::ConnectionOffer => j.device,
+                        _ => {
+                            j.device && source.is_some_and(|s| s.control(intent.command).is_some())
+                        }
                     }
                 })
             {
