@@ -5,8 +5,8 @@
 //! movements before anybody is connected, other people's connections, and
 //! two commands sent together.
 use crate::case::{
-    connection_name, stream_name, Case, Rev, Step, Transport, ADMIT, CONNECT, FORMAT, KILL,
-    PREPARE, REVOKE, TALK,
+    connection_name, stream_name, Case, Rev, Step, Transport, ADMIT, CONNECT, DATA, FORMAT, INBOX,
+    KILL, MOVE, PREPARE, REVOKE, TALK,
 };
 use crate::rng::Rng;
 use serde_json::{json, Value};
@@ -30,6 +30,12 @@ pub struct Profile {
     /// Percent of cases with a consultant who is admitted, prepares a
     /// connection and is handed the call by a well-formed handoff.
     pub floor: usize,
+    /// Percent of the other started calls in which somebody moves to a
+    /// second device and everybody is probed before and after.
+    pub moves: usize,
+    /// Percent of the other started calls that carry data messages, before
+    /// and after a device move.
+    pub data: usize,
 }
 
 impl Default for Profile {
@@ -42,6 +48,8 @@ impl Default for Profile {
             kill: false,
             live_call: 75,
             floor: 40,
+            moves: 45,
+            data: 35,
         }
     }
 }
@@ -62,6 +70,9 @@ struct Picture {
     consults: Vec<String>,
     /// (actor, connection, operation) of handoff preparations asked for.
     prepared: Vec<(usize, String, String)>,
+    /// Actors who have used their second device.
+    moved: Vec<usize>,
+    messages: usize,
     revoked: Vec<usize>,
     next_operation: usize,
     steps: Vec<Step>,
@@ -194,6 +205,116 @@ impl Picture {
         if talk {
             let everybody: Vec<usize> = (0..self.ordinary).collect();
             self.talk(&everybody, 2500);
+        }
+    }
+    /// The actor moves its newest connection to its second device, keeping
+    /// the newest connection of somebody else it hears.
+    fn relocate(&mut self, actor: usize) {
+        let other = (actor + 1 + self.rng.below(self.ordinary - 1)) % self.ordinary;
+        let (Some(own), Some(retained)) = (
+            self.connections[actor].last().cloned(),
+            self.connections[other].last().cloned(),
+        ) else {
+            return self.connect(actor);
+        };
+        if self.moved.contains(&actor) {
+            return self.probe();
+        }
+        self.moved.push(actor);
+        let taken = self.connections[actor].len()
+            + self
+                .prepared
+                .iter()
+                .filter(|entry| entry.0 == actor)
+                .count();
+        let name = connection_name(actor, taken);
+        let operation = self.operation(actor);
+        self.connections[actor].push(name.clone());
+        self.steps.push(Step {
+            actor,
+            transport: Transport::Http,
+            kind: MOVE.into(),
+            payload: json!({"retained_connid": retained, "as": name}),
+            connection: Some(own),
+            operation: Some(operation),
+            revision: Rev::Current,
+            with_next: false,
+        });
+    }
+    /// Hear every other ordinary member's data stream.
+    fn subscribe_to_data(&mut self, actor: usize) {
+        let Some(own) = self.connections[actor].last().cloned() else {
+            return;
+        };
+        let read: Vec<Value> = (0..self.ordinary)
+            .filter(|other| *other != actor)
+            .filter_map(|other| self.connections[other].last())
+            .map(|name| json!({"strm_id": crate::case::data_stream_name(name)}))
+            .collect();
+        let operation = self.operation(actor);
+        self.steps.push(Step {
+            actor,
+            transport: Transport::Signed,
+            kind: "stream.subscribe".into(),
+            payload: json!({"subscriptions": read}),
+            connection: Some(own),
+            operation: Some(operation),
+            revision: Rev::Current,
+            with_next: false,
+        });
+    }
+    /// One message from `from` to `to`, then `to` reads what arrived.
+    fn message(&mut self, from: usize, to: usize) {
+        let Some(own) = self.connections[from].last().cloned() else {
+            return;
+        };
+        self.messages += 1;
+        let name = format!("m-{}", self.messages);
+        let operation = self.operation(from);
+        self.steps.push(Step {
+            actor: from,
+            transport: Transport::Signed,
+            kind: "message.send".into(),
+            payload: json!({"msg_id": name, "label": crate::case::data_stream_name(&own), "to": [format!("$p{to}")],
+                "content_type": "application/json", "body": format!("{{\"n\":{}}}", self.messages),
+                "reliability": {"mode": "reliable_ordered"}}),
+            connection: Some(own),
+            operation: Some(operation),
+            revision: Rev::None,
+            with_next: false,
+        });
+        self.driver(to, INBOX, json!({"await": [name], "ms": 4000}), None);
+    }
+    /// A started call with data: messages both ways, a device move, messages
+    /// both ways again, and who hears whom.
+    fn data_in_a_call(&mut self) {
+        for actor in 0..self.ordinary {
+            self.subscribe_to_data(actor);
+        }
+        let one = self.rng.below(self.ordinary);
+        let other = (one + 1 + self.rng.below(self.ordinary - 1)) % self.ordinary;
+        self.message(one, other);
+        self.message(other, one);
+        if self.rng.chance(75) {
+            self.talk(&[one], 700);
+            self.talk(&[other], 700);
+            let mover = if self.rng.chance(50) { one } else { other };
+            self.relocate(mover);
+            self.talk(&[one], 700);
+            self.talk(&[other], 700);
+            self.message(one, other);
+            self.message(other, one);
+        }
+    }
+    /// A started call, a move, and who hears whom before and after.
+    fn move_in_a_call(&mut self) {
+        for actor in 0..self.ordinary {
+            self.talk(&[actor], 700);
+        }
+        let mover = self.rng.below(self.ordinary);
+        self.relocate(mover);
+        for actor in 0..self.ordinary {
+            self.talk(&[actor], 700);
         }
     }
     /// A consultant joins, prepares a device, and `source` hands it the call
@@ -639,6 +760,7 @@ pub fn generate(seed: u64, profile: &Profile) -> Case {
     let floor = !early && rng.chance(profile.floor);
     let live = !early && (floor || rng.chance(profile.live_call));
     let consultants = usize::from(floor);
+    let data = live && !floor && rng.chance(profile.data);
     let ordinary = 2 + extras;
     let actors = ordinary + consultants;
     let unscoped = if ordinary > 2 && !early && !floor && rng.chance(25) {
@@ -656,6 +778,8 @@ pub fn generate(seed: u64, profile: &Profile) -> Case {
         operations: Vec::new(),
         consults: Vec::new(),
         prepared: Vec::new(),
+        moved: Vec::new(),
+        messages: 0,
         revoked: Vec::new(),
         next_operation: 0,
         steps: Vec::new(),
@@ -681,10 +805,18 @@ pub fn generate(seed: u64, profile: &Profile) -> Case {
         // In one floor case out of four nobody talks before the handoff:
         // everybody is connected, yet the Session has not started.
         let talk = !(floor && picture.rng.chance(25));
+        if data {
+            let operation = picture.operation(0);
+            picture.driver(0, DATA, json!({}), Some(operation));
+        }
         picture.start_call(talk);
         if floor {
             let source = picture.rng.below(ordinary);
             picture.hand_over(source, ordinary, talk);
+        } else if data {
+            picture.data_in_a_call();
+        } else if picture.rng.chance(profile.moves) {
+            picture.move_in_a_call();
         }
     } else {
         for actor in 0..actors {
@@ -730,7 +862,12 @@ pub fn generate(seed: u64, profile: &Profile) -> Case {
         } else {
             0
         };
-        match picture.rng.weighted(&[10, 26, 22, 5, 10, 16, revoke, 8, 8]) {
+        let relocate = if actor < ordinary && live { 4 } else { 0 };
+        match picture
+            .rng
+            .weighted(&[10, 26, 22, 5, 10, 16, revoke, 8, 8, relocate])
+        {
+            9 => picture.relocate(actor),
             8 => picture.probe(),
             7 => picture.prepare(actor),
             0 => picture.connect(actor),
@@ -773,6 +910,7 @@ pub fn generate(seed: u64, profile: &Profile) -> Case {
         extras,
         consultants,
         unscoped,
+        data,
         steps: picture.steps,
     }
 }

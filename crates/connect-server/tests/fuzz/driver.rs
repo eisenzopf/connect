@@ -3,7 +3,9 @@
 //! clients; credentials are issued and revoked through the fixture's Store
 //! handle exactly as the behaviour tests do.
 use super::*;
-use connect_fuzz::case::{stream_name, ADMIT, CONNECT, KILL, PREPARE, REVOKE, TALK};
+use connect_fuzz::case::{
+    data_stream_name, stream_name, ADMIT, CONNECT, DATA, INBOX, KILL, MOVE, PREPARE, REVOKE, TALK,
+};
 use connect_fuzz::{Case, Finding, Observation, Outcome, Rev, Rules, Snapshot, Step, Transport};
 use tokio::sync::Mutex;
 
@@ -51,7 +53,12 @@ fn full_scope(movements: bool) -> Scope {
 struct Member {
     identity: String,
     participant: String,
-    config: CanonicalClientConfig,
+    /// The device the actor speaks through now (another one after a move).
+    config: std::sync::Mutex<CanonicalClientConfig>,
+    /// A second device of the same person, not yet used: config and endpoint.
+    spare: std::sync::Mutex<Option<(CanonicalClientConfig, String)>>,
+    /// Names of the data messages that reached a device of this actor.
+    inbox: std::sync::Mutex<Vec<String>>,
     signed_scope: Scope,
     http_token: String,
     http_scope: Scope,
@@ -79,6 +86,10 @@ struct World {
     /// Handoff preparations whose offer completed. The host's snapshot does
     /// not list them while they wait.
     prepared: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    /// The case's name of a moved connection -> the name the server gave it.
+    moved: std::sync::Mutex<BTreeMap<String, String>>,
+    /// A data case: every device offers a data stream beside its voice.
+    data: bool,
     /// Somebody left or was revoked: who must be ready is no longer known.
     disturbed: std::sync::atomic::AtomicBool,
 }
@@ -139,6 +150,8 @@ async fn serve(
 }
 
 fn permits(scope: &Scope, kind: &str) -> bool {
+    // A credential names the right to send a message "send".
+    let kind = if kind == "message.send" { "send" } else { kind };
     scope.operations.iter().any(|op| op == "*" || op == kind)
 }
 
@@ -219,6 +232,9 @@ fn resolve(world: &World, value: &Value) -> Value {
                     .map(|member| member.participant.clone())
                     .unwrap_or_else(|| "par_nobody".into()));
             }
+            if let Some(real) = world.moved.lock().unwrap().get(text) {
+                return json!(real);
+            }
             if let Some(operation) = text.strip_prefix("$record:") {
                 return json!(world
                     .records
@@ -269,7 +285,13 @@ async fn snapshot(world: &World) -> Option<(Snapshot, u64)> {
                     item["data"]["connection_id"].as_str(),
                     item["data"]["state"].as_str(),
                 ) {
-                    seen.connections.insert(id.to_owned(), state.to_owned());
+                    let moved = world.moved.lock().unwrap();
+                    let name = moved
+                        .iter()
+                        .find(|(_, real)| real.as_str() == id)
+                        .map(|(alias, _)| alias.clone())
+                        .unwrap_or_else(|| id.to_owned());
+                    seen.connections.insert(name, state.to_owned());
                 }
             }
             _ => {}
@@ -357,8 +379,11 @@ async fn signed_client<'a>(
     slot: &'a mut Option<CanonicalClient>,
 ) -> Result<&'a mut CanonicalClient, Outcome> {
     if slot.is_none() {
-        let opened =
-            tokio::time::timeout(STEP_DEADLINE, CanonicalClient::open(member.config.clone())).await;
+        let opened = tokio::time::timeout(
+            STEP_DEADLINE,
+            CanonicalClient::open(member.config.lock().unwrap().clone()),
+        )
+        .await;
         match opened {
             Ok(Ok(client)) => *slot = Some(client),
             Ok(Err(error)) => return Err(client_error(error)),
@@ -375,6 +400,162 @@ fn retire(slot: &mut Option<CanonicalClient>) {
 }
 
 /// Offer, answer and confirm one audio connection, tolerating every refusal.
+/// What a device of this case can do: PCMU, and JSON data in a data case.
+fn device_capabilities(world: &World) -> Value {
+    let mut can = capabilities();
+    if world.data {
+        can["data_protocols"] = json!(["json"]);
+    }
+    can
+}
+
+/// A device's offer for the connection `name`: its voice, and in a data case
+/// a data stream it writes and reads.
+fn device_offer(world: &World, name: &str) -> Value {
+    let mut offer = offer_payload(&stream_name(name));
+    if world.data {
+        offer["capabilities"] = device_capabilities(world);
+        offer["streams_offered"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+            "id": data_stream_name(name), "kind": "data", "direction": "sendrecv",
+            "codec_preferences": ["json"]}));
+    }
+    offer
+}
+
+fn device_answer(world: &World, callback: &Envelope) -> rvoip_uctp::v2::payloads::ConnectionAnswer {
+    if !world.data {
+        return callback_answer(callback);
+    }
+    let p = &callback.original()["payload"];
+    let streams = p["substrate_setup"]["streams"]
+        .as_array()
+        .map(|all| {
+            all.iter()
+                .map(|s| {
+                    let direction = match s["direction"].as_str() {
+                        Some("sendonly") => "recvonly",
+                        Some("recvonly") => "sendonly",
+                        _ => "sendrecv",
+                    };
+                    json!({"id": s["strm_id"], "kind": s["kind"], "direction": direction, "codec": s["codec"]})
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    serde_json::from_value(
+        json!({"by_participant": p["by_participant"], "substrate": "quic",
+        "capabilities": device_capabilities(world), "streams_answered": streams,
+        "substrate_setup": p["substrate_setup"]}),
+    )
+    .unwrap()
+}
+
+/// Remember a data message that a device of this actor was given.
+fn note(member: &Member, frame: &Envelope) {
+    if matches!(frame.kind(), "operation.updated" | "error" | "ack") {
+        return;
+    }
+    if let Some(name) = frame.original()["payload"]["msg_id"].as_str() {
+        if std::env::var_os("CONNECT_FUZZ_TRACE").is_some() {
+            eprintln!("fuzz message {} as {}", name, frame.kind());
+        }
+        member.inbox.lock().unwrap().push(name.to_owned());
+    }
+}
+
+/// The actor's device reads what the server has sent it so far: one read of
+/// its own, and everything before that read's answer. Repeated until the
+/// awaited messages are there or the time is over.
+async fn inbox(world: &World, member: &Member, step: &Step) -> Outcome {
+    let wanted: Vec<&str> = step.payload["await"]
+        .as_array()
+        .map(|all| all.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let until = tokio::time::Instant::now()
+        + Duration::from_millis(step.payload["ms"].as_u64().unwrap_or(2000).min(10_000));
+    loop {
+        {
+            let mut slot = member.signed.lock().await;
+            if let Ok(client) = signed_client(member, &mut slot).await {
+                let scope = CommandScope {
+                    conversation_id: Some(world.cid.clone()),
+                    ..Default::default()
+                };
+                let asked = client
+                    .send_value(
+                        "operation.get",
+                        json!({"operation_id": "fuzz-inbox"}),
+                        scope,
+                    )
+                    .await;
+                match asked {
+                    Ok(request) => {
+                        let end = tokio::time::Instant::now() + STEP_DEADLINE;
+                        loop {
+                            match tokio::time::timeout_at(end, client.receive()).await {
+                                Ok(Ok(frame)) => {
+                                    note(member, &frame);
+                                    if frame.original()["in_reply_to"] == request.as_str() {
+                                        break;
+                                    }
+                                }
+                                _ => {
+                                    retire(&mut slot);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    Err(_) => retire(&mut slot),
+                }
+            }
+        }
+        let messages = member.inbox.lock().unwrap().clone();
+        let complete = wanted
+            .iter()
+            .all(|name| messages.iter().any(|got| got == name));
+        if complete || tokio::time::Instant::now() >= until {
+            return Outcome::Inbox { messages };
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// The host adds data to the Session's media.
+async fn upgrade(world: &World, member: &Member, step: &Step, topology: u64) -> Outcome {
+    let command = Request {
+        operation_id: step.operation.clone().unwrap_or_else(|| "data".into()),
+        conversation_id: world.cid.clone(),
+        session_id: SESSION.into(),
+        by_participant: None,
+        expected_revision: Some(topology),
+        action: Action::Upgrade {
+            media: vec!["data".into()],
+        },
+    };
+    let mut slot = member.signed.lock().await;
+    let client = match signed_client(member, &mut slot).await {
+        Ok(client) => client,
+        Err(outcome) => return outcome,
+    };
+    match tokio::time::timeout(STEP_DEADLINE, client.session_command(command)).await {
+        Ok(Ok(_)) => Outcome::Done,
+        Ok(Err(error)) => {
+            if !matches!(error, ClientError::Application(_)) {
+                retire(&mut slot);
+            }
+            client_error(error)
+        }
+        Err(_) => {
+            retire(&mut slot);
+            Outcome::Timeout
+        }
+    }
+}
+
 async fn connect(world: &World, member: &Member, step: &Step) -> Outcome {
     let (Some(connection), Some(operation)) = (&step.connection, &step.operation) else {
         return Outcome::NotSent {
@@ -387,7 +568,7 @@ async fn connect(world: &World, member: &Member, step: &Step) -> Outcome {
         Err(outcome) => return outcome,
     };
     let scope = offer_scope(&world.cid, connection, operation);
-    let mut offer = offer_payload(&stream_name(connection));
+    let mut offer = device_offer(world, connection);
     if step.kind == PREPARE {
         offer["handoff_preparation"] = json!({"profile": "connect-handoff-preparation-v1"});
     }
@@ -416,6 +597,7 @@ async fn connect(world: &World, member: &Member, step: &Step) -> Outcome {
                 return last.unwrap_or(Outcome::Timeout);
             }
         };
+        note(member, &frame);
         let wire = frame.original();
         let ours = wire["in_reply_to"] == request.as_str();
         match frame.kind() {
@@ -438,7 +620,7 @@ async fn connect(world: &World, member: &Member, step: &Step) -> Outcome {
             }
             "connection.offer" if wire["connid"] == connection.as_str() => {
                 let answered = client
-                    .answer_connection_offer(&frame, callback_answer(&frame), &scope)
+                    .answer_connection_offer(&frame, device_answer(world, &frame), &scope)
                     .await;
                 if let Err(error) = answered {
                     retire(&mut slot);
@@ -552,12 +734,13 @@ async fn control(
                 return last.unwrap_or(Outcome::Timeout);
             }
         };
+        note(member, &frame);
         let wire = frame.original();
         let ours = wire["in_reply_to"] == request.as_str();
         match frame.kind() {
             "connection.offer" if wire["connid"] == connection.as_str() => {
                 let answered = client
-                    .answer_connection_offer(&frame, callback_answer(&frame), &scope)
+                    .answer_connection_offer(&frame, device_answer(world, &frame), &scope)
                     .await;
                 if let Err(error) = answered {
                     retire(&mut slot);
@@ -690,6 +873,262 @@ async fn talk(world: &World, step: &Step, pre: Option<&Snapshot>) -> Outcome {
             .collect(),
         sent,
     }
+}
+
+/// The operation's record as its submitter reads it over HTTP.
+async fn record(
+    world: &World,
+    member: &Member,
+    operation: &str,
+    connection: &str,
+) -> Option<Value> {
+    let read = async {
+        let mut client = CanonicalHttpClient::open(world.http(&member.http_token)).await?;
+        client
+            .request_value(
+                "operation.get",
+                json!({"operation_id": operation}),
+                CommandScope {
+                    conversation_id: Some(world.cid.clone()),
+                    session_id: None,
+                    connection_id: Some(connection.to_owned()),
+                    operation_id: None,
+                    expected_revision: None,
+                },
+            )
+            .await
+    };
+    let batch = tokio::time::timeout(Duration::from_secs(10), read)
+        .await
+        .ok()?
+        .ok()?;
+    batch
+        .frames
+        .iter()
+        .find(|frame| frame.kind() == "operation.updated")
+        .map(|frame| frame.original()["payload"].clone())
+}
+
+/// A device move, as the device move tests drive one: the command, then the
+/// new device allocates, starts media with the offer it allocated with,
+/// answers the server's parameters, proves that isolated audio reaches it and
+/// confirms. On completion the actor goes on with the new device.
+async fn relocate(world: &World, member: &Member, step: &Step, topology: u64) -> Outcome {
+    use connect_protocol::transitions::{TransitionCommand, TransitionIntent};
+    let (Some(own), Some(operation), Some(alias), Some(retained)) = (
+        &step.connection,
+        &step.operation,
+        step.payload["as"].as_str(),
+        step.payload["retained_connid"].as_str(),
+    ) else {
+        return Outcome::NotSent {
+            why: "a move needs its names".into(),
+        };
+    };
+    let real = |name: &str| {
+        world
+            .moved
+            .lock()
+            .unwrap()
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| name.to_owned())
+    };
+    let Some((config, endpoint)) = member.spare.lock().unwrap().take() else {
+        return Outcome::NotSent {
+            why: "no second device left".into(),
+        };
+    };
+    let own = real(own);
+    let command = TransitionCommand {
+        operation_id: operation.clone(),
+        conversation_id: world.cid.clone(),
+        session_id: SESSION.into(),
+        connection_id: Some(own.clone()),
+        expected_revision: topology,
+        intent: TransitionIntent::Replace {
+            endpoint_id: Some(endpoint.clone()),
+            candidate_connid: None,
+            retained_connid: real(retained),
+            video: None,
+        },
+        payload_extensions: Default::default(),
+    };
+    let put_back = |config: CanonicalClientConfig, endpoint: String| {
+        *member.spare.lock().unwrap() = Some((config, endpoint));
+    };
+    let asked = async {
+        let mut client = CanonicalHttpClient::open(world.http(&member.http_token)).await?;
+        client.transition(command.clone()).await
+    };
+    let root = match tokio::time::timeout(STEP_DEADLINE, asked).await {
+        Ok(Ok(root)) => root,
+        Ok(Err(error)) => {
+            put_back(config, endpoint);
+            return client_error(error);
+        }
+        Err(_) => {
+            put_back(config, endpoint);
+            return Outcome::Timeout;
+        }
+    };
+    let closed = |state: &str| !matches!(state, "accepted" | "preparing" | "ready" | "committing");
+    // The server says when the new device may allocate.
+    let until = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let Some(seen) = record(world, member, operation, &own).await else {
+            return Outcome::Timeout;
+        };
+        if seen["native_replacement_prepared"] == true {
+            break;
+        }
+        let state = seen["state"].as_str().unwrap_or("none");
+        if closed(state) || tokio::time::Instant::now() >= until {
+            return reply(&seen);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let offer = device_offer(world, alias);
+    let work = async {
+        let mut device = CanonicalClient::open(config.clone()).await?;
+        let typed = || serde_json::from_value(offer.clone()).map_err(|_| ClientError::Protocol);
+        device
+            .allocate_native_replacement_target(&command, &root, typed()?)
+            .await?;
+        let (request, scope) = device
+            .begin_native_replacement_media(&command, &root, typed()?)
+            .await?;
+        let mut handle = None;
+        loop {
+            let frame = device.receive().await?;
+            note(member, &frame);
+            let wire = frame.original();
+            match frame.kind() {
+                "connection.answer" if wire["in_reply_to"] == request.as_str() => {
+                    handle = wire["payload"]["substrate_setup"]["streams"][0]["stream_local_id"]
+                        .as_u64()
+                        .and_then(|handle| u16::try_from(handle).ok());
+                }
+                "connection.offer" => {
+                    let response = device.native_replacement_answer(&frame)?;
+                    device
+                        .answer_connection_offer(&frame, response, &scope)
+                        .await?;
+                    break;
+                }
+                "error" if wire["in_reply_to"] == request.as_str() => {
+                    return Ok((device, None, scope, Some(refusal(&wire["payload"]))));
+                }
+                _ => {}
+            }
+        }
+        let readiness = device.native_replacement_readiness()?;
+        let probe = readiness.audio().stream_local_id;
+        // Neutral audio out, and count what comes back on the probe stream.
+        let end = tokio::time::Instant::now() + Duration::from_secs(8);
+        let mut tick = tokio::time::interval(Duration::from_millis(20));
+        let (mut sequence, mut heard) = (1u32, 0u64);
+        while heard < 10 && tokio::time::Instant::now() < end {
+            tokio::select! {
+                _ = tick.tick() => {
+                    use rvoip_uctp::substrate::{pack_rtp_datagram, RtpDatagram, RtpMediaPayload};
+                    if let Ok(packet) = pack_rtp_datagram(&RtpDatagram {
+                        flags: 0,
+                        stream_local_id: probe,
+                        seq: sequence,
+                        rtp: RtpMediaPayload {
+                            payload: vec![0xffu8; 160].into(),
+                            payload_type: readiness.audio().payload_type,
+                            sequence_number: sequence as u16,
+                            timestamp: sequence.wrapping_mul(160),
+                            ssrc: 0x0200_0002,
+                        },
+                    }) {
+                        let _ = device.send_native_media_datagram(&packet);
+                    }
+                    sequence = sequence.wrapping_add(1);
+                }
+                bytes = device.receive_native_media_datagram() => {
+                    let bytes = bytes?;
+                    if rvoip_uctp::substrate::unpack_rtp_datagram(&bytes)
+                        .is_ok_and(|packet| packet.stream_local_id == probe)
+                    {
+                        heard += 1;
+                    }
+                }
+            }
+        }
+        if heard == 0 {
+            return Ok((device, handle, scope, Some(Outcome::Timeout)));
+        }
+        let ready = readiness.with_decoded(heard * 160, None)?;
+        device.confirm_native_replacement_ready(&ready).await?;
+        Ok::<_, ClientError>((device, handle, scope, None))
+    };
+    let (device, handle, scope) = match tokio::time::timeout(Duration::from_secs(30), work).await {
+        Ok(Ok((device, handle, scope, None))) => (device, handle, scope),
+        Ok(Ok((device, _, _, Some(early)))) => {
+            device.close();
+            return match record(world, member, operation, &own).await {
+                Some(seen) if early == Outcome::Timeout => reply(&seen),
+                _ => early,
+            };
+        }
+        Ok(Err(error)) => {
+            // The new device was refused: the move's own record says how
+            // the move ended (bounded by the final read of open operations).
+            return match record(world, member, operation, &own).await {
+                Some(seen) => reply(&seen),
+                None => client_error(error),
+            };
+        }
+        Err(_) => return Outcome::Timeout,
+    };
+    let until = tokio::time::Instant::now() + STEP_DEADLINE;
+    let last = loop {
+        let Some(seen) = record(world, member, operation, &own).await else {
+            device.close();
+            return Outcome::Timeout;
+        };
+        if closed(seen["state"].as_str().unwrap_or("none")) || tokio::time::Instant::now() >= until
+        {
+            break seen;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    if last["state"] == "completed" {
+        let actor = world
+            .members
+            .iter()
+            .position(|other| std::ptr::eq(other, member))
+            .unwrap_or(0);
+        if let Some(connection) = &scope.connection_id {
+            world
+                .moved
+                .lock()
+                .unwrap()
+                .insert(alias.to_owned(), connection.clone());
+        }
+        if let Some(handle) = handle {
+            world
+                .handles
+                .lock()
+                .unwrap()
+                .insert(alias.to_owned(), (actor, handle));
+        }
+        world
+            .stream_revisions
+            .lock()
+            .unwrap()
+            .insert(scope.connection_id.clone().unwrap_or_default(), 1);
+        *member.config.lock().unwrap() = config;
+        let mut slot = member.signed.lock().await;
+        retire(&mut slot);
+        *slot = Some(device);
+    } else {
+        device.close();
+    }
+    reply(&last)
 }
 
 /// The host invites a consultant into the Session and the consultant
@@ -846,7 +1285,10 @@ async fn revoke(world: &World, member: &Member) -> Outcome {
     };
     let store = server.store.clone();
     let admin_token = world.admin.clone();
-    let tokens = [member.http_token.clone(), member.config.credential.clone()];
+    let tokens = [
+        member.http_token.clone(),
+        member.config.lock().unwrap().credential.clone(),
+    ];
     let done = tokio::task::spawn_blocking(move || {
         let admin = store.authenticate(&admin_token)?;
         for token in tokens {
@@ -873,6 +1315,22 @@ async fn step(
 ) -> Observation {
     let member = &world.members[step.actor];
     let topology = pre.as_ref().map(|seen| seen.1).unwrap_or(0);
+    // Later steps name a moved connection as the case does; the server knows
+    // it by the name it chose.
+    let named = step;
+    let mapped = Step {
+        connection: step.connection.as_ref().map(|name| {
+            world
+                .moved
+                .lock()
+                .unwrap()
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| name.clone())
+        }),
+        ..step.clone()
+    };
+    let step = if named.kind == MOVE { named } else { &mapped };
     let in_scope = match (step.is_wire(), step.transport) {
         (false, _) => true,
         (true, Transport::Http) => permits(&member.http_scope, &step.kind),
@@ -882,6 +1340,9 @@ async fn step(
         CONNECT | PREPARE => connect(world, member, step).await,
         TALK => talk(world, step, pre.as_ref().map(|seen| &seen.0)).await,
         ADMIT => admit(world, member, step).await,
+        MOVE => relocate(world, member, step, topology).await,
+        DATA => upgrade(world, member, step, topology).await,
+        INBOX => inbox(world, member, step).await,
         REVOKE => revoke(world, member).await,
         kind if kind.starts_with('@') => Outcome::NotSent {
             why: format!("{kind} is not for this driver"),
@@ -947,7 +1408,12 @@ async fn build(case: &Case) -> World {
     let mut scopes: Vec<Scope> = (0..ordinary)
         .map(|actor| full_scope(!case.unscoped.contains(&actor)))
         .collect();
-    let mut r = room(scopes[1].clone(), scopes[2..].to_vec()).await;
+    let mut r = if case.data {
+        let offer = json!({"audio":["g.711-mu"],"data":["reliable-ordered"]});
+        room_with_offer(scopes[1].clone(), scopes[2..].to_vec(), offer).await
+    } else {
+        room(scopes[1].clone(), scopes[2..].to_vec()).await
+    };
     let store = r.f.server.store.clone();
     let expires = chrono::Utc::now().timestamp() + 3600;
     let mut participants = r.participants.clone();
@@ -1016,7 +1482,41 @@ async fn build(case: &Case) -> World {
     }
     parts.extend(late);
     let mut members = Vec::new();
+    let can: Vec<String> = if case.data {
+        vec!["audio".into(), "data".into()]
+    } else {
+        vec!["audio".into()]
+    };
     for (actor, (identity, config, client)) in parts.into_iter().enumerate() {
+        let device_scope = store.authenticate(&config.credential).unwrap().scope;
+        // A second device for everybody in the room proper, as the device
+        // move tests provision one: same person, own endpoint, own key.
+        let spare = (actor < ordinary).then(|| {
+            identities::provision_native_party(
+                &r.f,
+                &identity,
+                200 + actor,
+                can.clone(),
+                device_scope.clone(),
+                expires,
+            )
+        });
+        // In a data case everybody starts on a device that can carry data.
+        let (config, client) = if case.data && actor < ordinary {
+            client.close();
+            let config = identities::provision_native_party(
+                &r.f,
+                &identity,
+                300 + actor,
+                can.clone(),
+                device_scope.clone(),
+                expires,
+            )
+            .0;
+            (config, None)
+        } else {
+            (config, Some(client))
+        };
         let http_scope = scopes[actor].clone();
         let http_token = store
             .issue(&identity, http_scope.clone(), expires)
@@ -1025,12 +1525,14 @@ async fn build(case: &Case) -> World {
         let signed_scope = store.authenticate(&config.credential).unwrap().scope;
         members.push(Member {
             participant: participants[&identity].clone(),
+            spare: std::sync::Mutex::new(spare),
+            inbox: Default::default(),
             identity,
-            config,
+            config: std::sync::Mutex::new(config),
             signed_scope,
             http_token,
             http_scope,
-            signed: Mutex::new(Some(client)),
+            signed: Mutex::new(client),
             consultant: actor >= ordinary,
         });
     }
@@ -1048,6 +1550,8 @@ async fn build(case: &Case) -> World {
         stream_revisions: Default::default(),
         handles: Default::default(),
         prepared: Default::default(),
+        moved: Default::default(),
+        data: case.data,
         disturbed: Default::default(),
     }
 }

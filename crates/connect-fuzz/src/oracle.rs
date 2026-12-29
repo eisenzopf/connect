@@ -4,7 +4,7 @@
 //! C1 alive, C2 known code, C3 right class of answer, C4 chart admission,
 //! C5 every admitted operation finishes. C7 (restart) reuses C3 and C5 on the
 //! observations made after the restart.
-use crate::case::{stream_name, Case, Rev, Step, Transport, KILL, REVOKE, TALK};
+use crate::case::{stream_name, Case, Rev, Step, Transport, INBOX, KILL, MOVE, REVOKE, TALK};
 use crate::chart::Chart;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,6 +36,8 @@ pub enum Outcome {
     Lost { why: String },
     /// A driver action that worked.
     Done,
+    /// After `@inbox`: the names of the messages that reached the actor.
+    Inbox { messages: Vec<String> },
     /// After `@talk`: the actors who received audible audio.
     Heard {
         listeners: Vec<usize>,
@@ -169,6 +171,89 @@ pub fn check(
         }
         if step.kind == TALK {
             audience(&mut findings, case, &by_step, index, step, seen, &revoked);
+            continue;
+        }
+        // C10: a data message the server accepted for a reader of the
+        // sender's data stream arrives there, once. A message reaches nobody
+        // it was not sent to.
+        if step.kind == INBOX {
+            if let Outcome::Inbox { messages } = &seen.outcome {
+                inbox(
+                    &mut findings,
+                    case,
+                    &by_step,
+                    index,
+                    step,
+                    messages,
+                    &revoked,
+                );
+            }
+            continue;
+        }
+        // C9: a device move with everything it needs completes. The call is
+        // active, the mover's connection and the retained one are ready, the
+        // mover is not revoked and nothing else is in flight.
+        if step.kind == MOVE {
+            let ready = |name: Option<&str>| {
+                name.zip(seen.pre.as_ref()).is_some_and(|(name, pre)| {
+                    pre.session.as_deref() == Some("active")
+                        && pre.connections.get(name).is_some_and(|s| s == "ready")
+                })
+            };
+            let retained = step.payload["retained_connid"].as_str();
+            let own = step.connection.as_deref();
+            let racing = index
+                .checked_sub(1)
+                .is_some_and(|prior| case.steps[prior].with_next);
+            let done =
+                matches!(&seen.outcome, Outcome::Reply { state, .. } if state == "completed");
+            // Nothing else has moved or is moving anybody, and the retained
+            // person has one connection, and the mover have one connection each, so the move is unambiguous.
+            let quiet = !case.steps[..index].iter().enumerate().any(|(at, earlier)| {
+                matches!(
+                    earlier.kind.as_str(),
+                    "session.consult"
+                        | "session.handoff"
+                        | "connection.replace"
+                        | crate::case::PREPARE
+                        | MOVE
+                ) && !matches!(
+                    by_step.get(&at).map(|seen| &seen.outcome),
+                    Some(Outcome::Refused { .. }) | Some(Outcome::NotSent { .. })
+                )
+            });
+            let one = |actor: usize| {
+                seen.pre.as_ref().is_some_and(|pre| {
+                    pre.connections
+                        .iter()
+                        .filter(|(name, state)| owner(name) == Some(actor) && *state == "ready")
+                        .count()
+                        == 1
+                })
+            };
+            let single = retained.and_then(owner).is_some_and(one) && one(step.actor);
+            if ready(own)
+                && quiet
+                && single
+                && ready(retained)
+                && own.and_then(owner) == Some(step.actor)
+                && retained
+                    .and_then(owner)
+                    .is_some_and(|other| other != step.actor)
+                && !revoked.contains(&step.actor)
+                && !racing
+                && !done
+                && !matches!(seen.outcome, Outcome::NotSent { .. })
+            {
+                findings.push(finding(
+                    "C9",
+                    index,
+                    format!(
+                        "a device move with a ready connection of its own and a ready retained one on an active call ended {:?}",
+                        seen.outcome
+                    ),
+                ));
+            }
             continue;
         }
         if !step.is_wire() {
@@ -400,9 +485,52 @@ fn audience(
             _ => {}
         }
     }
+    // The newest handoff that has switched: the target hears only from its
+    // commit on, so a talk after the handoff in which the target heard
+    // something proves the switch. From then on the call belongs to the people
+    // the handoff names (contracts/connect-transitions.md, "A later handoff
+    // consumes the current actual source audience"): source, target and the
+    // owner of the retained connection. Anyone else who heard the retained
+    // person receives nothing and gains no access to the later audience.
+    let mut named: Option<(usize, usize, usize)> = None;
+    for (at, earlier) in prior() {
+        if earlier.kind != "session.handoff" || !admitted(at) {
+            continue;
+        }
+        let target = earlier.payload["target_participant"]
+            .as_str()
+            .and_then(|text| text.strip_prefix("$p"))
+            .and_then(|n| n.parse::<usize>().ok());
+        let retained = earlier.payload["retained_connid"].as_str().and_then(owner);
+        let (Some(target), Some(retained)) = (target, retained) else {
+            continue;
+        };
+        let switched = case.steps[at + 1..index]
+            .iter()
+            .enumerate()
+            .any(|(offset, later)| {
+                later.kind == TALK
+                    && matches!(by_step.get(&(at + 1 + offset)).map(|seen| &seen.outcome), Some(Outcome::Heard { listeners, .. }) if listeners.contains(&target))
+            });
+        if switched || listeners.contains(&target) {
+            named = Some((earlier.actor, target, retained));
+        }
+    }
+    let unnamed = |actor: usize| {
+        named.is_some_and(|(source, target, retained)| {
+            actor != source && actor != target && actor != retained
+        })
+    };
+    let remaining = |actor: usize| {
+        named.is_some_and(|(_, target, retained)| actor == target || actor == retained)
+    };
     for listener in listeners.iter().copied().filter(|l| *l != speaker) {
         let why = if revoked.contains(&listener) {
             Some("its credential was revoked".to_owned())
+        } else if unnamed(listener) && remaining(speaker) {
+            Some("a completed handoff does not name it, so it must receive nothing of the people who remain".to_owned())
+        } else if unnamed(speaker) && remaining(listener) {
+            Some("a completed handoff does not name the speaker, so nothing of it may reach the people who remain".to_owned())
         } else if private
             .as_ref()
             .is_some_and(|people| !people.contains(&person(listener)))
@@ -484,7 +612,32 @@ fn audience(
             "connection.replace",
         ],
     );
-    if ended || speaker_quiet || revoked.contains(&speaker) {
+    if ended || revoked.contains(&speaker) {
+        return;
+    }
+    // The two who remain after a handoff hear each other.
+    if let Some((_, target, retained)) = named {
+        for (one, other) in [(target, retained), (retained, target)] {
+            if speaker == one
+                && listening.contains(&other)
+                && !listeners.contains(&other)
+                && !revoked.contains(&other)
+                && !touched(one, &["connection.update", "connection.end"])
+                && !touched(
+                    other,
+                    &["stream.unsubscribe", "connection.end", "connection.update"],
+                )
+            {
+                findings.push(finding(
+                    "C8",
+                    index,
+                    format!("actor {other} does not hear actor {one}, though a completed handoff names both as the people who remain"),
+                ));
+            }
+        }
+    }
+    // Whom a handoff does not name hears nothing afterwards, by contract.
+    if speaker_quiet || named.is_some() {
         return;
     }
     let ready = |actor: usize| {
@@ -533,6 +686,107 @@ fn audience(
                 "C8",
                 index,
                 format!("actor {listener} heard actor {speaker} before and no longer does, though neither gave a command that ends it"),
+            ));
+        }
+    }
+}
+
+fn inbox(
+    findings: &mut Vec<Finding>,
+    case: &Case,
+    by_step: &BTreeMap<usize, &Observation>,
+    index: usize,
+    step: &Step,
+    messages: &[String],
+    revoked: &std::collections::BTreeSet<usize>,
+) {
+    let reader = step.actor;
+    let me = format!("$p{reader}");
+    let completed = |at: usize| matches!(by_step.get(&at).map(|seen| &seen.outcome), Some(Outcome::Reply { state, .. }) if state == "completed");
+    let prior = || case.steps[..index].iter().enumerate();
+    let sent = |name: &str| {
+        prior().find(|(_, earlier)| {
+            earlier.kind == "message.send" && earlier.payload["msg_id"].as_str() == Some(name)
+        })
+    };
+    for name in messages {
+        let to_me = sent(name).is_some_and(|(_, send)| {
+            send.payload["to"]
+                .as_array()
+                .is_some_and(|to| to.iter().any(|v| v == me.as_str()))
+        });
+        if !to_me {
+            findings.push(finding(
+                "C10",
+                index,
+                format!("message {name} reached actor {reader}, to whom nobody sent it"),
+            ));
+        }
+    }
+    if revoked.contains(&reader) || prior().any(|(_, earlier)| earlier.kind == KILL) {
+        return;
+    }
+    let stops = |actor: usize, from: usize| {
+        case.steps[from..index]
+            .iter()
+            .enumerate()
+            .any(|(offset, earlier)| {
+                let at = from + offset;
+                (earlier.actor == actor
+                    && matches!(
+                        earlier.kind.as_str(),
+                        "stream.unsubscribe" | "connection.end" | "connection.update"
+                    )
+                    && !matches!(
+                        by_step.get(&at).map(|seen| &seen.outcome),
+                        Some(Outcome::Refused { .. }) | Some(Outcome::NotSent { .. })
+                    ))
+                    || (matches!(
+                        earlier.kind.as_str(),
+                        "session.end" | "session.handoff" | "session.consult"
+                    ) && !matches!(
+                        by_step.get(&at).map(|seen| &seen.outcome),
+                        Some(Outcome::Refused { .. }) | Some(Outcome::NotSent { .. })
+                    ))
+            })
+    };
+    for name in step.payload["await"].as_array().into_iter().flatten() {
+        let Some(name) = name.as_str() else { continue };
+        let Some((at, send)) = sent(name) else {
+            continue;
+        };
+        if !completed(at) || revoked.contains(&send.actor) {
+            continue;
+        }
+        // The reader asked, and was told "completed", to read a data stream
+        // of the sender; nobody has ended anything since.
+        let reads = prior().find(|(asked, earlier)| {
+            earlier.actor == reader
+                && earlier.kind == "stream.subscribe"
+                && completed(*asked)
+                && earlier.payload["subscriptions"]
+                    .as_array()
+                    .is_some_and(|all| {
+                        all.iter().any(|one| {
+                            one["strm_id"].as_str().is_some_and(|stream| {
+                                stream.ends_with("-data") && owner(stream) == Some(send.actor)
+                            })
+                        })
+                    })
+        });
+        let Some((since, _)) = reads else { continue };
+        if since > at || stops(reader, since) || stops(send.actor, since) {
+            continue;
+        }
+        let times = messages.iter().filter(|got| got.as_str() == name).count();
+        if times != 1 {
+            findings.push(finding(
+                "C10",
+                index,
+                format!(
+                    "message {name} from actor {} was accepted (completed) and reached actor {reader} {times} times",
+                    send.actor
+                ),
             ));
         }
     }
@@ -697,6 +951,7 @@ mod tests {
             extras: 1,
             consultants: 0,
             unscoped: vec![],
+            data: false,
             steps,
         }
     }
@@ -800,7 +1055,6 @@ mod tests {
     #[test]
     fn c8_a_bystander_who_stops_hearing_is_found() {
         let hears = |stream: &str| json!({"subscriptions": [{"strm_id": stream}]});
-        let handoff = json!({"target_participant": "$p9", "outgoing": "leave"});
         let mut case = case(vec![
             by(
                 0,
@@ -808,10 +1062,9 @@ mod tests {
                 hears("a2-c0-voice"),
             ),
             talk(2),
-            by(1, step("session.handoff", Some("h")), handoff),
+            by(1, step("session.update", Some("u")), json!({})),
             talk(2),
         ]);
-        case.extras = 1;
         let mut after = seen(3, heard(&[]));
         after.pre = Some(Snapshot {
             session: Some("active".into()),
@@ -820,7 +1073,7 @@ mod tests {
         let run = [
             seen(0, reply("completed", "r1")),
             seen(1, heard(&[0])),
-            seen(2, reply("completed", "r2")),
+            seen(2, refused("conflict")),
             after.clone(),
         ];
         assert_eq!(checks(&case, &run), vec!["C8"]);
@@ -829,7 +1082,141 @@ mod tests {
         still[3].outcome = heard(&[0]);
         assert!(checks(&case, &still).is_empty());
         case.steps[2] = by(0, step("stream.unsubscribe", Some("u")), json!({}));
-        assert!(checks(&case, &run).is_empty());
+        let mut gave_up = run.clone();
+        gave_up[2].outcome = reply("completed", "r2");
+        assert!(checks(&case, &gave_up).is_empty());
+    }
+    #[test]
+    fn after_a_handoff_the_unnamed_hear_nothing_and_the_named_hear_each_other() {
+        let hears = |stream: &str| json!({"subscriptions": [{"strm_id": stream}]});
+        // 0 is a bystander, 1 hands the call with caller 2 to consultant 3.
+        let handoff =
+            json!({"target_participant": "$p3", "retained_connid": "a2-c0", "outgoing": "leave"});
+        let mut case = case(vec![
+            by(
+                0,
+                step("stream.subscribe", Some("s0")),
+                hears("a2-c0-voice"),
+            ),
+            by(
+                2,
+                step("stream.subscribe", Some("s2")),
+                hears("a1-c0-voice"),
+            ),
+            talk(2),
+            by(1, step("session.handoff", Some("h")), handoff),
+            talk(3),
+            talk(2),
+            talk(0),
+        ]);
+        case.extras = 2;
+        let listening = |listeners: &[usize]| Outcome::Heard {
+            listeners: listeners.to_vec(),
+            listening: vec![0, 1, 2, 3],
+            sent: vec![0, 1, 2, 3],
+        };
+        let run = |after_target: &[usize], after_caller: &[usize], after_bystander: &[usize]| {
+            [
+                seen(0, reply("completed", "r1")),
+                seen(1, reply("completed", "r2")),
+                seen(2, listening(&[0])),
+                seen(3, reply("accepted", "r3")),
+                seen(4, listening(after_target)),
+                seen(5, listening(after_caller)),
+                seen(6, listening(after_bystander)),
+            ]
+        };
+        // As the contract has it: caller and target hear each other, the
+        // bystander hears nothing and is heard by neither.
+        assert!(checks(&case, &run(&[2], &[3], &[])).is_empty());
+        // The bystander still hears the caller.
+        assert_eq!(checks(&case, &run(&[2], &[0, 3], &[])), vec!["C6"]);
+        // The bystander's voice reaches the target.
+        assert_eq!(checks(&case, &run(&[2], &[3], &[3])), vec!["C6"]);
+        // The target does not hear the caller. (The switch is proven by a
+        // talk in which the target heard something, here the bystander's.)
+        let mut deaf = run(&[2], &[], &[]);
+        deaf[4].outcome = listening(&[2, 3]);
+        assert_eq!(checks(&case, &deaf), vec!["C8"]);
+    }
+    #[test]
+    fn c10_an_accepted_message_arrives_once_and_only_where_it_was_sent() {
+        let mut read = step("stream.subscribe", Some("s"));
+        read.actor = 1;
+        read.connection = Some("a1-c0".into());
+        read.payload = json!({"subscriptions": [{"strm_id": "a0-c0-data"}]});
+        let mut send = step("message.send", Some("m"));
+        send.connection = Some("a0-c0".into());
+        send.payload = json!({"msg_id": "m-1", "to": ["$p1"]});
+        let mut look = step(INBOX, None);
+        look.actor = 1;
+        look.payload = json!({"await": ["m-1"], "ms": 10});
+        let mut other = step(INBOX, None);
+        other.actor = 2;
+        other.payload = json!({"await": [], "ms": 10});
+        let mut case = case(vec![read, send, look, other]);
+        case.extras = 1;
+        let got = |all: &[&str]| Outcome::Inbox {
+            messages: all.iter().map(|name| name.to_string()).collect(),
+        };
+        let run = |sent: Outcome, first: Outcome, second: Outcome| {
+            checks(
+                &case,
+                &[
+                    seen(0, reply("completed", "r")),
+                    seen(1, sent),
+                    seen(2, first),
+                    seen(3, second),
+                ],
+            )
+        };
+        assert!(run(reply("completed", "q"), got(&["m-1"]), got(&[])).is_empty());
+        assert_eq!(
+            run(reply("completed", "q"), got(&[]), got(&[])),
+            vec!["C10"]
+        );
+        assert_eq!(
+            run(reply("completed", "q"), got(&["m-1", "m-1"]), got(&[])),
+            vec!["C10"]
+        );
+        assert_eq!(
+            run(reply("completed", "q"), got(&["m-1"]), got(&["m-1"])),
+            vec!["C10"]
+        );
+        // A recorded failure or a refusal owes no arrival.
+        assert!(run(reply("failed", "q"), got(&[]), got(&[])).is_empty());
+        assert!(run(refused("forbidden"), got(&[]), got(&[])).is_empty());
+    }
+    #[test]
+    fn c9_a_well_formed_move_that_does_not_complete_is_found() {
+        let mut moving = step(MOVE, Some("m"));
+        moving.connection = Some("a0-c0".into());
+        moving.payload = json!({"retained_connid": "a1-c0", "as": "a0-c1"});
+        let case = case(vec![moving]);
+        let pre = |state: &str, retained: &str| {
+            Some(Snapshot {
+                session: Some(state.into()),
+                connections: [
+                    ("a0-c0".to_owned(), "ready".to_owned()),
+                    ("a1-c0".to_owned(), retained.to_owned()),
+                ]
+                .into(),
+            })
+        };
+        let mut seen_move = seen(0, reply("failed", "r"));
+        seen_move.pre = pre("active", "ready");
+        assert_eq!(checks(&case, &[seen_move.clone()]), vec!["C9"]);
+        seen_move.outcome = refused("forbidden");
+        assert_eq!(checks(&case, &[seen_move.clone()]), vec!["C9"]);
+        seen_move.outcome = reply("completed", "r");
+        assert!(checks(&case, &[seen_move.clone()]).is_empty());
+        // Not well formed: the call has not started, or the retained
+        // connection is gone.
+        seen_move.outcome = refused("forbidden");
+        seen_move.pre = pre("negotiating", "ready");
+        assert!(checks(&case, &[seen_move.clone()]).is_empty());
+        seen_move.pre = pre("active", "retired");
+        assert!(checks(&case, &[seen_move]).is_empty());
     }
     #[test]
     fn c6_a_private_consultation_is_not_heard_by_the_held_caller() {

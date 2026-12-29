@@ -181,6 +181,30 @@
         ]
       },
       "revision": "none"
+    },
+    {
+      "actor": 0,
+      "transport": "signed",
+      "kind": "@talk",
+      "payload": {
+        "ms": 700,
+        "speakers": [
+          3
+        ]
+      },
+      "revision": "none"
+    },
+    {
+      "actor": 0,
+      "transport": "signed",
+      "kind": "@talk",
+      "payload": {
+        "ms": 700,
+        "speakers": [
+          0
+        ]
+      },
+      "revision": "none"
     }
   ]
 }

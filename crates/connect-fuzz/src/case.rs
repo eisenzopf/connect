@@ -21,6 +21,18 @@ pub const TALK: &str = "@talk";
 /// accepts. Consultants are in the conversation from the start, but outside
 /// the Session until this step.
 pub const ADMIT: &str = "@admit";
+/// The actor moves `connection` to its second device: the move command with
+/// `retained_connid` from the payload, then the new device allocates, starts
+/// its media, proves that it decodes and confirms. The payload's `as` is the
+/// name later steps use for the new connection (the server chooses the real
+/// one). The outcome is the move operation's final record.
+pub const MOVE: &str = "@move";
+/// The host adds data to the Session's media (a data case's first step).
+pub const DATA: &str = "@data";
+/// The actor's device reads what has arrived so far. The payload's `await`
+/// lists message names it waits for, at most `ms`. The outcome lists every
+/// message that reached any device of this actor since the case began.
+pub const INBOX: &str = "@inbox";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -90,9 +102,16 @@ pub struct Case {
     /// Actors whose credential lacks the movement commands.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unscoped: Vec<usize>,
+    /// Every device can carry data and offers a data stream `<conn>-data`
+    /// beside its voice.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub data: bool,
     pub steps: Vec<Step>,
 }
 
+fn is_false(flag: &bool) -> bool {
+    !*flag
+}
 fn is_zero(n: &usize) -> bool {
     *n == 0
 }
@@ -125,6 +144,9 @@ impl Case {
 /// The connection and stream names an actor's n-th connection uses.
 pub fn connection_name(actor: usize, index: usize) -> String {
     format!("a{actor}-c{index}")
+}
+pub fn data_stream_name(connection: &str) -> String {
+    format!("{connection}-data")
 }
 pub fn stream_name(connection: &str) -> String {
     format!("{connection}-voice")
