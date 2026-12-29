@@ -36,18 +36,18 @@ async fn everyone_leaves(
 }
 
 /// Wait until the public snapshot shows every device Connection retired.
-async fn everyone_away(f: &Fixture, call: &Call) {
+async fn everyone_away(f: &Fixture, call: &Call, expected: &[&str]) {
     on_publication(
         f,
         Duration::from_secs(1),
         "every device retirement",
         || async {
             let current = connections(f, &call.cid).await;
-            let expected = [
-                ("peer-1".to_owned(), "retired".to_owned()),
-                ("source-1".to_owned(), "retired".to_owned()),
-            ];
-            (current == expected).then_some(())
+            current
+                .iter()
+                .map(|(id, state)| (id.as_str(), state.as_str()))
+                .eq(expected.iter().map(|id| (*id, "retired")))
+                .then_some(())
         },
     )
     .await;
@@ -118,7 +118,7 @@ async fn the_session_reports_grace_while_everyone_is_away() {
     assert!(!reconnecting(&f, &before).await);
     let cursor = position(&f, &call.cid).await;
     everyone_leaves(&f, &call, &mut source, &mut peer, &peer_credential).await;
-    everyone_away(&f, &call).await;
+    everyone_away(&f, &call, &["peer-1", "source-1"]).await;
     confirmed_flows(&f, &call, &[]).await;
     let away = session_view(&f, &call.cid).await.unwrap();
     assert_eq!(away.state, "active");
@@ -151,7 +151,7 @@ async fn rejoining_within_the_grace_window_keeps_the_same_session() {
     everyone_leaves(&f, &call, &mut source, &mut peer, &peer_credential).await;
     // The server must have seen every device leave: otherwise "no end" below
     // would prove nothing.
-    everyone_away(&f, &call).await;
+    everyone_away(&f, &call, &["peer-1", "source-1"]).await;
     // The call does not end at once when the last person leaves.
     tokio::time::sleep(Duration::from_millis(500)).await;
     let during = session_view(&f, &call.cid).await.unwrap();
@@ -176,7 +176,7 @@ async fn rejoining_within_the_grace_window_keeps_the_same_session() {
     // deadline, everyone leaves again and a device comes straight back: it must
     // be admitted under a fresh window, not refused or ended by the stale one.
     disconnect_device(&f, &mut source, &f.client.credential, &call.cid, "source-2").await;
-    everyone_away(&f, &call).await;
+    everyone_away(&f, &call, &["peer-1", "source-1", "source-2"]).await;
     connect_device(&mut peer, &call.cid, "peer-2").await;
     assert!(connections(&f, &call.cid)
         .await
@@ -199,7 +199,7 @@ async fn without_a_rejoin_the_session_ends_after_the_grace_window() {
     // begun by then. So the clock starts before the last device leaves.
     let leaving = tokio::time::Instant::now();
     disconnect_device(&f, &mut source, &f.client.credential, &call.cid, "source-1").await;
-    everyone_away(&f, &call).await;
+    everyone_away(&f, &call, &["peer-1", "source-1"]).await;
     tokio::time::sleep(Duration::from_millis(1000)).await;
     assert_ne!(
         session_view(&f, &call.cid).await.unwrap().state,
@@ -310,7 +310,7 @@ async fn a_refused_save_delays_the_end_after_grace_but_never_loses_it() {
     faults.refuse_own_ends(2);
     let before = position(&f, &call.cid).await;
     everyone_leaves(&f, &call, &mut source, &mut peer, &peer_credential).await;
-    everyone_away(&f, &call).await;
+    everyone_away(&f, &call, &["peer-1", "source-1"]).await;
     // Reconciliation releases its publication guard on refusal too.
     on_publication(&f, Duration::from_secs(6), "first refused End", || {
         std::future::ready((faults.refusals_left() < 2).then_some(()))
@@ -348,7 +348,7 @@ async fn a_slow_cleanup_delays_the_end_after_grace_but_never_loses_it() {
     faults.slow_next_cleanup(Duration::from_secs(32));
     let before = position(&f, &call.cid).await;
     everyone_leaves(&f, &call, &mut source, &mut peer, &peer_credential).await;
-    everyone_away(&f, &call).await;
+    everyone_away(&f, &call, &["peer-1", "source-1"]).await;
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_ne!(session_view(&f, &call.cid).await.unwrap().state, "ended");
     let view = eventually(&f, &call.cid, Duration::from_secs(40), |v| {
@@ -375,7 +375,7 @@ async fn coming_back_as_the_time_runs_out_gives_the_call_or_a_clear_end() {
         let (call, mut source, mut peer, peer_credential) = active_call(&f).await;
         let before = position(&f, &call.cid).await;
         everyone_leaves(&f, &call, &mut source, &mut peer, &peer_credential).await;
-        everyone_away(&f, &call).await;
+        everyone_away(&f, &call, &["peer-1", "source-1"]).await;
         tokio::time::sleep(Duration::from_millis(1000 - early)).await;
         let back = offer_device(&mut source, &call.cid, "source-back").await;
         tokio::time::sleep(Duration::from_millis(2500)).await;
@@ -450,7 +450,7 @@ async fn first_audio_after_the_deadline_resumes_the_call_for_an_offer_made_in_ti
     let (call, mut source, mut peer, peer_credential) = active_call(&f).await;
     let before = position(&f, &call.cid).await;
     everyone_leaves(&f, &call, &mut source, &mut peer, &peer_credential).await;
-    everyone_away(&f, &call).await;
+    everyone_away(&f, &call, &["peer-1", "source-1"]).await;
     let handle = silent_device(&mut source, &call.cid, "source-slow")
         .await
         .unwrap();
@@ -483,7 +483,7 @@ async fn an_offer_made_in_time_that_stays_silent_does_not_hold_the_call_for_ever
     let (call, mut source, mut peer, peer_credential) = active_call(&f).await;
     let before = position(&f, &call.cid).await;
     everyone_leaves(&f, &call, &mut source, &mut peer, &peer_credential).await;
-    everyone_away(&f, &call).await;
+    everyone_away(&f, &call, &["peer-1", "source-1"]).await;
     silent_device(&mut source, &call.cid, "source-silent")
         .await
         .unwrap();
