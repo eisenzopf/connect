@@ -266,7 +266,12 @@ fn a_cancelled_consultation_still_completes_on_its_confirmation() {
     f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
+    control::APPLIED_ROW.set(None);
     let done = f.store.complete_native_consultation(&receipt).unwrap();
+    assert_eq!(
+        control::APPLIED_ROW.take(),
+        Some("ORCH-OPERATION/abort-applied")
+    );
     assert_eq!(done.state, OperationState::Completed);
     assert!(!finished_unknown(&f, origin.record_id()));
 }
@@ -348,7 +353,9 @@ fn a_consultation_whose_completion_is_refused_is_completed_from_its_switch() {
             assert_eq!(open.state, OperationState::Preparing, "{reason}");
             assert_eq!(open.effects[0].state, EffectState::Confirmed);
         }
+        control::APPLIED_ROW.set(None);
         let done = f.store.settle_switched_consultation(receipt).unwrap();
+        assert_eq!(control::APPLIED_ROW.take(), Some("ORCH-OPERATION/applied"));
         assert_eq!(done.state, OperationState::Completed);
         assert_eq!(done.problem, None);
         // Nobody was shown to be gone, so the result names the customer too.
@@ -356,6 +363,7 @@ fn a_consultation_whose_completion_is_refused_is_completed_from_its_switch() {
         assert_eq!(kept.as_array().unwrap().len(), 2, "{kept}");
         assert_eq!(get(f, &f.keys[0], "native-consultation"), done);
         let again = f.store.settle_switched_consultation(receipt).unwrap();
+        assert_eq!(control::APPLIED_ROW.take(), None);
         assert_eq!(again, done);
         assert_eq!(f.runtime_session().session.topology_revision, 3);
         let (f, command, key, ..) = consultation_returns::returning(fixture, 3);

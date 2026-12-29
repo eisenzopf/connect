@@ -461,6 +461,28 @@ impl Store {
         ) {
             return Err(conflict());
         }
+        // An issued observation belongs to the exact started plan. A
+        // terminal unknown remains evidence-only, including a late report.
+        if row.record.state == OperationState::Unknown
+            && super::native_control::finished_unknown(&tx, &receipt.record)?
+        {
+            return Err(Error::new(
+                "conflict",
+                "The operation already finished as unknown",
+            ));
+        }
+        super::native_control::applied_consultation(
+            row.record.cancel_requested,
+            row.record.record_id == receipt.record
+                && row.record.command_type == "session.consult"
+                && issued.matches(
+                    &receipt.attempt,
+                    &receipt.effect,
+                    &receipt.hash,
+                    &receipt.runtime,
+                ),
+            issued.started && issued.applied.is_some(),
+        )?;
         // The customer may leave, or lose access, after the switch. The result
         // then doesn't retain them. If one of the pair is gone, the server gives
         // the call back, which is recorded on its own.
