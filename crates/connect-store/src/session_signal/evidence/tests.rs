@@ -458,3 +458,124 @@ async fn a_queue_full_of_reads_releases_the_captured_frame_without_a_commit() {
         .unwrap();
     assert_eq!(actual.finished().unwrap(), done);
 }
+
+// The installed telephone owner and the standalone route share the
+// sip-established journal kind. Neither the runtime handle nor the raw SIP
+// call, registration or account belongs in a durable receipt.
+fn moved_phone(db: &Connection, ids: &IdCodec, channel: &str) {
+    let mut source = fixture();
+    source.targets.clear();
+    let phone = json!({
+        "identity_id":"recipient", "participant_id":"member", "membership_epoch":3,
+        "connection_id":"phone", "generation":17, "route_owner_id":"carrier",
+        "route_credential_id":"private-route", "sip_call_id":"private-dialog",
+        "runtime_connection_id":"private-runtime"
+    });
+    source.targets.insert(
+        "move".into(),
+        Recipient::capture(&phone, "sip-established", Some("private-registration")).unwrap(),
+    );
+    add(
+        db,
+        ids,
+        1,
+        Phase::Admission {
+            mutation_id: "signal".into(),
+            digest: [7; 32],
+        },
+        Change::Open(&source),
+    );
+    add(
+        db,
+        ids,
+        2,
+        Phase::Attempt { original_seq: 1 },
+        Change::Start {
+            target: "move",
+            frame: "phone-frame",
+            channel,
+        },
+    );
+}
+
+#[test]
+fn moved_phone_recovers_only_the_reserved_generation_and_never_reissues_a_tone() {
+    for channel in ["sip-info", "sip-rfc4733"] {
+        let db = journal();
+        let ids = IdCodec::new(&[37; 32]).unwrap();
+        moved_phone(&db, &ids, channel);
+        let writes = db.total_changes();
+        for _ in 0..2 {
+            let receipt = Index::recover(&db, &ids, 1)
+                .unwrap()
+                .find("tenant", "caller", "signal")
+                .unwrap()
+                .unwrap();
+            let phone = &receipt.source.targets["move"];
+            assert_eq!(phone.kind, "sip-established");
+            assert_eq!(phone.generation, 17);
+            assert_eq!(phone.epoch, 3);
+            assert_eq!(phone.route_owner.as_deref(), Some("carrier"));
+            assert!(
+                phone.call_tag.is_some()
+                    && phone.route_tag.is_some()
+                    && phone.registration_tag.is_some()
+            );
+            assert!(phone.credential_tag.is_none());
+            let result = receipt.finished().unwrap();
+            assert_eq!(result.state, OperationState::Unknown);
+            let problem = result.problem.unwrap();
+            let recipients = problem["signal"]["recipients"].as_array().unwrap();
+            assert_eq!(recipients.len(), 1);
+            assert_eq!(recipients[0]["frame_id"], "phone-frame");
+            assert_eq!(recipients[0]["disposition"], "outcome_unknown");
+            assert!(receipt.lock().unwrap().done);
+        }
+        assert_eq!(db.total_changes(), writes);
+    }
+}
+
+#[test]
+fn moved_phone_recovery_refuses_a_native_attempt_and_changed_route_or_dialog() {
+    let ids = IdCodec::new(&[38; 32]).unwrap();
+    let db = journal();
+    moved_phone(&db, &ids, "native");
+    assert!(Index::recover(&db, &ids, 1).is_err());
+    let db = journal();
+    moved_phone(&db, &ids, "sip-info");
+    let original: Vec<u8> = db
+        .query_row(
+            "SELECT body FROM durable_journal_facts WHERE seq=1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let (json, seal) = original.split_at(original.len() - 32);
+    assert!(!std::str::from_utf8(json).unwrap().contains("private-"));
+    for (key, replacement) in [
+        ("generation", json!(18)),
+        ("route_tag", json!("0".repeat(64))),
+        ("call_tag", json!("1".repeat(64))),
+        ("registration_tag", json!("2".repeat(64))),
+    ] {
+        let value: serde_json::Value = serde_json::from_slice(json).unwrap();
+        let target = &value["Open"]["targets"]["move"];
+        let prior = target.get(key).unwrap();
+        assert_ne!(prior, &replacement);
+        // Change exactly one field. Re-encoding the entire map could also
+        // change the byte order and invalidate an otherwise identical fact.
+        let field = format!("\"{key}\":{prior}");
+        let text = std::str::from_utf8(json).unwrap();
+        assert_eq!(text.matches(&field).count(), 1);
+        let mut body = text
+            .replace(&field, &format!("\"{key}\":{replacement}"))
+            .into_bytes();
+        body.extend_from_slice(seal);
+        db.execute(
+            "UPDATE durable_journal_facts SET body=?1 WHERE seq=1",
+            [body],
+        )
+        .unwrap();
+        assert!(Index::recover(&db, &ids, 1).is_err(), "{key}");
+    }
+}
