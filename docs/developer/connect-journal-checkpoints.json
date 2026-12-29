@@ -68,7 +68,7 @@
       ],
       "refs": [
         "contracts/connect-events.md:63",
-        "contracts/connect-events.md:95",
+        "contracts/connect-events.md:99",
         "orchestration/connect.yaml:8861"
       ],
       "variants": [
@@ -118,7 +118,7 @@
         "contracts/sdk-gate-6-api.json:566",
         "orchestration/connect.yaml:6312",
         "orchestration/connect.yaml:6343",
-        "crates/connect-service/src/session_runtime/membership_journal.rs:844",
+        "crates/connect-service/src/session_runtime/membership_journal.rs:847",
         "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:201",
         "crates/connect-service/src/canonical_session_codecs/aggregate/journal.rs:68",
         "crates/connect-service/src/canonical_session_codecs/aggregate/journal.rs:110"
@@ -167,7 +167,7 @@
         "orchestration/connect.yaml:5703",
         "orchestration/connect.yaml:5884",
         "contracts/connect-records.md:3",
-        "crates/connect-service/src/session_runtime/membership_journal.rs:955"
+        "crates/connect-service/src/session_runtime/membership_journal.rs:958"
       ],
       "variants": [
         {
@@ -232,7 +232,7 @@
         "orchestration/connect.yaml:3151",
         "orchestration/connect.yaml:9187",
         "orchestration/connect.yaml:9220",
-        "crates/connect-service/src/session_runtime/offer_journal.rs:260"
+        "crates/connect-service/src/session_runtime/offer_journal.rs:261"
       ],
       "variants": [
         {
@@ -516,16 +516,16 @@
       ],
       "refs": [
         "contracts/connect-operations.md:24",
-        "contracts/device-replacement.md:212",
-        "contracts/device-replacement.md:225",
-        "contracts/device-replacement.md:304",
-        "contracts/device-replacement.md:342",
-        "contracts/device-replacement.md:466",
-        "contracts/device-replacement.md:513",
-        "contracts/device-replacement.md:541",
-        "contracts/device-replacement.md:854",
-        "contracts/device-replacement.md:915",
-        "contracts/device-replacement.md:948",
+        "contracts/device-replacement.md:272",
+        "contracts/device-replacement.md:285",
+        "contracts/device-replacement.md:364",
+        "contracts/device-replacement.md:402",
+        "contracts/device-replacement.md:526",
+        "contracts/device-replacement.md:573",
+        "contracts/device-replacement.md:601",
+        "contracts/device-replacement.md:918",
+        "contracts/device-replacement.md:979",
+        "contracts/device-replacement.md:1012",
         "orchestration/connect.yaml:4579",
         "docs/decisions/018-orchestration-handoff-and-file-contracts.md:49",
         "crates/connect-store/src/transitions/native_replacements/allocation/start/commit.rs:981",
@@ -539,7 +539,7 @@
         "crates/connect-service/src/canonical_media/owner_setup.rs:14",
         "crates/connect-service/src/canonical_media/owner_setup.rs:31",
         "crates/connect-service/src/session_runtime/durable_admission.rs:49",
-        "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle.rs:534",
+        "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle.rs:542",
         "crates/connect-service/src/session_runtime/membership_journal/replacement.rs:115"
       ],
       "variants": [
@@ -830,10 +830,10 @@
         "orchestration/connect.yaml:8110",
         "orchestration/connect.yaml:8138",
         "orchestration/connect.yaml:5107",
-        "contracts/connect-transitions.md:233",
-        "contracts/connect-transitions.md:255",
-        "contracts/connect-transitions.md:172",
-        "contracts/connect-transitions.md:302",
+        "contracts/connect-transitions.md:242",
+        "contracts/connect-transitions.md:264",
+        "contracts/connect-transitions.md:181",
+        "contracts/connect-transitions.md:311",
         "crates/connect-store/src/transitions/consultation_source/join.rs:362",
         "crates/connect-service/src/session_runtime/membership_journal/consultation.rs:10",
         "crates/connect-service/src/session_runtime/membership_journal/consultation.rs:39",
@@ -893,7 +893,7 @@
         "notice"
       ],
       "refs": [
-        "contracts/connect-transitions.md:68",
+        "contracts/connect-transitions.md:77",
         "contracts/connection-handoff.md:71",
         "contracts/connection-handoff.md:85",
         "orchestration/connect.yaml:4617",
@@ -999,7 +999,7 @@
       ],
       "refs": [
         "contracts/connect-audiences.md:9",
-        "contracts/connect-events.md:160",
+        "contracts/connect-events.md:164",
         "orchestration/connect.yaml:3455",
         "orchestration/connect.yaml:8913"
       ],
@@ -1320,7 +1320,7 @@
       "refs": [
         "contracts/connect-events.md:7",
         "contracts/connect-events.md:28",
-        "contracts/connect-events.md:128"
+        "contracts/connect-events.md:132"
       ],
       "variants": [
         {
@@ -1425,9 +1425,9 @@
         "contracts/connect-operations.md:74",
         "contracts/connect-operations.md:171",
         "contracts/connectors/profile-v2.md:65",
-        "contracts/connect-transitions.md:255",
-        "contracts/connect-transitions.md:267",
-        "contracts/device-replacement.md:854"
+        "contracts/connect-transitions.md:264",
+        "contracts/connect-transitions.md:276",
+        "contracts/device-replacement.md:918"
       ],
       "variants": [
         {

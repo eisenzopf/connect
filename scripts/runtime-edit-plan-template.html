@@ -85,7 +85,7 @@ footer{padding:20px 0 48px}.ledger{background:#e2f1eb;padding:16px;border-left:4
 </section>
 <section id="waits">
 <h2>Replace polling with event waits</h2>
-<p>Apply <a href="validation/storage.html#OPS-010">OPS-010</a> and the <a href="../../contracts/connect-operations.md#L220">wait contract</a>. Start with the <a href="../../crates/connect-service/src/canonical_subscriptions.rs#L407">existing subscriber</a>. The inventory below identifies concrete changes. Inspect all caller and adapter branches for the same behavior.</p>
+<p>Apply <a href="validation/storage.html#OPS-010">OPS-010</a> and the <a href="../../contracts/connect-operations.md#L220">wait contract</a>. Start with the <a href="../../crates/connect-service/src/canonical_subscriptions.rs#L430">existing subscriber</a>. The inventory below identifies concrete changes. Inspect all caller and adapter branches for the same behavior.</p>
 <article>
 <ol>
 <li>Register for the exact key and peer generation, including revocation and shutdown. Capture a monotonically increasing notice generation before the authorized read. A readiness signal can change while the operation revision stays constant.</li>

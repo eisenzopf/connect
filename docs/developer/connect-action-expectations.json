@@ -35,7 +35,7 @@
         "contracts/connect-control-v1.md:221",
         "contracts/connect-uctp.md:240",
         "contracts/connect-uctp.md:242",
-        "contracts/connect-transitions.md:150"
+        "contracts/connect-transitions.md:159"
       ],
       "rules": [],
       "boundary": "Continuation has no command of its own. Later Messages and Sessions use their own rules.",
@@ -183,7 +183,7 @@
     "Session.start": {
       "contract": [
         "contracts/connect-events.md:63",
-        "contracts/connect-events.md:95",
+        "contracts/connect-events.md:99",
         "contracts/openapi-canonical-http.json:604",
         "contracts/openapi-canonical-http.json:638",
         "contracts/connect-uctp.md:95"
@@ -257,7 +257,7 @@
     },
     "Session.end": {
       "contract": [
-        "contracts/connect-transitions.md:150",
+        "contracts/connect-transitions.md:159",
         "contracts/openapi-canonical-http.json:613",
         "contracts/openapi-canonical-http.json:620",
         "contracts/connect-records.md:3"
@@ -291,7 +291,7 @@
       "contract": [
         "contracts/connect-audiences.md:8",
         "contracts/connect-uctp.md:243",
-        "contracts/connect-events.md:160",
+        "contracts/connect-events.md:164",
         "contracts/openapi-canonical-http.json:645"
       ],
       "rules": [
@@ -326,8 +326,8 @@
       "contract": [
         "contracts/connect-audiences.md:9",
         "contracts/connect-uctp.md:253",
-        "contracts/connect-events.md:165",
-        "contracts/connect-transitions.md:377"
+        "contracts/connect-events.md:169",
+        "contracts/connect-transitions.md:390"
       ],
       "rules": [
         "ORCH-SESSION-UPDATE/leave",
@@ -357,8 +357,8 @@
     },
     "Participant.take over": {
       "contract": [
-        "contracts/connect-transitions.md:61",
-        "contracts/connect-transitions.md:68",
+        "contracts/connect-transitions.md:70",
+        "contracts/connect-transitions.md:77",
         "contracts/connection-handoff.md:12",
         "contracts/connection-handoff.md:63"
       ],
@@ -388,8 +388,8 @@
     "Participant.hand off": {
       "contract": [
         "contracts/connect-transitions.md:35",
-        "contracts/connect-transitions.md:61",
-        "contracts/connect-transitions.md:68",
+        "contracts/connect-transitions.md:70",
+        "contracts/connect-transitions.md:77",
         "contracts/connection-handoff.md:63",
         "contracts/connection-handoff.md:71",
         "contracts/connection-handoff.md:107"
@@ -431,7 +431,7 @@
         "contracts/connect-uctp.md:248",
         "contracts/connect-transitions.md:21",
         "contracts/native-lifecycle-profile.md:25",
-        "contracts/native-lifecycle-profile.md:73"
+        "contracts/native-lifecycle-profile.md:80"
       ],
       "rules": [
         "ORCH-CONNECTION-PREPARE/offer-reserve",
@@ -456,7 +456,7 @@
       "contract": [
         "contracts/connect-transitions.md:21",
         "contracts/native-lifecycle-profile.md:18",
-        "contracts/native-lifecycle-profile.md:47",
+        "contracts/native-lifecycle-profile.md:52",
         "contracts/connect-media-v2.md:54"
       ],
       "rules": [
@@ -486,7 +486,7 @@
         "contracts/native-codec-profile.md:31",
         "contracts/native-codec-profile.md:40",
         "contracts/webrtc-ice-restart.md:111",
-        "contracts/connect-transitions.md:147"
+        "contracts/connect-transitions.md:156"
       ],
       "rules": [
         "ORCH-RENEGOTIATE/request",
@@ -525,8 +525,8 @@
       "contract": [
         "contracts/uctp-gate-6-requirements.json:6027",
         "contracts/uctp-gate-6-requirements.json:5691",
-        "contracts/connect-events.md:160",
-        "contracts/connect-transitions.md:149"
+        "contracts/connect-events.md:164",
+        "contracts/connect-transitions.md:158"
       ],
       "rules": [
         "ORCH-END/connection.end",
@@ -551,7 +551,7 @@
     "Stream.open": {
       "contract": [
         "contracts/native-lifecycle-profile.md:9",
-        "contracts/native-lifecycle-profile.md:47",
+        "contracts/native-lifecycle-profile.md:52",
         "contracts/connect-audiences.md:66",
         "contracts/atomic-media-subscriptions.md:22"
       ],
@@ -585,7 +585,7 @@
         "contracts/connect-media-v2.md:28",
         "contracts/connect-media-v2.md:36",
         "contracts/native-lifecycle-profile.md:25",
-        "contracts/native-lifecycle-profile.md:32"
+        "contracts/native-lifecycle-profile.md:37"
       ],
       "rules": [],
       "boundary": "Packets and reliable data use installed adapter bindings. Packet processing has no per-frame chart transition.",
@@ -637,8 +637,8 @@
     "Stream.close": {
       "contract": [
         "contracts/openapi-canonical-http.json:244",
-        "contracts/native-lifecycle-profile.md:53",
-        "contracts/native-lifecycle-profile.md:67",
+        "contracts/native-lifecycle-profile.md:60",
+        "contracts/native-lifecycle-profile.md:74",
         "contracts/connect-media-v2.md:28"
       ],
       "rules": [
@@ -1044,7 +1044,7 @@
     "contracts/fixtures/sip_release.json": "4ae7755f9839facf03f25295730afd8fe68d8de84233f993fbca3ed4400e0932"
   },
   "batch_checks_sha256": "a64b595657cb8e18784eba91c21b9f9d7769718f1bb3d6b4e42a9e74ffcce3e7",
-  "journal_sha256": "05a8e4a40b802e9fbd9f7aa4e974553c45e7fba95abc148be386ef209b57d3c4",
+  "journal_sha256": "6a7cf8ac1cf6b746d45af3a6b5fa1e265b39e737f733acce36bb2319ab68009d",
   "transactions_sha256": "ba73175d7ba4980a5781a79a4a776b46bcfdca1b7e1977ff80988f18de8a1dc9",
   "related_rule_flows": {
     "Participant.join": [

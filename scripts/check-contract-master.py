@@ -151,7 +151,7 @@ def normalize(owner,name):
 def supplemental():
     return {
        'Conversation.receipts':('receipt',[(SDK+'application_reads.rs:74','OwnedReads::receipts'),
-           (SERVICE+'lib.rs:1450','Service::execute'),(STORE+'operations/reads.rs:17','Operation::MessageReceipts'),
+           (SERVICE+'lib.rs:1621','Service::execute'),(STORE+'operations/reads.rs:17','Operation::MessageReceipts'),
            (STORE+'recipient_receipts.rs:48','recipient_receipts::page')]),
        'AdministrativeClient.provision':('identity',[(CLIENT+'application/administration.rs:15','provision_with_cancel'),
            (SERVICE+'provisioning.rs:7','Service::execute_provisioning'),(STORE+'provisioning.rs:194','execute_provisioning_with_authority')]),
@@ -173,11 +173,11 @@ AGGREGATE_METHODS=['session.update','operation.status','operation.cancel']
 AGGREGATE_BINDINGS={
     'sdk/python/connect_sdk/sdk_sessions.py:123':'def codec_reconciliation(',
     'sdk/typescript/src/node_sessions.ts:194':'codecReconciliation(',
-    'sdk/typescript/src/browser_sdk.ts:3314':'codecReconciliation(',
+    'sdk/typescript/src/browser_sdk.ts:3365':'codecReconciliation(',
     SDK+'operation.rs:182':'session_codec_reconcile:',
     'sdk/python/connect_sdk/client.py:378':'session_codec_reconcile:',
     'sdk/typescript/src/node_sdk.ts:846':'session_codec_reconcile:',
-    'sdk/typescript/src/browser_sdk.ts:853':'session_codec_reconcile:',
+    'sdk/typescript/src/browser_sdk.ts:854':'session_codec_reconcile:',
     SERVICE+'canonical_session_codecs/aggregate.rs:370':'fn record(',
     SERVICE+'canonical_session_codecs/aggregate/journal.rs:402':'fn cancel(',
 }
@@ -310,8 +310,8 @@ def graph():
         ('Node managed',['sdk/typescript/src/node_sdk.ts:961','sdk/typescript/src/sdk_helper.ts:116']),
         ('Python managed',['sdk/python/connect_sdk/client.py:657','sdk/python/connect_sdk/_sdk_helper.py:145']),
         ('Managed IPC',['crates/connect-server/src/cli/sdk_stdio.rs:139',SDK+'helper/managed.rs:82',SDK+'helper/managed.rs:350',SDK+'helper.rs:274']),
-        ('Browser peer',['sdk/typescript/src/browser_sdk.ts:2296','sdk/typescript/src/browser_sdk.ts:2321','sdk/typescript/src/browser_sdk.ts:1259']),
-        ('Local wait and transport close',['sdk/python/connect_sdk/client.py:694','sdk/typescript/src/browser_sdk.ts:3918']),
+        ('Browser peer',['sdk/typescript/src/browser_sdk.ts:2308','sdk/typescript/src/browser_sdk.ts:2333','sdk/typescript/src/browser_sdk.ts:1260']),
+        ('Local wait and transport close',['sdk/python/connect_sdk/client.py:694','sdk/typescript/src/browser_sdk.ts:3969']),
         ('Explicit Python HTTP',['sdk/python/connect_sdk/sdk_http.py:103'])]:
         add('Adapter/'+label,'SDK transport',label,refs[0],[],['transport'],'Boundary',
             'Check transport-specific support before using the signed native path as evidence.',refs)
@@ -475,7 +475,7 @@ def graph():
             note='CancellationToken is re-exported by the Rust crate. Cancelling a local wait cannot cancel a durable operation.'
             refs=[CLIENT+'sdk.rs:120']
             if name=='wait_cancelled':
-                refs.append('sdk/python/connect_sdk/sdk_types.py:112')
+                refs.append('sdk/python/connect_sdk/sdk_types.py:113')
                 note='An asynchronous local cancellation signal wakes current and late waiters without cancelling the durable operation.'
             bound,flows,state=[],[],'Local'
         elif name=='__aenter__':
@@ -587,7 +587,7 @@ def graph():
                 refs=rows['Rust/Session.codec_reconciliation']['refs']
             elif group=='webrtc_ice_restart':
                 flows=['repair']
-                refs=['sdk/typescript/src/browser_sdk.ts:3943']
+                refs=['sdk/typescript/src/browser_sdk.ts:3994']
             elif group in ('saved_reference','operation_states','operation_semantics','operation_scope'):
                 bound=['operation.status','operation.cancel','operation.reconcile']
                 refs=[SDK+'operation.rs:249',SDK+'operation.rs:557',SDK+'decisions.rs:61']
