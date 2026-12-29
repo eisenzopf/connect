@@ -281,6 +281,16 @@ impl Runtime {
                 .map(|offer| offer.released(&self))
                 .transpose()?
                 .unwrap_or_default();
+            // After confirmed absence on every adapter and release of the
+            // exact negotiation, a lost peer is no longer on this call.
+            // A consultation can be reserving while its writer holds the
+            // journal. It must see the departure before that writer returns.
+            // Neither EOF alone nor a pending explicit End proves release.
+            if succeeded && fact.is_some() && explicit_end.is_none() && !self.stop.is_cancelled() {
+                if let Some(original) = &retirement_notice {
+                    self.media.project_released_peer(&id, original);
+                }
+            }
             let command = explicit_end.as_ref().map(|claim| claim.deadline());
             operation.released(&self, fact.as_ref(), command).await?;
             if let Some(notice) = &retirement_notice {

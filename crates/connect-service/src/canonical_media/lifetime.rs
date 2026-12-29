@@ -72,6 +72,10 @@ impl PhysicalRetirement {
             .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
     }
 
+    fn same_ended_peer(self: &Arc<Self>, current: &Arc<Self>) -> bool {
+        Arc::ptr_eq(self, current) && self.peer_ended()
+    }
+
     pub(super) fn detach(&self) {
         self.detached
             .store(true, std::sync::atomic::Ordering::Release);
@@ -194,6 +198,26 @@ impl Connection {
     }
 }
 impl Policy {
+    /// The native custodian has joined the route and released its exact
+    /// negotiation. Project the device loss without releasing registry or
+    /// journal custody. A later disconnect of the same registration is inert.
+    pub(crate) fn project_released_peer(
+        &self,
+        id: &ConnectionId,
+        original: &Arc<PhysicalRetirement>,
+    ) {
+        let entry = self
+            .entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(id)
+            .filter(|entry| original.same_ended_peer(&entry.physical_retirement))
+            .cloned();
+        if let Some(entry) = entry {
+            self.project_detach(&entry);
+        }
+    }
+
     /// No SQL and no IO grant. Exact current physical binding is independently
     /// retained by the original custodian; a credential successor cannot borrow
     /// a different runtime/generation or revive an expired original lifetime.
@@ -277,6 +301,21 @@ impl Policy {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn projecting_a_joined_route_requires_its_own_physical_end() {
+        let peer = tokio_util::sync::CancellationToken::new();
+        let original = Arc::new(PhysicalRetirement::default());
+        original.bind(&peer);
+        let refreshed = original.clone();
+        let successor = Arc::new(PhysicalRetirement::default());
+        successor.bind(&peer);
+        assert!(!original.same_ended_peer(&refreshed));
+        peer.cancel();
+        assert!(original.same_ended_peer(&refreshed));
+        assert!(!original.same_ended_peer(&successor));
+        assert!(!original.notice().unwrap().is_cancelled());
+    }
+
     #[test]
     fn physical_retirement_is_latched_in_both_orders_and_scoped_to_one_transport() {
         use super::PhysicalRetirement;
