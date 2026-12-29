@@ -4556,12 +4556,6 @@
       "path": "patches/rvoip/connect-sip-udp-datagram-guard-log-rate.patch",
       "sha256": "446f9ca969de255a7b6f3b4e2b82fccbdba345aac73b35a45e347de23a6ace8c",
       "source": "SIP over UDP: the warning about a datagram whose handling panicked is written at most once in ten seconds and carries the number of such datagrams that got no line, so a flood of them does not flood the log."
-    },
-    {
-      "target": "rvoip",
-      "path": "patches/rvoip/connect-successor-opens-its-data-stream.patch",
-      "sha256": "63e1178de46d898999dc1a1eefcf334c74f34010dac8ad08e0c7a58705801cf1",
-      "source": "A device that takes a call over is published with every input closed. Its sound and picture take the gates of the streams they replace; its data stream replaces none, so nothing opened it and every message of the moved device was refused as not ready. The step that hands over the gates now opens the successor's data stream too, when the connection may send data."
     }
   ]
 }
