@@ -279,6 +279,98 @@ impl Fixture {
             .unwrap();
         TaskClient(client)
     }
+    /// One task command of the owner as the server itself answers it on
+    /// `/v1/operations`, with the server's own refusal text.
+    pub async fn owner_task_answer(
+        &self,
+        command: TaskCommand,
+    ) -> Result<TaskOutcome, connect_protocol::Error> {
+        let http = tokio::task::spawn_blocking(|| {
+            reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(std::time::Duration::from_secs(10))
+                .build()
+                .unwrap()
+        })
+        .await
+        .unwrap();
+        let response: connect_protocol::Response = http
+            .post(format!(
+                "http://{}/v1/operations",
+                self.server.http_address.unwrap()
+            ))
+            .bearer_auth(self.owner.credential.clone())
+            .json(&Operation::Task {
+                request: Box::new(TaskRequest::new(command)),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        match response.result? {
+            Outcome::Task(outcome) => Ok(*outcome),
+            _ => panic!("task response"),
+        }
+    }
+    /// One text to everybody in the task's conversation over the HTTP
+    /// interface with the given credential; the answer is the message's ID.
+    pub async fn send_as(
+        &self,
+        credential: ApplicationClientConfig,
+        id: &str,
+        text: &str,
+    ) -> connect_client::Result<String> {
+        let mut client = CanonicalHttpClient::open(credential).await?;
+        Ok(client
+            .send_message(
+                id,
+                &self.conversation,
+                id,
+                connect_client::MessageDraft::text_all(text),
+            )
+            .await?
+            .message_id)
+    }
+    pub async fn owner_send(&self, id: &str, text: &str) -> String {
+        self.send_as(self.application(), id, text).await.unwrap()
+    }
+    pub fn peer_application(&self) -> ApplicationClientConfig {
+        ApplicationClientConfig {
+            endpoint: self.server.http_address.unwrap(),
+            credential: self.peer.credential.clone(),
+            expires_at: chrono::Utc::now() + chrono::Duration::minutes(10),
+            timeout_ms: self.peer.timeout_ms,
+        }
+    }
+    /// Typed task commands of the holder of a local grant, over the
+    /// application interface.
+    pub async fn grant_tasks(&self, grant: &ProtectedTaskGrant) -> TaskClient {
+        TaskClient(
+            ApplicationClient::open(self.application().with_task_grant(grant).unwrap())
+                .await
+                .unwrap(),
+        )
+    }
+    /// The other participant's typed task commands (a reply to a question)
+    /// over the application interface, with that participant's credential.
+    pub async fn peer_tasks(&self) -> TaskClient {
+        let mut client = ApplicationClient::open(ApplicationClientConfig {
+            endpoint: self.server.http_address.unwrap(),
+            credential: self.peer.credential.clone(),
+            expires_at: chrono::Utc::now() + chrono::Duration::minutes(10),
+            timeout_ms: self.peer.timeout_ms,
+        })
+        .await
+        .unwrap();
+        client
+            .negotiate_tasks("connect:reviews@local", Some(&self.conversation))
+            .await
+            .unwrap();
+        TaskClient(client)
+    }
     pub fn revoke_parent(&self) {
         self.server
             .store

@@ -1,10 +1,9 @@
 //! Public callers distinguish a received journal event from nearby message IDs.
 #![allow(clippy::unwrap_used)]
-#[path = "support/mcp_fixture.rs"]
+#[path = "support/task_grant_fixture.rs"]
 mod fixture;
 #[path = "support/mcp_client.rs"]
 mod mcp;
-use connect_client::ConnectClient;
 use connect_protocol::tasks::{TaskCommand, TaskOutcome, TaskPermission};
 use mcp::{call, client, success};
 use serde_json::json;
@@ -41,14 +40,9 @@ async fn received_reply_event_routes_one_follow_up_while_other_ids_are_denied() 
         )
         .await,
     );
-    let mut peer = ConnectClient::open(f.peer.clone()).await.unwrap();
     let cid = &f.task.conversation_id;
-    let question = peer.history(cid, None, 10).await.unwrap().messages[0]
-        .id
-        .clone();
-    peer.negotiate_tasks("connect:reviews@local", Some(cid))
-        .await
-        .unwrap();
+    let question = f.peer_messages().await[0].msg_id.as_str().to_owned();
+    let mut peer = f.peer_tasks().await;
     let TaskOutcome::ReplyAccepted {
         message_id, reply, ..
     } = peer
@@ -88,7 +82,7 @@ async fn received_reply_event_routes_one_follow_up_while_other_ids_are_denied() 
         assert_eq!(result.is_error, Some(true));
         assert_eq!(result.structured_content.unwrap()["code"], "forbidden");
     }
-    assert_eq!(peer.history(cid, None, 10).await.unwrap().messages.len(), 2);
+    assert_eq!(f.peer_messages().await.len(), 2);
     let intended = follow_up(&reply.event_id);
     let accepted = success(call(&mcp, "connect_send", intended.clone()).await);
     assert_eq!(accepted["data"]["status"], "completed");
@@ -96,9 +90,9 @@ async fn received_reply_event_routes_one_follow_up_while_other_ids_are_denied() 
         success(call(&mcp, "connect_send", intended).await),
         accepted
     );
-    let history = peer.history(cid, None, 10).await.unwrap();
-    assert_eq!(history.messages.len(), 3);
-    assert_eq!(history.messages[2].body, "Confirmed indigo-42");
+    let history = f.peer_messages().await;
+    assert_eq!(history.len(), 3);
+    assert_eq!(history[2].body, "Confirmed indigo-42");
     peer.close().await;
     mcp.cancel().await.unwrap();
     f.close().await;
