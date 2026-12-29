@@ -217,16 +217,15 @@ impl Service {
             .get()
             .and_then(|runtime| runtime.session_owner.get())
         {
-            // Client operation IDs are scoped to the authenticated principal.
-            // Handoff cuts and their comparison receipts use the same unique
-            // durable record, even for equal client IDs in one Session.
+            // Both physical move kinds use durable records. Equal client
+            // operation IDs from other principals never select a receipt.
             let record = &observation.record;
-            let key = if record.command_type == "session.handoff" {
-                &record.record_id
-            } else {
-                &record.operation_id
-            };
-            owner.shadow_status(key, record.state);
+            if matches!(
+                record.command_type.as_str(),
+                "session.handoff" | "connection.replace"
+            ) {
+                owner.shadow_status(&record.record_id, record.state);
+            }
         }
         if !observation.record.state.terminal() {
             if let Some(runtime) = self.canonical_runtime.get() {

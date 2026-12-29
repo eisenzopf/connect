@@ -188,10 +188,7 @@ impl Host {
     ) -> Option<connect_session_runtime::CutAttempt> {
         let owner = self.owner.upgrade()?;
         let held = owner.handoff_reservations.lock().ok()?;
-        held.get(record)
-            .map(|(_, attempt)| attempt)
-            .filter(|attempt| attempt.original.as_str() == operation)
-            .cloned()
+        held.get(record)?.for_command(record, operation)
     }
 }
 

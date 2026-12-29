@@ -944,7 +944,7 @@ impl Runtime {
                     } else {
                         shadow.settle(true);
                     }
-                    held_record = Some(shadow.hold_for_record(record.as_str()));
+                    held_record = Some(shadow.hold_for_record(&command.operation_id));
                 }
                 if let Some(consultation) = &context.consultation_record_id {
                     let id = crate::canonical_consultation::live::original(&record)?;

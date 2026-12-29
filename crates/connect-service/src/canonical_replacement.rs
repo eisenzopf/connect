@@ -1115,7 +1115,7 @@ impl Runtime {
             owner,
             root.operator.tenant.as_deref(),
             &root.origin.request().session_id,
-            root.operation_id(),
+            root.origin.record_id(),
             intent.source.as_str(),
             intent.replacement.as_str(),
         ) {

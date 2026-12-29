@@ -464,8 +464,9 @@ impl ShadowReplace {
     /// signed commit. Name the Store record that commit will carry. The
     /// worker that saves it keeps the guard: however that worker ends, the
     /// Session can then be changed and ended again.
-    pub(crate) fn hold_for_record(self: &Arc<Self>, record: &str) -> HeldRecord {
-        self.reserve_for_record(record);
+    pub(crate) fn hold_for_record(self: &Arc<Self>, operation: &str) -> HeldRecord {
+        let record = self.original.as_str();
+        self.reserve_for_record(record, operation);
         HeldRecord {
             shadow: self.clone(),
             record: record.to_owned(),
@@ -473,7 +474,7 @@ impl ShadowReplace {
         }
     }
 
-    fn reserve_for_record(&self, record: &str) {
+    fn reserve_for_record(&self, record: &str, operation: &str) {
         let (Some(owner), Some(attempt)) = (self.owner.upgrade(), self.attempt.get()) else {
             return;
         };
@@ -484,7 +485,14 @@ impl ShadowReplace {
             return;
         }
         if let Ok(mut map) = owner.handoff_reservations.lock() {
-            map.insert(record.to_owned(), (self.slot, attempt.clone()));
+            map.insert(
+                record.to_owned(),
+                HandoffReservation {
+                    slot: self.slot,
+                    attempt: attempt.clone(),
+                    operation: operation.to_owned(),
+                },
+            );
         };
     }
 
@@ -499,7 +507,7 @@ impl ShadowReplace {
             .lock()
             .ok()
             .and_then(|mut map| map.remove(record));
-        if let (false, Some((slot, attempt))) = (committed, held) {
+        if let (false, Some(HandoffReservation { slot, attempt, .. })) = (committed, held) {
             let _ = owner.turn(slot, |s| ((), s.release_handoff_reservation(&attempt)));
             tracing::info!(target: TARGET, original = %self.original, record,
                 "Released the revision a failed handoff reserved");
@@ -571,5 +579,20 @@ impl Drop for HeldRecord {
 impl Drop for ShadowReplace {
     fn drop(&mut self) {
         self.settle(false);
+    }
+}
+
+/// The public operation remains principal-scoped. Only the exact record
+/// and operation may consume this published revision in membership.
+pub(crate) struct HandoffReservation {
+    slot: SlotRef,
+    attempt: CutAttempt,
+    operation: String,
+}
+
+impl HandoffReservation {
+    pub(super) fn for_command(&self, record: &str, operation: &str) -> Option<CutAttempt> {
+        (self.attempt.original.as_str() == record && self.operation == operation)
+            .then(|| self.attempt.clone())
     }
 }

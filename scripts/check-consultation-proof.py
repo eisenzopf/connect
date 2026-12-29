@@ -44,7 +44,7 @@ for _tested in (_BASE, _SUPPLEMENT):
         "77f373fd47a12579273822813a863c9b4c98b4d4024709a1ad24558bc89c54da",
         "review_repairs + version", "Physical owner settles fenced handoffs. Preserve refused returns.")
     REVIEWED_DRIFT[_tested, "crates/connect-session-runtime/src/session/consultation.rs"] = (
-        "fc4e324dd857de77e06ac93298ac47c50ecd58725e56ed0ec82c5032eecaa1f0",
+        "782babce23c7b895e71f651330d64a7c756f20342ef708055a29f67661ece88c",
         "review_repairs + version", "Additional revoked-cut path for an exact reserved follower")
 
 CALLERS = {

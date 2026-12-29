@@ -220,7 +220,7 @@ pub(crate) struct SessionRuntime {
     /// Published roster handoff cuts by Store record, until their signed
     /// commit or failure: the reservation that commit may record.
     pub(crate) handoff_reservations:
-        std::sync::Mutex<std::collections::HashMap<String, (SlotRef, CutAttempt)>>,
+        std::sync::Mutex<std::collections::HashMap<String, shadow_replace::HandoffReservation>>,
 }
 
 /// One attachment as the registry projects it, native or phone: the

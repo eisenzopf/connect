@@ -840,6 +840,39 @@ mod transfer {
     }
 
     #[tokio::test]
+    async fn only_the_published_record_and_its_client_operation_can_consume_the_revision() {
+        let (owner, _) = session();
+        let shadow = ShadowReplace::follow_transfer(
+            &owner,
+            Some("tenant"),
+            "s",
+            "durable-record",
+            "agent",
+            "expert",
+            Disposition::Observe,
+            RoleScope::Session,
+        )
+        .unwrap();
+        assert_eq!(shadow.decide(), Decision::Cut);
+        shadow.store_began_commit();
+        shadow.settle(true);
+        let held = shadow.hold_for_record("client-id");
+        {
+            let reservations = owner.handoff_reservations.lock().unwrap();
+            assert!(!reservations.contains_key("client-id"));
+            let reservation = &reservations["durable-record"];
+            assert!(reservation.for_command("other", "client-id").is_none());
+            assert!(reservation.for_command("durable-record", "other").is_none());
+            let exact = reservation
+                .for_command("durable-record", "client-id")
+                .unwrap();
+            assert_eq!(exact.original, o("durable-record"));
+        }
+        held.committed();
+        assert!(owner.handoff_reservations.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn an_observed_handoff_fences_the_old_speaker_and_keeps_it_receiving() {
         let (owner, slot) = handoff(Disposition::Observe).await;
         let table = owner.route_view(slot).unwrap().current();
