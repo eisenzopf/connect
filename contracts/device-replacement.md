@@ -158,6 +158,11 @@ cannot lend its grant to a revoked old source or extend the original expiry.
 Cancellation, generic worker custody, changed original generations, membership,
 topology and target endpoint revision invalidate the source.
 
+A person other than the one who moves switching a stream of their own off or on
+while the new device is prepared also ends that move: it fails with the problem
+code `conflict`, the old device keeps the call, and the same move asked for
+again under a new operation ID starts from the changed call.
+
 The destination is the original provisioned endpoint, or the endpoint frozen
 with the asserted candidate at admission. It must belong to the same participant
 identity, use a current unrevoked Device, remain verified, support audio and
