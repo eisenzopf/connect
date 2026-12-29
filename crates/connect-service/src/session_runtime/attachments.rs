@@ -11,6 +11,9 @@ pub(crate) struct NativeAttachment {
     pub(crate) slot: SlotRef,
     pub(crate) registered: u64,
     current: AtomicU64,
+    // Only the successfully unlinked registration can attest to the
+    // generation produced by its in-flight detach.
+    detached: std::sync::OnceLock<u64>,
     replacement: Option<OriginalId>,
 }
 
@@ -28,6 +31,7 @@ impl NativeAttachment {
             slot,
             registered: generation,
             current: AtomicU64::new(generation),
+            detached: Default::default(),
             replacement,
         })
     }
@@ -299,14 +303,19 @@ impl SessionRuntime {
                 let old = prior[1].as_ref()?;
                 if s.issued_cut(&attempt.original) != Some(attempt)
                     || entry.origin.runtime_connection_id() != target.as_str()
-                    || bound.snapshot() != (slot, old.generation)
+                    || bound.slot != slot
                     || !entry.origin.handoff_credential_fenced()
                     || self
                         .owners
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())
                         .native(slot, target)
-                        .is_some_and(|live| !Arc::ptr_eq(live, bound))
+                        .map_or_else(
+                            || bound.detached.get() != Some(&old.generation),
+                            |live| {
+                                !Arc::ptr_eq(live, bound) || bound.snapshot().1 != old.generation
+                            },
+                        )
                 {
                     return None;
                 }
@@ -325,17 +334,26 @@ impl SessionRuntime {
                 Ok(more) => effects.extend(more),
                 Err(error) => return (Err(error), effects),
             }
-            let Some(roles) = roles.filter(|_| revoked.is_none()) else {
+            let Some(roles) = roles else {
                 return (Ok(()), effects);
             };
-            if matches!(
-                s.phase(&attempt.original),
-                Some(connect_session_runtime::MovePhase::Alone { .. })
-            ) {
+            let phase = s.phase(&attempt.original);
+            let lost = matches!(phase, Some(connect_session_runtime::MovePhase::Revoked));
+            if lost
+                || matches!(
+                    phase,
+                    Some(connect_session_runtime::MovePhase::Alone { .. })
+                )
+            {
                 let mut owners = self.owners.lock().unwrap_or_else(|p| p.into_inner());
                 for ((id, before), (participant, epoch, role)) in
                     endpoints.into_iter().zip(prior).zip(roles)
                 {
+                    // Revocation still moved the outgoing attachment.
+                    // The incoming role never takes effect in this case.
+                    if lost && id == target {
+                        continue;
+                    }
                     let (Some(old), Some(new), Some(binding)) =
                         (before, s.attachment(id), owners.native(slot, id))
                     else {
@@ -483,6 +501,7 @@ impl SessionRuntime {
             } else {
                 expected
             };
+            let removed = owners.native(slot, connection).cloned();
             if expected.is_some_and(|generation| {
                 // A cut can finish a pending detach after the physical
                 // fence advanced this registration. Only the same Arc can
@@ -498,7 +517,14 @@ impl SessionRuntime {
                 return (Err(RuntimeError::Stale), Vec::new());
             }
             drop(owners);
-            (Ok(()), s.detach_device(connection))
+            let effects = s.detach_device(connection);
+            if let Some((bound, after)) = removed.zip(s.attachment(connection)) {
+                let _ = bound.detached.set(after.generation);
+            }
+            (Ok(()), effects)
         })?
     }
 }
+
+#[cfg(test)]
+mod revoked;

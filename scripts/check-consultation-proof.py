@@ -139,6 +139,10 @@ SETTLED_CALLERS = ADDITIONAL_CALLERS | {
 # Both issued cuts, credential revocation, physical continuity and the
 # historical operation receipt are part of the two-selector binding.
 REVOKED_CALLERS = LINKED_CALLERS | ADDITIONAL_CALLERS | {
+    "crates/connect-service/src/canonical_media/consultation.rs",
+    "crates/connect-store/src/peer_authority/connection_media/session_offer/successor.rs",
+    "crates/connect-store/src/runtime_membership/topology/attempts.rs",
+    "crates/connect-store/src/transitions/rows.rs",
     "crates/connect-service/src/lib.rs",
     "crates/connect-service/src/canonical_handoff/parties.rs",
     "crates/connect-service/src/canonical_media/credential_refresh.rs",
