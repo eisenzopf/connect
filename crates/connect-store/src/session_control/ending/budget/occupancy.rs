@@ -117,6 +117,31 @@ impl Drop for DeliveryDebit {
 }
 
 impl Store {
+    /// Bind once at startup. A full installation can reject a new device
+    /// command before a Session allocates an intent or queues a write. If
+    /// counters are changing, let the ordered writer make the decision.
+    /// This observation never grants capacity or takes a reservation.
+    pub fn device_journal_room(&self) -> Box<dyn Fn() -> Option<u64> + Send + Sync> {
+        let owner = self
+            .require_runtime_owner()
+            .ok()
+            .map(|owner| Arc::downgrade(&owner));
+        let limit = self.limits.journal_events;
+        Box::new(move || {
+            let owner = owner.as_ref()?.upgrade().filter(|owner| owner.current())?;
+            let book = owner.facts().session_budget();
+            let ledger = book.2.try_lock().ok()?;
+            let totals = book.0.try_lock().ok()?;
+            let counts = ledger.counts()?;
+            let (events, _) = ledger.effective(counts.events, counts.receipts).ok()?;
+            match totals.journal_room(events, limit) {
+                Ok(rows) => Some(rows),
+                Err(durable::Error::Busy) => Some(0),
+                Err(_) => None,
+            }
+        })
+    }
+
     /// Called within the exact Store writer transaction. Count the addresses
     /// of the immutable fact, including the sender if they have a delivery.
     pub(crate) fn reserve_journal_deliveries(

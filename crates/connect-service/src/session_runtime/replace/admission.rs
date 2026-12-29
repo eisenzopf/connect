@@ -185,6 +185,18 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 if capacity.kind(&original).is_some() {
                     return Err(ReplaceRefusal::Conflict);
                 }
+                // The writer reserves one terminal delivery per recipient,
+                // including at least the submitter. Keep a known-full
+                // rejection out of both the original index and the Session.
+                let deliveries = u64::from(reserve - 1).max(1);
+                if self
+                    .carriers
+                    .budgets
+                    .journal_room()
+                    .is_some_and(|room| room < deliveries)
+                {
+                    return Err(ReplaceRefusal::Capacity);
+                }
                 capacity
                     .admit(
                         original.clone(),

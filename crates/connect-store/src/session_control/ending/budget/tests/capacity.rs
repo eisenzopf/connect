@@ -239,13 +239,21 @@ fn permits_do_not_outlive_the_rows_of_a_call() {
         n
     };
     room.store.limits.journal_events = used + addressed + 5;
+    let remaining = room.store.device_journal_room();
     let limits = Limits::new(&room.store).unwrap();
+    assert_eq!(remaining(), Some(5));
+    {
+        let _updating = limits.book.totals();
+        assert_eq!(remaining(), None, "no wait on the writer");
+    }
     let mut raw = room.raw();
     let tx = raw.transaction_with_behavior(Immediate).unwrap();
     limits.append(&tx, 1, &[], None).unwrap();
     limits.record_deliveries(1).unwrap();
     // A call's joined, started or left facts arrive.
+    assert_eq!(remaining(), Some(4));
     limits.record_session_deliveries(4).unwrap();
+    assert_eq!(remaining(), Some(0));
     assert!(
         matches!(limits.append(&tx, 1, &[], None), Err(durable::Error::Busy)),
         "work accepted at a full journal"

@@ -77,6 +77,11 @@ pub(crate) trait FreshAuthority: Send + Sync + 'static {
 pub(crate) trait CapacityBudgets: Send + Sync + 'static {
     /// `(journal, receipts)`.
     fn budgets(&self, tenant: &TenantId) -> (Budget, Budget);
+    /// The installation-wide ledger includes work by callers outside this
+    /// service. A missing observation leaves admission to the writer.
+    fn journal_room(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// Fixed budgets, for tests and single-tenant installations.

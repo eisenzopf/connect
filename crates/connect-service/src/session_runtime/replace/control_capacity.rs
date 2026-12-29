@@ -28,6 +28,16 @@ impl ServiceReplacer {
                 "Earlier operation still owns this reservation",
             ));
         }
+        // Every ordinary control needs one acceptance and one finish.
+        if !current_end
+            && self
+                .carriers
+                .budgets
+                .journal_room()
+                .is_some_and(|room| room < 2)
+        {
+            return Err(Error::new("capacity-exceeded", "Control journal is full"));
+        }
         // Retirement of an admitted physical connection is already owed.
         // Hold its exact key like recovered work, even at the limit.
         if current_end {
