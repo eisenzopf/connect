@@ -235,6 +235,28 @@ class NamedEvidence(unittest.TestCase):
             Path(path).write_text(row.format("independent validator; adversarial validator; owner 2026-12-29 project chat 00:23 UTC"))
             self.assertEqual(len(named_evidence.read_exceptions(path)), 1)
 
+    def test_the_runs_record_carries_the_notes_and_a_note_that_points_at_nothing_fails(self):
+        lines, failures = named_evidence.run_notes(str(SCRIPTS.parent))
+        self.assertEqual(failures, [])
+        self.assertTrue(any(line.startswith("RUN NOTE\tcrates/connect-server/tests/behaviour_assistant_written_text.rs\t") for line in lines))
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "scripts" / "fixtures").mkdir(parents=True)
+            (root / "docs" / "engineering").mkdir(parents=True)
+            (root / "crates").mkdir()
+            (root / "crates" / "kept.rs").write_text("")
+            (root / named_evidence.FOLLOW_UPS).write_text("- Hosted assistant: one thing\n")
+            note = root / named_evidence.RUN_NOTES
+            note.write_text("crates/kept.rs\twhy\tHosted assistant: one thing\n")
+            self.assertEqual(named_evidence.run_notes(folder)[1], [])
+            note.write_text("crates/gone.rs\twhy\tHosted assistant: one thing\n")
+            self.assertEqual(named_evidence.run_notes(folder)[1][0].split("\t")[0], "RUN NOTE WITHOUT ITS FILE")
+            note.write_text("crates/kept.rs\twhy\tAnother entry\n")
+            self.assertEqual(named_evidence.run_notes(folder)[1][0].split("\t")[0], "RUN NOTE WITHOUT ITS ENTRY")
+            note.write_text("crates/kept.rs\twhy\n")
+            with self.assertRaises(SystemExit):
+                named_evidence.run_notes(folder)
+
     def test_a_test_no_fault_can_fail_is_printed_as_not_evidence(self):
         signed = "owner 2026-12-29 project chat 00:23 UTC; independent validator; adversarial validator"
         page = named_evidence.NOT_RUN_PAGE
@@ -434,6 +456,17 @@ class NamedEvidence(unittest.TestCase):
             run("git", "checkout", "-q", "--", "kept.txt")
             Path(folder, "new.txt").write_text("c\n")
             self.assertEqual(run("sh", "-c", commands[-1]).returncode, 1)
+        # Not a checkout, or no git at all: the step fails and says so.
+        with tempfile.TemporaryDirectory() as folder:
+            outside = dict(os.environ, GIT_CEILING_DIRECTORIES=str(Path(folder).parent), GIT_DIR=str(Path(folder, "no-such.git")))
+            answer = subprocess.run(["sh", "-c", commands[-1]], cwd=folder, capture_output=True, text=True, env=outside)
+            self.assertEqual(answer.returncode, 1)
+            self.assertIn("git could not say", answer.stdout)
+            os.symlink("/bin/sh", os.path.join(folder, "sh"))  # a PATH with a shell and no git
+            without = subprocess.run(["/bin/sh", "-c", commands[-1]], cwd=folder, capture_output=True, text=True,
+                                     env={"PATH": folder})
+            self.assertEqual(without.returncode, 1)
+            self.assertIn("git could not say", without.stdout)
         whole = (SCRIPTS / "fixtures" / "confirming-run-commands.txt").read_text()
         self.assertNotRegex(whole, r'(?i)known failures? *=|list of known failures\n')
         self.assertIn("It knows no list of known failures.", whole)

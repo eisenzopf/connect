@@ -24,7 +24,9 @@ NOT_NAMING = {"scripts/lib/named_evidence.py", "scripts/check-named-evidence-ran
               # The list of tests required by name is read by its cells (required_by_name): the crate and
               # program cells name the program, the test cell the test. Its reason cell is free text and
               # names nothing, so a sentence there can neither add a program nor hide one.
-              "scripts/fixtures/required-tests-by-name.tsv"}
+              "scripts/fixtures/required-tests-by-name.tsv",
+              # The run's notes explain files that no command names; a note is the opposite of a claim.
+              "scripts/fixtures/confirming-run-notes.tsv"}
 TOKEN = re.compile(r'[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*')
 TESTFILE = re.compile(r'crates/([a-z0-9-]+)/tests/([a-z0-9_]+)\.rs')
 DASHTEST = re.compile(r'--test[ =",\']+([a-z0-9_]+)')
@@ -81,6 +83,34 @@ def checkers_naming(repo, crate, program):
             if program in DASHTEST.findall(text) and (crate in text or "-p" not in text):
                 out.append(os.path.relpath(path, repo))
     return out
+
+
+# What the run's record must say about a test file that no command of the run names: the file, why it is
+# not run, and the entry of the follow-ups page that keeps it ("path<TAB>why<TAB>start of the entry").
+RUN_NOTES = "scripts/fixtures/confirming-run-notes.tsv"
+FOLLOW_UPS = "docs/engineering/gate-6-follow-ups.md"
+
+
+def run_notes(repo):
+    """(lines to print, failures). A note for a file that is gone, or whose entry the follow-ups page does
+    not hold, fails: the record would point at nothing."""
+    path = os.path.join(repo, RUN_NOTES)
+    if not os.path.isfile(path):
+        return [], []
+    page = _read(os.path.join(repo, FOLLOW_UPS)) if os.path.isfile(os.path.join(repo, FOLLOW_UPS)) else ""
+    lines, failures = [], []
+    for number, line in enumerate(_read(path).splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        cols = line.split("\t")
+        if len(cols) != 3 or not all(col.strip() for col in cols):
+            raise SystemExit(f"{path}:{number}: a note reads path<TAB>why<TAB>start of its entry in {FOLLOW_UPS}")
+        lines.append(f"RUN NOTE\t{cols[0]}\tno command of this run names it: {cols[1]}\tkept at {FOLLOW_UPS}: \"{cols[2]}\"")
+        if not os.path.isfile(os.path.join(repo, cols[0])):
+            failures.append(f"RUN NOTE WITHOUT ITS FILE\t{cols[0]}\tremove the note")
+        elif not any(entry.lstrip("- ").startswith(cols[2]) for entry in page.splitlines()):
+            failures.append(f"RUN NOTE WITHOUT ITS ENTRY\t{cols[0]}\t{FOLLOW_UPS} has no entry that starts \"{cols[2]}\"")
+    return lines, failures
 
 
 def must_run(repo):

@@ -32,4 +32,5 @@ python3 scripts/check-named-evidence-ran.py --final --results .local/gate-6/name
 # Very last: no step of the run may have changed a tracked file or left a file that is not ignored (some
 # gate checks rewrite their evidence record when run without arguments; a changed record changes what the
 # final check reads). The final check refuses a tree that is not clean at its start; this refuses one at the end.
-sh -c 'changed=$(git status --porcelain); test -z "$changed" || { echo "FAIL: the run changed the tree:"; echo "$changed"; exit 1; }'
+# Where git cannot answer (the run is not in a checkout, or git is missing) the step fails too: silence is no proof.
+sh -c 'changed=$(git status --porcelain) || { echo "FAIL: git could not say whether the run changed the tree"; exit 1; }; test -z "$changed" || { echo "FAIL: the run changed the tree:"; echo "$changed"; exit 1; }'
