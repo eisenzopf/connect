@@ -4707,7 +4707,7 @@
   }
  },
  "crates/connect-durable/src/transition_capacity.rs": {
-  "sha256": "a270620aabd7f52bda33a905110854493af34ab806b96dfaecc84e33cc6111a9",
+  "sha256": "54792a1c7a3ea7eaa1f224baced959cdfca062fd01e0af70320eef4c756aa112",
   "sites": {
    "16": [
     [
@@ -4728,7 +4728,7 @@
    "281": [
     [
      265,
-     321,
+     325,
      "Tx<'_>::reserve_terminal"
     ],
     [
@@ -4739,33 +4739,33 @@
    "287": [
     [
      265,
-     321,
+     325,
      "Tx<'_>::reserve_terminal"
     ],
     [
      "budget.reserve_replace"
     ]
    ],
-   "344": [
+   "348": [
     [
-     344,
-     346,
+     348,
+     350,
      "Tx<'_>::no_lifetime"
     ],
     []
    ],
-   "363": [
+   "367": [
     [
-     363,
-     379,
+     367,
+     383,
      "Tx<'_>::record_deliveries"
     ],
     []
    ],
-   "425": [
+   "429": [
     [
-     425,
-     445,
+     429,
+     449,
      "Tx<'_>::charge_append"
     ],
     []
@@ -7427,28 +7427,28 @@
   }
  },
  "crates/connect-service/src/canonical_native/running.rs": {
-  "sha256": "c91b54e09f3691030fb41f393a7368d23e2214251b6069e672dd69cceb5a5e60",
+  "sha256": "571e843c2a8de2f0888cefb177d94fd9a0b4635f00c8348129e64d769cf787d1",
   "sites": {
    "31": [
     [
      31,
-     39,
+     40,
      "rejected"
     ],
     []
    ],
-   "95": [
+   "96": [
     [
-     95,
-     182,
+     96,
+     183,
      "Running::start"
     ],
     []
    ],
-   "216": [
+   "217": [
     [
-     216,
-     239,
+     217,
+     240,
      "Running::ready"
     ],
     []

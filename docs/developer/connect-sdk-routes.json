@@ -4837,7 +4837,7 @@
       {
         "layer": "service",
         "fn": "Running::start",
-        "ref": "crates/connect-service/src/canonical_native/running.rs:95",
+        "ref": "crates/connect-service/src/canonical_native/running.rs:96",
         "note": "An accepted Session offer gets one issued device signal. An exact replay returns the original."
       },
       {
@@ -4891,7 +4891,7 @@
       {
         "layer": "service",
         "fn": "Running::ready",
-        "ref": "crates/connect-service/src/canonical_native/running.rs:216",
+        "ref": "crates/connect-service/src/canonical_native/running.rs:217",
         "note": "Complete the original from the observed bindings and readiness."
       },
       {

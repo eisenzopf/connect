@@ -4428,7 +4428,7 @@
             "crates/connect-service/src/canonical_native/attempt.rs:88",
             "crates/connect-service/src/canonical_native/attempt.rs:104",
             "crates/connect-service/src/canonical_native/attempt.rs:138",
-            "crates/connect-service/src/canonical_native/running.rs:123"
+            "crates/connect-service/src/canonical_native/running.rs:124"
           ]
         },
         {
@@ -4454,7 +4454,7 @@
             "crates/connect-session-runtime/src/session/offers.rs:57",
             "crates/connect-session-runtime/src/session/offers.rs:149",
             "crates/connect-session-runtime/src/session/offers.rs:158",
-            "crates/connect-service/src/canonical_native/running.rs:216"
+            "crates/connect-service/src/canonical_native/running.rs:217"
           ]
         },
         {
@@ -4506,7 +4506,7 @@
           ]
         }
       ],
-      "route_sha256": "97ae4ee82323459a7f2b082293e68cf45964840721a80e5c826bf072ac4e24fb"
+      "route_sha256": "210d4c12079267be783fa3a4c4aac1ebba3b70b533529c7636f68ce7870edd8d"
     },
     "connection.update": {
       "stages": [
