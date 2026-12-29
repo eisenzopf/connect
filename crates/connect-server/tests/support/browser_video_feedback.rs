@@ -19,9 +19,7 @@ impl Page {
     async fn open() -> Self {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut files = HashMap::new();
-        let sdk = std::env::var_os("CONNECT_GATE6_TS_DIST")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| root.join("sdk/typescript/dist"));
+        let sdk = installed_sdks::typescript_dist();
         for item in std::fs::read_dir(sdk).unwrap() {
             let item = item.unwrap();
             if item.path().extension().and_then(|e| e.to_str()) != Some("js") {

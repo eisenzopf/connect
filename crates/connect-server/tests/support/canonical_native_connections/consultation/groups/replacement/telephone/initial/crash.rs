@@ -4,6 +4,9 @@ use crate::canonical_native_connections::crash_recovery::{Child, Scratch};
 use serde::{Deserialize, Serialize};
 use std::{fs::File, os::unix::process::ExitStatusExt, process::Stdio};
 
+#[path = "crash/custody.rs"]
+mod custody;
+
 const CHILD: &str = "canonical_native_connections::consultation::groups::replacement::telephone::initial::crash::sip_submission_child";
 const ROOT: &str = "CONNECT_G6_SIP_CRASH_ROOT";
 const PEER: &str = "CONNECT_G6_SIP_CRASH_PEER";
@@ -13,6 +16,8 @@ const ALGORITHM: &str = "CONNECT_G6_SIP_CRASH_ALGORITHM";
 struct Prepared {
     config: CanonicalServerConfig,
     client: CanonicalClientConfig,
+    peer: ClientConfig,
+    admin: String,
     epoch: String,
     installation: String,
     invitation: connect_protocol::session_control::Request,
@@ -87,6 +92,8 @@ async fn sip_submission_child() {
         &Prepared {
             config,
             client: f.client.clone(),
+            peer: f.peer.clone(),
+            admin: f.admin.clone(),
             epoch: f.server.store.runtime_epoch().into(),
             installation: f.server.store.installation_id().unwrap(),
             invitation: invitation.clone(),

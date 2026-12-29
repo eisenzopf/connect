@@ -36,17 +36,18 @@ globalThis.runBrowserFixture=async cfg=>{const reports=[],clients=[];try{
    const participants=await Promise.all(identities.map(value=>room.participants.byIdentity(sdkId(value),options)));
    const readers=[remote.incomingInvitations(options),target.incomingInvitations(options)];
    const invitation=await room.sessions.invite({sessionId:sdkId('handoff-session-'+suffix),to:participants.slice(1).map(p=>p.id),medium:'voice',intent:'synthetic',capabilities:{audio:['opus']}},mutation('invite')),session=(await invitation.wait(options)).value,sessions=[session];
-   for(let i=0;i<2;i++){const hint=(await readers[i].next()).value;assert(hint.session.id===session.id,'incoming handles resolve original invitation');const view=await hint.session.refresh(options),accepted=await hint.session.accept({capabilities:hint.capabilities,expectedTopologyRevision:view.topologyRevision},mutation('accept-'+i));await accepted.wait(options);sessions.push(hint.session);await readers[i].close();}
+   const accept=async i=>{const hint=(await readers[i].next()).value;assert(hint.session.id===session.id,'incoming handles resolve original invitation');const view=await hint.session.refresh(options),accepted=await hint.session.accept({capabilities:hint.capabilities,expectedTopologyRevision:view.topologyRevision},mutation('accept-'+i));await accepted.wait(options);sessions.push(hint.session);await readers[i].close();};
+   await accept(0);
    const media=[];
-   for(let actor=0;actor<3;actor++){
-    if(cfg.wss_audio_probe&&actor===2)continue;
+   const join=async actor=>{
     const input={connectionId:sdkId('handoff-connection-'+actor+'-'+suffix),streams:one({id:sdkId('handoff-audio-'+actor+'-'+suffix),kind:'audio',direction:'sendrecv',codecs:one('opus')}),...(actor===2?{purpose:'handoff-preparation'}:{})};
     const offer=await sessions[actor].connections.offer(input,mutation('offer-'+actor));
     const connection=sessions[actor].connections.byId(input.connectionId),context=new AudioContext(),tone=context.createOscillator(),gain=context.createGain(),sink=context.createMediaStreamDestination();tone.frequency.value=[440,660,880][actor];gain.gain.value=0;tone.connect(gain);gain.connect(sink);tone.start();await context.resume();
     const capture=await connection.capture({audio:true,stream:sink.stream},options),completion=await offer.wait(options),renderer=await connection.render({audio:true},options);
     const item={connection,offer,completion,capture,renderer,context,tone,gain,stream:sink.stream};media.push(item);resources.push(item);
     if(path==='wss-webrtc'){const receiver=rtc.get(connection.id).peer.getReceivers().find(v=>v.track.kind==='audio'),source=context.createMediaStreamSource(new MediaStream([receiver.track])),analyser=context.createAnalyser(),mute=context.createGain();mute.gain.value=0;source.connect(analyser);analyser.connect(mute);mute.connect(context.destination);item.analyser=analyser;}
-   }
+   };
+   await join(0);await join(1);
    for(let actor=0;actor<2;actor++){
     const connection=media[actor].connection,operation=await connection.streams.subscribe({selectors:one({participant:participants[1-actor].id,kinds:one('audio')}),expectedStreamRevision:(await connection.refresh(options)).streamRevision},mutation('subscribe-'+actor));
     await operation.wait(options);
@@ -60,10 +61,14 @@ globalThis.runBrowserFixture=async cfg=>{const reports=[],clients=[];try{
     media[source].gain.gain.value=0;
    };
    if(cfg.wss_audio_probe){
-    await probe(0,[1],'fallback-owner');await probe(1,[0],'fallback-remote');media[1].renderer.pause();assert(media[1].renderer.diagnostics.paused,'fallback renderer pauses');await media[1].renderer.resume();assert(!media[1].renderer.diagnostics.paused,'fallback renderer resumes');await probe(0,[1],'fallback-after-renderer-resume');
+    await accept(1);await probe(0,[1],'fallback-owner');await probe(1,[0],'fallback-remote');media[1].renderer.pause();assert(media[1].renderer.diagnostics.paused,'fallback renderer pauses');await media[1].renderer.resume();assert(!media[1].renderer.diagnostics.paused,'fallback renderer resumes');await probe(0,[1],'fallback-after-renderer-resume');
     const end=await session.end({reasonCode:200,reason:'Owned fallback complete',expectedTopologyRevision:(await session.refresh(options)).topologyRevision},mutation('end'));await end.wait(options);
     reports.push({path,resolutions,observations,decodedPublicAudio:true});continue;
    }
+   // A role change needs an active call: the two people hear each other before
+   // the third accepts, who has no public audio until the handoff.
+   await probe(0,[1],'activation-owner');await probe(1,[0],'activation-remote');assert((await session.refresh(options)).state==='active','decoded audio both ways activates the Session');
+   await accept(1);await join(2);
    for(const [receiver,source,label] of [[0,2,'public-to-prepared'],[2,0,'prepared-to-public']]){
     const connection=media[receiver].connection;let operation,refusal;
     try{operation=await connection.streams.subscribe({selectors:one({participant:participants[source].id,kinds:one('audio')}),expectedStreamRevision:(await connection.refresh(options)).streamRevision},mutation(label));await operation.wait(options);}catch(error){refusal=error;}

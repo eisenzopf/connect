@@ -37,6 +37,10 @@ mod browser_sdk;
 mod enrollment_browser;
 #[path = "support/enrollment_transport.rs"]
 mod enrollment_transport;
+#[path = "support/installed_sdks.rs"]
+mod installed_sdks;
+#[path = "support/journal_facts.rs"]
+mod journal_facts;
 
 struct Hosted {
     f: Fixture,
@@ -438,25 +442,9 @@ fn request(
         challenge_expires_at: chrono::Utc::now().timestamp() + 120,
     }
 }
+/// Credentials, devices, endpoints and signing keys that the journal holds.
 fn counts(h: &Hosted) -> (u64, u64, u64, u64) {
-    let c = rusqlite::Connection::open_with_flags(
-        h.f.server.store.path(),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
-    // What completed enrolments saved: one journal fact each, naming the
-    // credential, the device, the endpoint and the key it made.
-    c.query_row(
-        "SELECT COUNT(json_extract(b,'$.enrollment.decision.completed.credential')),
-                COUNT(json_extract(b,'$.enrollment.decision.completed.device')),
-                COUNT(CASE WHEN json_extract(b,'$.enrollment.decision.completed.credential') IS NOT NULL
-                           THEN json_extract(b,'$.enrollment.endpoint') END),
-                COUNT(json_extract(b,'$.enrollment.decision.completed.key'))
-         FROM (SELECT CAST(body AS TEXT) AS b FROM durable_journal_facts WHERE subject_kind=28)",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-    )
-    .unwrap()
+    journal_facts::Journal::read(h.f.server.store.path()).issued()
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn https_enrollment_admits_real_proofs_all_profiles_and_recovers_after_restart() {

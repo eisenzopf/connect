@@ -1038,7 +1038,10 @@ async fn replacement_with_av_transfer_body(
                         if mcp {
                             Fixture::with_native_mcp(algorithm, 16).await
                         } else {
-                            Fixture::with_native_end_scope(algorithm, 16).await
+                            super::super::sdk_controls::movement_contacts(
+                                Fixture::with_native_end_scope(algorithm, 16).await,
+                            )
+                            .await
                         },
                         (),
                         "codec-target-offer",
@@ -3160,6 +3163,3 @@ async fn production_mcp_device_movement_keeps_decoded_generation_two_audio_origi
         );
     }
 }
-
-
-

@@ -918,13 +918,24 @@ async fn public_sdk_session_controls_use_topology_revision_and_current_scoped_re
             .value;
         let current = upgraded.refresh(options()).await.unwrap();
         assert!(current.media.contains(&sdk::Medium::Video));
-        assert_ne!(current.revision.get(), current.topology_revision.get());
-        // Deliberately encode the wrong family's numeric value to prove the
-        // server refuses it; ordinary callers cannot pass SessionRevision here.
-        let wrong = sdk::TopologyRevision::try_from(current.revision.get()).unwrap();
-        assert!(
-            matches!(solo.end(1000,"stale".into(),wrong,mutation("sessions-wrong-revision")).await,Err(e) if e.certainty==sdk::Certainty::Refused)
-        );
+        // Neither an earlier topology nor one that has not happened passes.
+        // Both revision families still agree here, because nobody was heard;
+        // the handoff scene shows that the state revision is refused as well.
+        for (name, wrong) in [
+            (
+                "sessions-stale-revision",
+                current.topology_revision.get() - 1,
+            ),
+            (
+                "sessions-unreached-revision",
+                current.topology_revision.get() + 1,
+            ),
+        ] {
+            let wrong = sdk::TopologyRevision::try_from(wrong).unwrap();
+            assert!(
+                matches!(solo.end(1000,"stale".into(),wrong,mutation(name)).await,Err(e) if e.certainty==sdk::Certainty::Refused)
+            );
+        }
         let current = solo.refresh(options()).await.unwrap();
         assert_eq!(current.state, "accepted");
 

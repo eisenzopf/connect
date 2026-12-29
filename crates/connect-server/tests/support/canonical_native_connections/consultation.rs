@@ -10,8 +10,12 @@ mod evidence;
 mod record_erasure;
 #[path = "consultation/record_links.rs"]
 mod record_links;
+#[path = "consultation/refusals.rs"]
+mod refusals;
 #[path = "consultation/sdk_controls.rs"]
 mod sdk_controls;
+#[path = "consultation/views.rs"]
+mod views;
 use connect_protocol::transitions::{HoldTreatment, TransitionCommand, TransitionIntent};
 use groups::operation_watch::{observe as observe_control, Need as ControlNeed};
 #[tokio::test]
@@ -325,6 +329,8 @@ enum Auxiliary {
     Dtmf(&'static str),
     Sdk(&'static str),
     Node(&'static str),
+    /// Every SDK reads the views of two participants before the switch.
+    Views,
     Mcp(&'static str),
 }
 #[tokio::test]
@@ -481,6 +487,13 @@ async fn private_candidate_case_with_auxiliary_checks(
             12,
         )
         .await
+    };
+    let f = if matches!(auxiliary, Some(Auxiliary::Node(_))) {
+        sdk_controls::contacts(f).await
+    } else if matches!(auxiliary, Some(Auxiliary::Views)) {
+        sdk_controls::browser_contacts(f).await
+    } else {
+        f
     };
     // The original target must be able to select the consultant by Participant
     // and membership epoch. A later join cannot widen a signed offer's audience.
@@ -877,6 +890,9 @@ async fn private_candidate_case_with_auxiliary_checks(
                     && i["data"]["connection_id"] == "private-consultant"),
             visible
         );
+    }
+    if matches!(auxiliary, Some(Auxiliary::Views)) {
+        views::every_sdk_shows_only_its_own_view(&f, &cid, &participant.participant_id).await;
     }
     let ph = answer.original()["payload"]["substrate_setup"]["streams"][0]["stream_local_id"]
         .as_u64()
@@ -1307,7 +1323,7 @@ async fn private_candidate_case_with_auxiliary_checks(
     for client in probes {
         client.shutdown().await.unwrap();
     }
-    if matches!(auxiliary, Some(Auxiliary::Node(_))) {
+    if matches!(auxiliary, Some(Auxiliary::Node(_) | Auxiliary::Views)) {
         sdk_controls::node_drained(&f).await;
     }
     f.server.shutdown().await.unwrap();

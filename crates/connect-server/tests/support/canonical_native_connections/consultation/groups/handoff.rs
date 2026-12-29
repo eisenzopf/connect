@@ -2,7 +2,7 @@
 use super::*;
 use connect_protocol::transitions::{OutgoingDisposition, RoleScope};
 #[path = "browser_recovery.rs"]
-mod browser_recovery;
+pub(in crate::canonical_native_connections::consultation) mod browser_recovery;
 #[path = "pilot_audio.rs"]
 mod pilot_audio;
 #[cfg(feature = "test-support")]
@@ -478,7 +478,10 @@ async fn handoff_case_with_pilot(
         } else if mcp {
             Fixture::with_native_mcp(algorithm, 16).await
         } else {
-            Fixture::with_native_end_scope(algorithm, 16).await
+            super::super::sdk_controls::movement_contacts(
+                Fixture::with_native_end_scope(algorithm, 16).await,
+            )
+            .await
         };
         let (f, setup) = if let Some(kind) = browser_kind {
             let (f, setup) = browser_recovery::configure(f, kind).await;

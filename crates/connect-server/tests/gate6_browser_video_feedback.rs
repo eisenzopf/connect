@@ -21,5 +21,7 @@ mod canonical_listener_fixture;
 use canonical_listener_fixture::*;
 #[path = "support/browser_video_feedback.rs"]
 mod browser_video_feedback;
+#[path = "support/installed_sdks.rs"]
+mod installed_sdks;
 #[path = "support/canonical_webtransport_media/identities.rs"]
 mod media_fixture;

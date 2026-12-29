@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""G6-070: every promised method and behaviour on every SDK surface.
+
+--check compares the table in scripts/lib/sdk_parity.py with the contract and
+the sources. A run installs the Node and Python packages, builds the server
+tests and runs each test of the table once. A cell without a passed test is
+unresolved, whatever the reason, and any unresolved cell fails the run. The
+result says on which platform it was made; only the native Linux ARM64 profile
+can count for acceptance, and this program never records acceptance itself.
+"""
+import argparse
+from collections import Counter
+import concurrent.futures
+import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / 'scripts/lib'), str(ROOT / 'sdk/tests')]
+import sdk_parity as parity  # noqa: E402
+
+BINARIES = sorted({test.binary for test in parity.TESTS.values()})
+
+
+def digest(path):
+    with Path(path).open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def git(*command):
+    return subprocess.check_output(['git', *command], cwd=ROOT, text=True).strip()
+
+
+def build(output):
+    """The test programs and the helper, by the name that Cargo reports."""
+    command = ['cargo', 'test', '--locked', '--no-run', '--features', 'test-support', '-p', 'connect-server',
+               '--bin', 'connect', '--message-format=json-render-diagnostics']
+    for binary in BINARIES:
+        command += ['--test', binary]
+    with (output / 'build.log').open('w') as log:
+        built = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=log, text=True)
+    assert built.returncode == 0, f'The build failed, see {output / "build.log"}'
+    programs = {}
+    for line in built.stdout.splitlines():
+        if line.startswith('{') and (value := json.loads(line)).get('reason') == 'compiler-artifact' and value.get('executable'):
+            programs[value['target']['name']] = value['executable']
+    assert set(BINARIES) <= set(programs), sorted(set(BINARIES) - set(programs))
+    return programs
+
+
+def packages(output, build_python, ffmpeg):
+    """Install both packages outside the checkout's import paths."""
+    from prepare_codec_fixtures import prepare as codecs
+    from prepare_native_consumer import digest as file_digest, prepare as node
+    from prepare_python_native_consumer import prepare as python
+    media = codecs(output / 'codec', ffmpeg)
+    kit = node(output / 'node', ROOT / 'dist/gate-6' / output.name)
+    # The wheel is kept under dist by the name of this folder.
+    wheel = python(output / f'python-{output.name}', build_python)
+    files = {'NODE_CONSUMER': kit['consumer'], 'NODE_HTTPS_CONSUMER': kit['https_consumer'],
+             'NODE_ADMIN_CONSUMER': kit['administrative_consumer'], 'NODE_CONSULT_CONSUMER': kit['consultation_consumer'],
+             'NODE_MOVEMENT_CONSUMER': kit['movement_consumer'], 'NODE_CUSTODY_CONSUMER': kit['custody_consumer'],
+             'NODE_VIEW_CONSUMER': kit['view_consumer'], 'BROWSER_CONSUMER': kit['browser_consumer'],
+             'TS_DIST': str(Path(kit['consumer']).parent / 'node_modules/@rudeless/connect/dist'),
+             'PYTHON': wheel['python'], 'PYTHON_CONSUMER': wheel['consumer'],
+             'PYTHON_MOVEMENT_CONSUMER': wheel['movement_consumer'], 'PYTHON_ADMIN_CONSUMER': wheel['administrative_consumer'],
+             'PYTHON_CONSULT_CONSUMER': wheel['consultation_consumer'], 'PYTHON_CUSTODY_CONSUMER': wheel['custody_consumer'],
+             'PYTHON_VIEW_CONSUMER': wheel['view_consumer']}
+    environment = {f'CONNECT_GATE6_{name}': str(ROOT / path) for name, path in files.items()}
+    environment |= {'CONNECT_GATE6_INSTALLED_SDKS': '1', 'CONNECT_GATE6_AV_FIXTURES': str(output / 'codec'),
+                    'CONNECT_GATE6_FFMPEG': media['ffmpeg'], 'CONNECT_GATE6_ICE_DIAGNOSTICS': '1',
+                    # Unoptimized test futures outgrow the default test thread.
+                    'RUST_MIN_STACK': '67108864'}
+    archive = ROOT / kit['archive']
+    return environment, {'npm_archive_sha256': file_digest(archive), 'installed_node_sha256': kit['installed_dist_sha256'],
+                         'python_wheel_sha256': wheel.get('wheel_sha256')}
+
+
+def inventory(programs):
+    """The full path of every test function in the programs that were built."""
+    paths = {}
+    for binary in BINARIES:
+        listed = subprocess.check_output([programs[binary], '--list'], cwd=ROOT, text=True, timeout=60)
+        for path in re.findall(r'^(\S+): test$', listed, re.M):
+            paths.setdefault((binary, path.rsplit('::', 1)[-1]), []).append(path)
+    return paths
+
+
+def run_one(programs, paths, environment, output, key, function):
+    test = parity.TESTS[key]
+    found = paths.get((test.binary, function), [])
+    result = {'lane': key, 'function': function, 'passed': False}
+    if len(found) != 1:
+        return result | {'reason': f'{len(found)} tests of this name were built'}
+    artifacts = output / 'artifacts' / f'{key}-{function}'
+    artifacts.mkdir(parents=True)
+    log = output / 'logs' / f'{key}-{function}.log'
+    settings = {name: value.replace('{artifacts}', str(artifacts)) for name, value in test.environment.items()}
+    command = [programs[test.binary], found[0], '--exact', '--include-ignored', '--nocapture', '--test-threads=1']
+    started = datetime.datetime.now(datetime.timezone.utc)
+    with log.open('w') as stream:
+        try:
+            code = subprocess.run(command, cwd=ROOT, env=environment | settings, stdout=stream, stderr=subprocess.STDOUT,
+                                  timeout=test.seconds).returncode
+        except subprocess.TimeoutExpired:
+            code = 'deadline'
+    text = log.read_text(errors='replace')
+    counts = re.findall(r'^test result: ok\. (\d+) passed; 0 failed; 0 ignored;', text, re.M)
+    return result | {'passed': code == 0 and counts == ['1'], 'exit': code, 'log_sha256': digest(log),
+                     'seconds': round((datetime.datetime.now(datetime.timezone.utc) - started).total_seconds(), 1)}
+
+
+def table(results):
+    """Resolve every cell. Only a lane whose tests all passed counts."""
+    # Counting successes alone would let a duplicate stand in for a missing test.
+    observed = {key: Counter() for key in parity.TESTS}
+    for result in results:
+        observed[result['lane']][result['function'], result['passed']] += 1
+    whole = {key for key, test in parity.TESTS.items()
+             if observed[key] == Counter((function, True) for function in test.functions)}
+    rows = {}
+    for name, surface, cell in parity.cells():
+        lanes = cell.lanes.split() if isinstance(cell, parity.Unsupported) else cell
+        if isinstance(cell, parity.Excluded):
+            state = {'state': 'excluded', 'reason': cell.reason}
+        elif isinstance(cell, parity.Gap):
+            state = {'state': 'unresolved', 'reason': cell.reason}
+        elif missing := sorted(set(lanes) - whole):
+            state = {'state': 'unresolved', 'reason': 'not passed: ' + ', '.join(missing)}
+        else:
+            state = {'state': 'shown', 'lanes': list(lanes)}
+            if isinstance(cell, parity.Unsupported):
+                state |= {'state': 'refused as unsupported', 'reason': cell.reason}
+        rows.setdefault(name, {})[surface] = state
+    return rows
+
+
+def verdict(states, unchanged):
+    """A run proves the parity of one commit: every cell, on that source alone."""
+    return unchanged and not states['unresolved']
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--check', action='store_true', help='only compare the table with the contract and the sources')
+    parser.add_argument('--output', type=Path, help='a new folder under .local for logs and result.json')
+    parser.add_argument('--lane', action='append', choices=sorted(parity.TESTS), help='run only these lanes; the rest stays unresolved')
+    parser.add_argument('--jobs', type=int, default=1, help='tests at the same time')
+    parser.add_argument('--build-python', type=Path, default=Path(sys.executable), help='Python with the pinned setuptools and wheel')
+    arguments = parser.parse_args()
+    problems = parity.problems(ROOT)
+    for problem in problems:
+        print('problem:', problem)
+    for name, surface, reason in parity.gaps():
+        print(f'gap: {name} / {surface}: {reason}')
+    if problems:
+        return 1
+    if arguments.check:
+        print(f'SDK parity table: {len(parity.METHODS)} methods, {len(parity.SURFACES)} surfaces, '
+              f'{len(list(parity.cells()))} cells, {len(parity.functions())} tests, {len(parity.gaps())} gaps')
+        return 0
+    if not arguments.output:
+        parser.error('a run needs --output')
+    output = arguments.output.resolve()
+    if not output.is_relative_to((ROOT / '.local').resolve()) or output.exists():
+        parser.error('Use a new folder under .local')
+    ffmpeg = shutil.which('ffmpeg')
+    assert ffmpeg, 'FFmpeg with libvpx is required'
+    for name in ('logs', 'artifacts'):
+        (output / name).mkdir(parents=True)
+    commit, clean = git('rev-parse', 'HEAD'), not git('status', '--porcelain')
+    installed, hashes = packages(output, arguments.build_python, Path(ffmpeg))
+    programs = build(output)
+    environment = dict(os.environ) | installed
+    environment.setdefault('CONNECT_GATE6_NODE', shutil.which('node') or 'node')
+    chosen = [(key, function) for key, function in parity.functions() if not arguments.lane or key in arguments.lane]
+    paths = inventory(programs)
+    with concurrent.futures.ThreadPoolExecutor(arguments.jobs) as pool:
+        jobs = [pool.submit(run_one, programs, paths, environment, output, *test) for test in chosen]
+        results = []
+        for job in concurrent.futures.as_completed(jobs):
+            results.append(job.result())
+            print('passed' if results[-1]['passed'] else 'FAILED', results[-1]['function'], flush=True)
+    rows = table(results)
+    states = Counter(state['state'] for line in rows.values() for state in line.values())
+    native = platform.system() == 'Linux' and platform.machine() == 'aarch64'
+    unchanged = clean and git('rev-parse', 'HEAD') == commit and not git('status', '--porcelain')
+    report = {'schema': 'connect-gate6-sdk-parity/1', 'task': 'G6-070', 'commit': commit,
+              'source_unchanged': unchanged,
+              'platform': f'{platform.system()} {platform.machine()}', 'preparation_only': not native,
+              'acceptance_recorded': False, 'packages': hashes,
+              'programs': {name: digest(programs[name]) for name in (*BINARIES, 'connect') if name in programs},
+              'cells': dict(states), 'passed': verdict(states, unchanged), 'table': rows,
+              'tests': sorted(results, key=lambda result: (result['lane'], result['function']))}
+    (output / 'result.json').write_text(json.dumps(report, indent=2) + '\n')
+    for name, line in rows.items():
+        for surface, state in line.items():
+            if state['state'] == 'unresolved':
+                print(f'unresolved: {name} / {surface}: {state["reason"]}')
+    if not unchanged:
+        print('source changed: the checkout had local changes or moved during the run, so it proves no commit')
+    print(f'{dict(states)}; {output / "result.json"}')
+    return 0 if report['passed'] else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

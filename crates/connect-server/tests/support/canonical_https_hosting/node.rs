@@ -164,44 +164,54 @@ async fn run(algorithm: &str) {
         .unwrap()
         .unwrap()
         .success());
-    let database = rusqlite::Connection::open_with_flags(
-        &h.f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
-    for (table, key, id, expected) in [
-        ("messages", "id", "node-https-original-message", 1),
-        ("operations", "operation_id", "node-https-original-send", 1),
-        ("messages", "id", "node-https-forbidden-message", 0),
-        ("operations", "operation_id", "node-https-forbidden-send", 0),
-    ] {
-        let count: u64 = database
-            .query_row(
-                &format!("SELECT COUNT(*) FROM {table} WHERE {key}=?1"),
-                [id],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(count, expected);
-    }
-    let (count, event_id): (u64, String) = database.query_row("SELECT COUNT(*),MIN(j.id) FROM visible_journal j JOIN operations o ON o.record_id=?1 WHERE j.recipient=o.owner_id AND j.conversation_id=o.conversation_id AND j.kind='message' AND j.message_id='node-https-original-message' AND json_extract(j.data_json,'$.operation_id')=o.operation_id AND o.operation_id='node-https-original-send' AND o.command_type='send' AND o.state='completed'", [initial["record_id"].as_str().unwrap()], |row|Ok((row.get(0)?,row.get(1)?))).unwrap();
-    assert_eq!(count, 1);
+    use crate::sdk_handles::journal;
+    let envelope = journal::sent(
+        &h.f,
+        room.id().as_str(),
+        "node-https-original-send",
+        "node-https-original-message",
+    );
     assert_eq!(
-        initial["event_id_sha256"],
-        hex::encode(sha2::Sha256::digest(event_id.as_bytes()))
+        envelope["change"]["actor"]["identity"],
+        h.f.client.identity_id
+    );
+    journal::absent(
+        &h.f,
+        "node-https-forbidden-send",
+        Some("node-https-forbidden-message"),
     );
     // Acceptance creates one queued journal fact, never delivery/read evidence.
-    let queued: u64 = database.query_row("SELECT COUNT(*) FROM message_receipts WHERE message_id='node-https-original-message' AND participant_id=?1 AND membership_epoch=?2 AND channel='native' AND delivery_id=?1 AND kind='queued' AND provenance='journal'",rusqlite::params![recipient.id.as_str(),recipient.membership_epoch],|row|row.get(0)).unwrap();
-    assert_eq!(queued, 1);
-    let delivered: u64 = database
-        .query_row(
-            "SELECT COUNT(*) FROM message_receipts WHERE message_id='node-https-original-message' AND kind IN ('delivered','read')",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(delivered, 0);
-    drop(database);
+    let reader = h.f.server.store.authenticate(&h.f.peer.credential).unwrap();
+    let Outcome::MessageReceipts(kept) =
+        h.f.server
+            .store
+            .execute(
+                &reader.credential_id,
+                &Operation::MessageReceipts {
+                    conversation_id: room.id().as_str().into(),
+                    message_id: "node-https-original-message".into(),
+                    after: None,
+                    limit: 100,
+                },
+            )
+            .unwrap()
+    else {
+        panic!("receipt outcome")
+    };
+    let [queued] = kept.receipts.as_slice() else {
+        panic!("one receipt: {:?}", kept.receipts)
+    };
+    let queued = serde_json::to_value(queued).unwrap();
+    for (field, expected) in [
+        ("participant_id", json!(recipient.id.as_str())),
+        ("membership_epoch", json!(recipient.membership_epoch)),
+        ("channel", json!("native")),
+        ("delivery_id", json!(recipient.id.as_str())),
+        ("state", json!("queued")),
+        ("provenance", json!("journal")),
+    ] {
+        assert_eq!(queued[field], expected, "{field}");
+    }
     native.close(options()).await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {

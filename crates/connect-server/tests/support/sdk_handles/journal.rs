@@ -102,6 +102,27 @@ pub(crate) fn mutations(f: &Fixture, mutation: &str) -> u64 {
         .unwrap()
 }
 
+/// Everything that one caller-named mutation left in the journal, oldest
+/// first: its acceptance, each attempt on the media and its answer.
+pub(crate) fn changes(f: &Fixture, mutation: &str) -> Vec<Value> {
+    let db =
+        Connection::open_with_flags(&f.config.database, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let mut query = db
+        .prepare(
+            "SELECT x.body FROM durable_journal_facts a JOIN durable_journal_facts x
+             ON x.original_seq=a.seq WHERE a.mutation_id=?1 AND a.seq=a.original_seq ORDER BY x.seq",
+        )
+        .unwrap();
+    let rows = query
+        .query_map([mutation], |row| row.get::<_, Vec<u8>>(0))
+        .unwrap();
+    rows.map(|body| {
+        let mut envelope: Value = serde_json::from_slice(&body.unwrap()).unwrap();
+        envelope["change"].take()
+    })
+    .collect()
+}
+
 /// One message sent over a data stream: a single completed command with a
 /// single effect, and a single stored message that holds exactly `expected`.
 pub(crate) fn native_data(

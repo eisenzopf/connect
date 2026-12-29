@@ -175,14 +175,7 @@ async fn exercise(recording_failure: bool) {
                 .err()
                 .unwrap();
             assert_eq!(error.kind, sdk::ErrorKind::Conflict);
-            let rows: u64 = db
-                .query_row(
-                    "SELECT count(*) FROM operations WHERE operation_id='selection-busy'",
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            assert_eq!(rows, 0);
+            assert_eq!(journal::mutations(&f, "selection-busy"), 0);
             db.execute_batch("DROP TRIGGER isolated_selection_record_failure")
                 .unwrap();
         }
@@ -349,8 +342,17 @@ async fn exercise(recording_failure: bool) {
             .unwrap()
             .is_none());
         fresh.close(options()).await.unwrap();
-        let effect:(u64,u64)=db.query_row("SELECT count(*),max(attempt) FROM operation_effects WHERE operation_record_id=(SELECT record_id FROM operations WHERE operation_id='selection-start')",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-        assert_eq!(effect, (1, 1));
+        assert_eq!(journal::mutations(&f, "selection-start"), 1);
+        let kept = journal::changes(&f, "selection-start");
+        let attempts = kept.iter().filter(|c| !c["Issue"].is_null()).count();
+        let answers: Vec<_> = kept
+            .iter()
+            .map(|c| &c["Device"]["Result"])
+            .filter(|r| !r.is_null())
+            .collect();
+        assert_eq!(attempts, 1, "{kept:?}");
+        assert_eq!(answers.len(), 1, "{kept:?}");
+        assert_eq!(answers[0]["state"], "Succeeded");
         println!("SDK selection media {algorithm}: both SDK peers, decoded audio loud={loud},video pixels={pixels},unsubscribe absence,route restoration,noop,replay one effect,recording_failure={recording_failure}");
         source
             .end(
