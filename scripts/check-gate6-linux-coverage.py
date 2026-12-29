@@ -97,6 +97,24 @@ SUPPLEMENT = {
 }
 
 
+# These links supplement the original plan. Keep development evidence
+# separate from qualification and distinguish unsatisfied conditions.
+CURRENT = {
+    'G6-038': ('Grace and connected presence', 'v0.1.1.md#linux-application-and-takeover-checks'),
+    'G6-039': ('Moved telephone consultation still open', '../developer/moved-phone-controls.md'),
+    'G6-040': ('Measured native switch and audio interruptions', 'v0.1.1.md#linux-application-and-takeover-checks'),
+    'G6-041': ('Movement, lost replies and return to native', 'v0.1.1.md#linux-application-and-takeover-checks'),
+    'G6-047': ('Restart and uncertain submission', 'v0.1.1.md#linux-application-and-takeover-checks'),
+    'G6-058': ('Four focused exercises required before the 16 Linux cells',
+               '../developer/gate-6-matrix-execution.md#status-after-the-session-runtime-migration'),
+    'G6-070': ('Installed package evidence by revision', 'v0.1.1.md#installed-sdk-evidence'),
+    'G6-094': ('Independent client component results', 'v0.1.1.md#linux-application-and-takeover-checks'),
+    'G6-097': ('Platform exclusions and outstanding Linux requirements',
+               '../engineering/gate-6-tests-not-ported.md#linux-arm64-platform-decisions'),
+    'G6-103': ('Outstanding master entries', 'v0.1.1-review.md'),
+}
+
+
 def task_sources(task):
     # The plan mixes filenames and free-form checkpoint notes. Never publish
     # machine-local paths. The source plan retains the full historical record.
@@ -119,9 +137,15 @@ def task_sources(task):
     return f'<details><summary>Recorded checks, contracts and reports ({len(refs)})</summary><ul>{links}</ul></details>'
 
 
+def verify_observations(run, checks):
+    for name, expected in run.get("observations", {}).items():
+        found = [check.get("facts", {}) for check in checks if check["name"] == name]
+        require(len(found) == 1 and expected.items() <= found[0].items(), f"Observed facts differ for {name}")
+
+
 def journey(directory=None):
     raw = (OUTPUT.parent / "v0.1.1-journey.json").read_bytes()
-    require(hashlib.sha256(raw).hexdigest() == "79c3fe22896146bfd8c280042224030fb86a038582cdb262936c0f2f0e8cd001", "Review the reference run")
+    require(hashlib.sha256(raw).hexdigest() == "6ed10a87a46539a4995dd909c140674fb16b7bf46020c2329cefb21ff057631c", "Review the reference run")
     data = json.loads(raw)
     links = {}
     for name, run in data["results"].items():
@@ -138,12 +162,15 @@ def journey(directory=None):
                     and result["browser_version"] == run["browser"] and result["node"] == run["node"]
                     and result["stopped"] and all(stop["code"] == 0 for stop in result["stopped"])
                     and [c["name"] for c in result["checks"]] == run["checks"], name)
+            verify_observations(run, result["checks"])
         for task in run["tasks"]:
             require(run["script"] in SUPPLEMENT[int(task[3:])][1], "Wrong journey binding")
             links.setdefault(task, []).append(
                 f'<details><summary>{escape(name)} · {len(run["checks"])} checks passed at {data["source"][:9]}</summary>'
                 '<p>Local simulated peers. The full task remains open.</p><ul>'
-                + ''.join(f'<li>{escape(check)}</li>' for check in run["checks"]) + '</ul></details>')
+                + ''.join(f'<li>{escape(check)}</li>' for check in run["checks"]) + '</ul>'
+                + ''.join(f'<p>{escape(check)} · <code>{escape(json.dumps(facts))}</code></p>'
+                          for check, facts in run.get("observations", {}).items()) + '</details>')
     return links
 
 
@@ -228,6 +255,9 @@ The original plan retains historical platforms. This review targets Linux ARM64.
             out.append(f'<section id="{key}"><strong>{label} · {escape(row["title"])}</strong><p>{escape(proof)}</p>')
             out.append(' '.join(f'<a href="#{k}">{k}</a>' for k in links))
             if title == "Tasks":
+                if key in CURRENT:
+                    description, path = CURRENT[key]
+                    out.append(f'<p><a href="{path}">{escape(description)}</a></p>')
                 out.append(task_sources(row))
                 out.extend(runs.get(key, []))
             out.append('</section>')

@@ -117,7 +117,23 @@
         "the-app-reported-only-the-pages-line-ending-at-the-change"
       ],
       "passed": true,
-      "task_complete": false
+      "task_complete": false,
+      "observations": {
+        "cancelled": {
+          "organizerWithoutOwnerMs": 102,
+          "ownerWithoutOrganizerMs": 52
+        },
+        "the-owners-phone-takes-the-call-beside-the-organizers": {
+          "organizerWithoutOwnerMs": 139,
+          "ownerWithoutOrganizerMs": 0,
+          "keyToPhoneMs": 96
+        },
+        "the-two-phones-keep-speaking": {
+          "ms": 73004,
+          "organizerWithoutOwnerMs": 43,
+          "ownerWithoutOrganizerMs": 43
+        }
+      }
     },
     "continuity": {
       "tasks": [
@@ -136,7 +152,14 @@
         "a-further-restart-repeats-nothing-and-calls-work"
       ],
       "passed": true,
-      "task_complete": false
+      "task_complete": false,
+      "observations": {
+        "a-lost-answer-is-looked-up-under-its-original-id": {
+          "submission": "uncertain",
+          "state": null,
+          "arrived": 0
+        }
+      }
     }
   }
 }

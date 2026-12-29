@@ -55,3 +55,23 @@ class Gate6Coverage(unittest.TestCase):
                        dict(sha256=evidence.PHONE_AFTER)):
             with self.assertRaises(ValueError):
                 evidence.phone_review({**binding, **change}, source)
+
+    def test_revocation_source_must_recover_the_reviewed_file_exactly(self):
+        proof = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'check-linux-transaction-proof.py'))
+        evidence = proof['evidence']
+        source = (evidence.ROOT / evidence.REVOCATION).read_bytes()
+        original = evidence.revocation_tests(source)
+        self.assertEqual(evidence.sha(original), evidence.REVOCATION_BEFORE)
+        for variant in (original + b'\n', source + b'\n', source.replace(b'pre_cut_', b'post_cut_')):
+            with self.assertRaises(ValueError):
+                evidence.revocation_tests(variant)
+
+    def test_steady_playback_cannot_replace_switch_evidence(self):
+        run = {"observations": {"cut": {"gap": 139}, "reply": {"state": None}}}
+        cut = {"name": "cut", "facts": {"gap": 139}}
+        reply = {"name": "reply", "facts": {"state": None}}
+        REVIEW["verify_observations"](run, [cut, reply])
+        for checks in ([cut], [cut, cut, reply], [cut, {"name": "reply"}],
+                       [{"name": "cut", "facts": {"gap": 43}}, reply]):
+            with self.assertRaises(ValueError):
+                REVIEW["verify_observations"](run, checks)
