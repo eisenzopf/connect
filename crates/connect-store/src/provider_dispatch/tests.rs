@@ -206,7 +206,7 @@ fn current_source_changes_between_claim_and_dispatch_deny_without_admission() {
     }
 }
 #[test]
-fn retired_worker_keeps_pending_authority_until_last_transport_clone_and_does_not_adopt() {
+fn retired_worker_keeps_its_place_until_the_last_transport_clone_and_holds_no_authority() {
     let f = Fixture::new();
     let job = f.claim();
     let role = f.store.acquire_provider_worker().unwrap();
@@ -223,20 +223,17 @@ fn retired_worker_keeps_pending_authority_until_last_transport_clone_and_does_no
         f.store.acquire_provider_worker().unwrap_err().code,
         "runtime-role-busy"
     );
-    let before = Store::inspect_snapshot(f.store.path()).unwrap();
-    std::thread::scope(|threads| {
-        let writer = threads.spawn(|| {
-            let actor = actor_from_connection(&f.store.connection().unwrap(), &f.admin)?;
-            f.store.revoke(&actor, &f.key)
-        });
-        crate::authority_fences::test_wait_for_writer(
-            &f.store,
-            &AuthorityScope::identity(&f.sender, AuthorityMode::Write).unwrap(),
-        );
-        assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
-        drop(transport);
-        writer.join().unwrap().unwrap();
-    });
+    // The transport's clone holds the worker's place, and no authority
+    // scope: the sender's key is revoked at once while the clone lives.
+    let actor = actor_from_connection(&f.store.connection().unwrap(), &f.admin).unwrap();
+    let started = Instant::now();
+    f.store.revoke(&actor, &f.key).unwrap();
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert_eq!(
+        f.store.acquire_provider_worker().unwrap_err().code,
+        "runtime-role-busy"
+    );
+    drop(transport);
     f.store.acquire_provider_worker().unwrap();
 }
 // Only the Session owner in connect-service writes Session facts, so the
@@ -441,16 +438,17 @@ fn restored_provider_recovery_drains_1030_conversations_in_bounded_exact_batches
 }
 
 #[test]
-fn dispatch_deadline_is_bounded_by_the_original_credential_expiry() {
+fn no_effect_is_admitted_after_the_original_credential_expiry() {
     let mut f = Fixture::new();
     f.expire_sender_after(2);
     let job = f.claim();
     let role = f.store.acquire_provider_worker().unwrap();
     let permit = f.admit(&role, &job).unwrap();
-    assert!(permit.deadline().saturating_duration_since(Instant::now()) <= Duration::from_secs(2));
-    std::thread::sleep(
-        permit.deadline().saturating_duration_since(Instant::now()) + Duration::from_millis(10),
-    );
+    assert!(permit.check().is_ok());
+    // A request that has left may finish within the attempt's own limit;
+    // the key's end stops only what has not left.
+    assert!(permit.deadline().saturating_duration_since(Instant::now()) <= Duration::from_secs(35));
+    std::thread::sleep(Duration::from_millis(3100));
     assert!(permit.check().is_err());
     assert!(permit.admit_effect().is_err());
     drop(permit);

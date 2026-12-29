@@ -615,6 +615,266 @@ async fn a_queued_message_never_reaches_the_provider_after_its_sender_s_key_ende
     program.stop().await;
 }
 
+/// A key is ended at once while the provider is still answering an earlier
+/// message of the same conversation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_key_is_revoked_at_once_while_the_provider_is_answering() {
+    // The provider stand-in does not answer while this test runs.
+    let waited = revocation_beside_a_provider_request(Duration::from_secs(90)).await;
+    assert!(waited.1 < Duration::from_secs(1), "{:?}", waited.1);
+    assert_eq!(
+        waited.0, 0,
+        "answered busy {} times, {:?}",
+        waited.0, waited.1
+    );
+}
+
+async fn revocation_beside_a_provider_request(delay: Duration) -> (u32, Duration) {
+    let installation = Installation::new().await;
+    let endpoint = installation.chat_endpoint().await;
+    let settings = installation.chat_settings(&endpoint, ASSISTANT, "\"all\"");
+    let config = installation.state.join("server.toml");
+    std::fs::copy(installation.configured(&settings), &config).unwrap();
+    let mock = chat_stand_in(answer().set_delay(delay)).await;
+    let program = Program::serve(&installation.state, Some(&mock.uri())).await;
+    let mut admin = ApplicationClient::open(installation.operator.clone())
+        .await
+        .unwrap();
+    let issued = admin
+        .issue_scoped_credential(CredentialIssueRequest {
+            operation_id: "bystander".into(),
+            identity_id: installation.person.clone(),
+            operations: vec!["history".into()],
+            recipients: vec![installation.person.clone()],
+            expires_at: chrono::Utc::now().timestamp() + 600,
+        })
+        .await
+        .unwrap();
+    let assistant = &installation.assistant_participant;
+    installation.say("first", assistant, "First question").await;
+    requests(&mock, "/chat", 1).await;
+    let started = std::time::Instant::now();
+    let mut busy = 0;
+    loop {
+        match admin
+            .provision(ProvisioningCommand::RevokeCredential {
+                operation_id: "end-the-bystander".into(),
+                credential_id: issued.credential_id.clone(),
+            })
+            .await
+        {
+            Ok(_) => break,
+            Err(connect_client::ClientError::Application(error))
+                if error.code == "authority-busy" =>
+            {
+                busy += 1;
+                eprintln!("MEASURED busy answer {busy} at {:?}", started.elapsed());
+                assert!(started.elapsed() < Duration::from_secs(120));
+            }
+            Err(error) => panic!("{error}"),
+        }
+    }
+    let waited = started.elapsed();
+    if delay < Duration::from_secs(10) {
+        // The bystander's revocation cancelled nothing: the message that
+        // was with the provider is answered and its answer delivered.
+        installation.delivery("completed").await;
+        assert_eq!(requests(&mock, "/chat", 1).await.len(), 1);
+    }
+    program.stop().await;
+    (busy, waited)
+}
+
+/// How the sender's authority ends while the provider is answering.
+#[derive(Clone, Copy, PartialEq)]
+enum Ending {
+    Revoked,
+    RanOut,
+    Closed,
+}
+
+/// The provider's answer to a message arrives after the sender's key ended.
+/// The outcome is recorded with the provider's ID and the reason, the answer
+/// is not delivered, the server goes on, another sender's next message is
+/// delivered, and a restart sends nothing again.
+async fn the_answer_arrives_after_the_sender_s_key_ended(ending: Ending) {
+    let installation = Installation::new().await;
+    let endpoint = installation.chat_endpoint().await;
+    let settings = installation.chat_settings(&endpoint, ASSISTANT, "\"all\"");
+    let config = installation.state.join("server.toml");
+    std::fs::copy(installation.configured(&settings), &config).unwrap();
+    let mock = chat_stand_in(answer().set_delay(Duration::from_secs(5))).await;
+    let program = Program::serve(&installation.state, Some(&mock.uri())).await;
+    let mut admin = ApplicationClient::open(installation.operator.clone())
+        .await
+        .unwrap();
+    let mut keys = Vec::new();
+    for name in ["sender", "reader"] {
+        let seconds = if name == "sender" && ending == Ending::RanOut {
+            3
+        } else {
+            600
+        };
+        let issued = admin
+            .issue_scoped_credential(CredentialIssueRequest {
+                operation_id: name.into(),
+                identity_id: installation.person.clone(),
+                operations: vec![
+                    "send".into(),
+                    "history".into(),
+                    "context_view".into(),
+                    "provider_status".into(),
+                    "close".into(),
+                ],
+                recipients: vec![installation.person.clone(), installation.assistant.clone()],
+                expires_at: chrono::Utc::now().timestamp() + seconds,
+            })
+            .await
+            .unwrap();
+        let mut client = installation.operator.clone();
+        client.credential = issued.credential.clone();
+        keys.push((issued.credential_id, client));
+    }
+    let assistant = &installation.assistant_participant;
+    CanonicalHttpClient::open(keys[0].1.clone())
+        .await
+        .unwrap()
+        .send_message(
+            "say-sender",
+            &installation.conversation,
+            "message-sender",
+            MessageDraft::text(
+                MessageAudience::Participants(vec![assistant.clone()]),
+                "Sender question",
+            ),
+        )
+        .await
+        .unwrap();
+    requests(&mock, "/chat", 1).await;
+    if ending == Ending::Revoked {
+        let started = std::time::Instant::now();
+        admin
+            .provision(ProvisioningCommand::RevokeCredential {
+                operation_id: "end-the-sender".into(),
+                credential_id: keys[0].0.clone(),
+            })
+            .await
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+    if ending == Ending::Closed {
+        let started = std::time::Instant::now();
+        CanonicalHttpClient::open(installation.operator.clone())
+            .await
+            .unwrap()
+            .close_conversation(
+                "close-in-flight",
+                &installation.conversation,
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+    // The same person's other key sees the outcome and its reason.
+    let mut reader = ApplicationClient::open(keys[1].1.clone()).await.unwrap();
+    let mut seen = String::new();
+    let recorded = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let status = Operation::ProviderStatus {
+                conversation_id: installation.conversation.clone(),
+            };
+            let Outcome::ProviderStatus { deliveries } =
+                reader.execute(status.try_into().unwrap()).await.unwrap()
+            else {
+                panic!("provider status")
+            };
+            seen = format!("{deliveries:?}");
+            assert_eq!(deliveries.len(), 1, "{seen}");
+            let delivery = &deliveries[0];
+            if delivery.state != "sending" {
+                return delivery.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("still {seen}"));
+    assert_eq!(recorded.state, "accepted", "{seen}");
+    assert!(recorded.provider_id.is_some(), "{seen}");
+    assert_eq!(
+        recorded.refusal_code.as_deref(),
+        Some("sender-authority-ended"),
+        "{seen}"
+    );
+    let asked = if ending == Ending::Closed { 1 } else { 2 };
+    if ending != Ending::Closed {
+        // Another sender's next message is sent and answered.
+        installation.say("later", assistant, "Later question").await;
+        let sent = requests(&mock, "/chat", 2).await;
+        assert!(sent[1]["input"].to_string().contains("Later question"));
+        installation.delivery("completed").await;
+    }
+    // The late answer was not delivered: the person's conversation holds the
+    // question and no message in reply to it.
+    let told: Vec<String> = CanonicalHttpClient::open(keys[1].1.clone())
+        .await
+        .unwrap()
+        .history(
+            &installation.conversation,
+            serde_json::from_value(json!({"limit":100})).unwrap(),
+        )
+        .await
+        .unwrap()
+        .messages
+        .into_iter()
+        .map(|message| message.body)
+        .collect();
+    assert!(
+        told.iter().any(|body| body == "Sender question"),
+        "{told:?}"
+    );
+    assert!(
+        !told.iter().any(|body| body == "Answer from the assistant"),
+        "{told:?}"
+    );
+    // A restart sends nothing again.
+    program.stop().await;
+    if ending == Ending::Closed {
+        // The program does not start with a configured route whose
+        // conversation is closed, so there is no restart to observe here.
+        return;
+    }
+    let program = Program::serve(&installation.state, Some(&mock.uri())).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(requests(&mock, "/chat", asked).await.len(), asked);
+    program.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_after_the_conversation_was_closed_is_recorded_and_not_delivered() {
+    the_answer_arrives_after_the_sender_s_key_ended(Ending::Closed).await;
+}
+
+/// Somebody else's key is revoked while a message is with the provider: that
+/// message is answered and its answer delivered as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bystander_s_revocation_leaves_another_sender_s_message_and_answer_alone() {
+    let waited = revocation_beside_a_provider_request(Duration::from_secs(4)).await;
+    assert_eq!(waited.0, 0);
+    assert!(waited.1 < Duration::from_secs(1), "{:?}", waited.1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_after_the_sender_s_key_was_revoked_is_recorded_and_not_delivered() {
+    the_answer_arrives_after_the_sender_s_key_ended(Ending::Revoked).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_after_the_sender_s_key_ran_out_is_recorded_and_not_delivered() {
+    the_answer_arrives_after_the_sender_s_key_ended(Ending::RanOut).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_configured_sms_route_sends_only_with_consent() {
     let installation = Installation::new().await;

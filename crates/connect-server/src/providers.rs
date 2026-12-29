@@ -391,20 +391,45 @@ impl Worker {
                                     Err(failure),
                                 )
                             });
-                            let store = service.store.clone();
-                            let saved = tokio::task::spawn_blocking(move || {
-                                store
-                                    .apply_connector_receipt(&job.route.connector, &observed)
-                                    .map(|_| ())
-                            })
-                            .await;
-                            if !matches!(saved, Ok(Ok(()))) {
-                                tracing::warn!(
+                            // A busy Store is asked again; each attempt waits
+                            // inside the Store, so this is no timer loop.
+                            let saved = loop {
+                                let store = service.store.clone();
+                                let connector = job.route.connector.clone();
+                                let observed = observed.clone();
+                                let saved = tokio::task::spawn_blocking(move || {
+                                    store
+                                        .apply_connector_receipt(&connector, &observed)
+                                        .map(|_| ())
+                                })
+                                .await;
+                                match saved {
+                                    Ok(Err(error))
+                                        if error.code == "authority-busy"
+                                            && !cancelled.is_cancelled() => {}
+                                    other => break other,
+                                }
+                            };
+                            match saved {
+                                Ok(Ok(())) => {}
+                                // The Store refused this one result. The job stays
+                                // admitted and is never sent again; it is settled as
+                                // uncertain when the installation next starts. Other
+                                // senders' work goes on.
+                                Ok(Err(error)) if error.code != "storage-unavailable" => {
+                                    tracing::warn!(
+                                        code = %error.code,
+                                        "Provider result not recorded; the job stays admitted"
+                                    );
+                                }
+                                _ => {
+                                    tracing::warn!(
                                 "Provider result not committed; stopping worker with uncertain job"
                             );
-                                anyhow::bail!(
-                                    "Provider result not committed; recover uncertain work"
-                                );
+                                    anyhow::bail!(
+                                        "Provider result not committed; recover uncertain work"
+                                    );
+                                }
                             }
                             service.notify_changed();
                         }

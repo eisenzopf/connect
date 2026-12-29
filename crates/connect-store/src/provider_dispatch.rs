@@ -1,8 +1,8 @@
 //! Current, single-use provider dispatch and owned transport custody.
 use crate::messages::journal::providers as installed;
 use crate::{
-    identity::actor_from_connection, AuthorityGuardSet, AuthorityMode, AuthorityScope,
-    AuthorityWait, ProviderJob, ProviderWorkerOwnership, Store,
+    identity::actor_from_connection, AuthorityMode, AuthorityScope, AuthorityWait, ProviderJob,
+    ProviderWorkerOwnership, Store,
 };
 use connect_connector_api::{dispatch, DispatchPermit};
 use connect_protocol::{Error, Result};
@@ -13,7 +13,6 @@ use std::{
 };
 const MAX_ATTEMPT: Duration = Duration::from_secs(35);
 struct Custody {
-    _scopes: Arc<AuthorityGuardSet>,
     role: Arc<ProviderWorkerOwnership>,
     expires_at: i64,
     deadline: Instant,
@@ -250,12 +249,14 @@ impl Store {
         if !self.authority_covers(&scopes, &current.scopes) {
             return Err(Error::forbidden());
         }
-        let duration = std::time::UNIX_EPOCH
+        // The authority must not have ended now. A request that has left is
+        // not cut short when it ends later: it finishes within the attempt's
+        // own limit and its result meets a fresh check when it is settled.
+        std::time::UNIX_EPOCH
             .checked_add(Duration::from_secs(current.expires_at as u64))
             .and_then(|at| at.duration_since(std::time::SystemTime::now()).ok())
-            .ok_or_else(Error::forbidden)?
-            .min(MAX_ATTEMPT);
-        let deadline = Instant::now() + duration;
+            .ok_or_else(Error::forbidden)?;
+        let deadline = Instant::now() + MAX_ATTEMPT;
         if let Some(j) = installed::job(&tx, &job.id)? {
             let mut p = j.next("sending")?;
             p.admit = true;
@@ -276,8 +277,10 @@ impl Store {
             }
             tx.commit().map_err(|_| Error::storage())?;
         }
+        // The admission is saved. Its read hold ends here, before the provider
+        // is asked; the result meets a fresh check when it is settled.
+        drop(scopes);
         Ok(DispatchPermit::from_host(Arc::new(Custody {
-            _scopes: scopes,
             role: role.clone(),
             expires_at: current.expires_at,
             deadline,
