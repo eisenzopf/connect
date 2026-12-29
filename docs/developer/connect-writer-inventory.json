@@ -519,7 +519,7 @@
           "symbol": "Writer::execute_ordered"
         },
         {
-          "source": "crates/connect-service/src/session_runtime/membership_journal/host.rs:234",
+          "source": "crates/connect-service/src/session_runtime/membership_journal/host.rs:231",
           "symbol": "Host::join_end"
         },
         {

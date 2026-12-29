@@ -6598,7 +6598,7 @@
   }
  },
  "crates/connect-service/src/canonical_consultation.rs": {
-  "sha256": "d15ad8bbf92e89e8628dbc86fdf8d94821ed70b892f09df852032cbad7cbe5d0",
+  "sha256": "740519be0f0dfb53731aeb21dec19c3f6f7ff8c0b992b170e2e01dfa1cebd1a4",
   "sites": {
    "182": [
     [
@@ -6611,7 +6611,7 @@
    "368": [
     [
      368,
-     720,
+     727,
      "Runtime::apply_consultation"
     ],
     []
@@ -6619,17 +6619,17 @@
    "601": [
     [
      368,
-     720,
+     727,
      "Runtime::apply_consultation"
     ],
     [
      "start_private_consultation_with_held"
     ]
    ],
-   "734": [
+   "741": [
     [
-     734,
-     791,
+     741,
+     798,
      "Runtime::settle_consultation"
     ],
     []
@@ -6650,7 +6650,7 @@
   }
  },
  "crates/connect-service/src/canonical_consultation_return.rs": {
-  "sha256": "4057a3d94871dea047d1179889d0c3fb526f27b02066174b3935aa9a22d0fe50",
+  "sha256": "2814a4f9d6b60a825e494ba477484b3c6df0e11d15f677863dbd78bc8e602381",
   "sites": {
    "47": [
     [
@@ -6671,7 +6671,7 @@
    "159": [
     [
      159,
-     543,
+     558,
      "Runtime::apply_consultation_return"
     ],
     []
@@ -6679,17 +6679,17 @@
    "448": [
     [
      159,
-     543,
+     558,
      "Runtime::apply_consultation_return"
     ],
     [
      "change_staged_audio_audience_with_held"
     ]
    ],
-   "544": [
+   "559": [
     [
-     544,
-     602,
+     559,
+     617,
      "Runtime::settle_consultation_return"
     ],
     []
@@ -6726,7 +6726,7 @@
   }
  },
  "crates/connect-service/src/canonical_handoff.rs": {
-  "sha256": "ff4a10d5f2abffaa8edaeb2080324d6a965b8624b5ee10591c46073c5388f085",
+  "sha256": "ff759909a9246a79a0a33b9693b4cdc862097bfa8d1cac9210ded5cdf142125a",
   "sites": {
    "320": [
     [
@@ -6739,15 +6739,15 @@
    "622": [
     [
      622,
-     1023,
+     1028,
      "Runtime::apply_handoff"
     ],
     []
    ],
-   "1163": [
+   "1171": [
     [
-     1163,
-     1225,
+     1171,
+     1233,
      "Runtime::settle_original_handoff"
     ],
     []
@@ -6938,20 +6938,20 @@
   }
  },
  "crates/connect-service/src/canonical_media/lifetime.rs": {
-  "sha256": "660479120ed29708795eeb39533644daac494fc95f788f0575c8a0f9c1408e3f",
+  "sha256": "5429f03ace55f3c2a902bd83a1e17934e34357c451947c4e71778ea97f7c5bd6",
   "sites": {
-   "200": [
+   "224": [
     [
-     200,
-     206,
+     224,
+     230,
      "Policy::connection_lifetime_current"
     ],
     []
    ],
-   "210": [
+   "234": [
     [
-     210,
-     215,
+     234,
+     239,
      "Policy::connection_custody_current"
     ],
     []
@@ -7668,12 +7668,12 @@
   }
  },
  "crates/connect-service/src/canonical_native/worker.rs": {
-  "sha256": "fe495609a6b99d703bfb80b9501c2a1ae9be23eb228833aab5d3d7d48f29a28c",
+  "sha256": "9d52b23b06abe1fef9351bd3544b112795bddb5674819d685503716cfbd0ba76",
   "sites": {
    "6": [
     [
      6,
-     380,
+     390,
      "Runtime::native_worker"
     ],
     []
@@ -7681,7 +7681,7 @@
    "64": [
     [
      6,
-     380,
+     390,
      "Runtime::native_worker"
     ],
     [
@@ -7692,7 +7692,7 @@
    "163": [
     [
      6,
-     380,
+     390,
      "Runtime::native_worker"
     ],
     [
@@ -7704,7 +7704,7 @@
    "174": [
     [
      6,
-     380,
+     390,
      "Runtime::native_worker"
     ],
     [
@@ -8289,7 +8289,7 @@
   }
  },
  "crates/connect-service/src/canonical_operations.rs": {
-  "sha256": "7bddaff4b0e66c9f2bbddd3a831f9d7201447b56bcf06dcfcd92aa47d542c938",
+  "sha256": "c1e8c5fe784b0e213c31d7a307f51aedffea135df1c0bda180a1b2772ca3a76b",
   "sites": {
    "14": [
     [
@@ -8310,7 +8310,7 @@
    "129": [
     [
      129,
-     231,
+     239,
      "Service::canonical_operation_held"
     ],
     []
@@ -8318,7 +8318,7 @@
    "138": [
     [
      129,
-     231,
+     239,
      "Service::canonical_operation_held"
     ],
     [
@@ -8328,7 +8328,7 @@
    "139": [
     [
      129,
-     231,
+     239,
      "Service::canonical_operation_held"
     ],
     [
@@ -8338,7 +8338,7 @@
    "157": [
     [
      129,
-     231,
+     239,
      "Service::canonical_operation_held"
     ],
     [
@@ -9716,7 +9716,7 @@
   }
  },
  "crates/connect-service/src/session_runtime.rs": {
-  "sha256": "d457bcfa9e78a44b5ebb21b408ec11a4538de676076b183be26d8960c1806933",
+  "sha256": "08f2e6704fc0ef87799736bf6ef5db65a842fd2ce73f2969a810123ce88318dc",
   "sites": {
    "148": [
     [
@@ -9726,10 +9726,10 @@
     ],
     []
    ],
-   "641": [
+   "656": [
     [
-     641,
-     652,
+     656,
+     667,
      "SessionRuntime::runnable"
     ],
     []
@@ -10988,38 +10988,38 @@
   }
  },
  "crates/connect-service/src/session_runtime/membership_journal/host.rs": {
-  "sha256": "36af6a40094b23368bcbf89e7f8e5bd18b85850ee3001bca044b2d89923262d3",
+  "sha256": "87932a6b62d5f40ea0b3a1dd9a40e820101da75aac4d6da2f4054bbddf50ad23",
   "sites": {
-   "234": [
+   "231": [
     [
-     234,
-     453,
+     231,
+     450,
      "Host::join_end"
     ],
     []
    ],
-   "258": [
+   "255": [
     [
-     234,
-     453,
+     231,
+     450,
      "Host::join_end"
     ],
     []
    ],
-   "275": [
+   "272": [
     [
-     234,
-     453,
+     231,
+     450,
      "Host::join_end"
     ],
     [
      "end_attempt::settle_bound"
     ]
    ],
-   "303": [
+   "300": [
     [
-     234,
-     453,
+     231,
+     450,
      "Host::join_end"
     ],
     [
@@ -11027,10 +11027,10 @@
      "s.reserve_staged_shutdown"
     ]
    ],
-   "310": [
+   "307": [
     [
-     234,
-     453,
+     231,
+     450,
      "Host::join_end"
     ],
     [
@@ -11038,20 +11038,20 @@
      "s.reserve_staged_end"
     ]
    ],
-   "358": [
+   "355": [
     [
-     234,
-     453,
+     231,
+     450,
      "Host::join_end"
     ],
     [
      "end_attempt::issue_bound"
     ]
    ],
-   "379": [
+   "376": [
     [
-     234,
-     453,
+     231,
+     450,
      "Host::join_end"
     ],
     [
@@ -11060,18 +11060,18 @@
      "s.fence_staged_end"
     ]
    ],
-   "397": [
+   "394": [
     [
-     234,
-     453,
+     231,
+     450,
      "Host::join_end"
     ],
     []
    ],
-   "446": [
+   "443": [
     [
-     234,
-     453,
+     231,
+     450,
      "Host::join_end"
     ],
     [
@@ -11079,84 +11079,84 @@
      "s.confirm_staged_end"
     ]
    ],
-   "451": [
+   "448": [
     [
-     234,
-     453,
+     231,
+     450,
      "Host::join_end"
     ],
     [
      "end_attempt::settle_bound"
     ]
    ],
-   "581": [
+   "578": [
     [
-     581,
-     624,
+     578,
+     621,
      "Host::publish"
     ],
     []
    ],
-   "626": [
+   "623": [
     [
-     626,
-     631,
+     623,
+     628,
      "Host::dispatch"
     ],
     []
    ],
-   "635": [
+   "632": [
     [
-     635,
-     643,
+     632,
+     640,
      "Host::projection_namespace"
     ],
     []
    ],
-   "653": [
+   "650": [
     [
-     653,
-     655,
+     650,
+     652,
      "Directory::test_provisioned"
     ],
     []
    ],
-   "657": [
+   "654": [
     [
-     657,
-     705,
+     654,
+     702,
      "Directory::from_provisioning"
     ],
     []
    ],
-   "737": [
+   "734": [
     [
-     719,
-     780,
+     716,
+     777,
      "Writer::reconcile"
     ],
     []
    ],
-   "782": [
+   "779": [
     [
-     782,
-     853,
+     779,
+     850,
      "Writer::activate"
     ],
     []
    ],
-   "870": [
+   "867": [
     [
-     870,
-     956,
+     867,
+     953,
      "Writer::admission"
     ],
     []
    ],
-   "1013": [
+   "1010": [
     [
-     1013,
-     1022,
+     1010,
+     1019,
      "Server::session_operation"
     ],
     []
@@ -13406,7 +13406,7 @@
   }
  },
  "crates/connect-session-runtime/src/session/admission.rs": {
-  "sha256": "1a784bade4d136feed020fc9ba1653d8e6549c4bfed2422b007033c767570c08",
+  "sha256": "3ddba0238bc0db378dd945b4fadaaf9dbbbcd909d37215e74d74ee91c4824e71",
   "sites": {
    "97": [
     [
@@ -13419,7 +13419,7 @@
    "136": [
     [
      136,
-     321,
+     322,
      "Session::admit_move"
     ],
     []
@@ -13487,12 +13487,12 @@
   }
  },
  "crates/connect-session-runtime/src/session/publication.rs": {
-  "sha256": "254f1cbeb1a20d6f8768fc77bd102b13057d69f4a8cf59dd0fb6752b83627e20",
+  "sha256": "7c1e052487cee0e08d259927a08b151661c347fdb73fff32b0327d8b94419270",
   "sites": {
    "16": [
     [
      16,
-     120,
+     127,
      "Session::publish"
     ],
     []
