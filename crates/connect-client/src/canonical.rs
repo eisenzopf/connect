@@ -189,12 +189,27 @@ impl CanonicalClient {
         if config.endpoint.port() == 0 {
             return Err(ClientError::Configuration);
         }
-        let deadline = Duration::from_millis(config.timeout_ms);
-        tokio::time::timeout(deadline, Self::open_inner(config))
-            .await
-            .map_err(|_| ClientError::Timeout)?
+        let until = tokio::time::Instant::now() + Duration::from_millis(config.timeout_ms);
+        let mut opening_endpoint = None;
+        let result =
+            tokio::time::timeout_at(until, Self::open_inner(config, &mut opening_endpoint))
+                .await
+                .map_err(|_| ClientError::Timeout)?;
+        if result.is_err() {
+            // A refused startup has no SDK worker to join the transport.
+            // Drop queued the QUIC close, but a one-shot helper can exit
+            // before the driver writes it. Drain this private endpoint in
+            // the remaining startup budget, preserving the original refusal.
+            if let Some(endpoint) = opening_endpoint {
+                let _ = tokio::time::timeout_at(until, endpoint.wait_idle()).await;
+            }
+        }
+        result
     }
-    async fn open_inner(mut config: CanonicalClientConfig) -> Result<Self> {
+    async fn open_inner(
+        mut config: CanonicalClientConfig,
+        opening_endpoint: &mut Option<quinn::Endpoint>,
+    ) -> Result<Self> {
         config.endpoint = NativeNetworkProfile::canonical_address(config.endpoint);
         let _ = rustls::crypto::ring::default_provider().install_default();
         let secret = bounded_file(&config.signing_private_key, 16_384)?;
@@ -251,6 +266,7 @@ impl CanonicalClient {
             .await
             .map_err(|_| ClientError::Timeout)?
             .map_err(|_| ClientError::Transport)?;
+        *opening_endpoint = Some(endpoint.clone());
         let closed = Arc::new(AtomicBool::new(false));
         let mut opening = Pending {
             connection: connected.clone(),
