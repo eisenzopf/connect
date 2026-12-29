@@ -413,8 +413,30 @@ pub async fn flow(client: &CanonicalClient, handle: u16) {
     }
 }
 
-/// End one device connection with `connection.end` and wait until the
-/// operation completes (public operation status).
+/// A lifecycle publication is only a hint. Arm before inspecting state so
+/// even publication during an HTTP read remains visible to this waiter.
+/// All reads and wakes share the original deadline.
+async fn on_publication<T, F: std::future::Future<Output = Option<T>>>(
+    f: &Fixture,
+    within: Duration,
+    what: &str,
+    mut inspect: impl FnMut() -> F,
+) -> T {
+    tokio::time::timeout(within, async {
+        loop {
+            let changed = f.server.service.journal_change_for_test();
+            if let Some(value) = inspect().await {
+                return value;
+            }
+            changed.await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{what} did not arrive within {within:?}"))
+}
+
+/// Await the signed connection.end exchange itself before independently
+/// checking that same durable result through the public HTTP interface.
 pub async fn disconnect_device(
     f: &Fixture,
     client: &mut CanonicalClient,
@@ -422,46 +444,68 @@ pub async fn disconnect_device(
     cid: &str,
     connection: &str,
 ) {
+    use rvoip_uctp::v2::{OperationState, Payload};
     let operation = format!("{connection}-end");
-    client
-        .send_value(
-            "connection.end",
-            json!({"reason_code":1000,"reason":"device left"}),
-            CommandScope {
-                conversation_id: Some(cid.into()),
-                session_id: Some(SID.into()),
-                connection_id: Some(connection.into()),
-                operation_id: Some(operation.clone()),
-                expected_revision: None,
-            },
-        )
-        .await
-        .unwrap();
-    wait_completed(f, token, cid, &operation).await;
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let reply = client
+            .request_value(
+                "connection.end",
+                json!({"reason_code":1000,"reason":"device left"}),
+                CommandScope {
+                    conversation_id: Some(cid.into()),
+                    session_id: Some(SID.into()),
+                    connection_id: Some(connection.into()),
+                    operation_id: Some(operation.clone()),
+                    expected_revision: None,
+                },
+            )
+            .await
+            .unwrap();
+        reply.ack().unwrap();
+        assert_eq!(reply.frames.len(), 2);
+        let Payload::OperationUpdated(end) = reply.frames[0].payload() else {
+            panic!("expected the correlated end result");
+        };
+        assert_eq!(end.operation_id.as_str(), operation);
+        assert_eq!(end.command_type.as_deref(), Some("connection.end"));
+        assert!(end.record_id.is_some());
+        assert_eq!(end.state, OperationState::Completed);
+        wait_completed(f, token, cid, end).await;
+    })
+    .await
+    .unwrap_or_else(|_| panic!("device end exceeded its deadline: {operation}"));
 }
 
-pub async fn wait_completed(f: &Fixture, token: &str, cid: &str, operation: &str) {
+async fn wait_completed(
+    f: &Fixture,
+    token: &str,
+    cid: &str,
+    end: &rvoip_uctp::v2::payloads::OperationUpdated,
+) {
     let mut http = CanonicalHttpClient::open(http_as(f, token)).await.unwrap();
-    let until = tokio::time::Instant::now() + Duration::from_secs(8);
     loop {
-        let state = http
+        let changed = f.server.service.journal_change_for_test();
+        let result = http
             .operation_get(
-                operation,
+                end.operation_id.as_str(),
                 CommandScope {
                     conversation_id: Some(cid.into()),
                     ..Default::default()
                 },
             )
-            .await
-            .map(|u| serde_json::to_value(u.state).unwrap());
-        if matches!(&state, Ok(s) if s == "completed") {
-            return;
+            .await;
+        match result {
+            Err(e) if code(&e) == "authority-busy" => changed.await,
+            Err(e) => panic!("end observation failed: {e:?}"),
+            Ok(record) => {
+                assert_eq!(record.operation_id, end.operation_id);
+                assert_eq!(record.record_id, end.record_id);
+                assert_eq!(record.command_type, end.command_type);
+                assert_eq!(record.state, end.state);
+                assert_eq!(record.revision, end.revision);
+                return;
+            }
         }
-        assert!(
-            tokio::time::Instant::now() < until,
-            "{operation} did not complete: {state:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
 
@@ -497,40 +541,38 @@ pub async fn connections(f: &Fixture, cid: &str) -> Vec<(String, String)> {
 }
 
 async fn items(f: &Fixture, cid: &str) -> Vec<SnapshotItem> {
-    let mut http = http_source(f).await;
-    let until = tokio::time::Instant::now() + Duration::from_secs(2);
-    let page = loop {
+    let page = on_publication(f, Duration::from_secs(4), "snapshot", || async {
+        let mut http = http_source(f).await;
         let query = serde_json::from_value(json!({})).unwrap();
         match http.conversation_snapshot(cid, query).await {
-            Ok(page) => break page,
-            // The answer to a reader who meets a writer: ask again.
-            Err(e) if code(&e) == "authority-busy" && tokio::time::Instant::now() < until => {
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
+            Ok(page) => Some(page),
+            Err(e) if code(&e) == "authority-busy" => None,
             Err(e) => panic!("{e:?}"),
         }
-    };
+    })
+    .await;
+    assert!(
+        !page.has_more && page.next_page.is_none(),
+        "incomplete snapshot"
+    );
     page.items
         .into_iter()
-        .filter_map(|item| serde_json::from_value(item).ok())
+        .map(|item| serde_json::from_value(item).expect("invalid snapshot row"))
         .collect()
 }
 
-/// Poll the public snapshot until `check` holds or `within` elapses.
+/// Observe the public snapshot after each publication until `check` holds.
 pub async fn eventually(
     f: &Fixture,
     cid: &str,
     within: Duration,
     check: impl Fn(&Option<SessionView>) -> bool,
 ) -> Option<SessionView> {
-    let until = tokio::time::Instant::now() + within;
-    loop {
+    on_publication(f, within, "Session state", || async {
         let view = session_view(f, cid).await;
-        if check(&view) || tokio::time::Instant::now() >= until {
-            return view;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+        check(&view).then_some(view)
+    })
+    .await
 }
 
 pub fn code(error: &ClientError) -> String {

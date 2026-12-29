@@ -37,19 +37,20 @@ async fn everyone_leaves(
 
 /// Wait until the public snapshot shows every device Connection retired.
 async fn everyone_away(f: &Fixture, call: &Call) {
-    let until = tokio::time::Instant::now() + Duration::from_secs(1);
-    loop {
-        let current = connections(f, &call.cid).await;
-        assert!(!current.is_empty());
-        if current.iter().all(|(_, state)| state == "retired") {
-            return;
-        }
-        assert!(
-            tokio::time::Instant::now() < until,
-            "the server did not observe every device leaving: {current:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+    on_publication(
+        f,
+        Duration::from_secs(1),
+        "every device retirement",
+        || async {
+            let current = connections(f, &call.cid).await;
+            let expected = [
+                ("peer-1".to_owned(), "retired".to_owned()),
+                ("source-1".to_owned(), "retired".to_owned()),
+            ];
+            (current == expected).then_some(())
+        },
+    )
+    .await;
 }
 
 /// The public Session stays active during reconnect grace. Check the
@@ -293,7 +294,8 @@ async fn ends(f: &Fixture, cid: &str, cursor: String) -> Vec<(u64, String)> {
 async fn joined(f: &Fixture, cid: &str, cursor: String, who: &str) -> bool {
     events(f, cid, cursor).await.iter().any(|event| {
         matches!(event, connect_protocol::events::JournalData::SessionParticipantJoined(v)
-            if v.participant.participant_id == who)
+            if v.participant.participant_id == who && v.session.conversation_id == cid
+                && v.session.id == SID && v.via_connection == "source-slow")
     })
 }
 
@@ -309,11 +311,11 @@ async fn a_refused_save_delays_the_end_after_grace_but_never_loses_it() {
     let before = position(&f, &call.cid).await;
     everyone_leaves(&f, &call, &mut source, &mut peer, &peer_credential).await;
     everyone_away(&f, &call).await;
-    let until = tokio::time::Instant::now() + Duration::from_secs(6);
-    while faults.refusals_left() == 2 {
-        assert!(tokio::time::Instant::now() < until, "no end was attempted");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    // Reconciliation releases its publication guard on refusal too.
+    on_publication(&f, Duration::from_secs(6), "first refused End", || {
+        std::future::ready((faults.refusals_left() < 2).then_some(()))
+    })
+    .await;
     let refused = offer_device(&mut source, &call.cid, "source-late").await;
     assert!(refused.is_err(), "a fenced Session took a device");
     let view = eventually(&f, &call.cid, Duration::from_secs(8), |v| {
@@ -454,15 +456,19 @@ async fn first_audio_after_the_deadline_resumes_the_call_for_an_offer_made_in_ti
         .unwrap();
     tokio::time::sleep(Duration::from_millis(2500)).await;
     assert_ne!(session_view(&f, &call.cid).await.unwrap().state, "ended");
+    assert!(!joined(&f, &call.cid, before.clone(), &call.source_pid).await);
     flow(&source, handle).await;
-    let until = tokio::time::Instant::now() + Duration::from_secs(5);
-    while !joined(&f, &call.cid, before.clone(), &call.source_pid).await {
-        assert!(
-            tokio::time::Instant::now() < until,
-            "nobody hears that they are back"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    on_publication(
+        &f,
+        Duration::from_secs(5),
+        "rejoined participant",
+        || async {
+            joined(&f, &call.cid, before.clone(), &call.source_pid)
+                .await
+                .then_some(())
+        },
+    )
+    .await;
     assert!(ends(&f, &call.cid, before).await.is_empty());
     assert_eq!(session_view(&f, &call.cid).await.unwrap().state, "active");
     source.close();
