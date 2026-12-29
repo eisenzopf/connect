@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run every Node SDK test with the same packed client used by the installed SDK checks."""
+"""Run the Node SDK suite with a verified matching package for installed-client fixtures."""
 import os
 from pathlib import Path
 import subprocess

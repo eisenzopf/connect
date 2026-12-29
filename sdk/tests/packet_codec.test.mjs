@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {SdkRtpPacket} from '../typescript/dist/index.js';
+import {pathToFileURL} from 'node:url';
+import {join} from 'node:path';
+// Use the same constructor as the example. The installed client and a
+// byte-identical source build are separate ES modules for instanceof.
+const dist = process.env.CONNECT_GATE6_TS_DIST;
+const {SdkRtpPacket} = await import(dist
+ ? pathToFileURL(join(dist, 'index.js')).href
+ : '../typescript/dist/index.js');
 import {MAX_FRAME,parseIvf,ivfHeader,frameRecord,packetizeVp8,Vp8Assembler,rtp} from '../../examples/sdk-media/packet-codec.mjs';
 const key=()=>Buffer.concat([Buffer.from([0,0,0,0x9d,1,0x2a,0x80,2,0x68,1]),Buffer.alloc(4000,42)]);
 const packets=(data=key(),time=9000,start=65534,source=77)=>packetizeVp8(data,time,start,source).map((p,i)=>new SdkRtpPacket(i,p));
