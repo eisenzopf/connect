@@ -2,6 +2,8 @@
 use super::*;
 #[path = "initial/activation.rs"]
 mod activation;
+#[path = "initial/after_end.rs"]
+mod after_end;
 #[path = "initial/answer.rs"]
 mod answer;
 #[path = "initial/dtmf.rs"]
@@ -29,6 +31,9 @@ mod received;
 #[cfg(unix)]
 #[path = "initial/remote.rs"]
 mod remote;
+#[cfg(feature = "test-support")]
+#[path = "initial/session_start.rs"]
+mod session_start;
 #[cfg(feature = "test-support")]
 #[path = "initial/subscriptions.rs"]
 mod subscriptions;
@@ -1012,6 +1017,9 @@ async fn initial_selected_signal_case(
         .await;
     }
     if public_end {
+        if signal.is_some() {
+            after_end::key_from_the_phone_arrives(&peer, &mut native[0].client, &db).await;
+        }
         let actor = f.server.store.authenticate(&f.client.credential).unwrap();
         let session = f
             .server
@@ -1034,10 +1042,18 @@ async fn initial_selected_signal_case(
             .await
             .unwrap();
         admission.wait(&db, true).await;
+        // The end fenced generation one; its cleanup made no third.
+        after_end::retired_once_at_generation_two(&db, &connected);
+        if signal.is_some() {
+            after_end::keys_are_refused(&peer, &mut native[0].client, &room.id, &db).await;
+        }
     }
     native[0].client.close();
 
     f.server.shutdown().await.unwrap();
+    if public_end {
+        after_end::retired_once_at_generation_two(&db, &connected);
+    }
     #[cfg(feature = "test-support")]
     if let Err(failure) = held_writer_observation {
         std::panic::resume_unwind(failure);
