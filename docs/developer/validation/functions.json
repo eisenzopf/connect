@@ -9549,7 +9549,7 @@
   }
  },
  "crates/connect-service/src/session_runtime.rs": {
-  "sha256": "3e8bc083b229dfe5850b6d7b9d6898ae623eda7b42ed5c1253ec1dab084659f9",
+  "sha256": "c1695ff3f769d8143ef8e503b16542a3ba4dc24872e69d80cc484cb811cf7a30",
   "sites": {
    "148": [
     [
@@ -9559,10 +9559,10 @@
     ],
     []
    ],
-   "630": [
+   "644": [
     [
-     630,
-     641,
+     644,
+     655,
      "SessionRuntime::runnable"
     ],
     []
@@ -10615,7 +10615,7 @@
   }
  },
  "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/reconcile.rs": {
-  "sha256": "54c2e1b61f5766147871a43ff1fb60f2fae42ad3b5bf7f97d3ce95fbb6999ca3",
+  "sha256": "94a05ec2210b298de5001e5e4db65a9f368998ed2bd09164d5df03d301d9840b",
   "sites": {
    "35": [
     null,
@@ -13025,7 +13025,7 @@
   }
  },
  "crates/connect-session-runtime/src/membership/lifecycle/staging/media.rs": {
-  "sha256": "eeea29bfc83fce06c1d0c895eedcc5cbf3372b7b8c2efab38fc4ce9f024d11fb",
+  "sha256": "c541a55dca8fcd7047c60189552713fc4f2b78c612b7ca66e4411b66d7390474",
   "sites": {
    "51": [
     [
@@ -13035,18 +13035,18 @@
     ],
     []
    ],
-   "198": [
+   "206": [
     [
-     198,
-     212,
+     206,
+     220,
      "Session::fence_staged_end"
     ],
     []
    ],
-   "235": [
+   "243": [
     [
-     235,
-     249,
+     243,
+     257,
      "Session::confirm_staged_end"
     ],
     []
