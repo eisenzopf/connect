@@ -186,6 +186,16 @@ Store unit tests ported off the old device-move set-up (28 December)
   `written_text::the_same_call_goes_on_when_someone_leaves` and
   `written_text::two_people_who_join_together_get_one_new_call`. The change that builds the
   capability moves them back into `behaviour_assistant`.
+- Handing on a person whose call was moved to a phone: somebody moved their running call to their
+  own phone, and the other person then hands them to a third person. Today this handoff is refused
+  (`docs/developer/native-handoff.md`, "These are refused"); a handoff beside a phone that the
+  server called works. No contract sentence promises it yet, so the change that builds it also
+  writes that sentence. Jonathan decided on 2026-12-28 that it is built beside the gate 6 run and
+  lands before the release for carriers. One test says what it must do and fails until it exists.
+  It is the test program `connect-server` `behaviour_telephone_moved_phone_handoff`, which the
+  confirming run does not run:
+  `moved_phone_handoff::a_person_whose_call_moved_to_a_phone_is_handed_to_someone_else`. The
+  change that builds the capability moves it back into `behaviour_telephone`.
 - Hosted assistant: the reason it stopped, readable by an application for the causes that lie
   before any provider is asked (`assistant-not-assigned`, `reachability-refused`, the host's own
   credential). Today the word is in the server's log and the host's status; a failure at the
