@@ -7,8 +7,8 @@ Rules of this page:
 
 - No item narrows the approved scope of Gate 6 or of an earlier gate. An item is a new test, a
   defence, a measurement, a sentence in a contract or guide, or a recommendation for the owner.
-- "Before main" means before the Gate 6 integration branch is merged. After the freeze only tests,
-  text and measurements can still land; product code cannot.
+- The owner moved the remaining pre-merge work to main on 29 December 2026 UTC. It stays
+  open until verified. After the freeze only tests, text and measurements can still land.
 - An item leaves the page when its change is merged; the commit that closes it removes its line.
 - The page may change after the Gate 6 head is frozen, so that entries can still be added. It is
   named in the list of files that may differ from the frozen tree.
@@ -21,7 +21,37 @@ Rules of this page:
 Sources: the two independent reviews of the Gate 6 repairs (27 and 28 December 2026) and the
 contract and test maintenance work of the same days.
 
-## Before main
+## Integration on main
+
+The [integration merge](https://github.com/eisenzopf/connect/commit/236339d3d8cae903fa4abdcfa9f6b50e27a32735) includes
+Gate 6 through `3259e8457` and the runtime tests from [PR #40](https://github.com/eisenzopf/connect/pull/40).
+The merge does not close Gate 6. The [refocus decision](gate-6-refocus-decision.md) and
+[list of tests not ported](gate-6-tests-not-ported.md) still apply. Preserve historical results
+under the revisions and platforms that produced them.
+
+At the merge, dependency preparation verified the pinned sources and all 842 patches.
+The orchestration ledger check passed for 63 requirements. The batch review check linked
+two reviews for each of the 28 migration items. These checks cover files and review records.
+
+- [ ] Reconcile the [master index](../developer/connect-top-down-validation.html) with the
+  merged sources. The first failure of `check-top-down-validation.py` is the transaction
+  reference to `StorePeerAuthority::identity` in `crates/connect-service/src/peer_authority.rs`
+  (recorded line 858, now 924). Run the full check again after reviewing the mapping.
+- [ ] Recheck CHANGE-03 and RTEST-005. The first failure of `check-runtime-edit-plan.py`
+  is the Python SDK history test in `sdk/tests/test_python_sdk.py` (recorded line 250, now 254).
+- [ ] Requalify the affected evidence in [the supplemental register](../developer/connect-runtime-supplemental.json).
+  `check-runtime-workstreams.py` stops at video retirement. A comparison of all recorded
+  source digests found changes in six groups covering video retirement, consultation authority,
+  contact pairing and snapshot, committed roles and retained signers, handoff recovery and
+  rollback, and signed speaker and device handoff. Retain the original results until new
+  evidence is reviewed.
+- [ ] Complete the repairs and reviews below, then run the [Linux confirming commands](../../scripts/fixtures/confirming-run-commands.txt)
+  on one frozen revision and record the final named-evidence result. Neither the confirming run
+  nor the separate [G6-058 Linux matrix](../developer/gate-6-matrix-execution.md)
+  (16 configurations, 216 checks) ran as part of this merge.
+
+<a id="before-main"></a>
+## Open work carried onto main
 
 Device moves and browser calls
 - A cancel that is lost while a switch is planned again: a failing test first, then the repair.
@@ -70,7 +100,7 @@ Phones
   and the six tests that look for the saved dial are ported: each finds exactly one saved dial with
   the Call-ID the phone received while it rang.
 - Two contract sentences that widen the device-move rule beside a called phone: they need the
-  owner's yes at the merge to main.
+  owner's approval before the contract changes.
 - A role lowered and raised again after a move between two phones; the wording of the refusal; a
   person joining again after their phone hung up.
 - After a moved phone hangs up, the person's leaving is saved and the call can end. The repair is
@@ -114,8 +144,8 @@ Measurements
 Checks and records
 - The four contract checkers that are red on the integration branch are brought to green in the one
   recording after the confirming run, each run to green and not to "same message as before".
-- The comparison of the test programs that the confirming run does not name, main against the
-  branch, is kept as a file of test names per program.
+- The comparison of the test programs that the confirming run does not name, pre-merge main (`85ee936a2`)
+  against the frozen revision, is kept as a file of test names per program.
 - The fixture lists of the replacement-switch check follow the current test programs (the check
   itself is not changed).
 - Tests that were repaired or added for Gate 6 run once on the frozen head: the media watcher's
