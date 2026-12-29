@@ -88,6 +88,17 @@ operation or reaching the old preparation deadline does not end that connection.
 Its own authority loss ends only the new telephone route. Actual SIP absence is
 required before durable retirement. The retained native peer remains intact.
 
+During preparation, a successful CANCEL reply acknowledges only CANCEL. The
+[INVITE observer](../../crates/connect-service/src/canonical_media/owner_telephone/invite.rs)
+tracks the transaction that crossed the transport boundary. A refusal such
+as 487 needs its own successful ACK. An answer needs confirmed outgoing BYE
+or a committed incoming BYE on that exact lifetime. A missing final,
+conflicting late answer, watchdog or local release alone leaves the result
+uncertain. [Cleanup](../../crates/connect-service/src/session_runtime/replace/telephone/call.rs)
+joins activation and release before combining those facts. Keep the incumbent
+connected until the target is confirmed. See the
+[Linux rehearsal and limits](../releases/v0.1.1.md#linux-application-and-takeover-checks).
+
 Matching replay uses the original receipt and cannot redial. Unknown submission
 requires reconciliation rather than another allocation. Shutdown cancels the
 actual owned SIP work before releasing its listeners; startup failure and dropping

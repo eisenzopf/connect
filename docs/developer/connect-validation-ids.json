@@ -14055,7 +14055,14 @@
     "crates/connect-service/src/session_runtime/replace/operations.rs#Replacer<S, M>::cancel_record",
     "crates/connect-session-runtime/src/session/retirement.rs#Session::request_cancel",
     "crates/connect-session-runtime/src/session/retirement.rs#Session::cancel",
-    "crates/connect-session-runtime/src/session/retirement.rs#Session::cleanup_move"
+    "crates/connect-session-runtime/src/session/retirement.rs#Session::cleanup_move",
+    "crates/connect-service/src/session_runtime/replace/telephone/call.rs#Call::close",
+    "crates/connect-service/src/canonical_media/owner_telephone/dialog.rs#Dialog::dial_resolved",
+    "crates/connect-service/src/canonical_media/owner_telephone/invite.rs#Invite::write",
+    "crates/connect-service/src/canonical_media/owner_telephone/invite.rs#Wire::sending",
+    "crates/connect-service/src/canonical_media/owner_telephone/invite.rs#Invite::close",
+    "crates/connect-service/src/canonical_media/owner_telephone/invite.rs#Wire::close",
+    "crates/connect-service/src/canonical_media/owner_telephone/invite.rs#Wire::resolved"
   ],
   "TS": [
     "sdk/typescript/src/node_sdk.ts#NodeClient.constructor.create",

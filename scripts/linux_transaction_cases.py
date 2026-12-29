@@ -178,11 +178,11 @@ def control_review(item, source):
 
 PHONE = 'crates/connect-server/tests/behaviour/telephone.rs'
 PHONE_BEFORE = 'a2b2b049fc5a136c169080a04232d0755f63a12d747a3164fc7a6ba17689ea39'
-PHONE_AFTER = '55b54ffa9bedba0fa209fa16133ec1e604842b52c0ee9c26446e8a4d25d659b4'
+PHONE_AFTER = 'f13e934cf27ac49c4bc32e6ef7d84e4aff5c456073112eb87fa7e0c3804f4df3'
 
 
 def phone_tests(source):
-    # All five registered TX-009 selectors follow the edited no-answer tests.
+    # All five registered TX-009 selectors follow the no-answer and BYE tests.
     _, marker, tests = source.partition(b'async fn a_person_who_may_not_dial_cannot_move_a_call_to_a_phone()')
     require(marker and sha(tests) == '81ff73ab11669aa11296749efb6e4fd8ddf39d7be9d7dbc4579a9c96145a1f04',
             'Changed telephone test section')
@@ -197,7 +197,7 @@ def phone_review(item, source):
     signature = b'async fn ' + item['selector'].split('::')[-1].encode() + b'() {'
     require(tests.count(signature) == 1, 'Missing telephone selector in unchanged section')
     return dict(current_source_sha256=PHONE_AFTER, section_sha256=sha(tests),
-                change='2cabec2f8', qualification='Historical only')
+                change='3caa03382', qualification='Historical only')
 
 
 REVOCATION = 'crates/connect-service/src/canonical_media/owner_revocation/tests.rs'

@@ -7347,6 +7347,64 @@
    ]
   }
  },
+ "crates/connect-service/src/canonical_media/owner_telephone/dialog.rs": {
+  "sha256": "567f261e02a3459471eef2ce46d0c8400e4fdc2e937e0305c78f9ac092713d96",
+  "sites": {
+   "213": [
+    [
+     213,
+     215,
+     "Dialog::dial_resolved"
+    ],
+    []
+   ]
+  }
+ },
+ "crates/connect-service/src/canonical_media/owner_telephone/invite.rs": {
+  "sha256": "cb8281b55bb0545ffe210b96da552c721651d8247710144281af4bc731c6aee7",
+  "sites": {
+   "38": [
+    [
+     38,
+     59,
+     "Wire::sending"
+    ],
+    []
+   ],
+   "61": [
+    [
+     61,
+     72,
+     "Wire::close"
+    ],
+    []
+   ],
+   "74": [
+    [
+     74,
+     80,
+     "Wire::resolved"
+    ],
+    []
+   ],
+   "100": [
+    [
+     100,
+     104,
+     "Invite::close"
+    ],
+    []
+   ],
+   "201": [
+    [
+     201,
+     249,
+     "Invite::write"
+    ],
+    []
+   ]
+  }
+ },
  "crates/connect-service/src/canonical_media/owner_telephone/line.rs": {
   "sha256": "ee6a1c00990989dc2401db05244aa0b6b3dabfc5ef6337e3eea42305b9d4a2d9",
   "sites": {
@@ -12410,6 +12468,19 @@
      374,
      402,
      "finish_for"
+    ],
+    []
+   ]
+  }
+ },
+ "crates/connect-service/src/session_runtime/replace/telephone/call.rs": {
+  "sha256": "91f868c0bb952fad676e3074bcdfa4ad6fc22a728cc51ec727796224e86e135a",
+  "sites": {
+   "244": [
+    [
+     244,
+     264,
+     "Call::close"
     ],
     []
    ]

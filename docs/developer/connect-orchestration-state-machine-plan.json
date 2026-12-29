@@ -11938,7 +11938,7 @@
     "alignment_status": "53 tracked findings. 53 corrected at source. 0 remain open, including 0 P1s. No gate change.",
     "validation_plan": "connect-journal-validation-plan.md",
     "validation_requirements": "connect-action-expectations.json",
-    "validation_requirements_sha256": "b4c22cc464966b7a7052d2a75eef406c94463f7441238e32c48f5912facec229",
+    "validation_requirements_sha256": "f9b5e1fb1289ffdcbffe34c814e28e004bf08c68343f54238a06e381288ad767",
     "checkpoint_view": "connect-contract-master.html#checkpoints",
     "checkpoint_source": "connect-journal-checkpoints.json",
     "checkpoint_export": "connect-journal-checkpoints.csv",
