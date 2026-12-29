@@ -933,6 +933,20 @@ impl Runtime {
                 half: published,
             } => {
                 half = published;
+                // The exact physical answer is in custody. Core's role and
+                // writer have been released, but the Session has not seen it.
+                #[cfg(feature = "test-support")]
+                if let Some(consultation) = &context.consultation_record_id {
+                    let _ = self
+                        .media
+                        .await_replacement_projection_for_test(
+                            &format!("linked-handoff-report:{consultation}"),
+                            false,
+                            tokio::time::Instant::now() + Duration::from_secs(25),
+                            &self.stop,
+                        )
+                        .await;
+                }
                 if let Some(shadow) = &owner_shadow {
                     if let Some(transfer) = outcome.media.participant_handoff.as_ref().filter(|t| {
                         t.session == sid
@@ -1241,6 +1255,30 @@ impl Runtime {
                 .await;
         }
         Ok(())
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl crate::Service {
+    /// Retain the original admission witness only. A later connection with
+    /// this public ID cannot supply the answer, even after peer teardown.
+    pub fn handoff_admission_fence_for_test(
+        &self,
+        session: &str,
+        participant: &str,
+        connection: &str,
+    ) -> Option<impl Fn() -> bool + Send + Sync + 'static> {
+        let runtime = self.canonical_runtime.get()?;
+        let scene = runtime.media.scene_entries(session).ok()?;
+        let mut admissions = scene.values().filter(|entry| {
+            entry.origin.connection_id() == connection
+                && entry.origin.participant_id() == participant
+        });
+        let origin = admissions.next()?.origin.clone();
+        if admissions.next().is_some() || origin.session_offer_custody() != Some(true) {
+            return None;
+        }
+        Some(move || origin.session_offer_fenced())
     }
 }
 
