@@ -4520,6 +4520,12 @@
       "path": "patches/rvoip/connect-native-source-picture-request.patch",
       "sha256": "a0cfd21fc6cfb7e98dddb57d8e8822c5d607f80371cf2a5612efbc2cf9806972",
       "source": "A native video source Port carries a picture endpoint, as a WebRTC source Port does, so a receiver that another adapter serves can ask the source's publisher for a picture. The request is the negotiated epoch-bound one, names only the source's own handle, picture stream and epoch, and shares the source's one rate limit. A picture attempt is reported as accepted only when the source took the request."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-parameter-reads-memory.patch",
+      "sha256": "1743f1b9e463537e9491b55c7c0a8f9d340172ccbf573ab83a467970d5454caf",
+      "source": "SIP header parser memory fault, second part: reading a typed address parameter or the packet time of a media description gives back the memory it takes. Address::get_param, the get_param of Referred-By, Refer-To and Reply-To, and MediaDescription::get_generic_attribute_value now return Cow<str>."
     }
   ]
 }
