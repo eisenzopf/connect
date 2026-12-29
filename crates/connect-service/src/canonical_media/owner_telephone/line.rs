@@ -199,11 +199,60 @@ impl Line {
             _=self.context.route_retired(&self.connection,self.generation)=>{},
         }
     }
+    /// Start only after the exact replacement is public. Never reuse the
+    /// confirmation digits, or carry a live host or authority across idle input.
+    async fn receive_tones(self: &Arc<Self>) {
+        let Some(owner) = self.session.upgrade() else {
+            return;
+        };
+        let published = owner
+            .committed_telephone(self.slot, &self.record, self)
+            .await;
+        drop(owner);
+        let Some(published) = published else { return };
+        let Some(host) = self.host.upgrade() else {
+            return;
+        };
+        let Some(leg) = host.installed_signal_leg(published) else {
+            return;
+        };
+        let until = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        let subscription =
+            crate::canonical_native_dtmf::wait::metadata(&host.stop, &self.stop, until, || {
+                leg.subscribe(&host)
+            })
+            .await;
+        drop(host);
+        let Ok(mut received) = subscription else {
+            tracing::debug!("Moved telephone could not register its signal source");
+            return;
+        };
+        let source = crate::canonical_sip_signal::SipLeg::Installed(leg);
+        while let Some(observed) = received.recv().await {
+            let Some(host) = self.host.upgrade() else {
+                return;
+            };
+            if let Err(error) = host.enqueue_received_dtmf(source.clone(), observed) {
+                tracing::debug!(code=%error.code, "Moved telephone signal refused before admission");
+            }
+        }
+    }
     pub(crate) async fn watch(self: Arc<Self>) {
-        tokio::select! {
-            biased;
-            _ = self.retired() => {},
-            _ = super::roles::follow(&self) => {},
+        {
+            let ended = async {
+                tokio::select! {
+                    biased;
+                    _ = self.retired() => {},
+                    _ = super::roles::follow(&self) => {},
+                }
+            };
+            tokio::pin!(ended);
+            tokio::select! {
+                biased;
+                _ = &mut ended => {},
+                // Loss of a signal subscription cannot hang up an audio call.
+                _ = self.receive_tones() => ended.await,
+            }
         }
         Box::pin(self.end()).await;
     }

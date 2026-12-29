@@ -415,8 +415,11 @@ struct Moved {
 }
 impl Moved {
     async fn new() -> Self {
+        Self::with_account(Scope::operator()).await
+    }
+    async fn with_account(account: Scope) -> Self {
         let mut host = Host::start("EdDSA").await;
-        let route = configure_phone(&mut host, Phone::new(true).await).await;
+        let route = configure_phone_as(&mut host, Phone::new(true).await, account).await;
         let (mut call, person) = call_with_consultant(&mut host).await;
         let (transfer, phone) = transfer_to_phone(&host, &call, &route, "to-phone").await;
         assert!(phone_hears(&mut call.remote, &route.phone).await > 30);
@@ -744,23 +747,79 @@ fn removal_of_the_owner(host: &Host, call: &Call) -> impl std::future::Future<Ou
     }
 }
 
+async fn received_tone(client: &mut CanonicalClient) -> Envelope {
+    loop {
+        let frame = receive_control(client).await.unwrap();
+        if frame.kind() == "dtmf.received" {
+            return frame;
+        }
+    }
+}
+
 /// A tone keyed on the phone arrives at the other person as `dtmf.received`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "contract: a tone keyed on a moved phone reaches the other person; today no dtmf.received arrives"]
 async fn tones_keyed_on_the_phone_reach_the_other_person_after_the_move() {
     let mut m = Moved::new().await;
     m.route.phone.digit("7").await;
-    let received = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let frame = receive_control(&mut m.call.remote.client).await.unwrap();
-            if frame.kind() == "dtmf.received" {
-                break frame.original()["payload"]["digits"].clone();
-            }
-        }
-    })
-    .await;
-    observe("tone keyed on the phone", format!("{received:?}"));
-    assert_eq!(received.expect("no dtmf.received"), json!("7"));
+    let received = tokio::time::timeout(
+        Duration::from_secs(5),
+        received_tone(&mut m.call.remote.client),
+    )
+    .await
+    .expect("no dtmf.received");
+    let wire = received.original();
+    assert_eq!(wire["cid"], m.call.cid);
+    assert_eq!(wire["sid"], SESSION);
+    assert_eq!(wire["connid"], REMOTE);
+    assert!(wire["operation_id"].as_str().unwrap().starts_with("dtmfr_"));
+    assert_eq!(wire["payload"]["source"], "sip-info");
+    assert_eq!(wire["payload"]["digits"], "7");
+    assert_eq!(wire["payload"]["duration_ms"], 160);
+    m.finish().await;
+}
+
+/// Permission to receive tones and carry duplex audio grants no permission
+/// to send a tone from that telephone. Leave the real SIP dialog connected.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_moved_phone_without_send_permission_cannot_publish_a_tone() {
+    let mut account = Scope::collaboration(vec!["*".into()]);
+    account.operations.extend([
+        "admin".into(),
+        "stream.subscribe".into(),
+        "dtmf.receive".into(),
+    ]);
+    assert!(!account
+        .operations
+        .iter()
+        .any(|op| op == "dtmf.send" || op == "*"));
+    let mut m = Moved::with_account(account).await;
+    let scope = CommandScope {
+        conversation_id: Some(m.call.cid.clone()),
+        session_id: Some(SESSION.into()),
+        connection_id: Some(REMOTE.into()),
+        operation_id: Some("receive-only".into()),
+        expected_revision: None,
+    };
+    m.call
+        .remote
+        .client
+        .send_native_dtmf(scope, "5", 100, "info")
+        .await
+        .unwrap();
+    assert!(
+        m.route
+            .phone
+            .wait_for(Method::Info, Duration::from_secs(2))
+            .await
+    );
+    m.route.phone.digit("7").await;
+    // The final read expires and retires this test peer.
+    assert!(tokio::time::timeout(
+        Duration::from_secs(2),
+        received_tone(&mut m.call.remote.client)
+    )
+    .await
+    .is_err());
     m.finish().await;
 }
 
