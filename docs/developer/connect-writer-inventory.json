@@ -334,7 +334,7 @@
           "symbol": "Tx<'_>::flush_moves"
         },
         {
-          "source": "crates/connect-durable/src/movement.rs:320",
+          "source": "crates/connect-durable/src/movement.rs:331",
           "symbol": "Durable::append_confirmed_movement"
         },
         {
@@ -362,11 +362,11 @@
           "symbol": "Limits::rollback_deliveries"
         },
         {
-          "source": "crates/connect-durable/src/movement.rs:528",
+          "source": "crates/connect-durable/src/movement.rs:539",
           "symbol": "Durable::append_store_group"
         },
         {
-          "source": "crates/connect-durable/src/movement.rs:358",
+          "source": "crates/connect-durable/src/movement.rs:369",
           "symbol": "Durable::append_application_group"
         },
         {
@@ -1155,7 +1155,7 @@
       "responsibility": "Capture the record obligation and original reader audience. Freeze policy on the intent. Process retention only through its eligible operation or artifact scope.",
       "owners": [
         {
-          "source": "crates/connect-store/src/records/outcomes.rs:88",
+          "source": "crates/connect-store/src/records/outcomes.rs:128",
           "symbol": "Store::finalize_record_intent"
         },
         {
@@ -2346,7 +2346,7 @@
           "symbol": "PendingMovement::commit"
         },
         {
-          "source": "crates/connect-durable/src/movement.rs:331",
+          "source": "crates/connect-durable/src/movement.rs:342",
           "symbol": "Durable::append_confirmed_movement_group"
         }
       ],
@@ -4892,7 +4892,7 @@
       "name": "connect_private_calls_v1",
       "group": "WR-055",
       "responsibility": "Resolve the current private call.",
-      "source": "crates/connect-store/src/transitions/private_execution/sip.rs:1958",
+      "source": "crates/connect-store/src/transitions/private_execution/sip.rs:1975",
       "symbol": "register"
     },
     {
@@ -5142,31 +5142,31 @@
     {
       "group": "WR-004",
       "method": "append_confirmed_movement_group",
-      "source": "crates/connect-durable/src/movement.rs:325",
+      "source": "crates/connect-durable/src/movement.rs:336",
       "symbol": "Durable::append_confirmed_movement"
     },
     {
       "group": "WR-004",
       "method": "append_store_group",
-      "source": "crates/connect-durable/src/movement.rs:336",
+      "source": "crates/connect-durable/src/movement.rs:347",
       "symbol": "Durable::append_confirmed_movement_group"
     },
     {
       "group": "WR-004",
       "method": "append_application_group",
-      "source": "crates/connect-durable/src/movement.rs:342",
+      "source": "crates/connect-durable/src/movement.rs:353",
       "symbol": "Durable::append_application"
     },
     {
       "group": "WR-004",
       "method": "append_store_group",
-      "source": "crates/connect-durable/src/movement.rs:497",
+      "source": "crates/connect-durable/src/movement.rs:508",
       "symbol": "Durable::append_application_group"
     },
     {
       "group": "WR-004",
       "method": "append",
-      "source": "crates/connect-durable/src/movement.rs:857",
+      "source": "crates/connect-durable/src/movement.rs:868",
       "symbol": "Durable::append_store_group"
     },
     {
@@ -5480,7 +5480,7 @@
     {
       "group": "WR-015",
       "method": "append_all",
-      "source": "crates/connect-store/src/records/outcomes.rs:231",
+      "source": "crates/connect-store/src/records/outcomes.rs:271",
       "symbol": "Store::finalize_record_intent"
     },
     {
@@ -6338,7 +6338,7 @@
         },
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/records/outcomes.rs:192",
+          "source": "crates/connect-store/src/records/outcomes.rs:232",
           "symbol": "Store::finalize_record_intent"
         }
       ],
@@ -10911,7 +10911,7 @@
       "writes": [
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/records/outcomes.rs:174",
+          "source": "crates/connect-store/src/records/outcomes.rs:214",
           "symbol": "Store::finalize_record_intent"
         }
       ],
@@ -10949,7 +10949,7 @@
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/records/outcomes.rs:197",
+          "source": "crates/connect-store/src/records/outcomes.rs:237",
           "symbol": "Store::finalize_record_intent"
         }
       ],

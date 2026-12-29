@@ -2021,7 +2021,7 @@
   "sdk/typescript/src/browser_sdk_events.ts": {
    "const park = ctx.arm();": 1,
    "private receive(source: LiveSource, frame: Envelope) {": 1,
-   "private subscribe(source: LiveSource) {": 1
+   "private subscribe(source: LiveSource, retryUntil?: number) {": 1
   },
   "sdk/typescript/src/event_session.ts": {
    "export function departure(d: unknown): d is Obj {": 1
@@ -4509,7 +4509,7 @@
   "sdk/typescript/src/browser_sdk_events.ts": {
    "const park = ctx.arm();": 1,
    "private receive(source: LiveSource, frame: Envelope) {": 1,
-   "private subscribe(source: LiveSource) {": 1
+   "private subscribe(source: LiveSource, retryUntil?: number) {": 1
   },
   "sdk/typescript/src/browser_voice.ts": {
    "const moved = this.client.watchOperation(operationId);": 1,
@@ -4630,7 +4630,7 @@
    "const park = ctx.arm();": 1,
    "export class BrowserEventLeases {": 1,
    "private receive(source: LiveSource, frame: Envelope) {": 1,
-   "private subscribe(source: LiveSource) {": 1
+   "private subscribe(source: LiveSource, retryUntil?: number) {": 1
   },
   "sdk/typescript/src/node_events.ts": {
    "return undefined;": 1
@@ -4648,7 +4648,7 @@
  },
  "docs/developer/connect-sdk-routes.json": {
   "crates/connect-client/src/canonical.rs": {
-   "async fn write(&mut self, value: Value, signed: bool) -> Result<()> {": 19
+   "async fn write_observed(": 19
   },
   "crates/connect-client/src/canonical/calls.rs": {
    "pub async fn close_conversation(": 1,
@@ -4656,7 +4656,7 @@
    "pub async fn report_read(": 1
   },
   "crates/connect-client/src/canonical/exchange.rs": {
-   "pub(crate) async fn begin_exchange(": 28,
+   "pub(crate) async fn begin_exchange_until(": 28,
    "pub(crate) fn accept_exchange_frame_at(": 6
   },
   "crates/connect-client/src/sdk.rs": {
@@ -4807,7 +4807,7 @@
    "permit.send(Command {": 9,
    "pub(super) async fn native_offer(": 1,
    "pub(super) async fn request(": 18,
-   "result=peer.begin_exchange(&command.kind,command.payload,command.scope,&mut sent)=>Some(result)": 28
+   "result=peer.begin_exchange_until(&command.kind,command.payload,command.scope,&mut sent,deadline)=>Some(result)": 28
   },
   "crates/connect-client/src/sdk/worker/events.rs": {
    "fn page(batch: &ReplyBatch, inbox: &api::Inbox) -> Result<Page> {": 1,
@@ -5694,7 +5694,7 @@
   },
   "crates/connect-client/src/canonical.rs": {
    "\"auth.hello\",": 1,
-   "async fn write(&mut self, value: Value, signed: bool) -> Result<()> {": 13,
+   "async fn write_observed(": 13,
    "fn check_current(&self) -> Result<()> {": 1,
    "if session.kind() != \"auth.session\"": 1
   },
@@ -5704,7 +5704,7 @@
    "pub async fn report_read(": 1
   },
   "crates/connect-client/src/canonical/exchange.rs": {
-   "pub(crate) async fn begin_exchange(": 22,
+   "pub(crate) async fn begin_exchange_until(": 22,
    "pub(crate) fn accept_exchange_frame_at(": 6
   },
   "crates/connect-client/src/sdk.rs": {
@@ -5831,7 +5831,7 @@
    "pub(super) async fn native_offer(": 1,
    "pub(super) async fn request(": 12,
    "pub(super) fn start(mut peer: CanonicalClient) -> Result<Arc<Self>> {": 10,
-   "result=peer.begin_exchange(&command.kind,command.payload,command.scope,&mut sent)=>Some(result)\n};\nlet Some(result)=result else {": 22
+   "result=peer.begin_exchange_until(&command.kind,command.payload,command.scope,&mut sent,deadline)=>Some(result)": 22
   },
   "crates/connect-client/src/sdk/worker/events.rs": {
    "pub(in crate::sdk) async fn subscribe_events(": 1

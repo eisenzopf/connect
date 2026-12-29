@@ -155,15 +155,15 @@ def supplemental():
            (STORE+'recipient_receipts.rs:48','recipient_receipts::page')]),
        'AdministrativeClient.provision':('identity',[(CLIENT+'application/administration.rs:15','provision_with_cancel'),
            (SERVICE+'provisioning.rs:7','Service::execute_provisioning'),(STORE+'provisioning.rs:194','execute_provisioning_with_authority')]),
-       'RawCanonical.request':('transport',[(SDK+'raw.rs:88','raw::intent'),(SDK+'worker.rs:740','request')]),
+       'RawCanonical.request':('transport',[(SDK+'raw.rs:88','raw::intent'),(SDK+'worker.rs:752','request')]),
        'Client.incoming_invitations':('notice',[(SDK+'invitations.rs:160','frame'),(SDK+'invitations.rs:319','InvitationStream::next')]),
        'InvitationStream.next':('notice',[(SDK+'invitations.rs:262','receive')]),
-       'Client.close':('transport',[(SDK+'worker.rs:834','close')]),
-       'Stream.send_rtp':('notice',[(SDK+'worker.rs:574','send_media')]),
-       'Stream.send_clock':('notice',[(SDK+'worker.rs:574','send_media')]),
-       'Stream.request_keyframe':('notice',[(SDK+'worker.rs:594','request_keyframe')]),
-       'Stream.receive_video_feedback':('notice',[(SDK+'worker.rs:612','receive_video_feedback')]),
-       'Stream.receive_packet':('notice',[(SDK+'worker.rs:548','receive_media')]),
+       'Client.close':('transport',[(SDK+'worker.rs:846','close')]),
+       'Stream.send_rtp':('notice',[(SDK+'worker.rs:586','send_media')]),
+       'Stream.send_clock':('notice',[(SDK+'worker.rs:586','send_media')]),
+       'Stream.request_keyframe':('notice',[(SDK+'worker.rs:606','request_keyframe')]),
+       'Stream.receive_video_feedback':('notice',[(SDK+'worker.rs:624','receive_video_feedback')]),
+       'Stream.receive_packet':('notice',[(SDK+'worker.rs:560','receive_media')]),
     }
 
 
@@ -173,7 +173,7 @@ AGGREGATE_METHODS=['session.update','operation.status','operation.cancel']
 AGGREGATE_BINDINGS={
     'sdk/python/connect_sdk/sdk_sessions.py:123':'def codec_reconciliation(',
     'sdk/typescript/src/node_sessions.ts:194':'codecReconciliation(',
-    'sdk/typescript/src/browser_sdk.ts:3365':'codecReconciliation(',
+    'sdk/typescript/src/browser_sdk.ts:3370':'codecReconciliation(',
     SDK+'operation.rs:182':'session_codec_reconcile:',
     'sdk/python/connect_sdk/client.py:378':'session_codec_reconcile:',
     'sdk/typescript/src/node_sdk.ts:846':'session_codec_reconcile:',
@@ -312,8 +312,8 @@ def graph():
         ('Node managed',['sdk/typescript/src/node_sdk.ts:961','sdk/typescript/src/sdk_helper.ts:116']),
         ('Python managed',['sdk/python/connect_sdk/client.py:657','sdk/python/connect_sdk/_sdk_helper.py:145']),
         ('Managed IPC',['crates/connect-server/src/cli/sdk_stdio.rs:139',SDK+'helper/managed.rs:82',SDK+'helper/managed.rs:350',SDK+'helper.rs:274']),
-        ('Browser peer',['sdk/typescript/src/browser_sdk.ts:2308','sdk/typescript/src/browser_sdk.ts:2333','sdk/typescript/src/browser_sdk.ts:1260']),
-        ('Local wait and transport close',['sdk/python/connect_sdk/client.py:694','sdk/typescript/src/browser_sdk.ts:3969']),
+        ('Browser peer',['sdk/typescript/src/browser_sdk.ts:2313','sdk/typescript/src/browser_sdk.ts:2338','sdk/typescript/src/browser_sdk.ts:1260']),
+        ('Local wait and transport close',['sdk/python/connect_sdk/client.py:694','sdk/typescript/src/browser_sdk.ts:3974']),
         ('Explicit Python HTTP',['sdk/python/connect_sdk/sdk_http.py:103'])]:
         add('Adapter/'+label,'SDK transport',label,refs[0],[],['transport'],'Boundary',
             'Check transport-specific support before using the signed native path as evidence.',refs)
@@ -449,7 +449,7 @@ def graph():
         bound=[method] if method else []
         if key=='Session.answer_consultation':
             refs.extend(['contracts/private-consultation.md:274', 'sdk/python/connect_sdk/sdk_connections.py:127',
-                         'sdk/typescript/src/node_connections.ts:261', 'sdk/typescript/src/browser_sdk.ts:3131'])
+                         'sdk/typescript/src/node_connections.ts:261', 'sdk/typescript/src/browser_sdk.ts:3136'])
         if key=='Connection.prepared_consultation':
             refs.extend(['contracts/private-consultation.md:274', 'sdk/python/connect_sdk/sdk_connections.py:147',
                          'sdk/typescript/src/node_connections.ts:306'])
@@ -606,7 +606,7 @@ def graph():
                 refs=rows['Rust/Session.codec_reconciliation']['refs']
             elif group=='webrtc_ice_restart':
                 flows=['repair']
-                refs=['sdk/typescript/src/browser_sdk.ts:3994']
+                refs=['sdk/typescript/src/browser_sdk.ts:3999']
             elif group in ('saved_reference','operation_states','operation_semantics','operation_scope'):
                 bound=['operation.status','operation.cancel','operation.reconcile']
                 refs=[SDK+'operation.rs:249',SDK+'operation.rs:557',SDK+'decisions.rs:61']

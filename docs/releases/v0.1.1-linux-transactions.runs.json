@@ -144,11 +144,11 @@
     "scope": "Selected Store and receipt tests. Includes mounted membership and provider replay."
   },
   "R": {
-    "file": "fence-rt.log",
-    "sha256": "3f31795c725468e726093438409c10452f63310050f068c6ccb2221a9f67ca62",
-    "commit": "08f7f1034c06235e02a129f1957a219a0f233510",
-    "tree": "22f07e3d751e4db71a1b878dcd349f67dddb465c",
-    "scope": "Runtime tests covering in-memory custody, fences, authority, selections and activation."
+    "file": "rt-0eb676cb6.log",
+    "sha256": "293e50bdfe1324e7cf0089c827c0f8c4560c74c1496761aa9aa88cdd2815ed0a",
+    "commit": "0eb676cb60181b00390a304001d052ec68cec838",
+    "tree": "92e0cde50710179dffe6b7ec4fb306a8f7df3696",
+    "scope": "Linux ARM64 Session runtime unit suite, 382 passed. Includes withdrawal during deferred cancellation. Prior 08f7f1034 result preserved in Git."
   },
   "W": {
     "file": "wire-u0cqoty9/review.json",

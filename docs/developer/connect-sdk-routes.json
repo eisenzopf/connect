@@ -16,25 +16,25 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Prepare correlation and call write with signing enabled."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Prepare signed correlation and bound the first byte of subscription reads by the original deadline."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:402",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
@@ -154,25 +154,25 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Prepare correlation and call write with signing enabled."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Prepare signed correlation and bound the first byte of subscription reads by the original deadline."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:402",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
@@ -244,7 +244,7 @@
       {
         "layer": "durable",
         "fn": "Durable::append_application",
-        "ref": "crates/connect-durable/src/movement.rs:341",
+        "ref": "crates/connect-durable/src/movement.rs:352",
         "note": "Insert a single fact batch and at most one delivery batch. Check the source, deadline and current installation before commit.",
         "branch_refs": [
           "crates/connect-store/src/messages/journal/command.rs:311",
@@ -295,25 +295,25 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Prepare correlation and call write with signing enabled."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Prepare signed correlation and bound the first byte of subscription reads by the original deadline."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:402",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
@@ -421,25 +421,25 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Prepare correlation and call write with signing enabled."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Prepare signed correlation and bound the first byte of subscription reads by the original deadline."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:402",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
@@ -583,25 +583,25 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Prepare correlation and call write with signing enabled."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Prepare signed correlation and bound the first byte of subscription reads by the original deadline."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:402",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
@@ -745,25 +745,25 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Prepare correlation and call write with signing enabled."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Prepare signed correlation and bound the first byte of subscription reads by the original deadline."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:402",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
@@ -925,31 +925,31 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Use the ordinary command queue."
       },
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:761",
+        "ref": "crates/connect-client/src/sdk/worker.rs:773",
         "note": "Validate the envelope and enqueue the command with its deadline and reply channel."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The running worker starts a correlated exchange for the queued command."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
         "note": "Prepare the attempt and request a signed write."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:402",
         "note": "Sign and serialize the canonical envelope for the transport."
       },
       {
@@ -1394,7 +1394,7 @@
       {
         "layer": "client",
         "fn": "CanonicalClient::accept_exchange_frame_at",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:141",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:172",
         "note": "Check reply scope, deadline and batch bounds."
       },
       {
@@ -1505,31 +1505,31 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Use the ordinary command queue."
       },
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:761",
+        "ref": "crates/connect-client/src/sdk/worker.rs:773",
         "note": "Validate the envelope and enqueue the command with its deadline and reply channel."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The running worker starts a correlated exchange for the queued command."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
         "note": "Prepare the attempt and request a signed write."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:402",
         "note": "Sign and serialize the canonical envelope for the transport."
       },
       {
@@ -1971,7 +1971,7 @@
       {
         "layer": "client",
         "fn": "CanonicalClient::accept_exchange_frame_at",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:141",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:172",
         "note": "Check reply scope, deadline and batch bounds."
       },
       {
@@ -2031,31 +2031,31 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Use the ordinary command queue."
       },
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:761",
+        "ref": "crates/connect-client/src/sdk/worker.rs:773",
         "note": "Validate the envelope and enqueue the command with its deadline and reply channel."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The running worker starts a correlated exchange for the queued command."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
         "note": "Prepare the attempt and request a signed write."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:402",
         "note": "Sign and serialize the canonical envelope for the transport."
       },
       {
@@ -2497,7 +2497,7 @@
       {
         "layer": "client",
         "fn": "CanonicalClient::accept_exchange_frame_at",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:141",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:172",
         "note": "Check reply scope, deadline and batch bounds."
       },
       {
@@ -2557,31 +2557,31 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Use the ordinary command queue."
       },
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:761",
+        "ref": "crates/connect-client/src/sdk/worker.rs:773",
         "note": "Validate the envelope and enqueue the command with its deadline and reply channel."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The running worker starts a correlated exchange for the queued command."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
         "note": "Prepare the attempt and request a signed write."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:402",
         "note": "Sign and serialize the canonical envelope for the transport."
       },
       {
@@ -2999,7 +2999,7 @@
       {
         "layer": "client",
         "fn": "CanonicalClient::accept_exchange_frame_at",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:141",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:172",
         "note": "Check reply scope, deadline and batch bounds."
       },
       {
@@ -3047,19 +3047,19 @@
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:815",
+        "ref": "crates/connect-client/src/sdk/worker.rs:827",
         "note": "Enqueue one command with the logical operation key."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The owned peer dequeues and starts the correlated exchange."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
         "note": "Write a signed UCTP request with a fresh transport ID."
       },
       {
@@ -3184,7 +3184,7 @@
       {
         "layer": "durable",
         "fn": "Durable::append_confirmed_movement_group",
-        "ref": "crates/connect-durable/src/movement.rs:331",
+        "ref": "crates/connect-durable/src/movement.rs:342",
         "note": "Append the complete confirmed group in the active Store transaction.",
         "branch_refs": [
           "crates/connect-store/src/runtime_membership/topology.rs:526",
@@ -3260,19 +3260,19 @@
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:815",
+        "ref": "crates/connect-client/src/sdk/worker.rs:827",
         "note": "Enqueue one command with the logical operation key."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The owned peer dequeues and starts the correlated exchange."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
         "note": "Write a signed UCTP request with a fresh transport ID."
       },
       {
@@ -3393,7 +3393,7 @@
       {
         "layer": "durable",
         "fn": "Durable::append_confirmed_movement_group",
-        "ref": "crates/connect-durable/src/movement.rs:331",
+        "ref": "crates/connect-durable/src/movement.rs:342",
         "note": "Append the complete confirmed group in the active Store transaction.",
         "branch_refs": [
           "crates/connect-store/src/runtime_membership/topology.rs:526",
@@ -3469,19 +3469,19 @@
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:815",
+        "ref": "crates/connect-client/src/sdk/worker.rs:827",
         "note": "Enqueue one command with the logical operation key."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The owned peer dequeues and starts the correlated exchange."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
         "note": "Write a signed UCTP request with a fresh transport ID."
       },
       {
@@ -3596,7 +3596,7 @@
       {
         "layer": "durable",
         "fn": "Durable::append_confirmed_movement_group",
-        "ref": "crates/connect-durable/src/movement.rs:331",
+        "ref": "crates/connect-durable/src/movement.rs:342",
         "note": "Append the complete confirmed group in the active Store transaction.",
         "branch_refs": [
           "crates/connect-store/src/runtime_membership/topology.rs:526",
@@ -3684,31 +3684,31 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Use the ordinary command queue."
       },
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:761",
+        "ref": "crates/connect-client/src/sdk/worker.rs:773",
         "note": "Validate the envelope and enqueue the command with its deadline and reply channel."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The running worker starts a correlated exchange for the queued command."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
         "note": "Prepare the attempt and request a signed write."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:402",
         "note": "Sign and serialize the canonical envelope for the transport."
       },
       {
@@ -4182,7 +4182,7 @@
       {
         "layer": "client",
         "fn": "CanonicalClient::accept_exchange_frame_at",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:141",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:172",
         "note": "Check reply scope, deadline and batch bounds."
       },
       {
@@ -4242,31 +4242,31 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Use the ordinary command queue."
       },
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:761",
+        "ref": "crates/connect-client/src/sdk/worker.rs:773",
         "note": "Validate the envelope and enqueue the command with its deadline and reply channel."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The running worker starts a correlated exchange for the queued command."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
         "note": "Prepare the attempt and request a signed write."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:402",
         "note": "Sign and serialize the canonical envelope for the transport."
       },
       {
@@ -4742,7 +4742,7 @@
       {
         "layer": "client",
         "fn": "CanonicalClient::accept_exchange_frame_at",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:141",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:172",
         "note": "Check reply scope, deadline and batch bounds."
       },
       {
@@ -4778,25 +4778,25 @@
       {
         "layer": "client",
         "fn": "Shared::native_offer",
-        "ref": "crates/connect-client/src/sdk/worker.rs:751",
+        "ref": "crates/connect-client/src/sdk/worker.rs:763",
         "note": "Use the physical offer exchange, with native answer handling."
       },
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:815",
+        "ref": "crates/connect-client/src/sdk/worker.rs:827",
         "note": "Enqueue one command with the logical operation key."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The owned peer dequeues and starts the correlated exchange."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
         "note": "Write a signed UCTP request with a fresh transport ID."
       },
       {
@@ -4970,19 +4970,19 @@
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:815",
+        "ref": "crates/connect-client/src/sdk/worker.rs:827",
         "note": "Enqueue one command with the logical operation key."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The owned peer dequeues and starts the correlated exchange."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
         "note": "Write a signed UCTP request with a fresh transport ID."
       },
       {
@@ -5174,19 +5174,19 @@
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:815",
+        "ref": "crates/connect-client/src/sdk/worker.rs:827",
         "note": "Enqueue one command with the logical operation key."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The owned peer dequeues and starts the correlated exchange."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
         "note": "Write a signed UCTP request with a fresh transport ID."
       },
       {
@@ -5228,7 +5228,7 @@
       {
         "layer": "service",
         "fn": "ReplaceCarriers::durable",
-        "ref": "crates/connect-service/src/session_runtime/replace/dispatch.rs:109",
+        "ref": "crates/connect-service/src/session_runtime/replace/dispatch.rs:110",
         "note": "RecordIntent invokes the durable sink reservation."
       },
       {
@@ -5270,7 +5270,7 @@
       {
         "layer": "service",
         "fn": "NativeMove::dispatch_cut",
-        "ref": "crates/connect-service/src/canonical_media/owner_execution.rs:375",
+        "ref": "crates/connect-service/src/canonical_media/owner_execution.rs:378",
         "note": "Run the signed device completion job for the issued plan. A telephone retains its own settlement ticket."
       },
       {
@@ -5291,24 +5291,24 @@
         "ref": "crates/connect-service/src/canonical_media/owner_execution.rs:65",
         "note": "Issue the original cut once. Keep the incumbent through duplex publication. A sealed physical switch releases video and runs the receive drain independently of the final journal write. Only the exact target registration waits for the writer’s answer.",
         "branch_refs": [
-          "crates/connect-service/src/canonical_media/owner_execution.rs:137",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:161",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:247",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:262",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:294",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:310",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:423",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:140",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:164",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:250",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:265",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:297",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:313",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:426",
           "crates/connect-service/src/canonical_media/owner_video/release.rs:312"
         ]
       },
       {
         "layer": "service",
         "fn": "Replacer::publish_installed",
-        "ref": "crates/connect-service/src/session_runtime/replace/operations.rs:531",
+        "ref": "crates/connect-service/src/session_runtime/replace/operations.rs:540",
         "note": "Seal the matching cut only while custody is current. Native and WebRTC installation supplies a publication pin. Telephone settlement enters through publish_while_current without a pin.",
         "branch_refs": [
           "crates/connect-service/src/session_runtime/replace/telephone/call/worker.rs:105",
-          "crates/connect-service/src/session_runtime/replace/operations.rs:520"
+          "crates/connect-service/src/session_runtime/replace/operations.rs:529"
         ]
       },
       {
@@ -5402,19 +5402,19 @@
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:815",
+        "ref": "crates/connect-client/src/sdk/worker.rs:827",
         "note": "Enqueue one command with the logical operation key."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The owned peer dequeues and starts the correlated exchange."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
         "note": "Write a signed UCTP request with a fresh transport ID."
       },
       {
@@ -5612,19 +5612,19 @@
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:815",
+        "ref": "crates/connect-client/src/sdk/worker.rs:827",
         "note": "Enqueue one command with the logical operation key."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The owned peer dequeues and starts the correlated exchange."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
         "note": "Write a signed UCTP request with a fresh transport ID."
       },
       {
@@ -5836,19 +5836,19 @@
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:815",
+        "ref": "crates/connect-client/src/sdk/worker.rs:827",
         "note": "Enqueue one command with the logical operation key."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The owned peer dequeues and starts the correlated exchange."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
         "note": "Write a signed UCTP request with a fresh transport ID."
       },
       {
@@ -6060,25 +6060,25 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Prepare correlation and call write with signing enabled."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Prepare signed correlation and bound the first byte of subscription reads by the original deadline."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:402",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
@@ -6206,25 +6206,25 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Prepare correlation and call write with signing enabled."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Prepare signed correlation and bound the first byte of subscription reads by the original deadline."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:402",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
@@ -6338,7 +6338,7 @@
         "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1540",
         "note": "Append the control fact once and check the current guard before commit. Publish the signed decision only after success.",
         "branch_refs": [
-          "crates/connect-durable/src/movement.rs:341",
+          "crates/connect-durable/src/movement.rs:352",
           "crates/connect-durable/src/session_journal.rs:1256"
         ]
       },
@@ -6433,25 +6433,25 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Prepare correlation and call write with signing enabled."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Prepare signed correlation and bound the first byte of subscription reads by the original deadline."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:402",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
@@ -6551,7 +6551,7 @@
         "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1540",
         "note": "Append the control fact once and check the current guard before commit. Publish the signed decision only after success.",
         "branch_refs": [
-          "crates/connect-durable/src/movement.rs:341",
+          "crates/connect-durable/src/movement.rs:352",
           "crates/connect-durable/src/session_journal.rs:1256"
         ]
       },
@@ -6582,31 +6582,31 @@
       {
         "layer": "client",
         "fn": "EventStream::open",
-        "ref": "crates/connect-client/src/sdk/events.rs:549",
+        "ref": "crates/connect-client/src/sdk/events.rs:578",
         "note": "Without a cursor read a snapshot first and adopt its cursor. Open the live subscription when the stream is consumed."
       },
       {
         "layer": "client",
         "fn": "Shared::subscribe_events",
-        "ref": "crates/connect-client/src/sdk/worker/events.rs:285",
+        "ref": "crates/connect-client/src/sdk/worker/events.rs:325",
         "note": "Queue conversation.subscribe with the inbox and the selected cursor through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Prepare correlation and call write with signing enabled."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Prepare signed correlation and bound the first byte of subscription reads by the original deadline."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:402",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
@@ -6706,13 +6706,13 @@
       {
         "layer": "client",
         "fn": "sdk::worker::events::page",
-        "ref": "crates/connect-client/src/sdk/worker/events.rs:41",
+        "ref": "crates/connect-client/src/sdk/worker/events.rs:42",
         "note": "Decode cursor-bearing conversation.event frames and treat associated hint frames separately."
       },
       {
         "layer": "client",
         "fn": "EventStream::next",
-        "ref": "crates/connect-client/src/sdk/events.rs:649",
+        "ref": "crates/connect-client/src/sdk/events.rs:678",
         "note": "Yield the next journal event to the caller."
       }
     ],
@@ -6793,37 +6793,37 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Prepare correlation and call write with signing enabled."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Prepare signed correlation and bound the first byte of subscription reads by the original deadline."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:402",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
         "layer": "client",
         "fn": "BrowserConversation.close",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2702",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2707",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
         "layer": "client",
         "fn": "BrowserSdkClient.[submit]",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2234",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2239",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
@@ -6835,7 +6835,7 @@
       {
         "layer": "client",
         "fn": "BrowserSdkClient.[submit]",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2348",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2353",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
@@ -7139,31 +7139,31 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Prepare correlation and call write with signing enabled."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Prepare signed correlation and bound the first byte of subscription reads by the original deadline."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:402",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
         "layer": "client",
         "fn": "BrowserConversation.history",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2719",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2724",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
@@ -7175,7 +7175,7 @@
       {
         "layer": "client",
         "fn": "BrowserConversation.history",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2739",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2744",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
@@ -7357,37 +7357,37 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Prepare correlation and call write with signing enabled."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Prepare signed correlation and bound the first byte of subscription reads by the original deadline."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:402",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
         "layer": "client",
         "fn": "BrowserConversation.reportRead",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2746",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2751",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
         "layer": "client",
         "fn": "BrowserSdkClient.[submit]",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2234",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2239",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
@@ -7399,7 +7399,7 @@
       {
         "layer": "client",
         "fn": "BrowserSdkClient.[submit]",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2348",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2353",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
@@ -7495,7 +7495,7 @@
       {
         "layer": "durable",
         "fn": "Durable::append_application",
-        "ref": "crates/connect-durable/src/movement.rs:341",
+        "ref": "crates/connect-durable/src/movement.rs:352",
         "note": "Append the signed decision with at most one batch of eligible deliveries. Suppressed or unchanged rank does not emit a new report.",
         "branch_refs": [
           "crates/connect-store/src/messages/journal/command.rs:311",
