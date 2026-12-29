@@ -132,6 +132,15 @@ impl Phone {
 
     /// A phone behind a carrier with its own rules for a running call.
     pub async fn behind(answer: bool, carrier: Carrier) -> Self {
+        Self::with_invite_final(answer, carrier, true).await
+    }
+
+    /// Ring and acknowledge CANCEL but lose the final response to the INVITE.
+    pub async fn without_invite_final() -> Self {
+        Self::with_invite_final(false, Carrier::default(), false).await
+    }
+
+    async fn with_invite_final(answer: bool, carrier: Carrier, send_final: bool) -> Self {
         let elsewhere = carrier.contact_at.unwrap_or("127.0.0.1");
         let elsewhere = Arc::new(UdpSocket::bind((elsewhere, 0)).await.unwrap());
         let media = carrier.audio_at.unwrap_or("127.0.0.1");
@@ -380,7 +389,7 @@ impl Phone {
                     if request.method() == Method::Invite && answering {
                         answered.notify_one();
                     }
-                    if request.method() == Method::Cancel {
+                    if send_final && request.method() == Method::Cancel {
                         if let Some(original) = original.as_ref() {
                             let terminated = rvoip_sip_dialog::transaction::utils::response_builders::create_response(
                                 original,

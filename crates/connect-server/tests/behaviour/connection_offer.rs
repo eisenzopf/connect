@@ -1009,11 +1009,8 @@ async fn refused_offer_retried_after_permission_is_granted() {
 /// Interrupted (in-process work; recorded as Failed with code `interrupted`)
 /// or Unknown (work that left the process). Never a plain Failed or Completed.
 ///
-/// FINDING B2-F3 (f3caf222): the record is a plain `failed` with no problem
-/// code. Ignored so the suite stays green on the current code; un-ignore at
-/// the switch.
+/// Regression for B2-F3, which lost the interruption code at restart.
 #[tokio::test]
-#[ignore = "finding B2-F3: restart records a plain Failed for an unconfirmed offer on f3caf222"]
 async fn unconfirmed_offer_after_restart_is_interrupted_or_unknown() {
     let mut r = room(guest_scope(), vec![]).await;
     begin_offer(
@@ -1155,7 +1152,10 @@ async fn a_selection_for_an_unknown_connection_or_under_a_reused_name_is_refused
     assert_eq!((before.0, before.1), (0, 0), "{before:?}");
     assert!(before.2 >= 1, "the offer's own fact is saved: {before:?}");
 
-    for (connection, operation) in [("no-such-conn", "unknown-select"), ("host-conn", "host-offer")] {
+    for (connection, operation) in [
+        ("no-such-conn", "unknown-select"),
+        ("host-conn", "host-offer"),
+    ] {
         let request = r
             .host
             .send_value(
@@ -1187,18 +1187,35 @@ async fn a_selection_for_an_unknown_connection_or_under_a_reused_name_is_refused
                 "{connection} {operation}: {problem}"
             );
         }
-        assert_eq!(selections(&r.f), before, "{connection} {operation} left a fact");
+        assert_eq!(
+            selections(&r.f),
+            before,
+            "{connection} {operation} left a fact"
+        );
     }
 
     // No route was made: the host hears nothing of the guest.
     let heard = baseline(&r.guest, guest.handle(), &mut r.host, 1_000).await;
-    assert_eq!(heard.packets, 0, "a refused selection let sound through: {heard:?}");
+    assert_eq!(
+        heard.packets, 0,
+        "a refused selection let sound through: {heard:?}"
+    );
     let all = connections(&r.f, &r.f.client.credential, &r.cid).await;
-    assert!(!all.contains_key("no-such-conn"), "nothing allocated: {all:?}");
+    assert!(
+        !all.contains_key("no-such-conn"),
+        "nothing allocated: {all:?}"
+    );
     assert_eq!(all["host-conn"], "ready");
 
     // The same measure hears the guest once a proper selection is made.
-    subscribe(&mut r.host, &r.cid, "host-conn", "host-hears-guest", "guest-voice").await;
+    subscribe(
+        &mut r.host,
+        &r.cid,
+        "host-conn",
+        "host-hears-guest",
+        "guest-voice",
+    )
+    .await;
     let heard = baseline(&r.guest, guest.handle(), &mut r.host, 2_000).await;
     assert!(heard.packets > 20, "guest audio reaches host: {heard:?}");
     let after = selections(&r.f);

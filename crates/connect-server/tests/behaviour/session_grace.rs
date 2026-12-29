@@ -52,10 +52,28 @@ async fn everyone_away(f: &Fixture, call: &Call) {
     }
 }
 
-/// The public Session stays active during reconnect grace. The installed
-/// owner exposes the armed deadline separately to an authorized manager.
-/// Read that projection and drop it without submitting an End.
+/// The public Session stays active during reconnect grace. Check the
+/// manager through mounted command admission, without submitting an End.
+/// Inspect the installed media owner's deadline for the same live Session.
 async fn reconnecting(f: &Fixture, view: &SessionView) -> bool {
+    use connect_store::Reconnect;
+
+    // A missing Session also reports Idle. Require a matching, started
+    // owner before accepting either the initial or the resumed Idle.
+    let (live, _, started) = tokio::time::timeout(
+        Duration::from_secs(8),
+        f.server
+            .service
+            .session_activation_for_test(&view.conversation_id, &view.id, 0),
+    )
+    .await
+    .expect("confirmed Session activation")
+    .expect("installed Session");
+    assert!(started.is_some());
+    assert_eq!(live.id, view.id);
+    assert_eq!(live.conversation_id, view.conversation_id);
+    assert_eq!(live.topology_revision, view.topology_revision);
+    assert_eq!(live.state, "active");
     let store = f.server.store.clone();
     let token = f.client.credential.clone();
     let request = Request {
@@ -72,9 +90,20 @@ async fn reconnecting(f: &Fixture, view: &SessionView) -> bool {
     tokio::task::spawn_blocking(move || {
         let reader = store.authenticate(&token).unwrap().credential_id;
         let grant = store
-            .session_end_projection(&reader, request, None)
+            .admit_runtime_session(&reader, &request, None)
             .unwrap();
-        grant.reconnecting()
+        assert_eq!(grant.owner_identity, grant.actor.identity_id);
+        let observation = store.reconnect_observation(&request.session_id).unwrap();
+        assert!(grant.current());
+        match observation {
+            (Reconnect::Idle, None) => false,
+            (Reconnect::At { millis, claim }, None) => {
+                assert!(!claim);
+                assert!(millis > chrono::Utc::now().timestamp_millis());
+                true
+            }
+            other => panic!("unexpected reconnect state for active Session: {other:?}"),
+        }
     })
     .await
     .unwrap()

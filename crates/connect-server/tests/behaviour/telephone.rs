@@ -760,13 +760,14 @@ async fn strict_our_side_ends_the_phone_connection_and_the_phone_gets_bye() {
 // Transfers that do not complete
 // ---------------------------------------------------------------------------
 
-/// The phone rings and nobody answers: after the route timeout the transfer
+/// The phone rings. CANCEL receives 200 but the INVITE receives no final
+/// response. There can be no ACK or proof of absence. The transfer
 /// is not completed, the ringing call is cancelled, the original two devices
 /// keep talking throughout and a same-ID retry does not dial again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn transfer_to_a_phone_that_never_answers_does_not_complete_and_the_call_continues() {
     let mut host = Host::start("EdDSA").await;
-    let route = configure_phone(&mut host, Phone::new(false).await).await;
+    let route = configure_phone(&mut host, Phone::without_invite_final().await).await;
     let mut call = establish_call(&host).await;
     let started = Instant::now();
     let mut transfer = start_transfer(&host, &call, &route, "no-answer").await;
@@ -815,6 +816,9 @@ async fn transfer_to_a_phone_that_never_answers_does_not_complete_and_the_call_c
     drain(&mut call.old).await;
     natives_still_talk(&mut call, "after the unanswered retry").await;
     assert_eq!(route.phone.count(Method::Invite), invites);
+    assert_eq!(route.phone.count(Method::Ack), 0);
+    assert_eq!(state_of(&replay), "unknown");
+    assert_eq!(replay.revision, done.revision);
     assert_eq!(
         route.phone.calls(),
         1,
@@ -865,9 +869,9 @@ async fn a_phone_account_without_listen_permission_is_never_dialled() {
     }
 }
 
-/// Keep the historical selector. Under device-replacement, no answer leaves
-/// the outcome unknown. Expiry can release custody but cannot rewrite it.
-/// Settlement reads must succeed even while the phone is ringing.
+/// This phone returns 487 to the INVITE and sees the transaction ACK.
+/// Only confirmed teardown permits failed/expired. The lost-final case
+/// above must stay unknown even when the phone acknowledges CANCEL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn strict_unanswered_transfer_fails_expired_and_status_reads_never_fail() {
     let mut host = Host::start("EdDSA").await;
@@ -881,11 +885,18 @@ async fn strict_unanswered_transfer_fails_expired_and_status_reads_never_fail() 
     let done = wait_terminal(&mut transfer.controller, &transfer.command).await;
     assert_eq!(ringing.record_id, done.record_id);
     assert!(done.revision >= ringing.revision);
-    assert_eq!(state_of(&done), "unknown");
+    assert_eq!(state_of(&done), "failed");
+    assert_eq!(done.problem.as_ref().unwrap()["code"], "expired");
     assert!(
         route
             .phone
             .wait_for(Method::Cancel, Duration::from_secs(5))
+            .await
+    );
+    assert!(
+        route
+            .phone
+            .wait_for(Method::Ack, Duration::from_secs(5))
             .await
     );
     let invites = route.phone.count(Method::Invite);
@@ -898,7 +909,8 @@ async fn strict_unanswered_transfer_fails_expired_and_status_reads_never_fail() 
     assert_eq!(replay.record_id, done.record_id);
     assert_eq!(replay.revision, done.revision);
     assert_eq!(replay.result, done.result);
-    assert_eq!(state_of(&replay), "unknown");
+    assert_eq!(state_of(&replay), "failed");
+    assert_eq!(replay.problem, done.problem);
     drain(&mut call.remote).await;
     drain(&mut call.old).await;
     natives_still_talk(&mut call, "after no-answer replay").await;
@@ -1301,11 +1313,10 @@ async fn route_credential_revoked_mid_call_hangs_up_the_phone_and_keeps_the_remo
 /// Contract: a cancel that reaches a ringing phone (CANCEL, 487) is a known
 /// outcome: the transfer finishes `cancelled`, not `unknown`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "contract: cancel while ringing finishes cancelled; today the cancel reply says reconciliation_required and the finish is unknown"]
 async fn strict_cancel_while_ringing_finishes_cancelled() {
     let mut host = Host::start("EdDSA").await;
     let route = configure_phone(&mut host, Phone::new(false).await).await;
-    let call = establish_call(&host).await;
+    let mut call = establish_call(&host).await;
     let mut transfer = start_transfer(&host, &call, &route, "strict-cancel-ringing").await;
     route.phone.wait_for_call(Duration::from_secs(10)).await;
     cancel(
@@ -1314,8 +1325,23 @@ async fn strict_cancel_while_ringing_finishes_cancelled() {
         "strict-cancel-ringing-cancel",
     )
     .await;
-    let done = settle(&mut transfer.controller, &transfer.command).await;
+    let done = wait_terminal(&mut transfer.controller, &transfer.command).await;
     assert_eq!(state_of(&done), "cancelled");
+    assert!(
+        route
+            .phone
+            .wait_for(Method::Cancel, Duration::from_secs(5))
+            .await
+    );
+    assert!(
+        route
+            .phone
+            .wait_for(Method::Ack, Duration::from_secs(5))
+            .await
+    );
+    drain(&mut call.old).await;
+    drain(&mut call.remote).await;
+    natives_still_talk(&mut call, "after confirmed ringing cleanup").await;
     close(call).await;
     host.finish().await;
 }
@@ -1323,16 +1349,30 @@ async fn strict_cancel_while_ringing_finishes_cancelled() {
 /// Contract: revoking the route while the phone rings is a known failure
 /// (`failed`), as for the native revocations in B1, not `unknown`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "contract: route revoked while ringing finishes failed; today unknown"]
 async fn strict_route_revoked_while_ringing_finishes_failed() {
     let mut host = Host::start("EdDSA").await;
     let route = configure_phone(&mut host, Phone::new(false).await).await;
-    let call = establish_call(&host).await;
+    let mut call = establish_call(&host).await;
     let mut transfer = start_transfer(&host, &call, &route, "strict-revoke-ringing").await;
     route.phone.wait_for_call(Duration::from_secs(10)).await;
     host.revoke(&route.route_token).await;
-    let done = settle(&mut transfer.controller, &transfer.command).await;
+    let done = wait_terminal(&mut transfer.controller, &transfer.command).await;
     assert_eq!(state_of(&done), "failed");
+    assert!(
+        route
+            .phone
+            .wait_for(Method::Cancel, Duration::from_secs(5))
+            .await
+    );
+    assert!(
+        route
+            .phone
+            .wait_for(Method::Ack, Duration::from_secs(5))
+            .await
+    );
+    drain(&mut call.old).await;
+    drain(&mut call.remote).await;
+    natives_still_talk(&mut call, "after confirmed ringing cleanup").await;
     close(call).await;
     host.finish().await;
 }
