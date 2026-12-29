@@ -304,15 +304,16 @@ writes per append including trigger work. Exact replay and transient operations 
                        f' <small>({escape(branch["scope"])})</small></td><td>{costs}</td></tr>')
         out.append('</tbody></table></div>')
         for code, branch in row['journal'].items():
-            for program, result in reports['D']['writer'].items():
-                if result['journal'] != code:
-                    continue
-                samples = ' + '.join(str(s['writes']) for s in result['samples'])
-                out.append(f'<p><strong>{code} · Linux writer fixture at 4bd3c9890.</strong> '
-                           f'{samples} writes across {len(result["samples"])} appends, {result["rows"]} rows, '
-                           f'{result["controls"]} controls, zero SQL reads and zero triggers. '
-                           f'{result["vm_steps"]} VM steps in {result["elapsed_ms"]} ms. '
-                           'This is a separate run from the earlier fixture below.</p>')
+            for tag in ('DR', 'D'):
+                report = reports[tag]
+                for result in report['writer'].values():
+                    if result['journal'] != code:
+                        continue
+                    samples = ' + '.join(str(s['writes']) for s in result['samples'])
+                    out.append(f'<p><strong>{code} · Linux writer fixture at {report["commit"][:9]}.</strong> '
+                               f'{samples} writes across {len(result["samples"])} appends, {result["rows"]} rows, '
+                               f'{result["controls"]} controls, zero SQL reads and zero triggers. '
+                               f'{result["vm_steps"]} VM steps in {result["elapsed_ms"]} ms.</p>')
             result = branch.get('historical_writer_only')
             if result:
                 out.append(f'<p><strong>{code} · writer fixture only.</strong> At <code>{result["source"]}</code>, '

@@ -216,5 +216,113 @@
     "commit": "2aa20eb2d7135c4d677cada100e082472986cfef",
     "tree": "000ad84f67b8b26f62a60d7c7a1869d4e42dee06",
     "scope": "Linux ARM64 behaviour_telephone, 27 passed. Mounted controls before, during and after a move, including six new signal assertions. Excludes the combined hold and take-back case."
+  },
+  "DR": {
+    "file": "durable-2aa2.log",
+    "sha256": "d894a098083a283d7780a2138fc53c01e8930466132f54348f3178c5d8f770e7",
+    "commit": "2aa20eb2d7135c4d677cada100e082472986cfef",
+    "tree": "000ad84f67b8b26f62a60d7c7a1869d4e42dee06",
+    "repeat": "D",
+    "writer": {
+      "device_trace": {
+        "journal": "JRN-011",
+        "samples": [
+          {
+            "writes": 2,
+            "rows": 2,
+            "vm_steps": 124,
+            "elapsed_us": 54.083
+          },
+          {
+            "writes": 1,
+            "rows": 1,
+            "vm_steps": 91,
+            "elapsed_us": 26.667
+          },
+          {
+            "writes": 2,
+            "rows": 4,
+            "vm_steps": 269,
+            "elapsed_us": 82.876
+          }
+        ],
+        "elapsed_ms": 2.266262,
+        "vm_steps": 508,
+        "controls": 6,
+        "writes": 5,
+        "reads": 0,
+        "triggers": 0,
+        "trigger_statements": 0,
+        "rows": 7
+      },
+      "movement_trace": {
+        "journal": "JRN-066",
+        "samples": [
+          {
+            "writes": 1,
+            "rows": 1,
+            "vm_steps": 98,
+            "elapsed_us": 52.375
+          },
+          {
+            "writes": 1,
+            "rows": 1,
+            "vm_steps": 91,
+            "elapsed_us": 24.625
+          },
+          {
+            "writes": 1,
+            "rows": 1,
+            "vm_steps": 97,
+            "elapsed_us": 23.375
+          },
+          {
+            "writes": 1,
+            "rows": 1,
+            "vm_steps": 91,
+            "elapsed_us": 22.208
+          },
+          {
+            "writes": 1,
+            "rows": 1,
+            "vm_steps": 97,
+            "elapsed_us": 19.0
+          },
+          {
+            "writes": 1,
+            "rows": 1,
+            "vm_steps": 91,
+            "elapsed_us": 21.083
+          },
+          {
+            "writes": 1,
+            "rows": 1,
+            "vm_steps": 97,
+            "elapsed_us": 18.459
+          },
+          {
+            "writes": 1,
+            "rows": 1,
+            "vm_steps": 91,
+            "elapsed_us": 18.251
+          },
+          {
+            "writes": 2,
+            "rows": 2,
+            "vm_steps": 128,
+            "elapsed_us": 42.417
+          }
+        ],
+        "elapsed_ms": 3.923229,
+        "vm_steps": 953,
+        "controls": 18,
+        "writes": 10,
+        "reads": 0,
+        "triggers": 0,
+        "trigger_statements": 0,
+        "rows": 10
+      }
+    },
+    "scope": "All 165 selected durable checks passed. This repeats the 26 registered durable selectors, including both metered writer fixtures. The run excludes installed server and SDK ingress."
   }
 }

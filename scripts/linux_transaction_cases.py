@@ -16,7 +16,7 @@ SELECTORS = Path(str(PREFIX) + '.selectors.tsv')
 REPORTS = Path(str(PREFIX) + '.runs.json')
 # Review the selector, role, source and report together before changing either digest.
 SELECTOR_SHA = '6f858e399bfd5510ffb00f15a2211d17e00eb9aa867e9b74e82c251aad28dd54'
-REPORT_SHA = 'dbd45feec7b4187e1d257a5d85301d5949e222d278c3dc623174cce9bcd5ab84'
+REPORT_SHA = '8b971a69a7faf00c6c5fba2670b411464d12593a4490674f7d934b6d2cffe4cc'
 ROLES = ['positive', 'refusal', 'recovery']
 TRACE = {'device_trace': ('JRN-011', [2, 1, 2]), 'movement_trace': ('JRN-066', [1] * 8 + [2])}
 

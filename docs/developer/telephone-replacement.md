@@ -147,3 +147,23 @@ Established SIP refreshes use the confirmed dialog and current route authority,
 independently of the original preparation/operator. A rejected refresh completes
 its SIP transaction and keeps the existing media route when its authority remains
 current. Assistant context delivery is tracked separately in G6-042.
+
+## Tones after the move
+
+Once the server confirms the switch, the other participant can send tones to the installed
+phone. The phone can send SIP INFO digits back to an authorized native recipient as
+`dtmf.received`. The confirmation digit belongs to the move and is never forwarded. Permission
+to receive digits does not grant permission to send them. Keep the same operation ID after
+an uncertain send. A second send with a new ID could duplicate the digit.
+
+The [move owner](../../crates/connect-service/src/session_runtime/replace/settlement.rs#L181)
+releases the Session lock after committing the cut. It allows up to three seconds for the
+[line listener](../../crates/connect-service/src/canonical_media/owner_telephone/line.rs#L210)
+to start or stop. The listener has a two-second registration budget. A successful audio move
+can therefore have unavailable inbound tones if registration fails, times out or later closes.
+Do not repeat the move or redial on that basis.
+
+The [Linux tests](../../crates/connect-server/tests/behaviour/telephone_after_move.rs#L765)
+cover the first INFO immediately after success, the received digit and its source, and refusal
+of a digit from a receive-only account. See [WIRE-040](validation/wire.html#WIRE-040) and
+[TX-019](../releases/v0.1.1-linux-transactions.html#TX-019) for the scope and evidence.

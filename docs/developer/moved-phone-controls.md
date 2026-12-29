@@ -1,9 +1,10 @@
 # Controls on a call that has moved to a phone
 
-Status: design for review. Tones are implemented (see "Tones"). There is no
-code yet for a private consultation or for moving back. Both validators have
-reviewed this file. The consultation part
-also covers a call that began on a phone.
+**Current Linux status.** Tones work in both directions under the
+[installed phone rules](telephone-replacement.md#tones-after-the-move).
+The proposed private hold and the return to a native device remain open.
+The initial findings below describe the original failures. The consultation
+design also covers a call that began on a phone.
 
 A person can move a running call from a device to their phone. After that move
 three controls stopped working for the people on the call:
@@ -97,14 +98,12 @@ the final check refuses. The attempt is recorded as not started, and the
 operation fails. If the loss comes after the first byte may have left, the
 outcome is recorded as unknown. In neither case is the tone sent again.
 
-**Tones the phone sends do not arrive.** This was run: a digit keyed on the
-moved phone gives no `dtmf.received` within five seconds. The cause was read,
-not traced. Only the initial call (`initial_telephone.rs`) and the retired
-worker (`telephone_replacement/movement.rs`) pass a phone's tones to
-`enqueue_received_dtmf`. The live line never subscribes after its commit. The
-fix would be for the line to call `subscribe_managed_dtmf_source` and forward
-what it receives. `transitions/received_dtmf.rs` belongs to PR 16, so only an
-ignored test is written here.
+**Tones from the phone.** The original live line lacked a signal subscription.
+The [line listener](../../crates/connect-service/src/canonical_media/owner_telephone/line.rs#L210)
+now registers the installed SIP leg and passes each observation to `enqueue_received_dtmf`.
+The [Linux tests](../../crates/connect-server/tests/behaviour/telephone_after_move.rs#L765)
+at `2aa20eb2d` verified the first digit after success and the receive-only restriction.
+Losing the subscription leaves the audio call running.
 
 ## Private consultation with a phone in the call
 
@@ -343,10 +342,9 @@ Done with tones:
 - connect-service: `canonical_sip_signal.rs`, `canonical_native_dtmf.rs`,
   `canonical_native_dtmf/gateways.rs`, `session_runtime/publications.rs`
 
-Tones the phone sends:
-
-- connect-service: `canonical_received_dtmf.rs`
-- connect-store: `transitions/received_dtmf.rs` (PR 16)
+Tones from the installed line also use
+`canonical_media/owner_telephone/line.rs`, `session_runtime/replace/settlement.rs`,
+`canonical_received_dtmf.rs` and the Store's `transitions/received_dtmf.rs`.
 
 Consultation, found by reading. Files marked * wait for the audio fix:
 

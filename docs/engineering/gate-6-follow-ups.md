@@ -94,8 +94,9 @@ Phones
 - A private consultation call to a phone: a statement and a test of the refusal, or a stated limit.
 - The media gap of a move to a phone: one measurement with a bound.
 - A moved phone: a test of its route account expiring during the call; a check of the BYE in the
-  removal test; tones keyed on a moved phone as a stated limit in the guide; a later joiner's sound
-  to a moved phone as a stated limit.
+  removal test and a stated limit for a later joiner's sound to a moved phone.
+  The [tone guide](../developer/telephone-replacement.md#tones-after-the-move) covers delivery
+  in both directions and the effect of a failed signal subscription.
 - A phone's route account cannot be renewed while the server runs: a contract sentence, and how
   long the account lives.
 - The 21 phone-move tests that still read the earlier move path are rewritten for the current one,
@@ -197,9 +198,12 @@ Store unit tests ported off the old device-move set-up (28 December)
   reader does not end for good on a refusal.
 - The durable writer runs the innocent jobs of a returned group again itself, so that no caller needs
   a repeat (today: a bounded repeat where the control is accepted). The same for `connection.offer`.
-- Tones keyed on a moved phone reach the other person: the repair (owner to be named). They do not
-  reach the other person today; tones toward the phone work.
-- `finalize_record_outcomes` carries refusal codes.
+- Verify both directions of phone tones on the frozen candidate. At `2aa20eb2d` the
+  [mounted Linux tests](../releases/v0.1.1.md#december-29-follow-up-checks) passed, including
+  the first tone after a move and the refusal when the phone lacks send permission.
+- Verify `finalize_record_outcomes` refusal codes on the frozen candidate. At `2aa20eb2d`
+  the [busy writer test](../../crates/connect-service/src/canonical_records/tests.rs#L1614)
+  verified the authority refusal, a wake on release and storage of the same pending intent.
 - A storage fault at the moment a first call out begins to dial: one Store or service test.
 - The signed read taken inside its admission attempt (today a short wait beside the lease).
 - SDK: busy reads are repeated, with a sentence in the guide.
