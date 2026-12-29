@@ -1,5 +1,2 @@
-# Found by seed 2 on 7c525099b (2026-12-29) and shrunk to three steps.
-# A consultation is admitted, then the Session ends. The consultation's
-# operation is still "accepted" 20 seconds later. Expected until the repair
-# lands; then empty this file (the case must run clean).
-C5 session.consult
+# C5: ending the Session settles the accepted consultation on its original record.
+# No findings permitted. The original input is retained unchanged.

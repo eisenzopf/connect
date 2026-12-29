@@ -1,10 +1,2 @@
-# Two people in a started call. The installation's journal is then filled with
-# chat messages until it answers capacity-exceeded. Audio goes on and the
-# Session can still be ended. But a device move is answered
-# storage-unavailable, a mute gets an answer the client library refuses, and
-# hanging up one's own connection is answered authority-busy, every time it is
-# asked. The contract's answer for no room is capacity-exceeded, and an end is
-# never refused for room. (The consultation's invalid-request is not judged.)
-C11 @move
-C11 connection.update
-C11 connection.end
+# C11: moves and controls report capacity-exceeded. Audio continues and the live connection can end.
+# No findings permitted. The original input is retained unchanged.

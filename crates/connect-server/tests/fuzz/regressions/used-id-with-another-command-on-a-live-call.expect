@@ -1,4 +1,2 @@
-# On a started call the caller's own connection.update completed under an ID;
-# connection.end of the same connection under that ID is answered `forbidden`.
-# The contract says `conflict` (contracts/connect-operations.md).
-C3 connection.end
+# C3: using a completed update ID for connection.end is a conflict.
+# No findings permitted. The original input is retained unchanged.

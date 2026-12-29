@@ -1,5 +1,2 @@
-# Everybody is connected, the consultant is admitted and prepared, the handoff
-# is well formed, but nobody has talked, so the Session has not started.
-# Answered `forbidden`; the caller holds the right, so the answer must be one
-# that can be repeated once the call has started.
-C3 session.handoff
+# C3: an authorized early handoff is not-ready while the Session is negotiating.
+# No findings permitted. The original input is retained unchanged.
