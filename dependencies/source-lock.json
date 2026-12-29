@@ -4532,6 +4532,12 @@
       "path": "patches/rvoip/connect-native-source-picture-request-rights-test.patch",
       "sha256": "c63c631b8aa4aa3164f1f757f720567fee263d51071d956922539fddd428d3cb",
       "source": "Tests, and a test-only way to reach Core's feedback route of a native receiver: a receiver that may no longer see a native source's picture causes no picture request to that source's publisher."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-webrtc-resource-witness-test.patch",
+      "sha256": "a040f138f867a758f192389e880597a948ae09d8714cc50496976ba392ebe2f3",
+      "source": "Tests only: a WebRTC resource witness stays current when the same preparation is observed again, goes stale when its resources retire, and every witness refuses after the publication is poisoned."
     }
   ]
 }
