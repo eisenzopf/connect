@@ -119,3 +119,43 @@ fn a_rolled_back_retry_keeps_the_previous_attempt_for_settlement_only() {
     );
     assert_eq!(f.entries().len(), 1);
 }
+
+#[test]
+fn admitted_cancel_after_nonpublication_respects_committing_even_on_restart() {
+    use crate::session_runtime::durable_open::test_config;
+    let f = fixture();
+    let early = prepared_native(&f, "cancel-before-begin");
+    let late = prepared_native(&f, "cancel-after-begin");
+    f.sink
+        .begin_external(&late, &takeover("cancel-after-begin"))
+        .unwrap();
+    let reason = Finish::Failed {
+        problem: connect_media::replace::FinishProblem::NotPublished,
+    };
+    let signal = Finish::CancelledAfterNonpublication;
+    for (accepted, expected) in [(&early, Finish::Cancelled), (&late, reason.clone())] {
+        let done = f.sink.finish(accepted, &signal, &[note(&owner())]).unwrap();
+        assert_eq!(done.outcome.as_ref(), Some(&expected));
+        let replay = f.sink.finish(accepted, &signal, &[note(&owner())]).unwrap();
+        assert_eq!(replay.outcome, done.outcome);
+    }
+    assert_eq!(f.entries().len(), 2);
+    drop(f.sink);
+    drop(f.journal);
+    f.world.release_view();
+    Arc::try_unwrap(f.durable).ok().unwrap().close();
+    let db = Arc::new(
+        durable::Durable::open(&f.dir.path().join("state.sqlite"), test_config(2)).unwrap(),
+    );
+    let world = f.world.reopen();
+    world.install_history(&db, &f._runtime);
+    let journal = Arc::new(TestJournal::new(world.store.clone()));
+    let sink = DurableBinding::new(db, journal, f._runtime.handle().clone());
+    let done = sink.stored(&late.key).unwrap().unwrap();
+    assert_eq!(done.state, DurableState::Failed);
+    assert_eq!(done.outcome, Some(reason));
+    assert_eq!(
+        sink.stored(&early.key).unwrap().unwrap().state,
+        DurableState::Cancelled
+    );
+}

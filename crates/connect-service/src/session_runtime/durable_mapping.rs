@@ -153,6 +153,7 @@ pub(super) fn terminal_override(outcome: &Finish, begun: bool) -> Option<Finish>
     match (outcome, begun) {
         (Finish::Failed { problem: Expired } | Finish::Interrupted, true) => Some(Finish::Unknown),
         (Finish::Unknown, false) => Some(Finish::Failed { problem: Uncertain }),
+        (Finish::CancelledAfterNonpublication, _) => outcome.resolved_cancel(begun),
         (Finish::ExpiredAfterTeardown, _) => Some(Finish::Failed { problem: Expired }),
         _ => None,
     }
@@ -176,6 +177,9 @@ pub(super) fn finish_in(
             problem,
         },
         Finish::ExpiredAfterTeardown => return Err(durable::Error::Invalid("unnormalized expiry")),
+        Finish::CancelledAfterNonpublication => {
+            return Err(durable::Error::Invalid("unnormalized cancellation"))
+        }
         Finish::Cancelled => FinishOutcome::Cancelled,
         Finish::Unknown => FinishOutcome::Unknown,
         Finish::UnknownAfterCut => return tx.close_withdrawn_telephone_cut(handle),

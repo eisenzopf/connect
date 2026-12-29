@@ -482,6 +482,15 @@ async fn committed_cancel_signal_arriving_after_issue_stops_a_new_switch_plan() 
         })
         .unwrap();
     assert!(stopped);
+    eventually("unpublished settlement", || r.sink.writes().finishes == 1).await;
+    let done = replacer.stored(&key).unwrap().unwrap();
+    assert_eq!(done.state, DurableState::Failed);
+    assert_eq!(
+        done.outcome,
+        Some(Finish::Failed {
+            problem: connect_media::replace::FinishProblem::NotPublished,
+        })
+    );
     assert_eq!(r.media.cuts.lock().unwrap().len(), 1);
     r.stop.cancel();
 }

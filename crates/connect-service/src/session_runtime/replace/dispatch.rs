@@ -172,6 +172,10 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
                         return DurableOutcome::AwaitingIntent;
                     }
                     let finish = match effect {
+                        Effect::Settle {
+                            state: connect_session_runtime::ReceiptState::Cancelled,
+                            ..
+                        } if entry.cancel_during_cut => Finish::CancelledAfterNonpublication,
                         Effect::Settle { state, .. } => {
                             finish_for(state, entry.result_json.get().cloned())
                         }

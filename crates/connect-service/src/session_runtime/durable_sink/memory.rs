@@ -157,6 +157,8 @@ impl DurableSink for MemorySink {
         let mut inner = self.lock();
         inner.injected()?;
         let record = inner.open(accepted)?;
+        let resolved = outcome.resolved_cancel(!record.attempts.is_empty());
+        let outcome = resolved.as_ref().unwrap_or(outcome);
         if record.state.is_final() {
             return if record.outcome.as_ref() == Some(outcome) {
                 Ok(record.clone())
