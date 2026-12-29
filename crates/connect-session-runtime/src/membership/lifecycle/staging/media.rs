@@ -75,6 +75,14 @@ impl Session {
         })
     }
 
+    /// The generation changes once per last public loss, even when two
+    /// losses share a tick. A duplicate fence does not re-arm the clock.
+    pub fn armed_reconnect_grace(&self) -> Option<(&crate::SessionId, u64)> {
+        let roster = &self.roster.as_ref()?.live;
+        roster.grace_timer()?;
+        Some((roster.session(), roster.grace_generation))
+    }
+
     pub fn has_membership_owner(&self) -> bool {
         self.roster.is_some()
     }

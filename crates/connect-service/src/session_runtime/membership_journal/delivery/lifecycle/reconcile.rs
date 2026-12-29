@@ -1365,3 +1365,51 @@ async fn joined_label_comes_from_the_authorized_generation() {
 #[cfg(test)]
 #[path = "reconcile/browser_start.rs"]
 mod browser_start;
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_grace_fence_wakes_delivery_before_join_and_duplicate_fences_stay_quiet() {
+    use crate::session_runtime::{
+        membership_journal::tests::{accept, admission, first, req, room, slot, writer},
+        SessionRuntime, ShadowCarriers,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let stop = tokio_util::sync::CancellationToken::new();
+    let host = SessionRuntime::start(4, 32, Arc::new(ShadowCarriers::default()), stop.clone());
+    let mut w = writer(&tmp.path().join("grace-wake.sqlite"));
+    w.runtime = host.runtime.clone();
+    w.clock = host.clock;
+    w.delivery.prepare();
+    let d = room();
+    first(&w, &d).await;
+    w.execute(
+        admission(&d, 2, false),
+        req("accept", Some(0), accept()),
+        || true,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    let slot = slot(&w);
+    assert!(host.membership.set(w).is_ok());
+    let w = host.membership.get().unwrap();
+    let events = w.delivery.events.get().unwrap();
+    let connection = ConnectionId::new("ready").unwrap();
+    host.turn(slot, |s| {
+        let generation = s
+            .attach_member(connection.clone(), &ParticipantId::new("pid1").unwrap())
+            .unwrap();
+        assert!(s.member_public_flow(&connection, generation).unwrap());
+        ((), Vec::new())
+    })
+    .unwrap();
+    events.lock().ready.clear();
+    host.turn(slot, |s| ((), s.fence_connection(&connection)))
+        .unwrap();
+    // No call to disconnected. The physical worker can still be joining.
+    assert!(events.lock().ready.remove("call"));
+    host.turn(slot, |s| ((), s.fence_connection(&connection)))
+        .unwrap();
+    assert!(events.lock().ready.is_empty());
+    stop.cancel();
+}
