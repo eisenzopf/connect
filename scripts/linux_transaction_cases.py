@@ -15,8 +15,8 @@ PREFIX = ROOT / 'docs/releases/v0.1.1-linux-transactions'
 SELECTORS = Path(str(PREFIX) + '.selectors.tsv')
 REPORTS = Path(str(PREFIX) + '.runs.json')
 # Review the selector, role, source and report together before changing either digest.
-SELECTOR_SHA = '5a9d9e952593e2965d416051953e04b4ac6e765dafc689c20cc48a4d215963ec'
-REPORT_SHA = '5c1d65232cdba590468aa11ffdffe48948d59062a3863854b1a6c24731f9ae74'
+SELECTOR_SHA = '1e04c31de320ad0797f45c4933344cbaa6125b190e317d4b1882496a82516e04'
+REPORT_SHA = 'c62373634384def0dfcab9f7c4726f55ca631a5d89db91b49f3c1ee508aa2575'
 ROLES = ['positive', 'refusal', 'recovery']
 TRACE = {'device_trace': ('JRN-011', [2, 1, 2]), 'movement_trace': ('JRN-066', [1] * 8 + [2])}
 
@@ -308,9 +308,9 @@ SCOPE = {
     'control': 'Commit custody and late claims were exercised. Trace one refusal and one lost device response through the signed adapter and restored profile.',
     'repair': 'The host refuses trickle. Store checks cover private answer retention and recovery of the original. The earlier duplicate-SDP issue concerned a retired writer. Still measure full-SDP restart through the signed host.',
     'select': 'Direction and generation checks cover selection changes. Still compare equivalent selectors under different IDs, including idle adapter and SQL costs.',
-    'replace': 'Target loss and delayed cut outcomes were exercised. Confirm continued incumbent transmission until duplex confirmation on every supported transport. The writer trace excludes physical media.',
+    'replace': 'Target loss, cancellation after issue, first-tone readiness and late listener changes were exercised. Confirm continued incumbent transmission until duplex confirmation on every supported transport. The writer trace excludes physical media.',
     'consult': 'The public Rust SDK and private replacement cases exercise real media. Still correlate each authorized return and its SQL from ingress to delivery.',
-    'handoff': 'Interrupted switches and candidate withdrawal were exercised. Still verify all scope and disposition combinations and distinguish residence from historical lookups.',
+    'handoff': 'Interrupted switches and candidate withdrawal were exercised. The signed consultation trace at d4abcc9dc confirms both admissions and replay for one agent pair. Still verify all scope and disposition combinations and distinguish residence from historical lookups.',
     'room': 'Close tests cover stale rosters and interrupted child settlement. Still meter a normal SDK room creation with an empty historical prefix.',
     'member': 'Mounted membership changes, withdrawal and exact epoch recovery were exercised. Trace the complete request and history visibility across rejoin.',
     'message': 'Cases cover journal-backed provider delivery and mixed event ordering. Still trace a native multi-recipient send, exact replay and pressure at the audience limit.',
@@ -318,7 +318,7 @@ SCOPE = {
     'file': 'Upload verification, deletion races and orphan cleanup were exercised. Still interrupt at each object installation and publication boundary.',
     'chunk': 'The current uploader stages owned ranges. The mutable BLOB finding described the older implementation. Still trace the link and direct paths through torn staging and count journal writes.',
     'decision': 'Private decisions were exercised under refusal, restart and retry. Still compare target and decision references across every public recovery path.',
-    'signal': 'The old gateway setup fails before signal delivery. The active journal probes reconstruct sealed facts. Loopback SIP delivery must be observed independently. Verify synthetic tones on mixed targets, private intent in journal bytes, passive quality reports and a crash between sends.',
+    'signal': 'The six legacy cases stopped at gateway setup. Twelve loopback cases exercised delivery to the moved phone, mixed recipients, revocation and busy writers. Trace protected intent in the journal, passive quality reports and a crash between sends.',
     'read': 'Live movement lookup and original authority were exercised. Measure both repeated resident reads through HTTP, including admission, and compare cold activation.',
     'history': 'Mixed Session and message pages resumed in installation order after restart. Still trace a mounted page for legacy reads, retention loss and changed audience.',
     'notice': 'A grace fence woke delivery before join and duplicate fences stayed quiet. Still meter idle clients, lost hints and reconnect through the actual SDK.',

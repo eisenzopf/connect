@@ -188,5 +188,26 @@
     "commit": "31200093d8904d73c6dd82684871682882b16609",
     "tree": "efccacd9c104f4ddf4ebf4b0073c70596439aa28",
     "scope": "Six current signal journal checks passed. Two use moved-phone reservations. The fixtures reconstruct receipts and reject changed evidence, without sending telephone media."
+  },
+  "L2": {
+    "file": "service-599.log",
+    "sha256": "d709b31c58c7ac32034abbd6f3b75b466e0a6d62cc53d491b70a6481f64fe107",
+    "commit": "59936d238f615ca2a912a68cc2cc5d7878bc50a0",
+    "tree": "a1b2bedceb56783f36e877e1c697a6466f65cf8f",
+    "scope": "Linux ARM64 service regressions, 46 passed. Includes cancellation after issue and rules for the physical generation. Predates the new linked handoff observer."
+  },
+  "T": {
+    "file": "phones-d4a.log",
+    "sha256": "fc37decaf987cd4b70e39ec87237767fadbfbce65426cb1db864445b99b059e9",
+    "commit": "d4abcc9dc562ea3c1dade9584005865e4c0b4fa2",
+    "tree": "5ec9a211424e8d1fa387dcf7bafbe54e55650d05",
+    "scope": "Linux ARM64 behaviour_telephone, 17 passed. Loopback telephone replacement, late listeners, immediate first tone, withdrawal, mixed recipients and busy writer outcomes."
+  },
+  "L3": {
+    "file": "service-586-b.log",
+    "sha256": "01ed115784f1ae3f1ca56d9d3b1d2ae0c6901e6cbcdb5b5a910633961419f438",
+    "commit": "5863f152f9533c97e26ef02fff86cbfdd6827a77",
+    "tree": "1bcb03405b839611bf15f978e94053c5a8d96d55",
+    "scope": "Linux ARM64 connect_service, 60 passed. Membership confirmation identity, single settlement owner, physical retirement and cancellation."
   }
 }

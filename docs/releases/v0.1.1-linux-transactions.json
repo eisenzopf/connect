@@ -189,20 +189,41 @@
       "commit": "31200093d8904d73c6dd82684871682882b16609",
       "tree": "efccacd9c104f4ddf4ebf4b0073c70596439aa28",
       "scope": "Six current signal journal checks passed. Two use moved-phone reservations. The fixtures reconstruct receipts and reject changed evidence, without sending telephone media."
+    },
+    "L2": {
+      "file": "service-599.log",
+      "sha256": "d709b31c58c7ac32034abbd6f3b75b466e0a6d62cc53d491b70a6481f64fe107",
+      "commit": "59936d238f615ca2a912a68cc2cc5d7878bc50a0",
+      "tree": "a1b2bedceb56783f36e877e1c697a6466f65cf8f",
+      "scope": "Linux ARM64 service regressions, 46 passed. Includes cancellation after issue and rules for the physical generation. Predates the new linked handoff observer."
+    },
+    "T": {
+      "file": "phones-d4a.log",
+      "sha256": "fc37decaf987cd4b70e39ec87237767fadbfbce65426cb1db864445b99b059e9",
+      "commit": "d4abcc9dc562ea3c1dade9584005865e4c0b4fa2",
+      "tree": "5ec9a211424e8d1fa387dcf7bafbe54e55650d05",
+      "scope": "Linux ARM64 behaviour_telephone, 17 passed. Loopback telephone replacement, late listeners, immediate first tone, withdrawal, mixed recipients and busy writer outcomes."
+    },
+    "L3": {
+      "file": "service-586-b.log",
+      "sha256": "01ed115784f1ae3f1ca56d9d3b1d2ae0c6901e6cbcdb5b5a910633961419f438",
+      "commit": "5863f152f9533c97e26ef02fff86cbfdd6827a77",
+      "tree": "1bcb03405b839611bf15f978e94053c5a8d96d55",
+      "scope": "Linux ARM64 connect_service, 60 passed. Membership confirmation identity, single settlement owner, physical retirement and cancellation."
     }
   },
   "component_totals": {
-    "links": 231,
-    "selectors": 229,
-    "observed": 217,
-    "passed": 211,
+    "links": 242,
+    "selectors": 240,
+    "observed": 240,
+    "passed": 234,
     "failed": 6,
-    "unrun": 12,
+    "unrun": 0,
     "pass_roles": {
-      "positive": 26,
-      "refusal": 26,
+      "positive": 27,
+      "refusal": 27,
       "recovery": 27,
-      "supplemental": 134
+      "supplemental": 155
     }
   },
   "historical_product": "950e310f6361258d22dd73e2de8d0ff08b4a01cb",
@@ -2325,6 +2346,16 @@
         {
           "role": "supplemental",
           "program": "connect_session_runtime",
+          "selector": "session::gate_tests::target::admitted_cancel_does_not_mask_target_withdrawal_or_override_the_physical_answer",
+          "path": "crates/connect-session-runtime/src/session/gate_tests/target.rs",
+          "result": "Passed",
+          "source_sha256": "b9a5b6d05126f589e61c14b4e96bce530cee5f283da1b2bde874f6f2fcbd3774",
+          "run": "R",
+          "command": "cargo test --locked --offline -p connect-session-runtime --lib -- --exact session::gate_tests::target::admitted_cancel_does_not_mask_target_withdrawal_or_override_the_physical_answer --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_session_runtime",
           "selector": "session::gate_tests::target::target_withdrawal_after_publication_preserves_receipt_and_old_drain_deadline",
           "path": "crates/connect-session-runtime/src/session/gate_tests/target.rs",
           "result": "Passed",
@@ -2398,12 +2429,82 @@
           "selector": "session_runtime::tests::attachments::installed_target_withdrawal_survives_setup_release_and_leaves_the_old_drain_alone",
           "path": "crates/connect-service/src/session_runtime/tests/attachments.rs",
           "result": "Passed",
-          "source_sha256": "be6f721ad1a1dc65fa1a6f19a673875472539f0c33e102874a79d4a5ebe7894f",
-          "run": "L",
+          "source_sha256": "9fffc6a57d11a768d797dfe05963b6f3509fee1942615cd3a99d0b5e2648d8ba",
+          "run": "L2",
           "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::tests::attachments::installed_target_withdrawal_survives_setup_release_and_leaves_the_old_drain_alone --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::replace::tests::peer_resources::committed_cancel_signal_arriving_after_issue_stops_a_new_switch_plan",
+          "path": "crates/connect-service/src/session_runtime/replace_peer_tests.rs",
+          "result": "Passed",
+          "source_sha256": "1eb9840ab18aaf3b942fa3247b37004f7a63756607e14c040f78d6674e80f334",
+          "run": "L2",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::replace::tests::peer_resources::committed_cancel_signal_arriving_after_issue_stops_a_new_switch_plan --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::durable_binding::tests::rolled_back_begin::admitted_cancel_after_nonpublication_respects_committing_even_on_restart",
+          "path": "crates/connect-service/src/session_runtime/durable_begin_tests.rs",
+          "result": "Passed",
+          "source_sha256": "0da71bb16ba1a0955cbabb7fe42dcf92e027cd86f961fd0a29c7a7be452b4169",
+          "run": "L2",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::durable_binding::tests::rolled_back_begin::admitted_cancel_after_nonpublication_respects_committing_even_on_restart --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "behaviour_telephone",
+          "selector": "telephone::a_listener_who_comes_while_the_phone_rings_stops_the_switch",
+          "path": "crates/connect-server/tests/behaviour/telephone.rs",
+          "result": "Passed",
+          "source_sha256": "a2b2b049fc5a136c169080a04232d0755f63a12d747a3164fc7a6ba17689ea39",
+          "run": "T",
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::a_listener_who_comes_while_the_phone_rings_stops_the_switch --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "behaviour_telephone",
+          "selector": "telephone::a_listener_who_joins_after_admission_prevents_the_first_invite",
+          "path": "crates/connect-server/tests/behaviour/telephone.rs",
+          "result": "Passed",
+          "source_sha256": "a2b2b049fc5a136c169080a04232d0755f63a12d747a3164fc7a6ba17689ea39",
+          "run": "T",
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::a_listener_who_joins_after_admission_prevents_the_first_invite --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "behaviour_telephone",
+          "selector": "telephone::no_phone_is_called_for_a_person_who_hears_somebody_else",
+          "path": "crates/connect-server/tests/behaviour/telephone.rs",
+          "result": "Passed",
+          "source_sha256": "a2b2b049fc5a136c169080a04232d0755f63a12d747a3164fc7a6ba17689ea39",
+          "run": "T",
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::no_phone_is_called_for_a_person_who_hears_somebody_else --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "behaviour_telephone",
+          "selector": "telephone::no_phone_is_called_for_a_person_whom_somebody_else_hears",
+          "path": "crates/connect-server/tests/behaviour/telephone.rs",
+          "result": "Passed",
+          "source_sha256": "a2b2b049fc5a136c169080a04232d0755f63a12d747a3164fc7a6ba17689ea39",
+          "run": "T",
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::no_phone_is_called_for_a_person_whom_somebody_else_hears --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "behaviour_telephone",
+          "selector": "telephone::the_phone_hears_and_is_heard_after_a_transfer_with_a_third_person_in_the_call",
+          "path": "crates/connect-server/tests/behaviour/telephone.rs",
+          "result": "Passed",
+          "source_sha256": "a2b2b049fc5a136c169080a04232d0755f63a12d747a3164fc7a6ba17689ea39",
+          "run": "T",
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::the_phone_hears_and_is_heard_after_a_transfer_with_a_third_person_in_the_call --include-ignored --test-threads=1 --show-output --color=never"
         }
       ],
-      "linux_scope": "Target loss and delayed cut outcomes were exercised. Confirm continued incumbent transmission until duplex confirmation on every supported transport. The writer trace excludes physical media."
+      "linux_scope": "Target loss, cancellation after issue, first-tone readiness and late listener changes were exercised. Confirm continued incumbent transmission until duplex confirmation on every supported transport. The writer trace excludes physical media."
     },
     "TX-010": {
       "title": "Consult privately and return",
@@ -2590,6 +2691,16 @@
           "run": "W",
           "command": "cargo test --locked --offline -p connect-server --features test-support --test gate6_canonical_runtime -- --exact canonical_native_connections::consultation::sdk_controls::production_public_rust_sdk_consultation_return_after_remote_eof_reports_no_continuing_call --include-ignored --test-threads=1 --show-output --color=never",
           "wire_case": "production_public_rust_sdk_consultation_return_after_remote_eof_reports_no_continuing_call"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "canonical_consultation::live::a_refused_return_settles_here_but_a_fenced_publication_has_one_physical_owner",
+          "path": "crates/connect-service/src/canonical_consultation/live.rs",
+          "result": "Passed",
+          "source_sha256": "77f373fd47a12579273822813a863c9b4c98b4d4024709a1ad24558bc89c54da",
+          "run": "L3",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact canonical_consultation::live::a_refused_return_settles_here_but_a_fenced_publication_has_one_physical_owner --include-ignored --test-threads=1 --show-output --color=never"
         }
       ],
       "linux_scope": "The public Rust SDK and private replacement cases exercise real media. Still correlate each authorized return and its SQL from ingress to delivery."
@@ -2831,8 +2942,8 @@
           "selector": "session_runtime::tests::attachments::leave_handoff_only_keeps_the_outgoing_binding_for_physical_disconnect",
           "path": "crates/connect-service/src/session_runtime/tests/attachments.rs",
           "result": "Passed",
-          "source_sha256": "be6f721ad1a1dc65fa1a6f19a673875472539f0c33e102874a79d4a5ebe7894f",
-          "run": "L",
+          "source_sha256": "9fffc6a57d11a768d797dfe05963b6f3509fee1942615cd3a99d0b5e2648d8ba",
+          "run": "L2",
           "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::tests::attachments::leave_handoff_only_keeps_the_outgoing_binding_for_physical_disconnect --include-ignored --test-threads=1 --show-output --color=never"
         },
         {
@@ -2841,12 +2952,22 @@
           "selector": "session_runtime::tests::attachments::published_handoff_rebinds_only_the_same_native_attachments",
           "path": "crates/connect-service/src/session_runtime/tests/attachments.rs",
           "result": "Passed",
-          "source_sha256": "be6f721ad1a1dc65fa1a6f19a673875472539f0c33e102874a79d4a5ebe7894f",
-          "run": "L",
+          "source_sha256": "9fffc6a57d11a768d797dfe05963b6f3509fee1942615cd3a99d0b5e2648d8ba",
+          "run": "L2",
           "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::tests::attachments::published_handoff_rebinds_only_the_same_native_attachments --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::tests::transfer::only_the_published_record_and_its_client_operation_can_consume_the_revision",
+          "path": "crates/connect-service/src/session_runtime/tests.rs",
+          "result": "Passed",
+          "source_sha256": "d38522b6fce7c6a41bfd6f1d07bd006c8a804fc2486d67bfb44a3b64b425dd4c",
+          "run": "L3",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::tests::transfer::only_the_published_record_and_its_client_operation_can_consume_the_revision --include-ignored --test-threads=1 --show-output --color=never"
         }
       ],
-      "linux_scope": "Interrupted switches and candidate withdrawal were exercised. Still verify all scope and disposition combinations and distinguish residence from historical lookups."
+      "linux_scope": "Interrupted switches and candidate withdrawal were exercised. The signed consultation trace at d4abcc9dc confirms both admissions and replay for one agent pair. Still verify all scope and disposition combinations and distinguish residence from historical lookups."
     },
     "TX-012": {
       "title": "Open or close a conversation",
@@ -3352,9 +3473,19 @@
           "selector": "canonical_consultation::live::leaving_before_answer_settles_the_withdrawn_original_once",
           "path": "crates/connect-service/src/canonical_consultation/live.rs",
           "result": "Passed",
-          "source_sha256": "d78fa74f1b602606f5516d57f4b88b2341457f60e2a943626b63a021af96f409",
-          "run": "L",
+          "source_sha256": "77f373fd47a12579273822813a863c9b4c98b4d4024709a1ad24558bc89c54da",
+          "run": "L3",
           "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact canonical_consultation::live::leaving_before_answer_settles_the_withdrawn_original_once --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "canonical_media::lifetime::tests::projecting_a_joined_route_requires_its_own_physical_end",
+          "path": "crates/connect-service/src/canonical_media/lifetime.rs",
+          "result": "Passed",
+          "source_sha256": "6df5af2ea869e43af7e5bea41afaf98a6230fd0bb36f2d85976fd85cba02d179",
+          "run": "L3",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact canonical_media::lifetime::tests::projecting_a_joined_route_requires_its_own_physical_end --include-ignored --test-threads=1 --show-output --color=never"
         }
       ],
       "linux_scope": "Mounted membership changes, withdrawal and exact epoch recovery were exercised. Trace the complete request and history visibility across rejoin."
@@ -4158,9 +4289,9 @@
           "program": "behaviour_telephone",
           "selector": "telephone::telephone_after_move::two_receivers::a_device_and_a_phone_each_get_every_tone_once",
           "path": "crates/connect-server/tests/behaviour/telephone_two_receivers.rs",
-          "result": "Unrun",
+          "result": "Passed",
           "source_sha256": "88bf00629303762348bc5b793673ccb9580c5cc34cf2d6d29a6c0c1da49086c2",
-          "run": null,
+          "run": "T",
           "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::two_receivers::a_device_and_a_phone_each_get_every_tone_once --include-ignored --test-threads=1 --show-output --color=never"
         },
         {
@@ -4168,9 +4299,9 @@
           "program": "behaviour_telephone",
           "selector": "telephone::telephone_after_move::two_receivers::a_sender_revoked_after_preparation_sends_no_tone",
           "path": "crates/connect-server/tests/behaviour/telephone_two_receivers.rs",
-          "result": "Unrun",
+          "result": "Passed",
           "source_sha256": "88bf00629303762348bc5b793673ccb9580c5cc34cf2d6d29a6c0c1da49086c2",
-          "run": null,
+          "run": "T",
           "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::two_receivers::a_sender_revoked_after_preparation_sends_no_tone --include-ignored --test-threads=1 --show-output --color=never"
         },
         {
@@ -4238,9 +4369,9 @@
           "program": "behaviour_telephone",
           "selector": "telephone::telephone_after_move::tones_keyed_on_the_phone_reach_the_other_person_after_the_move",
           "path": "crates/connect-server/tests/behaviour/telephone_after_move.rs",
-          "result": "Unrun",
+          "result": "Passed",
           "source_sha256": "d824d7e8570a0b4928dda1d61cff0d11511dd0c08b05e0f1c27a4731bc24f256",
-          "run": null,
+          "run": "T",
           "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::tones_keyed_on_the_phone_reach_the_other_person_after_the_move --include-ignored --test-threads=1 --show-output --color=never"
         },
         {
@@ -4248,9 +4379,9 @@
           "program": "behaviour_telephone",
           "selector": "telephone::telephone_after_move::first_tone_after_move_success_reaches_the_other_person",
           "path": "crates/connect-server/tests/behaviour/telephone_after_move.rs",
-          "result": "Unrun",
+          "result": "Passed",
           "source_sha256": "d824d7e8570a0b4928dda1d61cff0d11511dd0c08b05e0f1c27a4731bc24f256",
-          "run": null,
+          "run": "T",
           "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::first_tone_after_move_success_reaches_the_other_person --include-ignored --test-threads=1 --show-output --color=never"
         },
         {
@@ -4258,9 +4389,9 @@
           "program": "behaviour_telephone",
           "selector": "telephone::telephone_after_move::a_moved_phone_without_send_permission_cannot_publish_a_tone",
           "path": "crates/connect-server/tests/behaviour/telephone_after_move.rs",
-          "result": "Unrun",
+          "result": "Passed",
           "source_sha256": "d824d7e8570a0b4928dda1d61cff0d11511dd0c08b05e0f1c27a4731bc24f256",
-          "run": null,
+          "run": "T",
           "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::a_moved_phone_without_send_permission_cannot_publish_a_tone --include-ignored --test-threads=1 --show-output --color=never"
         },
         {
@@ -4268,9 +4399,9 @@
           "program": "behaviour_telephone",
           "selector": "telephone::telephone_after_move::tones_reach_the_phone_after_the_call_moved_to_it",
           "path": "crates/connect-server/tests/behaviour/telephone_after_move.rs",
-          "result": "Unrun",
+          "result": "Passed",
           "source_sha256": "d824d7e8570a0b4928dda1d61cff0d11511dd0c08b05e0f1c27a4731bc24f256",
-          "run": null,
+          "run": "T",
           "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::tones_reach_the_phone_after_the_call_moved_to_it --include-ignored --test-threads=1 --show-output --color=never"
         },
         {
@@ -4278,9 +4409,9 @@
           "program": "behaviour_telephone",
           "selector": "telephone::telephone_after_move::a_tone_goes_to_the_old_device_and_not_to_a_phone_still_being_added",
           "path": "crates/connect-server/tests/behaviour/telephone_after_move.rs",
-          "result": "Unrun",
+          "result": "Passed",
           "source_sha256": "d824d7e8570a0b4928dda1d61cff0d11511dd0c08b05e0f1c27a4731bc24f256",
-          "run": null,
+          "run": "T",
           "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::a_tone_goes_to_the_old_device_and_not_to_a_phone_still_being_added --include-ignored --test-threads=1 --show-output --color=never"
         },
         {
@@ -4288,9 +4419,9 @@
           "program": "behaviour_telephone",
           "selector": "telephone::telephone_after_move::no_tone_reaches_a_phone_that_is_no_longer_entitled_to_the_call",
           "path": "crates/connect-server/tests/behaviour/telephone_after_move.rs",
-          "result": "Unrun",
+          "result": "Passed",
           "source_sha256": "d824d7e8570a0b4928dda1d61cff0d11511dd0c08b05e0f1c27a4731bc24f256",
-          "run": null,
+          "run": "T",
           "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::no_tone_reaches_a_phone_that_is_no_longer_entitled_to_the_call --include-ignored --test-threads=1 --show-output --color=never"
         },
         {
@@ -4298,9 +4429,9 @@
           "program": "behaviour_telephone",
           "selector": "telephone::telephone_after_move::a_tone_of_unknown_outcome_is_not_reported_as_busy_and_is_never_sent_later",
           "path": "crates/connect-server/tests/behaviour/telephone_after_move.rs",
-          "result": "Unrun",
+          "result": "Passed",
           "source_sha256": "d824d7e8570a0b4928dda1d61cff0d11511dd0c08b05e0f1c27a4731bc24f256",
-          "run": null,
+          "run": "T",
           "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::a_tone_of_unknown_outcome_is_not_reported_as_busy_and_is_never_sent_later --include-ignored --test-threads=1 --show-output --color=never"
         },
         {
@@ -4308,9 +4439,9 @@
           "program": "behaviour_telephone",
           "selector": "telephone::telephone_after_move::two_receivers::a_device_and_a_phone_each_get_one_tone_when_the_call_record_was_busy",
           "path": "crates/connect-server/tests/behaviour/telephone_two_receivers.rs",
-          "result": "Unrun",
+          "result": "Passed",
           "source_sha256": "88bf00629303762348bc5b793673ccb9580c5cc34cf2d6d29a6c0c1da49086c2",
-          "run": null,
+          "run": "T",
           "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::two_receivers::a_device_and_a_phone_each_get_one_tone_when_the_call_record_was_busy --include-ignored --test-threads=1 --show-output --color=never"
         },
         {
@@ -4318,9 +4449,9 @@
           "program": "behaviour_telephone",
           "selector": "telephone::telephone_after_move::two_receivers::a_call_record_that_stays_busy_ends_both_tones_as_not_started",
           "path": "crates/connect-server/tests/behaviour/telephone_two_receivers.rs",
-          "result": "Unrun",
+          "result": "Passed",
           "source_sha256": "88bf00629303762348bc5b793673ccb9580c5cc34cf2d6d29a6c0c1da49086c2",
-          "run": null,
+          "run": "T",
           "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::two_receivers::a_call_record_that_stays_busy_ends_both_tones_as_not_started --include-ignored --test-threads=1 --show-output --color=never"
         },
         {
@@ -4328,9 +4459,9 @@
           "program": "behaviour_telephone",
           "selector": "telephone::telephone_after_move::two_receivers::a_recipient_removed_while_the_write_waits_gets_no_tone",
           "path": "crates/connect-server/tests/behaviour/telephone_two_receivers.rs",
-          "result": "Unrun",
+          "result": "Passed",
           "source_sha256": "88bf00629303762348bc5b793673ccb9580c5cc34cf2d6d29a6c0c1da49086c2",
-          "run": null,
+          "run": "T",
           "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::two_receivers::a_recipient_removed_while_the_write_waits_gets_no_tone --include-ignored --test-threads=1 --show-output --color=never"
         },
         {
@@ -4427,7 +4558,7 @@
           "remaining": "The sealed journal test does not compare backup digests before and after the reservation."
         }
       ],
-      "linux_scope": "The old gateway setup fails before signal delivery. The active journal probes reconstruct sealed facts. Loopback SIP delivery must be observed independently. Verify synthetic tones on mixed targets, private intent in journal bytes, passive quality reports and a crash between sends."
+      "linux_scope": "The six legacy cases stopped at gateway setup. Twelve loopback cases exercised delivery to the moved phone, mixed recipients, revocation and busy writers. Trace protected intent in the journal, passive quality reports and a crash between sends."
     },
     "TX-020": {
       "title": "Read current state or operation status",
