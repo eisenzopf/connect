@@ -367,3 +367,139 @@ fn a_status_pass_selects_only_own_uncertain_sends_and_continues_after_the_last_o
     routes.unresolved.clear();
     assert!(routes.uncertain(&connectors, "this", 64).is_empty());
 }
+
+#[test]
+fn provider_dispatch_guards_reject_crossed_or_inconclusive_outcomes() {
+    let mut routes = claimed();
+    let job = routes.jobs["bound"].clone();
+    for state in ["accepted", "uncertain", "failed"] {
+        let mut progress = job.next(state).unwrap();
+        assert!(progress.outcome(&job, false).is_err());
+        assert!(routes.progress(0, progress.clone()).is_err());
+        progress.revision += 1;
+        assert!(routes.progress(3, progress).is_err());
+        assert_eq!(routes.jobs["bound"].state, "sending");
+    }
+    let mut missing = job.clone();
+    missing.claim = None;
+    assert!(job
+        .next("accepted")
+        .unwrap()
+        .outcome(&missing, true)
+        .is_err());
+    let mut admitted = job.clone();
+    admitted.admitted = true;
+    assert!(job
+        .next("cancelled")
+        .unwrap()
+        .outcome(&admitted, true)
+        .is_err());
+    routes.progress(3, job.next("uncertain").unwrap()).unwrap();
+    let held = &routes.jobs["bound"];
+    assert!(held.next("failed").unwrap().outcome(held, true).is_err());
+}
+
+#[test]
+fn signed_dispatch_replay_preserves_the_original_and_never_requeues_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::initialize(&dir.path().join("dispatch.sqlite"), Default::default()).unwrap();
+    let writer = crate::artifacts::bind_test_writer(&store, &[]);
+    for (state, expected) in [
+        ("accepted", DeliveryState::Accepted),
+        ("uncertain", DeliveryState::Unknown),
+        ("failed", DeliveryState::Failed),
+    ] {
+        let mut live = claimed();
+        let p = live.jobs["bound"].next(state).unwrap();
+        let signed = Signed {
+            witness: writer
+                .ids()
+                .close_witness(&writer.installation_id(), &p.digest().unwrap()),
+            progress: p.clone(),
+        };
+        let entry = Entry {
+            seq: 3,
+            fact: p.fact(serde_json::to_vec(&signed).unwrap()).unwrap(),
+        };
+        live.progress(3, p).unwrap();
+        let mut replay = claimed();
+        replay.fold(&writer, &entry).unwrap();
+        assert!(replay.fold(&writer, &entry).is_err());
+        assert_eq!(replay.jobs["bound"].receipt(), live.jobs["bound"].receipt());
+        assert_eq!(replay.jobs["bound"].receipt().state, expected);
+        assert!(replay.pending.is_empty() && replay.sending.is_empty());
+        assert!(replay.uncertain(&["chat".into()], "copy", 1).is_empty());
+        let inspect = replay.uncertain(&["chat".into()], "this", 1);
+        if state == "uncertain" {
+            assert_eq!(inspect, vec![("bound".to_owned(), "chat".to_owned())]);
+        } else {
+            assert!(inspect.is_empty());
+        }
+    }
+}
+
+#[test]
+fn uncertain_after_submission_keeps_the_rank_and_only_reconciles_the_original() {
+    use connect_connector_api::lifecycle::{
+        MessageReceipt, MessageState, Projection, State, Verification,
+    };
+    let mut routes = claimed();
+    let mut submitted = routes.jobs["bound"].next("accepted").unwrap();
+    submitted.external = Some("provider-id".into());
+    routes.progress(3, submitted).unwrap();
+    let mut projection =
+        Projection::new("bound".into(), State::Message(MessageState::Accepted)).unwrap();
+    projection.external_id = Some("provider-id".into());
+    for (seq, state, observed, rank) in [
+        (
+            4,
+            "uncertain",
+            MessageState::Uncertain,
+            DeliveryState::Unknown,
+        ),
+        (5, "failed", MessageState::Failed, DeliveryState::Failed),
+    ] {
+        let receipt = MessageReceipt {
+            observation: connect_connector_api::lifecycle::Observation {
+                mutation_id: "bound".into(),
+                event_id: format!("status-{seq}"),
+                external_id: projection.external_id.clone(),
+                state: State::Message(observed),
+                verification: Verification::Reconciliation,
+            },
+            reply: None,
+            reply_sources: vec![],
+        };
+        projection.apply(receipt.observation.clone(), true).unwrap();
+        let encoded = serde_json::to_string(&receipt).unwrap();
+        let mut p = routes.jobs["bound"].next(state).unwrap();
+        p.observation = Some(Observation {
+            projection: serde_json::to_string(&projection).unwrap(),
+            event: receipt.observation.event_id,
+            latest: encoded.clone(),
+            encoded,
+            replied: false,
+            provenance: "provider_observation".into(),
+            rank,
+            sms_digest: None,
+        });
+        let mut changed = p.clone();
+        changed.external = Some("different".into());
+        assert!(routes.progress(seq, changed).is_err());
+        let mut crossed = p.clone();
+        crossed.observation.as_mut().unwrap().rank = DeliveryState::Accepted;
+        assert!(routes.progress(seq, crossed).is_err());
+        routes.progress(seq, p).unwrap();
+        assert!(routes.pending.is_empty());
+        let inspect = routes.uncertain(&["chat".into()], "this", 1);
+        assert_eq!(inspect.len(), usize::from(state == "uncertain"));
+        assert_eq!(
+            routes.jobs["bound"].receipt().state,
+            if state == "uncertain" {
+                DeliveryState::Accepted
+            } else {
+                DeliveryState::Failed
+            }
+        );
+    }
+}

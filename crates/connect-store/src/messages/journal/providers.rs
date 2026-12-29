@@ -7,6 +7,7 @@ mod context;
 mod discard;
 mod dispatch;
 pub(crate) mod early;
+mod outcome;
 #[cfg(test)]
 mod tests;
 pub(crate) use context::{
@@ -578,7 +579,7 @@ impl Routes {
             }
         }
         if let Some(progress) = &v.settlement {
-            let (job, _) = self.validate_progress(progress)?;
+            let (job, _, _) = self.validate_progress(progress)?;
             if !progress.replied
                 || job.replied
                 || v.actor != job.target
@@ -668,12 +669,17 @@ impl Routes {
         }
         Ok(())
     }
-    fn validate_progress(&self, p: &Progress) -> Result<(&Job, Option<rule::Advance>)> {
+    fn validate_progress(
+        &self,
+        p: &Progress,
+    ) -> Result<(&Job, Option<rule::Advance>, DeliveryState)> {
         let j = self.jobs.get(&p.id).ok_or_else(Error::storage)?;
-        if j.revision.checked_add(1) != Some(p.revision)
-            || j.tenant != p.tenant
-            || j.conversation != p.conversation
-            || j.sender.principal != p.principal
+        let correlated = p.id == j.id
+            && p.tenant == j.tenant
+            && p.conversation == j.conversation
+            && p.principal == j.sender.principal
+            && j.revision.checked_add(1) == Some(p.revision);
+        if !correlated
             || p.at <= 0
             || (j.external.is_some() && j.external != p.external)
             || (p.remember && (p.external.is_none() || p.state != "completed"))
@@ -736,20 +742,13 @@ impl Routes {
         }
         // Keep the provider's own evidence separate from the native lane.
         // Preferences filter its projection, never the underlying observation.
-        let delivered = p.observation.as_ref().map_or_else(
-            || p.state == "delivered",
-            |o| o.rank == DeliveryState::Delivered,
-        );
-        let advance = if delivered {
+        let candidate = p.outcome(j, correlated)?;
+        let advance = if candidate == DeliveryState::Delivered {
             rule::Advance::select(
                 j.rank,
                 DeliveryState::Delivered,
                 true,
-                p.id == j.id
-                    && p.tenant == j.tenant
-                    && p.conversation == j.conversation
-                    && p.principal == j.sender.principal
-                    && j.revision.checked_add(1) == Some(p.revision),
+                correlated,
                 j.target != j.sender
                     && j.audience.contains(&j.target)
                     && j.audience.contains(&j.sender)
@@ -758,10 +757,13 @@ impl Routes {
         } else {
             None
         };
-        Ok((j, advance))
+        Ok((j, advance, candidate))
     }
     fn progress(&mut self, seq: i64, p: Progress) -> Result<()> {
-        let (job, advance) = self.validate_progress(&p)?;
+        if seq <= 0 {
+            return Err(Error::storage());
+        }
+        let (job, advance, candidate) = self.validate_progress(&p)?;
         let publish_delivery = advance.is_some();
         if let Some(advance) = advance {
             advance.commit(
@@ -787,7 +789,10 @@ impl Routes {
             self.busy.remove(&j.route);
         }
         let unresolved = self.unresolved.entry(j.route.clone()).or_default();
-        if matches!(p.state.as_str(), "uncertain" | "failed") {
+        if matches!(
+            (candidate, p.state.as_str()),
+            (DeliveryState::Unknown, "uncertain") | (DeliveryState::Failed, "failed")
+        ) {
             unresolved.insert(j.id.clone());
         } else {
             unresolved.remove(&j.id);
@@ -832,7 +837,7 @@ impl Routes {
                 }
             }
         }
-        let (candidate, provenance) = if let Some(o) = p.observation {
+        let provenance = if let Some(o) = p.observation {
             if let Some(digest) = &o.sms_digest {
                 if self
                     .sms_events
@@ -844,29 +849,13 @@ impl Routes {
             }
             self.events
                 .insert((j.id.clone(), o.event.clone()), o.encoded.clone());
-            let pair = (o.rank, o.provenance.clone());
+            let provenance = o.provenance.clone();
             j.observation = Some(Arc::new(o));
-            pair
+            provenance
+        } else if j.admitted {
+            "provider_state".into()
         } else {
-            (
-                match j.state.as_str() {
-                    // Not live: every server path that ends in `delivered` brings an
-                    // observation, and `finish_provider_job` refuses the state.
-                    "delivered" => DeliveryState::Delivered,
-                    "failed" | "cancelled" => DeliveryState::Failed,
-                    "accepted" | "completed" => DeliveryState::Accepted,
-                    _ => DeliveryState::Unknown,
-                },
-                // No verified provider observation. Only a job that was handed to
-                // the provider can have a state from there. `sending` stays
-                // `journal`: its claim ranks first and the admission not higher.
-                if j.admitted {
-                    "provider_state"
-                } else {
-                    "journal"
-                }
-                .to_string(),
-            )
+            "journal".into()
         };
         if publish_delivery
             || (candidate != DeliveryState::Delivered && weight(candidate) > weight(j.rank))
