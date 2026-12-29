@@ -2,6 +2,42 @@
 use super::*;
 use rvoip_uctp::v2::Scope as WireScope;
 
+/// C009 and the SDK Data decoder require explicit local admission on the
+/// actual publishing connection. A delivered frame cannot replace this proof.
+fn admitted(send: &Step, source: &str, result: Option<&Value>) -> bool {
+    result.is_some_and(|value| {
+        value["core_queue_admission"] == true
+            && value["connection_id"].as_str() == Some(source)
+            && send.payload["msg_id"].is_string()
+            && value["message_id"] == send.payload["msg_id"]
+    })
+}
+
+/// Inspect completed signed replies and their original operation.get records
+/// before the generic outcome model discards the command-specific result.
+pub(super) fn check_admission(
+    world: &World,
+    index: usize,
+    send: &Step,
+    result: Option<&Value>,
+    observation: &str,
+) {
+    if !world.data || send.kind != "message.send" || send.transport != Transport::Signed {
+        return;
+    }
+    let valid = send.connection.as_ref().is_some_and(|name| {
+        let moved = world.moved.lock().unwrap();
+        admitted(send, moved.get(name).unwrap_or(name), result)
+    });
+    if !valid {
+        world.data_findings.lock().unwrap().push(Finding {
+            check: "C10".into(),
+            step: index,
+            what: format!("{observation} completed {:?} without matching core_queue_admission, message_id and connection_id", send.operation),
+        });
+    }
+}
+
 pub(super) struct Delivery {
     operation: Option<String>,
     target: Option<String>,
@@ -288,4 +324,35 @@ fn c10_rejects_a_stale_device_different_operation_or_corrupted_body() {
     delivery.operation = send.operation.clone();
     delivery.payload["body"] = json!("wrong");
     assert!(!delivery.matches(send, "successor"));
+}
+
+#[test]
+fn c10_completed_data_needs_explicit_admission_for_the_publishing_connection_and_message() {
+    let case = Case::from_json(include_str!("regressions/data-to-a-moved-device.json")).unwrap();
+    for (operation, source, message) in [("op-m3", "successor", "m-3"), ("op-m4", "a1-c0", "m-4")] {
+        let send = case
+            .steps
+            .iter()
+            .find(|s| s.operation.as_deref() == Some(operation))
+            .unwrap();
+        let result =
+            json!({"core_queue_admission": true, "connection_id": source, "message_id": message});
+        assert!(admitted(send, source, Some(&result)));
+        assert!(!admitted(send, source, None));
+        for field in ["core_queue_admission", "message_id", "connection_id"] {
+            let mut missing = result.clone();
+            missing.as_object_mut().unwrap().remove(field);
+            assert!(!admitted(send, source, Some(&missing)));
+        }
+        for (field, value) in [
+            ("core_queue_admission", json!(false)),
+            ("core_queue_admission", json!("true")),
+            ("connection_id", json!("a0-c0")),
+            ("message_id", json!("unrelated")),
+        ] {
+            let mut wrong = result.clone();
+            wrong[field] = value;
+            assert!(!admitted(send, source, Some(&wrong)));
+        }
+    }
 }

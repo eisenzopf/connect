@@ -96,6 +96,7 @@ struct World {
     moved: std::sync::Mutex<BTreeMap<String, String>>,
     /// A data case: every device offers a data stream beside its voice.
     data: bool,
+    data_findings: std::sync::Mutex<Vec<Finding>>,
     /// Somebody left or was revoked: who must be ready is no longer known.
     disturbed: std::sync::atomic::AtomicBool,
 }
@@ -1216,7 +1217,7 @@ async fn admit(world: &World, member: &Member, step: &Step) -> Outcome {
     Outcome::Done
 }
 
-async fn wire(world: &World, member: &Member, step: &Step, topology: u64) -> Outcome {
+async fn wire(world: &World, member: &Member, index: usize, step: &Step, topology: u64) -> Outcome {
     let payload = resolve(world, &step.payload);
     let mut scope = scope_for(world, step, topology);
     if step.transport == Transport::Signed
@@ -1281,6 +1282,21 @@ async fn wire(world: &World, member: &Member, step: &Step, topology: u64) -> Out
             if world.data && step.transport == Transport::Signed {
                 for frame in &batch.frames {
                     note(member, frame);
+                    let update = &frame.original()["payload"];
+                    if frame.kind() == "operation.updated"
+                        && operation
+                            .as_deref()
+                            .is_some_and(|id| update["operation_id"] == id)
+                        && update["state"] == "completed"
+                    {
+                        data::check_admission(
+                            world,
+                            index,
+                            step,
+                            update.get("result"),
+                            "signed reply",
+                        );
+                    }
                 }
             }
             let outcome = batch_outcome(&batch.frames, operation.as_deref());
@@ -1385,7 +1401,7 @@ async fn step(
         kind if kind.starts_with('@') => Outcome::NotSent {
             why: format!("{kind} is not for this driver"),
         },
-        _ => wire(world, member, step, topology).await,
+        _ => wire(world, member, index, step, topology).await,
     };
     if let (
         Some(operation),
@@ -1590,6 +1606,7 @@ async fn build(case: &Case) -> World {
         prepared: Default::default(),
         moved: Default::default(),
         data: case.data,
+        data_findings: Default::default(),
         disturbed: Default::default(),
     }
 }
@@ -1655,6 +1672,17 @@ async fn settle(
                     ) {
                         Some("mismatched-receipt".to_owned())
                     } else {
+                        if record.state == OperationState::Completed
+                            && matches!(&seen.outcome, Outcome::Reply { .. })
+                        {
+                            data::check_admission(
+                                world,
+                                seen.step,
+                                step,
+                                record.result.as_ref(),
+                                "operation.get",
+                            );
+                        }
                         serde_json::to_value(record.state)
                             .ok()
                             .and_then(|state| state.as_str().map(str::to_owned))
@@ -1941,6 +1969,7 @@ pub(super) async fn run(case: &Case) -> Run {
             });
         }
     }
+    findings.append(&mut world.data_findings.lock().unwrap());
     for member in &world.members {
         retire(&mut *member.signed.lock().await);
     }
