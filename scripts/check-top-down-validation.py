@@ -86,6 +86,11 @@ CITED_AS = {
     'contracts/connect-uctp.md:243': 205,
     'contracts/connect-uctp.md:248': 210,
     'contracts/connect-uctp.md:253': 215,
+    'contracts/native-lifecycle-profile.md:37': 32,
+    'contracts/native-lifecycle-profile.md:52': 47,
+    'contracts/native-lifecycle-profile.md:60': 53,
+    'contracts/native-lifecycle-profile.md:74': 67,
+    'contracts/native-lifecycle-profile.md:80': 73,
     'contracts/connect-uctp.md:461': 423,
 }
 
@@ -754,6 +759,7 @@ def build(numbers):
     # A renamed function leaves a navigable historical number. A broken
     # anchor or an unreviewed deletion still fails Numbers.verify().
     for file, former, current in (
+        ('crates/connect-store/src/runtime_membership/bindings.rs', 'Index::reserve_route', 'Index::claim_route'),
         ('crates/connect-store/src/peer_authority/runtime_replacement/controller.rs', "Subject<'a>::receipt_generation", "Subject<'a>::resident_grant"),
         ('crates/connect-service/src/canonical_native_streams/projection.rs', 'captured_projection', 'committed_projection'),
         ('crates/connect-service/src/canonical_native_streams/projection.rs', 'controller_projection', 'committed_projection'),

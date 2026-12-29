@@ -1999,7 +1999,9 @@
     "Rust/Conversation.close",
     "Rust/Conversation.history",
     "Rust/Conversation.report_read",
-    "Rust/Operation.release_lost_call"
+    "Rust/Operation.release_lost_call",
+    "Rust/Connection.prepared_consultation",
+    "Rust/Session.answer_consultation"
   ],
   "C152": [
     "Type/rust/Json",
@@ -3167,7 +3169,8 @@
     "CSEC-device-replacement-018",
     "CSEC-device-replacement-019",
     "CSEC-device-replacement-020",
-    "CSEC-device-replacement-021"
+    "CSEC-device-replacement-021",
+    "Section/device-replacement.md/1229"
   ],
   "C023": [
     "Fixture/fixtures/artifact_append"
@@ -10252,7 +10255,8 @@
     "Section/private-consultation.md/103",
     "Section/private-consultation.md/180",
     "Section/private-consultation.md/216",
-    "Section/private-consultation.md/230"
+    "Section/private-consultation.md/230",
+    "Section/private-consultation.md/273"
   ],
   "C142": [
     "Item/schemas/enrollment-1.schema/$schema",
@@ -14016,7 +14020,11 @@
     "crates/connect-service/src/canonical_native_streams/engine.rs#Runtime::rtc_command_installed",
     "crates/connect-client/src/sdk/decisions.rs#Operation<T>::release_lost_call",
     "crates/connect-store/src/voice/journal/commands.rs#prepare",
-    "crates/connect-store/src/sip_legs/commands.rs#decide"
+    "crates/connect-store/src/sip_legs/commands.rs#decide",
+    "crates/connect-store/src/runtime_membership/bindings.rs#Index::claim_route",
+    "crates/connect-client/src/sdk/connections.rs#Connection::prepared_consultation",
+    "crates/connect-client/src/sdk/connections.rs#Session::answer_consultation",
+    "crates/connect-client/src/sdk/connections.rs#Session::submit_offer"
   ],
   "TS": [
     "sdk/typescript/src/node_sdk.ts#NodeClient.constructor.create",
@@ -14183,7 +14191,10 @@
     "sdk/typescript/src/browser_webrtc_replacement.ts#BrowserWebRtcReplacement.reservedStatus",
     "sdk/typescript/src/browser_webrtc_replacement.ts#BrowserWebRtcReplacement.checkPreparedTarget",
     "sdk/typescript/src/operations.ts#Operations.callRelease",
-    "sdk/typescript/src/operations.ts#Operations.sipRelease"
+    "sdk/typescript/src/operations.ts#Operations.sipRelease",
+    "sdk/typescript/src/node_connections.ts#SdkConnection.constructor",
+    "sdk/typescript/src/node_connections.ts#createConnections.answerConsultation",
+    "sdk/typescript/src/browser_sdk.ts#BrowserSession.answerConsultation"
   ],
   "PY": [
     "sdk/python/connect_sdk/client.py#Conversations.create",
@@ -14283,7 +14294,8 @@
     "sdk/python/connect_sdk/client.py#Operation.wait_until_ready",
     "sdk/python/connect_sdk/_sdk_readers.py#_Reader._wait",
     "sdk/python/connect_sdk/operations.py#Operations.call_release",
-    "sdk/python/connect_sdk/operations.py#Operations.sip_release"
+    "sdk/python/connect_sdk/operations.py#Operations.sip_release",
+    "sdk/python/connect_sdk/sdk_connections.py#Connections.answer_consultation"
   ],
   "ADR": [
     "Decision/docs/decisions/018-orchestration-handoff-and-file-contracts.md"

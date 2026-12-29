@@ -186,6 +186,8 @@ AGGREGATE_BINDINGS={
 def sdk_scope(key, direct):
     if key in direct:
         return direct[key],'Declared command'
+    if key=='Session.answer_consultation':
+        return 'connection.offer','Scoped answer to a pending audio consultation. Completion means muted preparation, not a switch.'
     if key=='Session.invite_participants':
         return 'session.invite','Existing-session variant with topology revision and nonempty targets'
     if key in ('Operation.wait','Operation.wait_until_ready'):
@@ -435,6 +437,13 @@ def graph():
             state='Local'
             note='SDK-local value, validation, accessor or handle. No independent server mutation assigned.'
         bound=[method] if method else []
+        if key=='Session.answer_consultation':
+            refs.extend(['contracts/private-consultation.md:273', 'sdk/python/connect_sdk/sdk_connections.py:127',
+                         'sdk/typescript/src/node_connections.ts:261', 'sdk/typescript/src/browser_sdk.ts:3131'])
+        if key=='Connection.prepared_consultation':
+            refs.extend(['contracts/private-consultation.md:273', 'sdk/python/connect_sdk/sdk_connections.py:147',
+                         'sdk/typescript/src/node_connections.ts:306'])
+            note='Local record ID from the signed offer result. No grant or new command. The browser does not expose this field.'
         if key=='Session.codec_reconciliation':
             bound=AGGREGATE_METHODS
             flows=sorted({f for m in bound for f in rows['SDK/'+m]['flows']})
@@ -624,6 +633,8 @@ def graph():
                          ('contracts/connect-events.md','Who is alone'):29,
                          ('contracts/private-consultation.md','When someone is gone'):103,
                          ('contracts/private-consultation.md','Read an earlier private transcript'):180,
+                         ('contracts/private-consultation.md','When the remote leaves'):216,
+                         ('contracts/private-consultation.md','How long the private audio lasts'):230,
                          ('contracts/connect-operations.md','Ringing time of outgoing calls'):343,
                          ('contracts/connect-operations.md','Reservations of an unknown operation'):363,
                          ('contracts/connect-transitions.md','Consulting after a handoff'):361,
@@ -929,8 +940,8 @@ def verify(rows):
                 node=node[int(token)] if isinstance(node,list) else node[token]
     counts=Counter(q['kind'] for q in rows.values())
     for kind,n in {'SDK declaration':298,'SDK method':28,'SDK type':287,'Wire':70,'SQL table':168,
-                   'Rust SDK':143,'Action':21,'Requirement':63,'YAML v3':263,'Historical rule':35,'Artifact':174,
-                   'UCTP clause':207,'HTTP variant':102,'Transaction':27,'Contract section':180}.items():
+                   'Rust SDK':145,'Action':21,'Requirement':63,'YAML v3':263,'Historical rule':35,'Artifact':174,
+                   'UCTP clause':207,'HTTP variant':102,'Transaction':27,'Contract section':182}.items():
         require(counts[kind]==n,f'Review {kind} count {counts[kind]} vs {n}')
     return counts
 

@@ -15324,8 +15324,8 @@
     }
   ],
   "x-connect-generation-inputs": {
-    "Cargo.lock": "34f25e67b8476ae0258ddca8bb72a7d4961007159f327d00663370de49c34b58",
-    "Cargo.toml": "bed92c6ea55daf35da71dc04a4270df55fdd5655f9286f3b76a105ea5f77e121",
+    "Cargo.lock": "8be672c7bc498bb55deea1ddd7e5a029c3ffce0a37ef9a70cb8acaccaf47cc12",
+    "Cargo.toml": "afc5789450de9ba82330b3d29758327ddd2a693e5fbef637798155ed5bfa8460",
     "contracts/openapi-canonical-http.json": "c41644b7d3157430ab9696b1b11e35876fa953d023885c53481b4a50944fdd25",
     "crates/connect-protocol/Cargo.toml": "e222e677546e09429ca7d50b285cfec158386fb9ef5b7d861e3d00f81225f257",
     "crates/connect-protocol/examples/application_http_schema.rs": "8d75682cc96f62ee45f3caec605cdce7e97db3e1b819102a1bdf974e05d946ab",
