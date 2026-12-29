@@ -182,20 +182,27 @@
       "reason": "Session replacement owner is not mounted",
       "scope": "Retry after moving the signal-writer installation. The same 39 checks passed and the same six legacy fixtures still failed during setup. Count each selector once.",
       "repeat": "A"
+    },
+    "J": {
+      "file": "signal-journal.log",
+      "sha256": "228a00291b3dcdc15f54d6a8c248329f007b07c391a3f2a061685741fb17cba0",
+      "commit": "31200093d8904d73c6dd82684871682882b16609",
+      "tree": "efccacd9c104f4ddf4ebf4b0073c70596439aa28",
+      "scope": "Six current signal journal checks passed. Two use moved-phone reservations. The fixtures reconstruct receipts and reject changed evidence, without sending telephone media."
     }
   },
   "component_totals": {
     "links": 228,
     "selectors": 226,
-    "observed": 211,
-    "passed": 205,
+    "observed": 217,
+    "passed": 211,
     "failed": 6,
-    "unrun": 15,
+    "unrun": 9,
     "pass_roles": {
       "positive": 26,
       "refusal": 26,
-      "recovery": 26,
-      "supplemental": 129
+      "recovery": 27,
+      "supplemental": 134
     }
   },
   "historical_product": "950e310f6361258d22dd73e2de8d0ff08b4a01cb",
@@ -4165,9 +4172,9 @@
           "program": "connect_store",
           "selector": "session_signal::evidence::tests::moved_phone_recovers_only_the_reserved_generation_and_never_reissues_a_tone",
           "path": "crates/connect-store/src/session_signal/evidence/tests.rs",
-          "result": "Unrun",
+          "result": "Passed",
           "source_sha256": "e0e870ee28c2184ec51f82566005ee0f7b3e872565830333911716551ff1e314",
-          "run": null,
+          "run": "J",
           "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact session_signal::evidence::tests::moved_phone_recovers_only_the_reserved_generation_and_never_reissues_a_tone --include-ignored --test-threads=1 --show-output --color=never"
         },
         {
@@ -4175,9 +4182,9 @@
           "program": "connect_store",
           "selector": "session_signal::evidence::tests::moved_phone_recovery_refuses_a_native_attempt_and_changed_route_or_dialog",
           "path": "crates/connect-store/src/session_signal/evidence/tests.rs",
-          "result": "Unrun",
+          "result": "Passed",
           "source_sha256": "e0e870ee28c2184ec51f82566005ee0f7b3e872565830333911716551ff1e314",
-          "run": null,
+          "run": "J",
           "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact session_signal::evidence::tests::moved_phone_recovery_refuses_a_native_attempt_and_changed_route_or_dialog --include-ignored --test-threads=1 --show-output --color=never"
         },
         {
@@ -4185,9 +4192,9 @@
           "program": "connect_store",
           "selector": "session_signal::evidence::tests::recovery_keeps_confirmed_sibling_and_marks_only_the_unanswered_attempt_unknown",
           "path": "crates/connect-store/src/session_signal/evidence/tests.rs",
-          "result": "Unrun",
+          "result": "Passed",
           "source_sha256": "e0e870ee28c2184ec51f82566005ee0f7b3e872565830333911716551ff1e314",
-          "run": null,
+          "run": "J",
           "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact session_signal::evidence::tests::recovery_keeps_confirmed_sibling_and_marks_only_the_unanswered_attempt_unknown --include-ignored --test-threads=1 --show-output --color=never"
         },
         {
@@ -4195,9 +4202,9 @@
           "program": "connect_store",
           "selector": "session_signal::evidence::tests::recovery_rejects_cross_target_settlement_and_unissued_work_is_interrupted",
           "path": "crates/connect-store/src/session_signal/evidence/tests.rs",
-          "result": "Unrun",
+          "result": "Passed",
           "source_sha256": "e0e870ee28c2184ec51f82566005ee0f7b3e872565830333911716551ff1e314",
-          "run": null,
+          "run": "J",
           "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact session_signal::evidence::tests::recovery_rejects_cross_target_settlement_and_unissued_work_is_interrupted --include-ignored --test-threads=1 --show-output --color=never"
         },
         {
@@ -4205,9 +4212,9 @@
           "program": "connect_store",
           "selector": "session_signal::evidence::tests::unknown_first_keeps_later_sibling_evidence_without_closing_unsettled_attempt",
           "path": "crates/connect-store/src/session_signal/evidence/tests.rs",
-          "result": "Unrun",
+          "result": "Passed",
           "source_sha256": "e0e870ee28c2184ec51f82566005ee0f7b3e872565830333911716551ff1e314",
-          "run": null,
+          "run": "J",
           "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact session_signal::evidence::tests::unknown_first_keeps_later_sibling_evidence_without_closing_unsettled_attempt --include-ignored --test-threads=1 --show-output --color=never"
         },
         {
@@ -4215,9 +4222,9 @@
           "program": "connect_store",
           "selector": "session_signal::evidence::tests::a_queue_full_of_reads_releases_the_captured_frame_without_a_commit",
           "path": "crates/connect-store/src/session_signal/evidence/tests.rs",
-          "result": "Unrun",
+          "result": "Passed",
           "source_sha256": "e0e870ee28c2184ec51f82566005ee0f7b3e872565830333911716551ff1e314",
-          "run": null,
+          "run": "J",
           "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact session_signal::evidence::tests::a_queue_full_of_reads_releases_the_captured_frame_without_a_commit --include-ignored --test-threads=1 --show-output --color=never"
         },
         {

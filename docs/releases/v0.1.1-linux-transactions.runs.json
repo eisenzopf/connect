@@ -181,5 +181,12 @@
     "reason": "Session replacement owner is not mounted",
     "scope": "Retry after moving the signal-writer installation. The same 39 checks passed and the same six legacy fixtures still failed during setup. Count each selector once.",
     "repeat": "A"
+  },
+  "J": {
+    "file": "signal-journal.log",
+    "sha256": "228a00291b3dcdc15f54d6a8c248329f007b07c391a3f2a061685741fb17cba0",
+    "commit": "31200093d8904d73c6dd82684871682882b16609",
+    "tree": "efccacd9c104f4ddf4ebf4b0073c70596439aa28",
+    "scope": "Six current signal journal checks passed. Two use moved-phone reservations. The fixtures reconstruct receipts and reject changed evidence, without sending telephone media."
   }
 }

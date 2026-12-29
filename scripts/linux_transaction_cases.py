@@ -15,8 +15,8 @@ PREFIX = ROOT / 'docs/releases/v0.1.1-linux-transactions'
 SELECTORS = Path(str(PREFIX) + '.selectors.tsv')
 REPORTS = Path(str(PREFIX) + '.runs.json')
 # Review the selector, role, source and report together before changing either digest.
-SELECTOR_SHA = 'e124c52a6346a8bedd75588ce42a73891209306872e477f555463e5aebeea16c'
-REPORT_SHA = 'ebdca1ddd5825b20ed071638a400441c0bb74af2f2efee32a9ddee0547c56af0'
+SELECTOR_SHA = '6a36910d34f44a8e0277b096dd32c2de8b2232d7e2764091ad528dac172f5668'
+REPORT_SHA = 'b03548e1f76639cce7cd8b69514781ae007d342ea90c88a7b93da6122157d9a6'
 ROLES = ['positive', 'refusal', 'recovery']
 TRACE = {'device_trace': ('JRN-011', [2, 1, 2]), 'movement_trace': ('JRN-066', [1] * 8 + [2])}
 
