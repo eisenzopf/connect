@@ -1,7 +1,188 @@
 {
+  "linux_reports": {
+    "A": {
+      "file": "artifact-linux.log",
+      "sha256": "5f326f40a28101da1b0a715521f1adcfda152297091cd2895a53625af832811f",
+      "commit": "74db6a925d1df5be41854e2b3bd65a17a615c39e",
+      "tree": "92016219ea2c50d1f4dd5d8fdffd3bb343c15f3b",
+      "failed": [
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_current_rights_refuse_queued_work_but_captured_outcome_survives",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_failed_reservation_rolls_back_and_retries_original_schedule_only",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_freezes_actual_committed_generation_without_initial_or_native_surrogate",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_recovery_preserves_original_reserved_uncertainty_and_never_replays",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_schema_refuses_wrong_call_generation_route_or_borrowed_native_facts",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_snapshot_digest_includes_recipient_only_reservation"
+      ],
+      "reason": "Session replacement owner is not mounted",
+      "scope": "The Store run failed. 39 named checks passed and six telephone DTMF tests stopped at fixture setup because the Session replacement owner was absent."
+    },
+    "L": {
+      "file": "release-control.log",
+      "sha256": "734227a1b510f5c2739e0a81f860aa6c6ee29e7731f3a4eca6577e492aa61ae4",
+      "commit": "9a45a1c7f302b2a198a7781e146af3677b383396",
+      "tree": "37322945d1e0aad74f8351faf98e8fd81d658630",
+      "scope": "Server, service and routed-call tests. The service cases include history ordering, cancellation, retirement and recovery."
+    },
+    "C": {
+      "file": "close-ice-linux.log",
+      "sha256": "b720d96aafda0631f8c5fc18e66e16c8f8e9fd2346d486b7899ccad5e8926e75",
+      "commit": "9a45a1c7f302b2a198a7781e146af3677b383396",
+      "tree": "37322945d1e0aad74f8351faf98e8fd81d658630",
+      "scope": "28 conversation close tests on the same service program. Host refusal was independently checked on the same server program."
+    },
+    "D": {
+      "file": "durable-4bd.log",
+      "sha256": "496432cca9b32e553a0b29416062596a1b917dd47c4a1ae226f3932246d1f8e1",
+      "commit": "4bd3c98900872f412c2b66866d4ca26c421e54d2",
+      "tree": "106ed7b898b4e7e2cd6d2db0211a71dac2ea7272",
+      "writer": {
+        "device_trace": {
+          "journal": "JRN-011",
+          "samples": [
+            {
+              "writes": 2,
+              "rows": 2,
+              "vm_steps": 124,
+              "elapsed_us": 60.042
+            },
+            {
+              "writes": 1,
+              "rows": 1,
+              "vm_steps": 91,
+              "elapsed_us": 20.666
+            },
+            {
+              "writes": 2,
+              "rows": 4,
+              "vm_steps": 269,
+              "elapsed_us": 72.042
+            }
+          ],
+          "elapsed_ms": 2.175298,
+          "vm_steps": 508,
+          "controls": 6,
+          "writes": 5,
+          "reads": 0,
+          "triggers": 0,
+          "trigger_statements": 0,
+          "rows": 7
+        },
+        "movement_trace": {
+          "journal": "JRN-066",
+          "samples": [
+            {
+              "writes": 1,
+              "rows": 1,
+              "vm_steps": 98,
+              "elapsed_us": 42.75
+            },
+            {
+              "writes": 1,
+              "rows": 1,
+              "vm_steps": 91,
+              "elapsed_us": 23.667
+            },
+            {
+              "writes": 1,
+              "rows": 1,
+              "vm_steps": 97,
+              "elapsed_us": 20.25
+            },
+            {
+              "writes": 1,
+              "rows": 1,
+              "vm_steps": 91,
+              "elapsed_us": 22.0
+            },
+            {
+              "writes": 1,
+              "rows": 1,
+              "vm_steps": 97,
+              "elapsed_us": 26.917
+            },
+            {
+              "writes": 1,
+              "rows": 1,
+              "vm_steps": 91,
+              "elapsed_us": 22.083
+            },
+            {
+              "writes": 1,
+              "rows": 1,
+              "vm_steps": 97,
+              "elapsed_us": 19.583
+            },
+            {
+              "writes": 1,
+              "rows": 1,
+              "vm_steps": 91,
+              "elapsed_us": 19.0
+            },
+            {
+              "writes": 2,
+              "rows": 2,
+              "vm_steps": 128,
+              "elapsed_us": 42.375
+            }
+          ],
+          "elapsed_ms": 4.06697,
+          "vm_steps": 953,
+          "controls": 18,
+          "writes": 10,
+          "reads": 0,
+          "triggers": 0,
+          "trigger_statements": 0,
+          "rows": 10
+        }
+      },
+      "scope": "Durable library and integration tests. Includes two metered writer fixtures. Excludes the ignored release-only benchmarks."
+    },
+    "S": {
+      "file": "rtc-store.log",
+      "sha256": "ff876f189de44ba31b195ff272b7a81a65adc2917de27a4c4f040f35bddf758c",
+      "commit": "5de7ccec680168ad83a30c91cec286706c1a4c3b",
+      "tree": "cc06aa3da937000367704f6f2b235cc3a5267280",
+      "scope": "Selected Store and receipt tests. Includes mounted membership and provider replay."
+    },
+    "R": {
+      "file": "fence-rt.log",
+      "sha256": "3f31795c725468e726093438409c10452f63310050f068c6ccb2221a9f67ca62",
+      "commit": "08f7f1034c06235e02a129f1957a219a0f233510",
+      "tree": "22f07e3d751e4db71a1b878dcd349f67dddb465c",
+      "scope": "Runtime tests covering in-memory custody, fences, authority, selections and activation."
+    },
+    "W": {
+      "file": "wire-u0cqoty9/review.json",
+      "sha256": "d4db42077aa4955269e8cb2b3abd3e299c1523a20ee914241ed37d4d7a044413",
+      "commit": "e340815b5a912c53e6314fc4c66132cd42b39588",
+      "tree": "3cda8376124d26f168d88fb50bd1bc0a801ca5c6",
+      "scope": "All 29 named Rust checks from four Cargo programs. No installed language SDK qualification."
+    },
+    "B": {
+      "file": "artifact-linux-b.log",
+      "sha256": "770876bbf7414c13222ad0464f3aafc91dc0a42a4dd2d310d34d9bae4774b458",
+      "commit": "3d52dad975615a244cd13183a7d491ce55555aad",
+      "tree": "506f765614d665210e700783540f1b7374a42d7f",
+      "interrupted": true,
+      "scope": "The Store retry ended at compilation with SIGKILL. No tests ran."
+    }
+  },
+  "component_totals": {
+    "links": 213,
+    "selectors": 211,
+    "observed": 211,
+    "passed": 205,
+    "failed": 6,
+    "pass_roles": {
+      "positive": 26,
+      "refusal": 26,
+      "recovery": 26,
+      "supplemental": 129
+    }
+  },
   "historical_product": "950e310f6361258d22dd73e2de8d0ff08b4a01cb",
   "historical_profile": "Local macOS arm64, isolated offline fixtures, one test thread",
-  "scope": "Linux ARM64 evidence requirements only",
+  "scope": "Linux ARM64 component observations and open transaction obligations",
   "limits": {
     "resident_sql_reads": 0,
     "transient_writes": 0,
@@ -354,7 +535,52 @@
             }
           ]
         }
-      }
+      },
+      "linux_cases": [
+        {
+          "role": "positive",
+          "program": "gate6_canonical_runtime",
+          "selector": "sdk_handles::invitations::public_sdk_incoming_invitations_keep_original_metadata_and_decide_without_copied_callee_ids",
+          "path": "crates/connect-server/tests/support/sdk_handles/invitations.rs",
+          "result": "Passed",
+          "source_sha256": "b45f3c6b9940d08af504eb8fe9f3923c9b627e69e635dc5b71354f58accf81df",
+          "run": "W",
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test gate6_canonical_runtime -- --exact sdk_handles::invitations::public_sdk_incoming_invitations_keep_original_metadata_and_decide_without_copied_callee_ids --include-ignored --test-threads=1 --show-output --color=never",
+          "wire_case": "RTEST-1081"
+        },
+        {
+          "role": "refusal",
+          "program": "behaviour_session_end",
+          "selector": "public_contracts::concurrent_additional_invitation_cannot_steal_the_accept_or_cancel_revision",
+          "path": "crates/connect-server/tests/behaviour/session_end/public_contracts.rs",
+          "result": "Passed",
+          "source_sha256": "0c08f7ab38703b1d266a8be5982ad6f5f48521c19b5fa19ffaca207593306296",
+          "run": "W",
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_session_end -- --exact public_contracts::concurrent_additional_invitation_cannot_steal_the_accept_or_cancel_revision --include-ignored --test-threads=1 --show-output --color=never",
+          "wire_case": "RTEST-1110"
+        },
+        {
+          "role": "recovery",
+          "program": "connect_store",
+          "selector": "membership::journal::member_rule::tests::invitation_cursor_keeps_its_high_watermark_across_cancellation_and_restart",
+          "path": "crates/connect-store/src/membership/journal/member_rule/tests.rs",
+          "result": "Passed",
+          "source_sha256": "3f46c3605da80c19f841e874d494b9b918babcb1e5a8d58dd0045f1ba8f64cf1",
+          "run": "S",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact membership::journal::member_rule::tests::invitation_cursor_keeps_its_high_watermark_across_cancellation_and_restart --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_session_runtime",
+          "selector": "membership::lifecycle::staging::tests::equal_public_ids_different_issuers_and_exact_replies_survive_reinvitation",
+          "path": "crates/connect-session-runtime/src/membership/lifecycle/staging/tests.rs",
+          "result": "Passed",
+          "source_sha256": "bbf61a76f1ad47eb4e6ea046ec6a9ebb8efe3edf28846ef7c9d0610fb99f76b6",
+          "run": "R",
+          "command": "cargo test --locked --offline -p connect-session-runtime --lib -- --exact membership::lifecycle::staging::tests::equal_public_ids_different_issuers_and_exact_replies_survive_reinvitation --include-ignored --test-threads=1 --show-output --color=never"
+        }
+      ],
+      "linux_scope": "Invitation metadata, competing replies and cursor restart were exercised. Still trace multi-target delivery and count replay writes after a new grant."
     },
     "TX-002": {
       "title": "Accept, reject or cancel an invitation",
@@ -430,7 +656,53 @@
             }
           ]
         }
-      }
+      },
+      "linux_cases": [
+        {
+          "role": "positive",
+          "program": "behaviour_session_end",
+          "selector": "public_contracts::solo_is_one_present_issuer_until_addressed_join_and_close_replays_after_restart",
+          "path": "crates/connect-server/tests/behaviour/session_end/public_contracts.rs",
+          "result": "Passed",
+          "source_sha256": "0c08f7ab38703b1d266a8be5982ad6f5f48521c19b5fa19ffaca207593306296",
+          "run": "W",
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_session_end -- --exact public_contracts::solo_is_one_present_issuer_until_addressed_join_and_close_replays_after_restart --include-ignored --test-threads=1 --show-output --color=never",
+          "wire_case": "RTEST-510"
+        },
+        {
+          "role": "refusal",
+          "program": "gate6_canonical_runtime",
+          "selector": "sdk_handles::invitations::public_sdk_stale_invitation_hint_grants_no_acceptance_after_cancel_or_membership_removal",
+          "path": "crates/connect-server/tests/support/sdk_handles/invitations.rs",
+          "result": "Passed",
+          "source_sha256": "b45f3c6b9940d08af504eb8fe9f3923c9b627e69e635dc5b71354f58accf81df",
+          "run": "W",
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test gate6_canonical_runtime -- --exact sdk_handles::invitations::public_sdk_stale_invitation_hint_grants_no_acceptance_after_cancel_or_membership_removal --include-ignored --test-threads=1 --show-output --color=never",
+          "wire_case": "RTEST-1077"
+        },
+        {
+          "role": "recovery",
+          "program": "behaviour_session_end",
+          "selector": "public_contracts::one_accept_or_cancel_survives_a_restart_before_the_next_observation",
+          "path": "crates/connect-server/tests/behaviour/session_end/public_contracts.rs",
+          "result": "Passed",
+          "source_sha256": "0c08f7ab38703b1d266a8be5982ad6f5f48521c19b5fa19ffaca207593306296",
+          "run": "W",
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_session_end -- --exact public_contracts::one_accept_or_cancel_survives_a_restart_before_the_next_observation --include-ignored --test-threads=1 --show-output --color=never",
+          "wire_case": "RTEST-509"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_session_runtime",
+          "selector": "membership::lifecycle::tests::replay::a_new_grant_does_not_inherit_the_previous_epochs_reject_receipt",
+          "path": "crates/connect-session-runtime/src/membership/lifecycle/tests/replay.rs",
+          "result": "Passed",
+          "source_sha256": "2c6549567d42f7bb76bb54aec523e798fe587601ac998de04bbade596d18e0b0",
+          "run": "R",
+          "command": "cargo test --locked --offline -p connect-session-runtime --lib -- --exact membership::lifecycle::tests::replay::a_new_grant_does_not_inherit_the_previous_epochs_reject_receipt --include-ignored --test-threads=1 --show-output --color=never"
+        }
+      ],
+      "linux_scope": "Accept versus cancel survived a restart. Verify activation with two devices for one participant and another participant still absent."
     },
     "TX-003": {
       "title": "Leave, change role or update media",
@@ -513,7 +785,73 @@
             }
           ]
         }
-      }
+      },
+      "linux_cases": [
+        {
+          "role": "positive",
+          "program": "gate6_canonical_runtime",
+          "selector": "canonical_native_connections::session_codecs::production_session_codec_preferences_select_current_policy_switch_live_peers_preserve_fallback_routes_and_replay",
+          "path": "crates/connect-server/tests/support/canonical_native_connections/session_codecs.rs",
+          "result": "Passed",
+          "source_sha256": "bfc5ad0de4dbd656d1b8516eb93d22727f30d9919bd5137086a99c6286c4944f",
+          "run": "W",
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test gate6_canonical_runtime -- --exact canonical_native_connections::session_codecs::production_session_codec_preferences_select_current_policy_switch_live_peers_preserve_fallback_routes_and_replay --include-ignored --test-threads=1 --show-output --color=never",
+          "wire_case": "RTEST-294"
+        },
+        {
+          "role": "refusal",
+          "program": "gate6_canonical_runtime",
+          "selector": "canonical_native_connections::session_codecs::production_session_codec_bad_confirmation_retains_partial_unknown_and_never_resubmits",
+          "path": "crates/connect-server/tests/support/canonical_native_connections/session_codecs.rs",
+          "result": "Passed",
+          "source_sha256": "bfc5ad0de4dbd656d1b8516eb93d22727f30d9919bd5137086a99c6286c4944f",
+          "run": "W",
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test gate6_canonical_runtime -- --exact canonical_native_connections::session_codecs::production_session_codec_bad_confirmation_retains_partial_unknown_and_never_resubmits --include-ignored --test-threads=1 --show-output --color=never",
+          "wire_case": "RTEST-292"
+        },
+        {
+          "role": "recovery",
+          "program": "gate6_canonical_runtime",
+          "selector": "canonical_native_connections::session_codecs::production_session_codec_captured_success_retries_storage_without_another_offer",
+          "path": "crates/connect-server/tests/support/canonical_native_connections/session_codecs.rs",
+          "result": "Passed",
+          "source_sha256": "bfc5ad0de4dbd656d1b8516eb93d22727f30d9919bd5137086a99c6286c4944f",
+          "run": "W",
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test gate6_canonical_runtime -- --exact canonical_native_connections::session_codecs::production_session_codec_captured_success_retries_storage_without_another_offer --include-ignored --test-threads=1 --show-output --color=never",
+          "wire_case": "RTEST-293"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_session_runtime",
+          "selector": "membership::lifecycle::tests::leave_fences_the_leaver_in_the_same_turn_and_spares_others",
+          "path": "crates/connect-session-runtime/src/membership/lifecycle/tests.rs",
+          "result": "Passed",
+          "source_sha256": "1bd18a1c960ffbb60e7f62bd82cb24cc895fd5eaad98d269c06b7e3168b014d6",
+          "run": "R",
+          "command": "cargo test --locked --offline -p connect-session-runtime --lib -- --exact membership::lifecycle::tests::leave_fences_the_leaver_in_the_same_turn_and_spares_others --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_session_runtime",
+          "selector": "membership::lifecycle::tests::leave_for_someone_else_needs_a_manager",
+          "path": "crates/connect-session-runtime/src/membership/lifecycle/tests.rs",
+          "result": "Passed",
+          "source_sha256": "1bd18a1c960ffbb60e7f62bd82cb24cc895fd5eaad98d269c06b7e3168b014d6",
+          "run": "R",
+          "command": "cargo test --locked --offline -p connect-session-runtime --lib -- --exact membership::lifecycle::tests::leave_for_someone_else_needs_a_manager --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::replace::tests::admission::a_role_projection_cannot_roll_back_the_topology_or_change_conversation",
+          "path": "crates/connect-service/src/session_runtime/replace/tests/admission.rs",
+          "result": "Passed",
+          "source_sha256": "eb799e661fdc57e600842514d50e31e70f4509f10deaed7b561df00c58d2fe4b",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::replace::tests::admission::a_role_projection_cannot_roll_back_the_topology_or_change_conversation --include-ignored --test-threads=1 --show-output --color=never"
+        }
+      ],
+      "linux_scope": "Codec fallback, refusal and storage retry were exercised. Still measure aggregate cancellation with two outstanding devices and revocation during commit."
     },
     "TX-004": {
       "title": "End a Session or a connection",
@@ -617,7 +955,100 @@
             }
           ]
         }
-      }
+      },
+      "linux_cases": [
+        {
+          "role": "positive",
+          "program": "connect_session_runtime",
+          "selector": "membership::lifecycle::tests::ending::only_joining_the_exact_original_produces_the_end_fact",
+          "path": "crates/connect-session-runtime/src/membership/lifecycle/tests/ending.rs",
+          "result": "Passed",
+          "source_sha256": "9ee9e4c18fa48d1962c5f5ae029488d786aed6ec1c47b3ad096b6c60934d2bf7",
+          "run": "R",
+          "command": "cargo test --locked --offline -p connect-session-runtime --lib -- --exact membership::lifecycle::tests::ending::only_joining_the_exact_original_produces_the_end_fact --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "refusal",
+          "program": "connect_session_runtime",
+          "selector": "membership::lifecycle::tests::ending::an_invitation_or_stale_revision_cannot_end_a_call",
+          "path": "crates/connect-session-runtime/src/membership/lifecycle/tests/ending.rs",
+          "result": "Passed",
+          "source_sha256": "9ee9e4c18fa48d1962c5f5ae029488d786aed6ec1c47b3ad096b6c60934d2bf7",
+          "run": "R",
+          "command": "cargo test --locked --offline -p connect-session-runtime --lib -- --exact membership::lifecycle::tests::ending::an_invitation_or_stale_revision_cannot_end_a_call --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "recovery",
+          "program": "session_end",
+          "selector": "exact_join_survives_rollback_and_restart_without_reissuing_a_dispatch",
+          "path": "crates/connect-durable/tests/session_end.rs",
+          "result": "Passed",
+          "source_sha256": "a15951d2a44091eba63986374af051782ee8edd8e2ae227eab6b422bf1c0f735",
+          "run": "D",
+          "command": "cargo test --locked --offline -p connect-durable --features test-support --test session_end -- --exact exact_join_survives_rollback_and_restart_without_reissuing_a_dispatch --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_session_runtime",
+          "selector": "membership::lifecycle::tests::replay::a_manager_only_end_rechecks_the_manager_grant_during_join_and_replay",
+          "path": "crates/connect-session-runtime/src/membership/lifecycle/tests/replay.rs",
+          "result": "Passed",
+          "source_sha256": "2c6549567d42f7bb76bb54aec523e798fe587601ac998de04bbade596d18e0b0",
+          "run": "R",
+          "command": "cargo test --locked --offline -p connect-session-runtime --lib -- --exact membership::lifecycle::tests::replay::a_manager_only_end_rechecks_the_manager_grant_during_join_and_replay --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_server",
+          "selector": "canonical_webrtc::tests::peer_retirement_distinguishes_driver_loss_from_local_shutdown_through_join",
+          "path": "crates/connect-server/src/canonical_webrtc/tests.rs",
+          "result": "Passed",
+          "source_sha256": "92232f19559e9918dbc5a95862595c5a2d9783d08aa90b87ccdcdace3f4de780",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-server --features test-support --lib -- --exact canonical_webrtc::tests::peer_retirement_distinguishes_driver_loss_from_local_shutdown_through_join --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::ending::tests::local::local_and_authenticated_session_end_share_one_runtime_record_without_a_store_bypass",
+          "path": "crates/connect-service/src/session_runtime/ending/tests/local.rs",
+          "result": "Passed",
+          "source_sha256": "0ff14b2a54ff29c0f9cc26cd2ca4fdd7daeca5a960fd33d291ed85dcd7088e2e",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::ending::tests::local::local_and_authenticated_session_end_share_one_runtime_record_without_a_store_bypass --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::ending::tests::local::losing_the_admitted_caller_before_the_end_fence_keeps_the_session_usable",
+          "path": "crates/connect-service/src/session_runtime/ending/tests/local.rs",
+          "result": "Passed",
+          "source_sha256": "0ff14b2a54ff29c0f9cc26cd2ca4fdd7daeca5a960fd33d291ed85dcd7088e2e",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::ending::tests::local::losing_the_admitted_caller_before_the_end_fence_keeps_the_session_usable --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::ending::tests::restart_fence::end_dispatch_recovers_its_fence_before_admission_across_two_restarts",
+          "path": "crates/connect-service/src/session_runtime/ending/tests/restart_fence.rs",
+          "result": "Passed",
+          "source_sha256": "668d08410dbc8893f30c2c571f07b07885e433690e012253a60e05e8c4392346",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::ending::tests::restart_fence::end_dispatch_recovers_its_fence_before_admission_across_two_restarts --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "gate6_routed_call",
+          "selector": "only_a_routed_shutdown_selects_the_shutdown_row_and_replay_never_joins_twice",
+          "path": "crates/connect-service/tests/gate6_routed_call.rs",
+          "result": "Passed",
+          "source_sha256": "0e2ba9a1b6b5bc46a8c444af4cec002735d20aa445a9d67511b560d4c8007527",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --test gate6_routed_call -- --exact only_a_routed_shutdown_selects_the_shutdown_row_and_replay_never_joins_twice --include-ignored --test-threads=1 --show-output --color=never"
+        }
+      ],
+      "linux_scope": "The routed shutdown selector, pre-fence authority and restart were exercised. Still interrupt between each physical join and the terminal append."
     },
     "TX-005": {
       "title": "Negotiate a connection",
@@ -748,7 +1179,60 @@
             ]
           }
         }
-      }
+      },
+      "linux_cases": [
+        {
+          "role": "positive",
+          "program": "connect_session_runtime",
+          "selector": "connection::tests::custody::readiness_requires_exact_track_bindings_and_replay_requires_current_authority",
+          "path": "crates/connect-session-runtime/src/connection/tests/custody.rs",
+          "result": "Passed",
+          "source_sha256": "d991aabc9a228e59de9ba2d3a3fda81465e4020aa56fb3002442add7396cb1d8",
+          "run": "R",
+          "command": "cargo test --locked --offline -p connect-session-runtime --lib -- --exact connection::tests::custody::readiness_requires_exact_track_bindings_and_replay_requires_current_authority --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "refusal",
+          "program": "connect_session_runtime",
+          "selector": "connection::tests::custody::a_membership_change_or_retired_attachment_refuses_the_late_activation",
+          "path": "crates/connect-session-runtime/src/connection/tests/custody.rs",
+          "result": "Passed",
+          "source_sha256": "d991aabc9a228e59de9ba2d3a3fda81465e4020aa56fb3002442add7396cb1d8",
+          "run": "R",
+          "command": "cargo test --locked --offline -p connect-session-runtime --lib -- --exact connection::tests::custody::a_membership_change_or_retired_attachment_refuses_the_late_activation --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "recovery",
+          "program": "device_ledger",
+          "selector": "a_device_operation_lists_its_attempt_live_and_after_a_restart",
+          "path": "crates/connect-durable/tests/device_ledger.rs",
+          "result": "Passed",
+          "source_sha256": "0e000aa2500784d1950fff6fb40c44c29b5d8447018a65e74a32b87b63873310",
+          "run": "D",
+          "command": "cargo test --locked --offline -p connect-durable --features test-support --test device_ledger -- --exact a_device_operation_lists_its_attempt_live_and_after_a_restart --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "device_trace",
+          "selector": "device_ready_and_retirement_are_atomic_addressed_and_recoverable",
+          "path": "crates/connect-durable/tests/device_trace.rs",
+          "result": "Passed",
+          "source_sha256": "691c0902de961369d32e918ab8a7015d210d0dc67148dca98e41151cedef59ff",
+          "run": "D",
+          "command": "cargo test --locked --offline -p connect-durable --features test-support --test device_trace -- --exact device_ready_and_retirement_are_atomic_addressed_and_recoverable --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "canonical_native::running::no_offer_room_is_distinct_from_contention_and_authority_loss",
+          "path": "crates/connect-service/src/canonical_native/running.rs",
+          "result": "Passed",
+          "source_sha256": "571e843c2a8de2f0888cefb177d94fd9a0b4635f00c8348129e64d769cf787d1",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact canonical_native::running::no_offer_room_is_distinct_from_contention_and_authority_loss --include-ignored --test-threads=1 --show-output --color=never"
+        }
+      ],
+      "linux_scope": "Runtime readiness and the isolated device writer were exercised separately. No signed ingress through decoder and observer cost trace is attached."
     },
     "TX-006": {
       "title": "Control or renegotiate a connection",
@@ -839,7 +1323,51 @@
             }
           ]
         }
-      }
+      },
+      "linux_cases": [
+        {
+          "role": "positive",
+          "program": "control_publication",
+          "selector": "confirmed_controls_require_one_committed_job_and_the_original_begun_handle",
+          "path": "crates/connect-durable/tests/control_publication.rs",
+          "result": "Passed",
+          "source_sha256": "30606e495ad58774247ac2b59c5ed02273aa8bc7b9fefb8d466db0547bd4f7ff",
+          "run": "D",
+          "command": "cargo test --locked --offline -p connect-durable --features test-support --test control_publication -- --exact confirmed_controls_require_one_committed_job_and_the_original_begun_handle --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "refusal",
+          "program": "control_publication",
+          "selector": "either_committed_end_fences_late_claim_while_rollback_restores_it",
+          "path": "crates/connect-durable/tests/control_publication.rs",
+          "result": "Passed",
+          "source_sha256": "30606e495ad58774247ac2b59c5ed02273aa8bc7b9fefb8d466db0547bd4f7ff",
+          "run": "D",
+          "command": "cargo test --locked --offline -p connect-durable --features test-support --test control_publication -- --exact either_committed_end_fences_late_claim_while_rollback_restores_it --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "recovery",
+          "program": "offer_source",
+          "selector": "failed_settlement_retains_exact_right_but_committed_unknown_withdraws_it",
+          "path": "crates/connect-durable/tests/offer_source.rs",
+          "result": "Passed",
+          "source_sha256": "99acd74a7df9639957c8a0e998267b5328763ee2309d4b58a082e35dcbd90aae",
+          "run": "D",
+          "command": "cargo test --locked --offline -p connect-durable --features test-support --test offer_source -- --exact failed_settlement_retains_exact_right_but_committed_unknown_withdraws_it --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "gate6_canonical_runtime",
+          "selector": "canonical_native_connections::session_codecs::production_session_codec_bad_confirmation_retains_partial_unknown_and_never_resubmits",
+          "path": "crates/connect-server/tests/support/canonical_native_connections/session_codecs.rs",
+          "result": "Passed",
+          "source_sha256": "bfc5ad0de4dbd656d1b8516eb93d22727f30d9919bd5137086a99c6286c4944f",
+          "run": "W",
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test gate6_canonical_runtime -- --exact canonical_native_connections::session_codecs::production_session_codec_bad_confirmation_retains_partial_unknown_and_never_resubmits --include-ignored --test-threads=1 --show-output --color=never",
+          "wire_case": "RTEST-292"
+        }
+      ],
+      "linux_scope": "Commit custody and late claims were exercised. Trace one refusal and one lost device response through the signed adapter and restored profile."
     },
     "TX-007": {
       "title": "Repair transport and exchange candidates",
@@ -932,7 +1460,180 @@
             }
           ]
         }
-      }
+      },
+      "linux_cases": [
+        {
+          "role": "positive",
+          "program": "connect_store",
+          "selector": "connection_control::tests::native_wire::webrtc_ice::captured_original_receipts_advance_only_ice_and_old_replay_cannot_reset_a_new_generation",
+          "path": "crates/connect-store/src/connection_control/tests/native_wire/webrtc_ice.rs",
+          "result": "Passed",
+          "source_sha256": "9d84035d75c0f2ee2dc87bf2f8f57a1a4faa47765c4d36e3485bdbe3c2ed8725",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::native_wire::webrtc_ice::captured_original_receipts_advance_only_ice_and_old_replay_cannot_reset_a_new_generation --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "refusal",
+          "program": "connect_store",
+          "selector": "connection_control::tests::native_wire::webrtc_ice::stale_counter_and_changed_media_refuse_without_leaving_new_operation_or_effect_rows",
+          "path": "crates/connect-store/src/connection_control/tests/native_wire/webrtc_ice.rs",
+          "result": "Passed",
+          "source_sha256": "9d84035d75c0f2ee2dc87bf2f8f57a1a4faa47765c4d36e3485bdbe3c2ed8725",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::native_wire::webrtc_ice::stale_counter_and_changed_media_refuse_without_leaving_new_operation_or_effect_rows --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "recovery",
+          "program": "connect_store",
+          "selector": "connection_control::tests::native_wire::webrtc_ice::a_restored_runtime_recovers_original_unknown_metadata_without_a_new_attempt",
+          "path": "crates/connect-store/src/connection_control/tests/native_wire/webrtc_ice.rs",
+          "result": "Passed",
+          "source_sha256": "9d84035d75c0f2ee2dc87bf2f8f57a1a4faa47765c4d36e3485bdbe3c2ed8725",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::native_wire::webrtc_ice::a_restored_runtime_recovers_original_unknown_metadata_without_a_new_attempt --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_server",
+          "selector": "canonical_webrtc::tests::signaling_host_refuses_unimplemented_trickle_and_unbounded_or_ambiguous_profiles",
+          "path": "crates/connect-server/src/canonical_webrtc/tests.rs",
+          "result": "Passed",
+          "source_sha256": "92232f19559e9918dbc5a95862595c5a2d9783d08aa90b87ccdcdace3f4de780",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-server --features test-support --lib -- --exact canonical_webrtc::tests::signaling_host_refuses_unimplemented_trickle_and_unbounded_or_ambiguous_profiles --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "connection_control::tests::native_wire::webrtc_ice::a_retained_answer_cannot_be_reclassified_as_no_effect",
+          "path": "crates/connect-store/src/connection_control/tests/native_wire/webrtc_ice.rs",
+          "result": "Passed",
+          "source_sha256": "9d84035d75c0f2ee2dc87bf2f8f57a1a4faa47765c4d36e3485bdbe3c2ed8725",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::native_wire::webrtc_ice::a_retained_answer_cannot_be_reclassified_as_no_effect --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "connection_control::tests::native_wire::webrtc_ice::an_uncertain_original_keeps_its_answer_and_cannot_be_begun_again",
+          "path": "crates/connect-store/src/connection_control/tests/native_wire/webrtc_ice.rs",
+          "result": "Passed",
+          "source_sha256": "9d84035d75c0f2ee2dc87bf2f8f57a1a4faa47765c4d36e3485bdbe3c2ed8725",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::native_wire::webrtc_ice::an_uncertain_original_keeps_its_answer_and_cannot_be_begun_again --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "connection_control::tests::native_wire::webrtc_ice::answer_is_private_original_replay_metadata_and_does_not_complete_a_generation",
+          "path": "crates/connect-store/src/connection_control/tests/native_wire/webrtc_ice.rs",
+          "result": "Passed",
+          "source_sha256": "9d84035d75c0f2ee2dc87bf2f8f57a1a4faa47765c4d36e3485bdbe3c2ed8725",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::native_wire::webrtc_ice::answer_is_private_original_replay_metadata_and_does_not_complete_a_generation --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "connection_control::tests::native_wire::webrtc_ice::backup_digest_covers_private_original_negotiation_bytes",
+          "path": "crates/connect-store/src/connection_control/tests/native_wire/webrtc_ice.rs",
+          "result": "Passed",
+          "source_sha256": "9d84035d75c0f2ee2dc87bf2f8f57a1a4faa47765c4d36e3485bdbe3c2ed8725",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::native_wire::webrtc_ice::backup_digest_covers_private_original_negotiation_bytes --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "connection_control::tests::native_wire::webrtc_ice::cancellation_of_a_started_restart_fences_io_and_late_confirmation_uses_only_that_attempt",
+          "path": "crates/connect-store/src/connection_control/tests/native_wire/webrtc_ice.rs",
+          "result": "Passed",
+          "source_sha256": "9d84035d75c0f2ee2dc87bf2f8f57a1a4faa47765c4d36e3485bdbe3c2ed8725",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::native_wire::webrtc_ice::cancellation_of_a_started_restart_fences_io_and_late_confirmation_uses_only_that_attempt --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "connection_control::tests::native_wire::webrtc_ice::competing_or_changed_original_intent_cannot_allocate_another_attempt",
+          "path": "crates/connect-store/src/connection_control/tests/native_wire/webrtc_ice.rs",
+          "result": "Passed",
+          "source_sha256": "9d84035d75c0f2ee2dc87bf2f8f57a1a4faa47765c4d36e3485bdbe3c2ed8725",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::native_wire::webrtc_ice::competing_or_changed_original_intent_cannot_allocate_another_attempt --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "connection_control::tests::native_wire::webrtc_ice::continuation_cannot_cross_original_effects_or_installation_runtimes",
+          "path": "crates/connect-store/src/connection_control/tests/native_wire/webrtc_ice.rs",
+          "result": "Passed",
+          "source_sha256": "9d84035d75c0f2ee2dc87bf2f8f57a1a4faa47765c4d36e3485bdbe3c2ed8725",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::native_wire::webrtc_ice::continuation_cannot_cross_original_effects_or_installation_runtimes --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "connection_control::tests::native_wire::webrtc_ice::continuation_denies_membership_withdrawal_and_an_unknown_attempt",
+          "path": "crates/connect-store/src/connection_control/tests/native_wire/webrtc_ice.rs",
+          "result": "Passed",
+          "source_sha256": "9d84035d75c0f2ee2dc87bf2f8f57a1a4faa47765c4d36e3485bdbe3c2ed8725",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::native_wire::webrtc_ice::continuation_denies_membership_withdrawal_and_an_unknown_attempt --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "connection_control::tests::native_wire::webrtc_ice::continuation_reacquires_only_the_original_attempt_and_retains_no_authority_reader",
+          "path": "crates/connect-store/src/connection_control/tests/native_wire/webrtc_ice.rs",
+          "result": "Passed",
+          "source_sha256": "9d84035d75c0f2ee2dc87bf2f8f57a1a4faa47765c4d36e3485bdbe3c2ed8725",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::native_wire::webrtc_ice::continuation_reacquires_only_the_original_attempt_and_retains_no_authority_reader --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "connection_control::tests::native_wire::webrtc_ice::current_membership_withdrawal_waits_for_the_reader_then_refuses_the_retained_answer",
+          "path": "crates/connect-store/src/connection_control/tests/native_wire/webrtc_ice.rs",
+          "result": "Passed",
+          "source_sha256": "9d84035d75c0f2ee2dc87bf2f8f57a1a4faa47765c4d36e3485bdbe3c2ed8725",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::native_wire::webrtc_ice::current_membership_withdrawal_waits_for_the_reader_then_refuses_the_retained_answer --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "connection_control::tests::native_wire::webrtc_ice::declined_header_candidate_requires_same_original_answer_before_any_receipt",
+          "path": "crates/connect-store/src/connection_control/tests/native_wire/webrtc_ice.rs",
+          "result": "Passed",
+          "source_sha256": "9d84035d75c0f2ee2dc87bf2f8f57a1a4faa47765c4d36e3485bdbe3c2ed8725",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::native_wire::webrtc_ice::declined_header_candidate_requires_same_original_answer_before_any_receipt --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "connection_control::tests::native_wire::webrtc_ice::removing_negotiated_header_fails_original_candidate_without_saving_answer_or_advancing_counter",
+          "path": "crates/connect-store/src/connection_control/tests/native_wire/webrtc_ice.rs",
+          "result": "Passed",
+          "source_sha256": "9d84035d75c0f2ee2dc87bf2f8f57a1a4faa47765c4d36e3485bdbe3c2ed8725",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::native_wire::webrtc_ice::removing_negotiated_header_fails_original_candidate_without_saving_answer_or_advancing_counter --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "connection_control::tests::native_wire::webrtc_ice::sql_cannot_replace_original_sdp_or_claim_an_unconfirmed_generation",
+          "path": "crates/connect-store/src/connection_control/tests/native_wire/webrtc_ice.rs",
+          "result": "Passed",
+          "source_sha256": "9d84035d75c0f2ee2dc87bf2f8f57a1a4faa47765c4d36e3485bdbe3c2ed8725",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::native_wire::webrtc_ice::sql_cannot_replace_original_sdp_or_claim_an_unconfirmed_generation --include-ignored --test-threads=1 --show-output --color=never"
+        }
+      ],
+      "linux_scope": "The host refuses trickle. Store checks cover private answer retention and recovery of the original. The earlier duplicate-SDP issue concerned a retired writer. Still measure full-SDP restart through the signed host."
     },
     "TX-008": {
       "title": "Select tracks, hold, resume or mute",
@@ -1047,7 +1748,60 @@
             }
           ]
         }
-      }
+      },
+      "linux_cases": [
+        {
+          "role": "positive",
+          "program": "connect_session_runtime",
+          "selector": "session::gate_tests::selected::exact_direction_and_generation_survive_only_an_unchanged_selection",
+          "path": "crates/connect-session-runtime/src/session/gate_tests/selected.rs",
+          "result": "Passed",
+          "source_sha256": "3ef941f8ac968da52386ba86dbeb999f46527bf1558d500088f495ffc99f8565",
+          "run": "R",
+          "command": "cargo test --locked --offline -p connect-session-runtime --lib -- --exact session::gate_tests::selected::exact_direction_and_generation_survive_only_an_unchanged_selection --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "refusal",
+          "program": "connect_session_runtime",
+          "selector": "session::selected::observation::tests::failed_confirmation_restores_absence_or_keeps_the_prior_generation",
+          "path": "crates/connect-session-runtime/src/session/selected/observation.rs",
+          "result": "Passed",
+          "source_sha256": "88157e3a1078da30521e73dce78272727c3b6ac6e2d483cb3f56e81e208ba84c",
+          "run": "R",
+          "command": "cargo test --locked --offline -p connect-session-runtime --lib -- --exact session::selected::observation::tests::failed_confirmation_restores_absence_or_keeps_the_prior_generation --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "recovery",
+          "program": "stream_reconcile",
+          "selector": "recovery::restart_preserves_the_same_parent_and_unknown_is_never_a_fresh_attempt",
+          "path": "crates/connect-durable/tests/stream_reconcile/recovery.rs",
+          "result": "Passed",
+          "source_sha256": "f1b42c62bac8996c8fd6a5eab455e8ea064487bc1502c2016b342d22f70afd34",
+          "run": "D",
+          "command": "cargo test --locked --offline -p connect-durable --features test-support --test stream_reconcile -- --exact recovery::restart_preserves_the_same_parent_and_unknown_is_never_a_fresh_attempt --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "stream_reconcile",
+          "selector": "publication::a_confirmed_sibling_cannot_discharge_another_selection_in_the_same_job",
+          "path": "crates/connect-durable/tests/stream_reconcile/publication.rs",
+          "result": "Passed",
+          "source_sha256": "99681c0237d8e1f20a7c4358c3655d3364399888a55704223702926eaffb55aa",
+          "run": "D",
+          "command": "cargo test --locked --offline -p connect-durable --features test-support --test stream_reconcile -- --exact publication::a_confirmed_sibling_cannot_discharge_another_selection_in_the_same_job --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "canonical_native::target_preparation::tests::replaced_audio_ports_or_foreign_generations_cannot_confirm_a_signed_selection",
+          "path": "crates/connect-service/src/canonical_native/target_preparation.rs",
+          "result": "Passed",
+          "source_sha256": "030985813d203360e43a2bf6217cb1db84a4aff69b7c5358e2e2e25cebad8b09",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact canonical_native::target_preparation::tests::replaced_audio_ports_or_foreign_generations_cannot_confirm_a_signed_selection --include-ignored --test-threads=1 --show-output --color=never"
+        }
+      ],
+      "linux_scope": "Direction and generation checks cover selection changes. Still compare equivalent selectors under different IDs, including idle adapter and SQL costs."
     },
     "TX-009": {
       "title": "Replace a device",
@@ -1489,7 +2243,142 @@
             }
           ]
         }
-      }
+      },
+      "linux_cases": [
+        {
+          "role": "positive",
+          "program": "gate6_canonical_runtime",
+          "selector": "canonical_native_connections::consultation::groups::replacement::activation::private_continuation::production_completed_private_replacement_retains_partner_and_excludes_public_remote",
+          "path": "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation.rs",
+          "result": "Passed",
+          "source_sha256": "60b4315e0cb690aa8760b1971990af383b850095a7f0f061d10093fb69d05772",
+          "run": "W",
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test gate6_canonical_runtime -- --exact canonical_native_connections::consultation::groups::replacement::activation::private_continuation::production_completed_private_replacement_retains_partner_and_excludes_public_remote --include-ignored --test-threads=1 --show-output --color=never",
+          "wire_case": "RTEST-972"
+        },
+        {
+          "role": "refusal",
+          "program": "gate6_canonical_runtime",
+          "selector": "canonical_native_connections::consultation::groups::replacement::activation::private_continuation::production_paused_private_replacement_refusal_never_falls_back_to_public_media",
+          "path": "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation.rs",
+          "result": "Passed",
+          "source_sha256": "60b4315e0cb690aa8760b1971990af383b850095a7f0f061d10093fb69d05772",
+          "run": "W",
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test gate6_canonical_runtime -- --exact canonical_native_connections::consultation::groups::replacement::activation::private_continuation::production_paused_private_replacement_refusal_never_falls_back_to_public_media --include-ignored --test-threads=1 --show-output --color=never",
+          "wire_case": "RTEST-973"
+        },
+        {
+          "role": "recovery",
+          "program": "movement_ledger",
+          "selector": "interrupted_move_retains_one_original_and_requires_new_authority_and_setup",
+          "path": "crates/connect-durable/tests/movement_ledger.rs",
+          "result": "Passed",
+          "source_sha256": "8ece9a52be510975df84ddc03dd6e7ef578c4296c226cec5fda39141b7228e33",
+          "run": "D",
+          "command": "cargo test --locked --offline -p connect-durable --features test-support --test movement_ledger -- --exact interrupted_move_retains_one_original_and_requires_new_authority_and_setup --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "movement_trace",
+          "selector": "native_move_trace_covers_each_private_ticket_and_the_addressed_cut",
+          "path": "crates/connect-durable/tests/movement_trace.rs",
+          "result": "Passed",
+          "source_sha256": "2a1a3f4adf210b9274f75f9f418715a8e3a002cef94ef9f09c5e4b01ce7827c5",
+          "run": "D",
+          "command": "cargo test --locked --offline -p connect-durable --features test-support --test movement_trace -- --exact native_move_trace_covers_each_private_ticket_and_the_addressed_cut --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_session_runtime",
+          "selector": "session::gate_tests::target::target_withdrawal_preserves_the_incumbent_until_the_issued_cut_answers",
+          "path": "crates/connect-session-runtime/src/session/gate_tests/target.rs",
+          "result": "Passed",
+          "source_sha256": "e9059aef6acdc0c2f8560035d413e24ab56e3a0989228076f1b86f3eb3cb8816",
+          "run": "R",
+          "command": "cargo test --locked --offline -p connect-session-runtime --lib -- --exact session::gate_tests::target::target_withdrawal_preserves_the_incumbent_until_the_issued_cut_answers --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_session_runtime",
+          "selector": "session::gate_tests::target::target_withdrawal_after_publication_preserves_receipt_and_old_drain_deadline",
+          "path": "crates/connect-session-runtime/src/session/gate_tests/target.rs",
+          "result": "Passed",
+          "source_sha256": "e9059aef6acdc0c2f8560035d413e24ab56e3a0989228076f1b86f3eb3cb8816",
+          "run": "R",
+          "command": "cargo test --locked --offline -p connect-session-runtime --lib -- --exact session::gate_tests::target::target_withdrawal_after_publication_preserves_receipt_and_old_drain_deadline --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "canonical_media::owner_revocation::tests::late_target_loss_cannot_roll_back_an_issued_or_published_cut",
+          "path": "crates/connect-service/src/canonical_media/owner_revocation/tests.rs",
+          "result": "Passed",
+          "source_sha256": "ac9308e43d71e288771fee50d8b685017eb517c540ec3811674490fd74d2f682",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact canonical_media::owner_revocation::tests::late_target_loss_cannot_roll_back_an_issued_or_published_cut --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "canonical_media::owner_revocation::tests::target_credential_loss_joins_the_issued_cut_before_any_durable_answer",
+          "path": "crates/connect-service/src/canonical_media/owner_revocation/tests.rs",
+          "result": "Passed",
+          "source_sha256": "ac9308e43d71e288771fee50d8b685017eb517c540ec3811674490fd74d2f682",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact canonical_media::owner_revocation::tests::target_credential_loss_joins_the_issued_cut_before_any_durable_answer --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::replace::target::tests::the_target_path_binds_the_endpoint_fills_the_context_and_reaches_the_cut",
+          "path": "crates/connect-service/src/session_runtime/replace_target_tests.rs",
+          "result": "Passed",
+          "source_sha256": "70ef2639fe91d747963e4b123f875bb743de4ed1551c4d7dac352ced029f1b1a",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::replace::target::tests::the_target_path_binds_the_endpoint_fills_the_context_and_reaches_the_cut --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::replace::target::tests::the_target_path_writes_nothing",
+          "path": "crates/connect-service/src/session_runtime/replace_target_tests.rs",
+          "result": "Passed",
+          "source_sha256": "70ef2639fe91d747963e4b123f875bb743de4ed1551c4d7dac352ced029f1b1a",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::replace::target::tests::the_target_path_writes_nothing --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::replace::tests::effects::only_accept_effect_begins_and_finish_reach_the_durable_writer",
+          "path": "crates/connect-service/src/session_runtime/replace/tests/effects.rs",
+          "result": "Passed",
+          "source_sha256": "f028d2665b95796c56807150bd905e117e69ce4ce0c82be24dc2d0f3be3c2272",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::replace::tests::effects::only_accept_effect_begins_and_finish_reach_the_durable_writer --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::replace_preparation::tests::duplex_without_the_decoder_report_waits_until_the_deadline",
+          "path": "crates/connect-service/src/session_runtime/replace_preparation_tests.rs",
+          "result": "Passed",
+          "source_sha256": "36b598545f890024508f7eb81cd0cd995ad4d6928c9498fbaf5685f181163b7b",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::replace_preparation::tests::duplex_without_the_decoder_report_waits_until_the_deadline --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::tests::attachments::installed_target_withdrawal_survives_setup_release_and_leaves_the_old_drain_alone",
+          "path": "crates/connect-service/src/session_runtime/tests/attachments.rs",
+          "result": "Passed",
+          "source_sha256": "be6f721ad1a1dc65fa1a6f19a673875472539f0c33e102874a79d4a5ebe7894f",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::tests::attachments::installed_target_withdrawal_survives_setup_release_and_leaves_the_old_drain_alone --include-ignored --test-threads=1 --show-output --color=never"
+        }
+      ],
+      "linux_scope": "Target loss and delayed cut outcomes were exercised. Confirm continued incumbent transmission until duplex confirmation on every supported transport. The writer trace excludes physical media."
     },
     "TX-010": {
       "title": "Consult privately and return",
@@ -1609,7 +2498,76 @@
             }
           ]
         }
-      }
+      },
+      "linux_cases": [
+        {
+          "role": "positive",
+          "program": "gate6_canonical_runtime",
+          "selector": "canonical_native_connections::consultation::sdk_controls::production_public_rust_sdk_consultation_return_retains_actual_private_and_restored_audio",
+          "path": "crates/connect-server/tests/support/canonical_native_connections/consultation/sdk_controls.rs",
+          "result": "Passed",
+          "source_sha256": "1a226828b0b18b8bba556296eddd150c2f162a3ab70d1e16b41236edc94b05bf",
+          "run": "W",
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test gate6_canonical_runtime -- --exact canonical_native_connections::consultation::sdk_controls::production_public_rust_sdk_consultation_return_retains_actual_private_and_restored_audio --include-ignored --test-threads=1 --show-output --color=never",
+          "wire_case": "production_public_rust_sdk_consultation_return_retains_actual_private_and_restored_audio"
+        },
+        {
+          "role": "refusal",
+          "program": "connect_client",
+          "selector": "canonical::tests::sdk_consultations::consultation_return_refuses_foreign_parent_and_preserves_remote_eof_as_observation",
+          "path": "crates/connect-client/src/canonical/tests/sdk_consultations.rs",
+          "result": "Passed",
+          "source_sha256": "efded5f56f2bf540117956a19d8d3b2d97e1518d8fd3d389ffb01ffdd747fcaf",
+          "run": "W",
+          "command": "cargo test --locked --offline -p connect-client --lib -- --exact canonical::tests::sdk_consultations::consultation_return_refuses_foreign_parent_and_preserves_remote_eof_as_observation --include-ignored --test-threads=1 --show-output --color=never",
+          "wire_case": "RTEST-1087"
+        },
+        {
+          "role": "recovery",
+          "program": "connect_client",
+          "selector": "canonical::tests::sdk_consultations::consultation_reference_roundtrip_recovers_original_record_then_returns_without_resubmission",
+          "path": "crates/connect-client/src/canonical/tests/sdk_consultations.rs",
+          "result": "Passed",
+          "source_sha256": "efded5f56f2bf540117956a19d8d3b2d97e1518d8fd3d389ffb01ffdd747fcaf",
+          "run": "W",
+          "command": "cargo test --locked --offline -p connect-client --lib -- --exact canonical::tests::sdk_consultations::consultation_reference_roundtrip_recovers_original_record_then_returns_without_resubmission --include-ignored --test-threads=1 --show-output --color=never",
+          "wire_case": "RTEST-1085"
+        },
+        {
+          "role": "supplemental",
+          "program": "gate6_canonical_runtime",
+          "selector": "canonical_native_connections::consultation::groups::replacement::activation::private_continuation::publication_retirement::production_private_partner_revocation_after_core_move_captures_once_stops_and_releases_live_server_owners",
+          "path": "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation/publication_retirement.rs",
+          "result": "Passed",
+          "source_sha256": "9af92cb95e4a6f3d8ac15df171528da115ddebbccd18d4fe95b9b893fe65a3b4",
+          "run": "W",
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test gate6_canonical_runtime -- --exact canonical_native_connections::consultation::groups::replacement::activation::private_continuation::publication_retirement::production_private_partner_revocation_after_core_move_captures_once_stops_and_releases_live_server_owners --include-ignored --test-threads=1 --show-output --color=never",
+          "wire_case": "RTEST-1238"
+        },
+        {
+          "role": "supplemental",
+          "program": "gate6_canonical_runtime",
+          "selector": "canonical_native_connections::consultation::groups::replacement::activation::private_continuation::publication_retirement::production_private_held_remote_revocation_after_core_move_captures_once_stops_and_releases_live_server_owners",
+          "path": "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation/publication_retirement.rs",
+          "result": "Passed",
+          "source_sha256": "9af92cb95e4a6f3d8ac15df171528da115ddebbccd18d4fe95b9b893fe65a3b4",
+          "run": "W",
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test gate6_canonical_runtime -- --exact canonical_native_connections::consultation::groups::replacement::activation::private_continuation::publication_retirement::production_private_held_remote_revocation_after_core_move_captures_once_stops_and_releases_live_server_owners --include-ignored --test-threads=1 --show-output --color=never",
+          "wire_case": "RTEST-1239"
+        },
+        {
+          "role": "supplemental",
+          "program": "gate6_canonical_runtime",
+          "selector": "canonical_native_connections::consultation::sdk_controls::production_public_rust_sdk_consultation_return_after_remote_eof_reports_no_continuing_call",
+          "path": "crates/connect-server/tests/support/canonical_native_connections/consultation/sdk_controls.rs",
+          "result": "Passed",
+          "source_sha256": "1a226828b0b18b8bba556296eddd150c2f162a3ab70d1e16b41236edc94b05bf",
+          "run": "W",
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test gate6_canonical_runtime -- --exact canonical_native_connections::consultation::sdk_controls::production_public_rust_sdk_consultation_return_after_remote_eof_reports_no_continuing_call --include-ignored --test-threads=1 --show-output --color=never",
+          "wire_case": "production_public_rust_sdk_consultation_return_after_remote_eof_reports_no_continuing_call"
+        }
+      ],
+      "linux_scope": "The public Rust SDK and private replacement cases exercise real media. Still correlate each authorized return and its SQL from ingress to delivery."
     },
     "TX-011": {
       "title": "Transfer responsibility",
@@ -1720,7 +2678,150 @@
             }
           ]
         }
-      }
+      },
+      "linux_cases": [
+        {
+          "role": "positive",
+          "program": "orchestration_qualification",
+          "selector": "co_r025_native_session_owner_handoff",
+          "path": "crates/connect-installation-conformance/tests/orchestration_qualification.rs",
+          "result": "Passed",
+          "source_sha256": "7568364f7fd7ce91dd0163eced294a173d421a15bc2ceb4e6aece7a421a6e27d",
+          "run": "W",
+          "command": "cargo test --locked --offline -p connect-installation-conformance --test orchestration_qualification -- --exact co_r025_native_session_owner_handoff --include-ignored --test-threads=1 --show-output --color=never",
+          "wire_case": "co_r025_native_session_owner_handoff"
+        },
+        {
+          "role": "refusal",
+          "program": "orchestration_qualification",
+          "selector": "co_r026_candidate_revocation_at_public_completion_refuses_publication",
+          "path": "crates/connect-installation-conformance/tests/orchestration_qualification.rs",
+          "result": "Passed",
+          "source_sha256": "7568364f7fd7ce91dd0163eced294a173d421a15bc2ceb4e6aece7a421a6e27d",
+          "run": "W",
+          "command": "cargo test --locked --offline -p connect-installation-conformance --test orchestration_qualification -- --exact co_r026_candidate_revocation_at_public_completion_refuses_publication --include-ignored --test-threads=1 --show-output --color=never",
+          "wire_case": "co_r026_candidate_revocation_at_public_completion_refuses_publication"
+        },
+        {
+          "role": "recovery",
+          "program": "orchestration_qualification",
+          "selector": "successive_interruption::co_r025_server_death_after_recorded_second_switch_before_completion",
+          "path": "crates/connect-installation-conformance/tests/orchestration_qualification/successive_interruption.rs",
+          "result": "Passed",
+          "source_sha256": "ebfe9d3b67f8a1d1dffd905fc3306e97e2c1cd839617269e57d4ec8d364051ce",
+          "run": "W",
+          "command": "cargo test --locked --offline -p connect-installation-conformance --test orchestration_qualification -- --exact successive_interruption::co_r025_server_death_after_recorded_second_switch_before_completion --include-ignored --test-threads=1 --show-output --color=never",
+          "wire_case": "RTEST-1011"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_client",
+          "selector": "canonical::tests::sdk_movements::handoff_preserves_role_scope_outgoing_and_saved_parent_without_borrowing_media",
+          "path": "crates/connect-client/src/canonical/tests/sdk_movements.rs",
+          "result": "Passed",
+          "source_sha256": "c76323e160dce77c179dcb6a124e19865168182a7af021cf7ed9cdcd1472c6f0",
+          "run": "W",
+          "command": "cargo test --locked --offline -p connect-client --lib -- --exact canonical::tests::sdk_movements::handoff_preserves_role_scope_outgoing_and_saved_parent_without_borrowing_media --include-ignored --test-threads=1 --show-output --color=never",
+          "wire_case": "RTEST-1086"
+        },
+        {
+          "role": "supplemental",
+          "program": "orchestration_qualification",
+          "selector": "successive_interruption::co_r025_server_death_before_second_handoff_effect",
+          "path": "crates/connect-installation-conformance/tests/orchestration_qualification/successive_interruption.rs",
+          "result": "Passed",
+          "source_sha256": "ebfe9d3b67f8a1d1dffd905fc3306e97e2c1cd839617269e57d4ec8d364051ce",
+          "run": "W",
+          "command": "cargo test --locked --offline -p connect-installation-conformance --test orchestration_qualification -- --exact successive_interruption::co_r025_server_death_before_second_handoff_effect --include-ignored --test-threads=1 --show-output --color=never",
+          "wire_case": "RTEST-1009"
+        },
+        {
+          "role": "supplemental",
+          "program": "orchestration_qualification",
+          "selector": "successive_interruption::co_r025_server_death_after_second_handoff_cut_before_settlement",
+          "path": "crates/connect-installation-conformance/tests/orchestration_qualification/successive_interruption.rs",
+          "result": "Passed",
+          "source_sha256": "ebfe9d3b67f8a1d1dffd905fc3306e97e2c1cd839617269e57d4ec8d364051ce",
+          "run": "W",
+          "command": "cargo test --locked --offline -p connect-installation-conformance --test orchestration_qualification -- --exact successive_interruption::co_r025_server_death_after_second_handoff_cut_before_settlement --include-ignored --test-threads=1 --show-output --color=never",
+          "wire_case": "RTEST-1010"
+        },
+        {
+          "role": "supplemental",
+          "program": "orchestration_qualification",
+          "selector": "successive_interruption::co_r025_fresh_connections_resume_audio_after_recorded_switch_restart",
+          "path": "crates/connect-installation-conformance/tests/orchestration_qualification/successive_interruption.rs",
+          "result": "Passed",
+          "source_sha256": "ebfe9d3b67f8a1d1dffd905fc3306e97e2c1cd839617269e57d4ec8d364051ce",
+          "run": "W",
+          "command": "cargo test --locked --offline -p connect-installation-conformance --test orchestration_qualification -- --exact successive_interruption::co_r025_fresh_connections_resume_audio_after_recorded_switch_restart --include-ignored --test-threads=1 --show-output --color=never",
+          "wire_case": "RTEST-1012"
+        },
+        {
+          "role": "supplemental",
+          "program": "orchestration_qualification",
+          "selector": "successive_interruption::co_r025_outgoing_sendrecv_reconnect_while_handoff_unknown",
+          "path": "crates/connect-installation-conformance/tests/orchestration_qualification/successive_interruption.rs",
+          "result": "Passed",
+          "source_sha256": "ebfe9d3b67f8a1d1dffd905fc3306e97e2c1cd839617269e57d4ec8d364051ce",
+          "run": "W",
+          "command": "cargo test --locked --offline -p connect-installation-conformance --test orchestration_qualification -- --exact successive_interruption::co_r025_outgoing_sendrecv_reconnect_while_handoff_unknown --include-ignored --test-threads=1 --show-output --color=never",
+          "wire_case": "RTEST-1013"
+        },
+        {
+          "role": "supplemental",
+          "program": "orchestration_qualification",
+          "selector": "successive_interruption::co_r025_committed_outgoing_observer_on_active_and_fresh_connections",
+          "path": "crates/connect-installation-conformance/tests/orchestration_qualification/successive_interruption.rs",
+          "result": "Passed",
+          "source_sha256": "ebfe9d3b67f8a1d1dffd905fc3306e97e2c1cd839617269e57d4ec8d364051ce",
+          "run": "W",
+          "command": "cargo test --locked --offline -p connect-installation-conformance --test orchestration_qualification -- --exact successive_interruption::co_r025_committed_outgoing_observer_on_active_and_fresh_connections --include-ignored --test-threads=1 --show-output --color=never",
+          "wire_case": "RTEST-1014"
+        },
+        {
+          "role": "supplemental",
+          "program": "orchestration_qualification",
+          "selector": "co_r026_candidate_revocation_refuses_publication",
+          "path": "crates/connect-installation-conformance/tests/orchestration_qualification.rs",
+          "result": "Passed",
+          "source_sha256": "7568364f7fd7ce91dd0163eced294a173d421a15bc2ceb4e6aece7a421a6e27d",
+          "run": "W",
+          "command": "cargo test --locked --offline -p connect-installation-conformance --test orchestration_qualification -- --exact co_r026_candidate_revocation_refuses_publication --include-ignored --test-threads=1 --show-output --color=never",
+          "wire_case": "co_r026_candidate_revocation_refuses_publication"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::replace::tests::telephone_settlement::begin::handoff::losing_either_end_of_the_handoff_rejects_the_issued_cut_before_publication",
+          "path": "crates/connect-service/src/session_runtime/replace/tests/telephone_handoff.rs",
+          "result": "Passed",
+          "source_sha256": "9bbc4ce5c057ee0153ff39cf1d4047d7837cd4a8a131b6d6f52b7e9f6c499148",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::replace::tests::telephone_settlement::begin::handoff::losing_either_end_of_the_handoff_rejects_the_issued_cut_before_publication --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::tests::attachments::leave_handoff_only_keeps_the_outgoing_binding_for_physical_disconnect",
+          "path": "crates/connect-service/src/session_runtime/tests/attachments.rs",
+          "result": "Passed",
+          "source_sha256": "be6f721ad1a1dc65fa1a6f19a673875472539f0c33e102874a79d4a5ebe7894f",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::tests::attachments::leave_handoff_only_keeps_the_outgoing_binding_for_physical_disconnect --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::tests::attachments::published_handoff_rebinds_only_the_same_native_attachments",
+          "path": "crates/connect-service/src/session_runtime/tests/attachments.rs",
+          "result": "Passed",
+          "source_sha256": "be6f721ad1a1dc65fa1a6f19a673875472539f0c33e102874a79d4a5ebe7894f",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::tests::attachments::published_handoff_rebinds_only_the_same_native_attachments --include-ignored --test-threads=1 --show-output --color=never"
+        }
+      ],
+      "linux_scope": "Interrupted switches and candidate withdrawal were exercised. Still verify all scope and disposition combinations and distinguish residence from historical lookups."
     },
     "TX-012": {
       "title": "Open or close a conversation",
@@ -1800,7 +2901,290 @@
           "scope": "command",
           "checkpoints": []
         }
-      }
+      },
+      "linux_cases": [
+        {
+          "role": "positive",
+          "program": "connect_service",
+          "selector": "session_runtime::membership_journal::tests::conversation_close::empty_close_persists_its_exact_scope_reason_and_audience_in_one_append",
+          "path": "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close.rs",
+          "result": "Passed",
+          "source_sha256": "bbbc5896b765e03e792a7745ea850ecc01f00d44f102db4e7a433938dae7aa1b",
+          "run": "C",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::membership_journal::tests::conversation_close::empty_close_persists_its_exact_scope_reason_and_audience_in_one_append --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "refusal",
+          "program": "connect_service",
+          "selector": "session_runtime::membership_journal::tests::conversation_close::close_roster_never_delivers_to_a_withdrawn_member",
+          "path": "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close.rs",
+          "result": "Passed",
+          "source_sha256": "bbbc5896b765e03e792a7745ea850ecc01f00d44f102db4e7a433938dae7aa1b",
+          "run": "C",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::membership_journal::tests::conversation_close::close_roster_never_delivers_to_a_withdrawn_member --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "recovery",
+          "program": "connect_service",
+          "selector": "session_runtime::membership_journal::tests::conversation_close::align004::align004_close_interrupted_after_issue_completes_once_across_two_restarts",
+          "path": "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close/align004.rs",
+          "result": "Passed",
+          "source_sha256": "1fc4fbfc6cde8fd5146bf4bc5d4d0f34d1fcbe1cfc61f098f14588b4845a7dc7",
+          "run": "C",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::membership_journal::tests::conversation_close::align004::align004_close_interrupted_after_issue_completes_once_across_two_restarts --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::membership_journal::tests::conversation_close::a_close_waits_for_a_held_receipt_writer_and_its_deadline_records_nothing",
+          "path": "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close.rs",
+          "result": "Passed",
+          "source_sha256": "bbbc5896b765e03e792a7745ea850ecc01f00d44f102db4e7a433938dae7aa1b",
+          "run": "C",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::membership_journal::tests::conversation_close::a_close_waits_for_a_held_receipt_writer_and_its_deadline_records_nothing --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::membership_journal::tests::conversation_close::align004::align004_committed_child_joins_from_the_journal",
+          "path": "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close/align004.rs",
+          "result": "Passed",
+          "source_sha256": "1fc4fbfc6cde8fd5146bf4bc5d4d0f34d1fcbe1cfc61f098f14588b4845a7dc7",
+          "run": "C",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::membership_journal::tests::conversation_close::align004::align004_committed_child_joins_from_the_journal --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::membership_journal::tests::conversation_close::align004::align004_late_release_settles_once_only_after_release",
+          "path": "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close/align004.rs",
+          "result": "Passed",
+          "source_sha256": "1fc4fbfc6cde8fd5146bf4bc5d4d0f34d1fcbe1cfc61f098f14588b4845a7dc7",
+          "run": "C",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::membership_journal::tests::conversation_close::align004::align004_late_release_settles_once_only_after_release --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::membership_journal::tests::conversation_close::align004::align004_one_close_final_commit_fault_parks_then_finishes_once",
+          "path": "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close/align004.rs",
+          "result": "Passed",
+          "source_sha256": "1fc4fbfc6cde8fd5146bf4bc5d4d0f34d1fcbe1cfc61f098f14588b4845a7dc7",
+          "run": "C",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::membership_journal::tests::conversation_close::align004::align004_one_close_final_commit_fault_parks_then_finishes_once --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::membership_journal::tests::conversation_close::align004::align004_one_settlement_commit_fault_parks_then_finishes_once",
+          "path": "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close/align004.rs",
+          "result": "Passed",
+          "source_sha256": "1fc4fbfc6cde8fd5146bf4bc5d4d0f34d1fcbe1cfc61f098f14588b4845a7dc7",
+          "run": "C",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::membership_journal::tests::conversation_close::align004::align004_one_settlement_commit_fault_parks_then_finishes_once --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::membership_journal::tests::conversation_close::align004::align004_resumed_child_in_a_new_or_missing_slot_stays_parked",
+          "path": "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close/align004.rs",
+          "result": "Passed",
+          "source_sha256": "1fc4fbfc6cde8fd5146bf4bc5d4d0f34d1fcbe1cfc61f098f14588b4845a7dc7",
+          "run": "C",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::membership_journal::tests::conversation_close::align004::align004_resumed_child_in_a_new_or_missing_slot_stays_parked --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::membership_journal::tests::conversation_close::align004::align004_resumed_child_that_awaits_no_commit_fails_closed",
+          "path": "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close/align004.rs",
+          "result": "Passed",
+          "source_sha256": "1fc4fbfc6cde8fd5146bf4bc5d4d0f34d1fcbe1cfc61f098f14588b4845a7dc7",
+          "run": "C",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::membership_journal::tests::conversation_close::align004::align004_resumed_child_that_awaits_no_commit_fails_closed --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::membership_journal::tests::conversation_close::align004::align004_slot_evicted_before_resolve_parks_then_adopts_the_same_session",
+          "path": "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close/align004.rs",
+          "result": "Passed",
+          "source_sha256": "1fc4fbfc6cde8fd5146bf4bc5d4d0f34d1fcbe1cfc61f098f14588b4845a7dc7",
+          "run": "C",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::membership_journal::tests::conversation_close::align004::align004_slot_evicted_before_resolve_parks_then_adopts_the_same_session --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::membership_journal::tests::conversation_close::close_archive_rejects_a_changed_roster_and_another_installation",
+          "path": "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close.rs",
+          "result": "Passed",
+          "source_sha256": "bbbc5896b765e03e792a7745ea850ecc01f00d44f102db4e7a433938dae7aa1b",
+          "run": "C",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::membership_journal::tests::conversation_close::close_archive_rejects_a_changed_roster_and_another_installation --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::membership_journal::tests::conversation_close::close_driver_joins_only_live_children_then_replays_the_same_terminal",
+          "path": "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close.rs",
+          "result": "Passed",
+          "source_sha256": "bbbc5896b765e03e792a7745ea850ecc01f00d44f102db4e7a433938dae7aa1b",
+          "run": "C",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::membership_journal::tests::conversation_close::close_driver_joins_only_live_children_then_replays_the_same_terminal --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::membership_journal::tests::conversation_close::close_losing_its_pin_after_admission_keeps_the_child_and_original_pending",
+          "path": "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close.rs",
+          "result": "Passed",
+          "source_sha256": "bbbc5896b765e03e792a7745ea850ecc01f00d44f102db4e7a433938dae7aa1b",
+          "run": "C",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::membership_journal::tests::conversation_close::close_losing_its_pin_after_admission_keeps_the_child_and_original_pending --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::membership_journal::tests::conversation_close::close_rejected_before_commit_never_strands_an_empty_or_owned_room",
+          "path": "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close.rs",
+          "result": "Passed",
+          "source_sha256": "bbbc5896b765e03e792a7745ea850ecc01f00d44f102db4e7a433938dae7aa1b",
+          "run": "C",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::membership_journal::tests::conversation_close::close_rejected_before_commit_never_strands_an_empty_or_owned_room --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::membership_journal::tests::conversation_close::close_stale_directory_preflight_keeps_the_owner_open",
+          "path": "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close.rs",
+          "result": "Passed",
+          "source_sha256": "bbbc5896b765e03e792a7745ea850ecc01f00d44f102db4e7a433938dae7aa1b",
+          "run": "C",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::membership_journal::tests::conversation_close::close_stale_directory_preflight_keeps_the_owner_open --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::membership_journal::tests::conversation_close::dropping_a_close_waiter_cannot_abandon_the_queued_admission",
+          "path": "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close.rs",
+          "result": "Passed",
+          "source_sha256": "bbbc5896b765e03e792a7745ea850ecc01f00d44f102db4e7a433938dae7aa1b",
+          "run": "C",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::membership_journal::tests::conversation_close::dropping_a_close_waiter_cannot_abandon_the_queued_admission --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::membership_journal::tests::conversation_close::joined_child_retries_only_the_receipt_after_precommit_denial",
+          "path": "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close.rs",
+          "result": "Passed",
+          "source_sha256": "bbbc5896b765e03e792a7745ea850ecc01f00d44f102db4e7a433938dae7aa1b",
+          "run": "C",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::membership_journal::tests::conversation_close::joined_child_retries_only_the_receipt_after_precommit_denial --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::membership_journal::tests::conversation_close::mixed::a_private_end_attempt_is_never_treated_as_an_unissued_child",
+          "path": "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close/mixed.rs",
+          "result": "Passed",
+          "source_sha256": "e499ed008eca0aedc87d36515ee8a33abe49c2a291fb5b84357459881f1be9c5",
+          "run": "C",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::membership_journal::tests::conversation_close::mixed::a_private_end_attempt_is_never_treated_as_an_unissued_child --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::membership_journal::tests::conversation_close::mixed::native_movement_requires_prior_matching_live_session_and_allows_late_settlement",
+          "path": "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close/mixed.rs",
+          "result": "Passed",
+          "source_sha256": "e499ed008eca0aedc87d36515ee8a33abe49c2a291fb5b84357459881f1be9c5",
+          "run": "C",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::membership_journal::tests::conversation_close::mixed::native_movement_requires_prior_matching_live_session_and_allows_late_settlement --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::membership_journal::tests::conversation_close::mixed::only_the_unissued_child_resumes_after_a_partial_close",
+          "path": "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close/mixed.rs",
+          "result": "Passed",
+          "source_sha256": "e499ed008eca0aedc87d36515ee8a33abe49c2a291fb5b84357459881f1be9c5",
+          "run": "C",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::membership_journal::tests::conversation_close::mixed::only_the_unissued_child_resumes_after_a_partial_close --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::membership_journal::tests::conversation_close::mixed::ordered_close_requires_two_verified_ends_and_the_original_directory",
+          "path": "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close/mixed.rs",
+          "result": "Passed",
+          "source_sha256": "e499ed008eca0aedc87d36515ee8a33abe49c2a291fb5b84357459881f1be9c5",
+          "run": "C",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::membership_journal::tests::conversation_close::mixed::ordered_close_requires_two_verified_ends_and_the_original_directory --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::membership_journal::tests::conversation_close::mixed::registration_never_accepts_an_unrecognized_or_crossed_subject",
+          "path": "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close/mixed.rs",
+          "result": "Passed",
+          "source_sha256": "e499ed008eca0aedc87d36515ee8a33abe49c2a291fb5b84357459881f1be9c5",
+          "run": "C",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::membership_journal::tests::conversation_close::mixed::registration_never_accepts_an_unrecognized_or_crossed_subject --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::membership_journal::tests::conversation_close::mixed::startup_requires_history_even_when_the_children_are_still_active",
+          "path": "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close/mixed.rs",
+          "result": "Passed",
+          "source_sha256": "e499ed008eca0aedc87d36515ee8a33abe49c2a291fb5b84357459881f1be9c5",
+          "run": "C",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::membership_journal::tests::conversation_close::mixed::startup_requires_history_even_when_the_children_are_still_active --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::membership_journal::tests::conversation_close::mixed::startup_without_close_history_needs_no_close_reservations",
+          "path": "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close/mixed.rs",
+          "result": "Passed",
+          "source_sha256": "e499ed008eca0aedc87d36515ee8a33abe49c2a291fb5b84357459881f1be9c5",
+          "run": "C",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::membership_journal::tests::conversation_close::mixed::startup_without_close_history_needs_no_close_reservations --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::membership_journal::tests::conversation_close::only_an_authorized_end_for_the_exact_joining_child_reaches_the_writer",
+          "path": "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close.rs",
+          "result": "Passed",
+          "source_sha256": "bbbc5896b765e03e792a7745ea850ecc01f00d44f102db4e7a433938dae7aa1b",
+          "run": "C",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::membership_journal::tests::conversation_close::only_an_authorized_end_for_the_exact_joining_child_reaches_the_writer --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::membership_journal::tests::conversation_close::unissued_child_needs_fresh_same_scope_authority_on_the_live_cut",
+          "path": "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close.rs",
+          "result": "Passed",
+          "source_sha256": "bbbc5896b765e03e792a7745ea850ecc01f00d44f102db4e7a433938dae7aa1b",
+          "run": "C",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::membership_journal::tests::conversation_close::unissued_child_needs_fresh_same_scope_authority_on_the_live_cut --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::membership_journal::tests::conversation_close::validator_a_pin_lost_at_any_check_never_strands_the_close",
+          "path": "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close.rs",
+          "result": "Passed",
+          "source_sha256": "bbbc5896b765e03e792a7745ea850ecc01f00d44f102db4e7a433938dae7aa1b",
+          "run": "C",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::membership_journal::tests::conversation_close::validator_a_pin_lost_at_any_check_never_strands_the_close --include-ignored --test-threads=1 --show-output --color=never"
+        }
+      ],
+      "linux_scope": "Close tests cover stale rosters and interrupted child settlement. Still meter a normal SDK room creation with an empty historical prefix."
     },
     "TX-013": {
       "title": "Change membership and history rights",
@@ -1895,7 +3279,60 @@
             }
           ]
         }
-      }
+      },
+      "linux_cases": [
+        {
+          "role": "positive",
+          "program": "connect_store",
+          "selector": "membership::journal::member_rule::tests::mounted_member_changes_recover_exact_epochs_with_only_journal_writes",
+          "path": "crates/connect-store/src/membership/journal/member_rule/tests.rs",
+          "result": "Passed",
+          "source_sha256": "3f46c3605da80c19f841e874d494b9b918babcb1e5a8d58dd0045f1ba8f64cf1",
+          "run": "S",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact membership::journal::member_rule::tests::mounted_member_changes_recover_exact_epochs_with_only_journal_writes --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "refusal",
+          "program": "connect_store",
+          "selector": "membership::journal::member_rule::tests::membership_rows_require_current_revision_authority_capacity_and_witness",
+          "path": "crates/connect-store/src/membership/journal/member_rule/tests.rs",
+          "result": "Passed",
+          "source_sha256": "3f46c3605da80c19f841e874d494b9b918babcb1e5a8d58dd0045f1ba8f64cf1",
+          "run": "S",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact membership::journal::member_rule::tests::membership_rows_require_current_revision_authority_capacity_and_witness --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "recovery",
+          "program": "connect_store",
+          "selector": "membership::journal::member_rule::tests::mounted_last_member_removal_recovers_signed_receipt_without_delivery_rows",
+          "path": "crates/connect-store/src/membership/journal/member_rule/tests.rs",
+          "result": "Passed",
+          "source_sha256": "3f46c3605da80c19f841e874d494b9b918babcb1e5a8d58dd0045f1ba8f64cf1",
+          "run": "S",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact membership::journal::member_rule::tests::mounted_last_member_removal_recovers_signed_receipt_without_delivery_rows --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "membership::journal::member_rule::tests::failed_membership_writes_dispose_only_their_exact_prior_and_allow_the_same_retry",
+          "path": "crates/connect-store/src/membership/journal/member_rule/tests.rs",
+          "result": "Passed",
+          "source_sha256": "3f46c3605da80c19f841e874d494b9b918babcb1e5a8d58dd0045f1ba8f64cf1",
+          "run": "S",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact membership::journal::member_rule::tests::failed_membership_writes_dispose_only_their_exact_prior_and_allow_the_same_retry --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "canonical_consultation::live::leaving_before_answer_settles_the_withdrawn_original_once",
+          "path": "crates/connect-service/src/canonical_consultation/live.rs",
+          "result": "Passed",
+          "source_sha256": "d78fa74f1b602606f5516d57f4b88b2341457f60e2a943626b63a021af96f409",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact canonical_consultation::live::leaving_before_answer_settles_the_withdrawn_original_once --include-ignored --test-threads=1 --show-output --color=never"
+        }
+      ],
+      "linux_scope": "Mounted membership changes, withdrawal and exact epoch recovery were exercised. Trace the complete request and history visibility across rejoin."
     },
     "TX-014": {
       "title": "Send or receive a message",
@@ -1949,7 +3386,60 @@
             }
           ]
         }
-      }
+      },
+      "linux_cases": [
+        {
+          "role": "positive",
+          "program": "connect_store",
+          "selector": "messages::journal::providers::tests::provider_delivery_is_correlated_and_published_only_with_a_journal_witness",
+          "path": "crates/connect-store/src/messages/journal/providers/tests.rs",
+          "result": "Passed",
+          "source_sha256": "3430f909f58d90e1a1e163e9c12fedd38d9f8bb6b542d1f48edcb217cde247d2",
+          "run": "S",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact messages::journal::providers::tests::provider_delivery_is_correlated_and_published_only_with_a_journal_witness --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "refusal",
+          "program": "connect_store",
+          "selector": "messages::journal::providers::tests::a_resealed_job_cannot_name_a_new_epoch_or_an_unaddressed_principal",
+          "path": "crates/connect-store/src/messages/journal/providers/tests.rs",
+          "result": "Passed",
+          "source_sha256": "3430f909f58d90e1a1e163e9c12fedd38d9f8bb6b542d1f48edcb217cde247d2",
+          "run": "S",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact messages::journal::providers::tests::a_resealed_job_cannot_name_a_new_epoch_or_an_unaddressed_principal --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "recovery",
+          "program": "connect_store",
+          "selector": "messages::journal::providers::tests::signed_dispatch_replay_preserves_the_original_and_never_requeues_it",
+          "path": "crates/connect-store/src/messages/journal/providers/tests.rs",
+          "result": "Passed",
+          "source_sha256": "3430f909f58d90e1a1e163e9c12fedd38d9f8bb6b542d1f48edcb217cde247d2",
+          "run": "S",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact messages::journal::providers::tests::signed_dispatch_replay_preserves_the_original_and_never_requeues_it --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "gate6_receipts",
+          "selector": "queued_is_journal_acceptance_and_only_original_recipient_can_report_delivery",
+          "path": "crates/connect-store/tests/gate6_receipts.rs",
+          "result": "Passed",
+          "source_sha256": "0dde777485816b125b2668312c70fcba2dd0c501a910df3b91109ea8ef579c31",
+          "run": "S",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --test gate6_receipts -- --exact queued_is_journal_acceptance_and_only_original_recipient_can_report_delivery --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::ending::tests::event_order::mixed_message_and_session_events_resume_by_installation_order_after_restart",
+          "path": "crates/connect-service/src/session_runtime/ending/tests/event_order.rs",
+          "result": "Passed",
+          "source_sha256": "d4cd855be03cd423bae6afa38119d1709c8dcf3de36177fc8d6659353364087b",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::ending::tests::event_order::mixed_message_and_session_events_resume_by_installation_order_after_restart --include-ignored --test-threads=1 --show-output --color=never"
+        }
+      ],
+      "linux_scope": "Cases cover journal-backed provider delivery and mixed event ordering. Still trace a native multi-recipient send, exact replay and pressure at the audience limit."
     },
     "TX-015": {
       "title": "Delivery, read and receipt preference",
@@ -2023,7 +3513,40 @@
           "scope": "command",
           "checkpoints": []
         }
-      }
+      },
+      "linux_cases": [
+        {
+          "role": "positive",
+          "program": "gate6_receipts",
+          "selector": "read_opt_in_is_explicit_monotonic_and_preferences_filter_old_events_before_paging",
+          "path": "crates/connect-store/tests/gate6_receipts.rs",
+          "result": "Passed",
+          "source_sha256": "0dde777485816b125b2668312c70fcba2dd0c501a910df3b91109ea8ef579c31",
+          "run": "S",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --test gate6_receipts -- --exact read_opt_in_is_explicit_monotonic_and_preferences_filter_old_events_before_paging --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "refusal",
+          "program": "gate6_receipts",
+          "selector": "receipts_and_their_cursors_recheck_recipient_ceiling_and_current_epoch",
+          "path": "crates/connect-store/tests/gate6_receipts.rs",
+          "result": "Passed",
+          "source_sha256": "0dde777485816b125b2668312c70fcba2dd0c501a910df3b91109ea8ef579c31",
+          "run": "S",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --test gate6_receipts -- --exact receipts_and_their_cursors_recheck_recipient_ceiling_and_current_epoch --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "recovery",
+          "program": "gate6_receipts",
+          "selector": "failed_receipt_journal_rolls_back_facts_and_same_id_can_retry_after_recovery",
+          "path": "crates/connect-store/tests/gate6_receipts.rs",
+          "result": "Passed",
+          "source_sha256": "0dde777485816b125b2668312c70fcba2dd0c501a910df3b91109ea8ef579c31",
+          "run": "S",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --test gate6_receipts -- --exact failed_receipt_journal_rolls_back_facts_and_same_id_can_retry_after_recovery --include-ignored --test-threads=1 --show-output --color=never"
+        }
+      ],
+      "linux_scope": "The receipt suite checks preferences, cursor authority and rollback. Still quantify all helper work from signed report through publication."
     },
     "TX-016": {
       "title": "Begin, publish or retire an artifact",
@@ -2091,7 +3614,130 @@
             }
           ]
         }
-      }
+      },
+      "linux_cases": [
+        {
+          "role": "positive",
+          "program": "connect_store",
+          "selector": "artifacts::retention::tests::held_verified_upload_allows_sql_and_enforces_tenant_quota_until_publication",
+          "path": "crates/connect-store/src/artifacts/retention/tests.rs",
+          "result": "Passed",
+          "source_sha256": "a52a56c78bbaddc9a7783d6cdd4dee25d0f74c8e56a487f42cd233302b991284",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact artifacts::retention::tests::held_verified_upload_allows_sql_and_enforces_tenant_quota_until_publication --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "refusal",
+          "program": "connect_store",
+          "selector": "artifacts::retention::tests::deletion_between_verification_and_publish_refuses_original_generation",
+          "path": "crates/connect-store/src/artifacts/retention/tests.rs",
+          "result": "Passed",
+          "source_sha256": "a52a56c78bbaddc9a7783d6cdd4dee25d0f74c8e56a487f42cd233302b991284",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact artifacts::retention::tests::deletion_between_verification_and_publish_refuses_original_generation --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "recovery",
+          "program": "connect_store",
+          "selector": "artifacts::retention::tests::restart_collects_abandoned_temporary_of_unexpired_upload_and_preserves_active_writer",
+          "path": "crates/connect-store/src/artifacts/retention/tests.rs",
+          "result": "Passed",
+          "source_sha256": "a52a56c78bbaddc9a7783d6cdd4dee25d0f74c8e56a487f42cd233302b991284",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact artifacts::retention::tests::restart_collects_abandoned_temporary_of_unexpired_upload_and_preserves_active_writer --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "artifacts::retention::tests::a_finish_proof_binds_its_digest_revision_and_worker",
+          "path": "crates/connect-store/src/artifacts/retention/tests.rs",
+          "result": "Passed",
+          "source_sha256": "a52a56c78bbaddc9a7783d6cdd4dee25d0f74c8e56a487f42cd233302b991284",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact artifacts::retention::tests::a_finish_proof_binds_its_digest_revision_and_worker --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "artifacts::retention::tests::ephemeral_artifact_expiry_clamps_and_durable_policy_is_unchanged",
+          "path": "crates/connect-store/src/artifacts/retention/tests.rs",
+          "result": "Passed",
+          "source_sha256": "a52a56c78bbaddc9a7783d6cdd4dee25d0f74c8e56a487f42cd233302b991284",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact artifacts::retention::tests::ephemeral_artifact_expiry_clamps_and_durable_policy_is_unchanged --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "artifacts::retention::tests::ephemeral_artifact_sweep_preserves_references_and_unrelated_admissions",
+          "path": "crates/connect-store/src/artifacts/retention/tests.rs",
+          "result": "Passed",
+          "source_sha256": "a52a56c78bbaddc9a7783d6cdd4dee25d0f74c8e56a487f42cd233302b991284",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact artifacts::retention::tests::ephemeral_artifact_sweep_preserves_references_and_unrelated_admissions --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "artifacts::retention::tests::foreign_delivery_cannot_consume_another_download_reservation",
+          "path": "crates/connect-store/src/artifacts/retention/tests.rs",
+          "result": "Passed",
+          "source_sha256": "a52a56c78bbaddc9a7783d6cdd4dee25d0f74c8e56a487f42cd233302b991284",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact artifacts::retention::tests::foreign_delivery_cannot_consume_another_download_reservation --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "artifacts::retention::tests::held_download_rechecks_link_and_source_before_bytes_leave_the_store",
+          "path": "crates/connect-store/src/artifacts/retention/tests.rs",
+          "result": "Passed",
+          "source_sha256": "a52a56c78bbaddc9a7783d6cdd4dee25d0f74c8e56a487f42cd233302b991284",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact artifacts::retention::tests::held_download_rechecks_link_and_source_before_bytes_leave_the_store --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "artifacts::retention::tests::retained_incomplete_finish_cannot_stage_bytes_or_publish_on_replay",
+          "path": "crates/connect-store/src/artifacts/retention/tests.rs",
+          "result": "Passed",
+          "source_sha256": "a52a56c78bbaddc9a7783d6cdd4dee25d0f74c8e56a487f42cd233302b991284",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact artifacts::retention::tests::retained_incomplete_finish_cannot_stage_bytes_or_publish_on_replay --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "artifacts::retention::tests::room_held_by_an_upload_that_expired_while_the_installation_was_stopped_is_free_after_the_start",
+          "path": "crates/connect-store/src/artifacts/retention/tests.rs",
+          "result": "Passed",
+          "source_sha256": "a52a56c78bbaddc9a7783d6cdd4dee25d0f74c8e56a487f42cd233302b991284",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact artifacts::retention::tests::room_held_by_an_upload_that_expired_while_the_installation_was_stopped_is_free_after_the_start --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "artifacts::retention::tests::verification_does_not_carry_old_credential_authority_into_publication",
+          "path": "crates/connect-store/src/artifacts/retention/tests.rs",
+          "result": "Passed",
+          "source_sha256": "a52a56c78bbaddc9a7783d6cdd4dee25d0f74c8e56a487f42cd233302b991284",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact artifacts::retention::tests::verification_does_not_carry_old_credential_authority_into_publication --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "artifacts::retention::tests::verification_streams_across_chunk_boundaries_and_rejects_a_wrong_digest",
+          "path": "crates/connect-store/src/artifacts/retention/tests.rs",
+          "result": "Passed",
+          "source_sha256": "a52a56c78bbaddc9a7783d6cdd4dee25d0f74c8e56a487f42cd233302b991284",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact artifacts::retention::tests::verification_streams_across_chunk_boundaries_and_rejects_a_wrong_digest --include-ignored --test-threads=1 --show-output --color=never"
+        }
+      ],
+      "linux_scope": "Upload verification, deletion races and orphan cleanup were exercised. Still interrupt at each object installation and publication boundary."
     },
     "TX-017": {
       "title": "Transfer an artifact chunk",
@@ -2145,7 +3791,70 @@
             }
           ]
         }
-      }
+      },
+      "linux_cases": [
+        {
+          "role": "positive",
+          "program": "connect_store",
+          "selector": "artifacts::retention::tests::ranges_have_private_receipts_and_links_do_not_become_durable_authority",
+          "path": "crates/connect-store/src/artifacts/retention/tests.rs",
+          "result": "Passed",
+          "source_sha256": "a52a56c78bbaddc9a7783d6cdd4dee25d0f74c8e56a487f42cd233302b991284",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact artifacts::retention::tests::ranges_have_private_receipts_and_links_do_not_become_durable_authority --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "refusal",
+          "program": "connect_store",
+          "selector": "artifacts::retention::tests::a_wrong_offset_is_a_recorded_conflict_and_stages_no_bytes",
+          "path": "crates/connect-store/src/artifacts/retention/tests.rs",
+          "result": "Passed",
+          "source_sha256": "a52a56c78bbaddc9a7783d6cdd4dee25d0f74c8e56a487f42cd233302b991284",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact artifacts::retention::tests::a_wrong_offset_is_a_recorded_conflict_and_stages_no_bytes --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "recovery",
+          "program": "connect_store",
+          "selector": "artifacts::retention::tests::backup_resumes_from_the_last_committed_range_and_rejects_substitution",
+          "path": "crates/connect-store/src/artifacts/retention/tests.rs",
+          "result": "Passed",
+          "source_sha256": "a52a56c78bbaddc9a7783d6cdd4dee25d0f74c8e56a487f42cd233302b991284",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact artifacts::retention::tests::backup_resumes_from_the_last_committed_range_and_rejects_substitution --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "artifacts::retention::tests::a_staged_range_binds_its_worker_revision_offset_and_bytes",
+          "path": "crates/connect-store/src/artifacts/retention/tests.rs",
+          "result": "Passed",
+          "source_sha256": "a52a56c78bbaddc9a7783d6cdd4dee25d0f74c8e56a487f42cd233302b991284",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact artifacts::retention::tests::a_staged_range_binds_its_worker_revision_offset_and_bytes --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "artifacts::retention::tests::finish_refuses_committed_ranges_out_of_order",
+          "path": "crates/connect-store/src/artifacts/retention/tests.rs",
+          "result": "Passed",
+          "source_sha256": "a52a56c78bbaddc9a7783d6cdd4dee25d0f74c8e56a487f42cd233302b991284",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact artifacts::retention::tests::finish_refuses_committed_ranges_out_of_order --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "artifacts::retention::tests::finish_rejects_a_committed_range_changed_on_disk_as_storage_corruption",
+          "path": "crates/connect-store/src/artifacts/retention/tests.rs",
+          "result": "Passed",
+          "source_sha256": "a52a56c78bbaddc9a7783d6cdd4dee25d0f74c8e56a487f42cd233302b991284",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact artifacts::retention::tests::finish_rejects_a_committed_range_changed_on_disk_as_storage_corruption --include-ignored --test-threads=1 --show-output --color=never"
+        }
+      ],
+      "linux_scope": "The current uploader stages owned ranges. The mutable BLOB finding described the older implementation. Still trace the link and direct paths through torn staging and count journal writes."
     },
     "TX-018": {
       "title": "Cancel or reconcile an operation",
@@ -2249,7 +3958,90 @@
             }
           ]
         }
-      }
+      },
+      "linux_cases": [
+        {
+          "role": "positive",
+          "program": "connect_service",
+          "selector": "session_runtime::replace::decisions::tests::private_decision_is_one_insert_after_one_held_check_and_restores_the_same_evidence",
+          "path": "crates/connect-service/src/session_runtime/replace/decisions/tests.rs",
+          "result": "Passed",
+          "source_sha256": "79fb7372c8478054c20eac0ed344d2f66de945a353a55e3808175fbc722f1d24",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::replace::decisions::tests::private_decision_is_one_insert_after_one_held_check_and_restores_the_same_evidence --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "refusal",
+          "program": "connect_service",
+          "selector": "session_runtime::replace::decisions::tests::a_racing_cancel_cannot_disclose_pending_or_settled_foreign_scope",
+          "path": "crates/connect-service/src/session_runtime/replace/decisions/tests.rs",
+          "result": "Passed",
+          "source_sha256": "79fb7372c8478054c20eac0ed344d2f66de945a353a55e3808175fbc722f1d24",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::replace::decisions::tests::a_racing_cancel_cannot_disclose_pending_or_settled_foreign_scope --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "recovery",
+          "program": "connect_service",
+          "selector": "session_runtime::replace::decisions::tests::busy_cancel_rolls_back_then_retries_once_and_denies_crossed_replay",
+          "path": "crates/connect-service/src/session_runtime/replace/decisions/tests.rs",
+          "result": "Passed",
+          "source_sha256": "79fb7372c8478054c20eac0ed344d2f66de945a353a55e3808175fbc722f1d24",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::replace::decisions::tests::busy_cancel_rolls_back_then_retries_once_and_denies_crossed_replay --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "original_namespace",
+          "selector": "retained_decision_keeps_its_original_target_during_maintenance",
+          "path": "crates/connect-durable/tests/original_namespace.rs",
+          "result": "Passed",
+          "source_sha256": "73485ac974dac782b09e7aff8dbdc856be9f9383692f97669f3df4dc566b4cad",
+          "run": "D",
+          "command": "cargo test --locked --offline -p connect-durable --features test-support --test original_namespace -- --exact retained_decision_keeps_its_original_target_during_maintenance --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::replace::decisions::tests::reject_crossed_decision_identity_phase_delivery_and_duplicate",
+          "path": "crates/connect-service/src/session_runtime/replace/decisions/tests.rs",
+          "result": "Passed",
+          "source_sha256": "79fb7372c8478054c20eac0ed344d2f66de945a353a55e3808175fbc722f1d24",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::replace::decisions::tests::reject_crossed_decision_identity_phase_delivery_and_duplicate --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "movement_ledger",
+          "selector": "cancelled_start_and_terminal_cancel_commit_together_or_recover_unknown",
+          "path": "crates/connect-durable/tests/movement_ledger.rs",
+          "result": "Passed",
+          "source_sha256": "8ece9a52be510975df84ddc03dd6e7ef578c4296c226cec5fda39141b7228e33",
+          "run": "D",
+          "command": "cargo test --locked --offline -p connect-durable --features test-support --test movement_ledger -- --exact cancelled_start_and_terminal_cancel_commit_together_or_recover_unknown --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "runtime_membership::topology::attempts::control::tests::private_cancel_requires_latest_revision_and_preserves_possible_submission",
+          "path": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs",
+          "result": "Passed",
+          "source_sha256": "38c247dd0c50a81a214bff8c9c9a075de5297cfe09b1bea4a7471f0b31110148",
+          "run": "S",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact runtime_membership::topology::attempts::control::tests::private_cancel_requires_latest_revision_and_preserves_possible_submission --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "connection_control::tests::open_movements::a_restart_finishes_a_cancelled_handoff_as_unknown",
+          "path": "crates/connect-store/src/connection_control/tests/open_movements.rs",
+          "result": "Passed",
+          "source_sha256": "77d42cdb9d6073fa19743a677c743849bbfcf1053c843d44322d537bc3a57e03",
+          "run": "S",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::open_movements::a_restart_finishes_a_cancelled_handoff_as_unknown --include-ignored --test-threads=1 --show-output --color=never"
+        }
+      ],
+      "linux_scope": "Private decisions were exercised under refusal, restart and retry. Still compare target and decision references across every public recovery path."
     },
     "TX-019": {
       "title": "Signal, report quality or observe a tone",
@@ -2328,7 +4120,70 @@
             }
           ]
         }
-      }
+      },
+      "linux_cases": [
+        {
+          "role": "positive",
+          "program": "connect_store",
+          "selector": "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_freezes_actual_committed_generation_without_initial_or_native_surrogate",
+          "path": "crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/signal/gateways.rs",
+          "result": "Failed",
+          "source_sha256": "c8e97c7978f5b2612504552fb70546673f5a6b16537c762c37adfe588817ab3b",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_freezes_actual_committed_generation_without_initial_or_native_surrogate --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "refusal",
+          "program": "connect_store",
+          "selector": "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_current_rights_refuse_queued_work_but_captured_outcome_survives",
+          "path": "crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/signal/gateways.rs",
+          "result": "Failed",
+          "source_sha256": "c8e97c7978f5b2612504552fb70546673f5a6b16537c762c37adfe588817ab3b",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_current_rights_refuse_queued_work_but_captured_outcome_survives --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "recovery",
+          "program": "connect_store",
+          "selector": "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_recovery_preserves_original_reserved_uncertainty_and_never_replays",
+          "path": "crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/signal/gateways.rs",
+          "result": "Failed",
+          "source_sha256": "c8e97c7978f5b2612504552fb70546673f5a6b16537c762c37adfe588817ab3b",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_recovery_preserves_original_reserved_uncertainty_and_never_replays --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_failed_reservation_rolls_back_and_retries_original_schedule_only",
+          "path": "crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/signal/gateways.rs",
+          "result": "Failed",
+          "source_sha256": "c8e97c7978f5b2612504552fb70546673f5a6b16537c762c37adfe588817ab3b",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_failed_reservation_rolls_back_and_retries_original_schedule_only --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_schema_refuses_wrong_call_generation_route_or_borrowed_native_facts",
+          "path": "crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/signal/gateways.rs",
+          "result": "Failed",
+          "source_sha256": "c8e97c7978f5b2612504552fb70546673f5a6b16537c762c37adfe588817ab3b",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_schema_refuses_wrong_call_generation_route_or_borrowed_native_facts --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_snapshot_digest_includes_recipient_only_reservation",
+          "path": "crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/signal/gateways.rs",
+          "result": "Failed",
+          "source_sha256": "c8e97c7978f5b2612504552fb70546673f5a6b16537c762c37adfe588817ab3b",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_snapshot_digest_includes_recipient_only_reservation --include-ignored --test-threads=1 --show-output --color=never"
+        }
+      ],
+      "linux_scope": "The gateway tests exercise telephone signals. Verify synthetic tones on mixed targets, private intent in journal bytes, passive quality reports and a crash between sends."
     },
     "TX-020": {
       "title": "Read current state or operation status",
@@ -2373,7 +4228,71 @@
           "scope": "command",
           "checkpoints": []
         }
-      }
+      },
+      "linux_cases": [
+        {
+          "role": "positive",
+          "program": "movement_ledger",
+          "selector": "live_lookup_does_not_queue_or_expose_uncommitted_movement",
+          "path": "crates/connect-durable/tests/movement_ledger.rs",
+          "result": "Passed",
+          "source_sha256": "8ece9a52be510975df84ddc03dd6e7ef578c4296c226cec5fda39141b7228e33",
+          "run": "D",
+          "command": "cargo test --locked --offline -p connect-durable --features test-support --test movement_ledger -- --exact live_lookup_does_not_queue_or_expose_uncommitted_movement --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "refusal",
+          "program": "behaviour_session_end",
+          "selector": "public_contracts::settled_session_decisions_disclose_conflict_only_after_current_authority_on_both_routes",
+          "path": "crates/connect-server/tests/behaviour/session_end/public_contracts.rs",
+          "result": "Passed",
+          "source_sha256": "0c08f7ab38703b1d266a8be5982ad6f5f48521c19b5fa19ffaca207593306296",
+          "run": "W",
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_session_end -- --exact public_contracts::settled_session_decisions_disclose_conflict_only_after_current_authority_on_both_routes --include-ignored --test-threads=1 --show-output --color=never",
+          "wire_case": "RTEST-508"
+        },
+        {
+          "role": "recovery",
+          "program": "transition",
+          "selector": "a_restarted_status_and_replay_retain_the_source_and_actual_times",
+          "path": "crates/connect-durable/tests/transition.rs",
+          "result": "Passed",
+          "source_sha256": "7044a850e3b0b13532a92fa78c956a58b4595a7d4e8e67935601ed5c746ce9ee",
+          "run": "D",
+          "command": "cargo test --locked --offline -p connect-durable --features test-support --test transition -- --exact a_restarted_status_and_replay_retain_the_source_and_actual_times --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "rules",
+          "selector": "o6_replay_of_a_finished_operation_returns_its_outcome_without_writing",
+          "path": "crates/connect-durable/tests/rules.rs",
+          "result": "Passed",
+          "source_sha256": "240d3a6a057f0c1a054b1c420326cc1a310d8650fe1c4184a2b10fc69d10c8a1",
+          "run": "D",
+          "command": "cargo test --locked --offline -p connect-durable --features test-support --test rules -- --exact o6_replay_of_a_finished_operation_returns_its_outcome_without_writing --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::replace_submit::tests::status_requires_both_current_grants_and_the_exact_original_resources",
+          "path": "crates/connect-service/src/session_runtime/replace_submit_tests.rs",
+          "result": "Passed",
+          "source_sha256": "a27cca457562771fa544c817a82b271a7e9bb4b463f9c73ad7e7e32cfcf518fb",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::replace_submit::tests::status_requires_both_current_grants_and_the_exact_original_resources --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::replace_finish::tests::every_problem_survives_restart_read_and_replay",
+          "path": "crates/connect-service/src/session_runtime/replace_finish.rs",
+          "result": "Passed",
+          "source_sha256": "a9079cacf3ce4d31492c2d16dcaa12c48c40f79f2637be2f59b178a96a8b3d2c",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::replace_finish::tests::every_problem_survives_restart_read_and_replay --include-ignored --test-threads=1 --show-output --color=never"
+        }
+      ],
+      "linux_scope": "Live movement lookup and original authority were exercised. Measure both repeated resident reads through HTTP, including admission, and compare cold activation."
     },
     "TX-021": {
       "title": "Page history, events and records",
@@ -2420,7 +4339,61 @@
           "scope": "command",
           "checkpoints": []
         }
-      }
+      },
+      "linux_cases": [
+        {
+          "role": "positive",
+          "program": "gate6_receipts",
+          "selector": "more_hidden_receipts_than_one_read_scans_still_advance_to_the_visible_event",
+          "path": "crates/connect-store/tests/gate6_receipts.rs",
+          "result": "Passed",
+          "source_sha256": "0dde777485816b125b2668312c70fcba2dd0c501a910df3b91109ea8ef579c31",
+          "run": "S",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --test gate6_receipts -- --exact more_hidden_receipts_than_one_read_scans_still_advance_to_the_visible_event --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "refusal",
+          "program": "connect_service",
+          "selector": "session_runtime::ending::tests::event_order::changed_recipient_ceiling_resyncs_without_skipping_events_on_reconnect",
+          "path": "crates/connect-service/src/session_runtime/ending/tests/event_order.rs",
+          "result": "Passed",
+          "source_sha256": "d4cd855be03cd423bae6afa38119d1709c8dcf3de36177fc8d6659353364087b",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::ending::tests::event_order::changed_recipient_ceiling_resyncs_without_skipping_events_on_reconnect --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "recovery",
+          "program": "connect_service",
+          "selector": "session_runtime::ending::tests::event_order::mixed_message_and_session_events_resume_by_installation_order_after_restart",
+          "path": "crates/connect-service/src/session_runtime/ending/tests/event_order.rs",
+          "result": "Passed",
+          "source_sha256": "d4cd855be03cd423bae6afa38119d1709c8dcf3de36177fc8d6659353364087b",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::ending::tests::event_order::mixed_message_and_session_events_resume_by_installation_order_after_restart --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "behaviour_session_end",
+          "selector": "public_contracts::history_and_explicit_read_share_no_mutation_and_revoke_the_earlier_appearance",
+          "path": "crates/connect-server/tests/behaviour/session_end/public_contracts.rs",
+          "result": "Passed",
+          "source_sha256": "0c08f7ab38703b1d266a8be5982ad6f5f48521c19b5fa19ffaca207593306296",
+          "run": "W",
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_session_end -- --exact public_contracts::history_and_explicit_read_share_no_mutation_and_revoke_the_earlier_appearance --include-ignored --test-threads=1 --show-output --color=never",
+          "wire_case": "RTEST-511"
+        },
+        {
+          "role": "supplemental",
+          "program": "session_journal",
+          "selector": "installation_order_survives_clock_reversal_gaps_pruning_and_reopen",
+          "path": "crates/connect-durable/tests/session_journal.rs",
+          "result": "Passed",
+          "source_sha256": "b3f7c11151d91d665662090313a769b029e9eb799ba1dfb6531099fddf5c1356",
+          "run": "D",
+          "command": "cargo test --locked --offline -p connect-durable --features test-support --test session_journal -- --exact installation_order_survives_clock_reversal_gaps_pruning_and_reopen --include-ignored --test-threads=1 --show-output --color=never"
+        }
+      ],
+      "linux_scope": "Mixed Session and message pages resumed in installation order after restart. Still trace a mounted page for legacy reads, retention loss and changed audience."
     },
     "TX-022": {
       "title": "Deliver a committed change or media observation",
@@ -2464,7 +4437,90 @@
           "scope": "command",
           "checkpoints": []
         }
-      }
+      },
+      "linux_cases": [
+        {
+          "role": "positive",
+          "program": "connect_service",
+          "selector": "session_runtime::membership_journal::delivery::lifecycle::reconcile::a_grace_fence_wakes_delivery_before_join_and_duplicate_fences_stay_quiet",
+          "path": "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/reconcile.rs",
+          "result": "Passed",
+          "source_sha256": "5d5e6d943414ec3cb47fd9a6363a6536680d919b03f4eb20b993fd8350e791b2",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::membership_journal::delivery::lifecycle::reconcile::a_grace_fence_wakes_delivery_before_join_and_duplicate_fences_stay_quiet --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "refusal",
+          "program": "connect_service",
+          "selector": "session_runtime::membership_journal::delivery::lifecycle::receipt::tests::final_observation_guard_refuses_a_stale_flow_or_directory_before_publishing_a_join",
+          "path": "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt/tests.rs",
+          "result": "Passed",
+          "source_sha256": "0f2b504439b0425f20dd10ac80dbbf7ec2f05d6542da28ad919a21395d44acd5",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::membership_journal::delivery::lifecycle::receipt::tests::final_observation_guard_refuses_a_stale_flow_or_directory_before_publishing_a_join --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "recovery",
+          "program": "worker_receipt",
+          "selector": "lost_wakeup_delivers_only_committed_work_and_preserves_the_meter",
+          "path": "crates/connect-durable/tests/worker_receipt.rs",
+          "result": "Passed",
+          "source_sha256": "c00e696808fbeceda806a692df32c2fb6400fcc3e054e1ddbe579de9f402a2a2",
+          "run": "D",
+          "command": "cargo test --locked --offline -p connect-durable --features test-support --test worker_receipt -- --exact lost_wakeup_delivers_only_committed_work_and_preserves_the_meter --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "rules",
+          "selector": "w8_a_journal_waiter_ignores_facts_in_conversations_it_did_not_name",
+          "path": "crates/connect-durable/tests/rules.rs",
+          "result": "Passed",
+          "source_sha256": "240d3a6a057f0c1a054b1c420326cc1a310d8650fe1c4184a2b10fc69d10c8a1",
+          "run": "D",
+          "command": "cargo test --locked --offline -p connect-durable --features test-support --test rules -- --exact w8_a_journal_waiter_ignores_facts_in_conversations_it_did_not_name --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "canonical_receiver_video_release::tests::idle_delivery_observes_physical_retirement_and_server_shutdown",
+          "path": "crates/connect-service/src/canonical_receiver_video_release.rs",
+          "result": "Passed",
+          "source_sha256": "459428ac3eb1a9f8124d8706ba3b4c9e7852b28a9bec2f6de54efd10a08b311a",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact canonical_receiver_video_release::tests::idle_delivery_observes_physical_retirement_and_server_shutdown --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "canonical_receiver_video_release::tests::verified_receipt_wakes_a_parked_reader_after_the_sixth_send",
+          "path": "crates/connect-service/src/canonical_receiver_video_release.rs",
+          "result": "Passed",
+          "source_sha256": "459428ac3eb1a9f8124d8706ba3b4c9e7852b28a9bec2f6de54efd10a08b311a",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact canonical_receiver_video_release::tests::verified_receipt_wakes_a_parked_reader_after_the_sixth_send --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_durable",
+          "selector": "worker::progress_tests::release_is_latched_even_on_rollback_and_does_not_imply_a_commit",
+          "path": "crates/connect-durable/src/worker.rs",
+          "result": "Passed",
+          "source_sha256": "61babe4825661d8d291a6f26b0277e9a3f6f1ead489a042990c6cb0ccb5dd0a8",
+          "run": "D",
+          "command": "cargo test --locked --offline -p connect-durable --features test-support --lib -- --exact worker::progress_tests::release_is_latched_even_on_rollback_and_does_not_imply_a_commit --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_durable",
+          "selector": "worker::progress_tests::progress_is_latched_before_and_after_subscribing",
+          "path": "crates/connect-durable/src/worker.rs",
+          "result": "Passed",
+          "source_sha256": "61babe4825661d8d291a6f26b0277e9a3f6f1ead489a042990c6cb0ccb5dd0a8",
+          "run": "D",
+          "command": "cargo test --locked --offline -p connect-durable --features test-support --lib -- --exact worker::progress_tests::progress_is_latched_before_and_after_subscribing --include-ignored --test-threads=1 --show-output --color=never"
+        }
+      ],
+      "linux_scope": "A grace fence woke delivery before join and duplicate fences stayed quiet. Still meter idle clients, lost hints and reconnect through the actual SDK."
     },
     "TX-023": {
       "title": "Provision, delegate or revoke authority",
@@ -2522,7 +4578,71 @@
             }
           ]
         }
-      }
+      },
+      "linux_cases": [
+        {
+          "role": "positive",
+          "program": "connect_store",
+          "selector": "membership::journal::admin::tests::provisioning_only_withdraws_the_exact_active_grants_once",
+          "path": "crates/connect-store/src/membership/journal/admin.rs",
+          "result": "Passed",
+          "source_sha256": "c1bbb3113360588a1cf169685d060139f0acda8b1917c1aa7c0e6db96eedde37",
+          "run": "S",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact membership::journal::admin::tests::provisioning_only_withdraws_the_exact_active_grants_once --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "refusal",
+          "program": "connect_store",
+          "selector": "provisioning::journal::revocation_tests::a_foreign_receipt_cannot_authorize_the_identity_loss",
+          "path": "crates/connect-store/src/provisioning/journal.rs",
+          "result": "Passed",
+          "source_sha256": "b23b70b45fcb68dae9fd9f3fea2c451e045b86673165beb679df91e1455288f1",
+          "run": "S",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact provisioning::journal::revocation_tests::a_foreign_receipt_cannot_authorize_the_identity_loss --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "recovery",
+          "program": "behaviour_session_end",
+          "selector": "public_contracts::revoked_credentials_cannot_replay_revision_6_originals_on_either_route",
+          "path": "crates/connect-server/tests/behaviour/session_end/public_contracts.rs",
+          "result": "Passed",
+          "source_sha256": "0c08f7ab38703b1d266a8be5982ad6f5f48521c19b5fa19ffaca207593306296",
+          "run": "W",
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_session_end -- --exact public_contracts::revoked_credentials_cannot_replay_revision_6_originals_on_either_route --include-ignored --test-threads=1 --show-output --color=never",
+          "wire_case": "RTEST-976"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_session_runtime",
+          "selector": "membership::lifecycle::tests::revocation_during_a_cut_in_flight_fences_the_sender_now",
+          "path": "crates/connect-session-runtime/src/membership/lifecycle/tests.rs",
+          "result": "Passed",
+          "source_sha256": "1bd18a1c960ffbb60e7f62bd82cb24cc895fd5eaad98d269c06b7e3168b014d6",
+          "run": "R",
+          "command": "cargo test --locked --offline -p connect-session-runtime --lib -- --exact membership::lifecycle::tests::revocation_during_a_cut_in_flight_fences_the_sender_now --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "session_journal",
+          "selector": "final_group_guard_prevents_a_later_job_from_committing_a_withdrawn_fact",
+          "path": "crates/connect-durable/tests/session_journal.rs",
+          "result": "Passed",
+          "source_sha256": "b3f7c11151d91d665662090313a769b029e9eb799ba1dfb6531099fddf5c1356",
+          "run": "D",
+          "command": "cargo test --locked --offline -p connect-durable --features test-support --test session_journal -- --exact final_group_guard_prevents_a_later_job_from_committing_a_withdrawn_fact --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "canonical_receiver_video_release::notice::tests::a_delayed_reader_honors_a_bounded_delivery_lease_and_rechecks_revocation",
+          "path": "crates/connect-service/src/canonical_receiver_video_release/notice.rs",
+          "result": "Passed",
+          "source_sha256": "ca4af385033566fe201a51737ce626773434104b80a1f4fe0d6279be0ad23cb8",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact canonical_receiver_video_release::notice::tests::a_delayed_reader_honors_a_bounded_delivery_lease_and_rechecks_revocation --include-ignored --test-threads=1 --show-output --color=never"
+        }
+      ],
+      "linux_scope": "Tests exercise scope, group withdrawal and active route fencing. Still trace a blocked commit and recovery with a reused identity across all adapters."
     },
     "TX-024": {
       "title": "Authenticate, discover or service a connection",
@@ -2564,7 +4684,90 @@
           "scope": "command",
           "checkpoints": []
         }
-      }
+      },
+      "linux_cases": [
+        {
+          "role": "positive",
+          "program": "connect_service",
+          "selector": "canonical_receiver_video_release::tests::refresh_and_step_up_preserve_the_profile_of_the_authenticated_physical_peer",
+          "path": "crates/connect-service/src/canonical_receiver_video_release.rs",
+          "result": "Passed",
+          "source_sha256": "459428ac3eb1a9f8124d8706ba3b4c9e7852b28a9bec2f6de54efd10a08b311a",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact canonical_receiver_video_release::tests::refresh_and_step_up_preserve_the_profile_of_the_authenticated_physical_peer --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "refusal",
+          "program": "connect_service",
+          "selector": "canonical_media::owner_custody::end::tests::only_the_selected_credential_can_win_retirement_against_renewal",
+          "path": "crates/connect-service/src/canonical_media/owner_custody/end.rs",
+          "result": "Passed",
+          "source_sha256": "b451e17f431d73002106838e167b896a08af46915a96ae0328c8c00a460981d6",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact canonical_media::owner_custody::end::tests::only_the_selected_credential_can_win_retirement_against_renewal --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "recovery",
+          "program": "connect_service",
+          "selector": "session_runtime::replace::tests::retention::a_late_registry_disconnect_cannot_keep_a_retired_public_name_or_unlink_its_successor",
+          "path": "crates/connect-service/src/session_runtime/replace/tests/retention.rs",
+          "result": "Passed",
+          "source_sha256": "cb45ec60faad5b1eaa14ba15a1a5bd34baa7c890180abf7d7af8974ac3024602",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::replace::tests::retention::a_late_registry_disconnect_cannot_keep_a_retired_public_name_or_unlink_its_successor --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_session_runtime",
+          "selector": "binding::tests::the_lease_fences_at_its_deadline_and_the_host_rearms_one_timer",
+          "path": "crates/connect-session-runtime/src/binding/tests.rs",
+          "result": "Passed",
+          "source_sha256": "53d56b216107c0cd0e9bf391b4edc7826e66c6a6353a8c224256ddaec056d82e",
+          "run": "R",
+          "command": "cargo test --locked --offline -p connect-session-runtime --lib -- --exact binding::tests::the_lease_fences_at_its_deadline_and_the_host_rearms_one_timer --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "canonical_media::owner_custody::tests::renewed_credential_keeps_both_physical_and_session_custody",
+          "path": "crates/connect-service/src/canonical_media/owner_custody.rs",
+          "result": "Passed",
+          "source_sha256": "d2427604fad5e471f7014a716e9a58851eddbf27c99463b4c3d86e6c616f6ed0",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact canonical_media::owner_custody::tests::renewed_credential_keeps_both_physical_and_session_custody --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::membership_journal::delivery::lifecycle::reconcile::loss_waits_for_validated_grace_expiry_and_a_reconnect_keeps_the_appearance",
+          "path": "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/reconcile.rs",
+          "result": "Passed",
+          "source_sha256": "5d5e6d943414ec3cb47fd9a6363a6536680d919b03f4eb20b993fd8350e791b2",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::membership_journal::delivery::lifecycle::reconcile::loss_waits_for_validated_grace_expiry_and_a_reconnect_keeps_the_appearance --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_session_runtime",
+          "selector": "binding::tests::a_refresh_moves_the_entry_to_the_new_credential_in_one_step",
+          "path": "crates/connect-session-runtime/src/binding/tests.rs",
+          "result": "Passed",
+          "source_sha256": "53d56b216107c0cd0e9bf391b4edc7826e66c6a6353a8c224256ddaec056d82e",
+          "run": "R",
+          "command": "cargo test --locked --offline -p connect-session-runtime --lib -- --exact binding::tests::a_refresh_moves_the_entry_to_the_new_credential_in_one_step --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_session_runtime",
+          "selector": "binding::tests::a_revocation_that_races_the_admission_refuses_the_late_bind_until_its_window_passes",
+          "path": "crates/connect-session-runtime/src/binding/tests.rs",
+          "result": "Passed",
+          "source_sha256": "53d56b216107c0cd0e9bf391b4edc7826e66c6a6353a8c224256ddaec056d82e",
+          "run": "R",
+          "command": "cargo test --locked --offline -p connect-session-runtime --lib -- --exact binding::tests::a_revocation_that_races_the_admission_refuses_the_late_bind_until_its_window_passes --include-ignored --test-threads=1 --show-output --color=never"
+        }
+      ],
+      "linux_scope": "Physical peer renewal and late disconnect were exercised. Still verify wrong-direction frames and a restart requiring a fresh authenticated binding."
     },
     "TX-025": {
       "title": "Assistant, telephone or provider work",
@@ -2703,7 +4906,90 @@
             }
           ]
         }
-      }
+      },
+      "linux_cases": [
+        {
+          "role": "positive",
+          "program": "connect_service",
+          "selector": "session_runtime::replace::tests::telephone_settlement::begin::exactly_one_registered_dial_and_the_issued_cut_reach_the_journal",
+          "path": "crates/connect-service/src/session_runtime/replace/tests/telephone_begin.rs",
+          "result": "Passed",
+          "source_sha256": "18db5432cb0b7c131ecdc94ff8d37ab84cb36dde7ee34425517af0d2d64b337d",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::replace::tests::telephone_settlement::begin::exactly_one_registered_dial_and_the_issued_cut_reach_the_journal --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "refusal",
+          "program": "connect_service",
+          "selector": "session_runtime::replace::tests::telephone_settlement::begin::a_failed_begin_never_authorizes_or_retries_a_dial",
+          "path": "crates/connect-service/src/session_runtime/replace/tests/telephone_begin.rs",
+          "result": "Passed",
+          "source_sha256": "18db5432cb0b7c131ecdc94ff8d37ab84cb36dde7ee34425517af0d2d64b337d",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::replace::tests::telephone_settlement::begin::a_failed_begin_never_authorizes_or_retries_a_dial --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "recovery",
+          "program": "connect_service",
+          "selector": "session_runtime::replace_recovery::tests::a_restart_after_the_telephone_cut_recovers_both_effects_without_redial",
+          "path": "crates/connect-service/src/session_runtime/replace_recovery_tests.rs",
+          "result": "Passed",
+          "source_sha256": "5ca2c58d70a865a99458f185836d1b6aa15199aa3bbc87b95af4ce8e6e8086a4",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::replace_recovery::tests::a_restart_after_the_telephone_cut_recovers_both_effects_without_redial --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "messages::journal::providers::tests::uncertain_after_submission_keeps_the_rank_and_only_reconciles_the_original",
+          "path": "crates/connect-store/src/messages/journal/providers/tests.rs",
+          "result": "Passed",
+          "source_sha256": "3430f909f58d90e1a1e163e9c12fedd38d9f8bb6b542d1f48edcb217cde247d2",
+          "run": "S",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact messages::journal::providers::tests::uncertain_after_submission_keeps_the_rank_and_only_reconciles_the_original --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::replace_recovery::tests::a_restart_with_a_begun_dial_closes_unknown_and_tears_down_by_call_id",
+          "path": "crates/connect-service/src/session_runtime/replace_recovery_tests.rs",
+          "result": "Passed",
+          "source_sha256": "5ca2c58d70a865a99458f185836d1b6aa15199aa3bbc87b95af4ce8e6e8086a4",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::replace_recovery::tests::a_restart_with_a_begun_dial_closes_unknown_and_tears_down_by_call_id --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_durable",
+          "selector": "movement_ledger::telephone::tests::telephone_needs_a_dial_then_one_cut_and_both_correlated_answers",
+          "path": "crates/connect-durable/src/movement_ledger/telephone.rs",
+          "result": "Passed",
+          "source_sha256": "491d02504aae2aafa0945a981f632af4f7071a95ca8191b6b7d5c54cc592092c",
+          "run": "D",
+          "command": "cargo test --locked --offline -p connect-durable --features test-support --lib -- --exact movement_ledger::telephone::tests::telephone_needs_a_dial_then_one_cut_and_both_correlated_answers --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "messages::journal::providers::tests::provider_dispatch_guards_reject_crossed_or_inconclusive_outcomes",
+          "path": "crates/connect-store/src/messages/journal/providers/tests.rs",
+          "result": "Passed",
+          "source_sha256": "3430f909f58d90e1a1e163e9c12fedd38d9f8bb6b542d1f48edcb217cde247d2",
+          "run": "S",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact messages::journal::providers::tests::provider_dispatch_guards_reject_crossed_or_inconclusive_outcomes --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_durable",
+          "selector": "movement_ledger::telephone::tests::telephone_recovery_preserves_every_unknown_effect_without_redial",
+          "path": "crates/connect-durable/src/movement_ledger/telephone.rs",
+          "result": "Passed",
+          "source_sha256": "491d02504aae2aafa0945a981f632af4f7071a95ca8191b6b7d5c54cc592092c",
+          "run": "D",
+          "command": "cargo test --locked --offline -p connect-durable --features test-support --lib -- --exact movement_ledger::telephone::tests::telephone_recovery_preserves_every_unknown_effect_without_redial --include-ignored --test-threads=1 --show-output --color=never"
+        }
+      ],
+      "linux_scope": "The telephone cut recovered without redial. Still trace assistant withdrawal and stale acceptance through two restarts. No live provider rehearsal is implied."
     },
     "TX-026": {
       "title": "Policy, task, record or application mutation",
@@ -2772,7 +5058,70 @@
             }
           ]
         }
-      }
+      },
+      "linux_cases": [
+        {
+          "role": "positive",
+          "program": "connect_store",
+          "selector": "tasks::tests::provider_setup::preflight_is_read_only_and_matching_issue_replay_retains_exact_authority",
+          "path": "crates/connect-store/src/tasks/tests/provider_setup.rs",
+          "result": "Passed",
+          "source_sha256": "22f3001ec5c0ea1e8c3724ed318578a1d2de5398dde8999238f0a3a91fd56e4b",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact tasks::tests::provider_setup::preflight_is_read_only_and_matching_issue_replay_retains_exact_authority --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "refusal",
+          "program": "connect_store",
+          "selector": "tasks::tests::provider_setup::conflicting_intent_other_task_and_revoked_replay_cannot_rebind",
+          "path": "crates/connect-store/src/tasks/tests/provider_setup.rs",
+          "result": "Passed",
+          "source_sha256": "22f3001ec5c0ea1e8c3724ed318578a1d2de5398dde8999238f0a3a91fd56e4b",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact tasks::tests::provider_setup::conflicting_intent_other_task_and_revoked_replay_cannot_rebind --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "recovery",
+          "program": "connect_store",
+          "selector": "tasks::tests::provider_setup::failed_insert_rolls_back_binding_then_definite_retry_recovers_one_grant",
+          "path": "crates/connect-store/src/tasks/tests/provider_setup.rs",
+          "result": "Passed",
+          "source_sha256": "22f3001ec5c0ea1e8c3724ed318578a1d2de5398dde8999238f0a3a91fd56e4b",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact tasks::tests::provider_setup::failed_insert_rolls_back_binding_then_definite_retry_recovers_one_grant --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "gate6_receipts",
+          "selector": "task_and_invocation_receipt_queries_use_task_recipient_ceiling_and_cannot_report_as_a_client",
+          "path": "crates/connect-store/tests/gate6_receipts.rs",
+          "result": "Passed",
+          "source_sha256": "0dde777485816b125b2668312c70fcba2dd0c501a910df3b91109ea8ef579c31",
+          "run": "S",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --test gate6_receipts -- --exact task_and_invocation_receipt_queries_use_task_recipient_ceiling_and_cannot_report_as_a_client --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "tasks::tests::provider_setup::authority_changed_after_preflight_denies_the_final_transaction",
+          "path": "crates/connect-store/src/tasks/tests/provider_setup.rs",
+          "result": "Passed",
+          "source_sha256": "22f3001ec5c0ea1e8c3724ed318578a1d2de5398dde8999238f0a3a91fd56e4b",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact tasks::tests::provider_setup::authority_changed_after_preflight_denies_the_final_transaction --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_store",
+          "selector": "tasks::tests::provider_setup::kind_scope_and_expiry_denials_cannot_register_an_origin",
+          "path": "crates/connect-store/src/tasks/tests/provider_setup.rs",
+          "result": "Passed",
+          "source_sha256": "22f3001ec5c0ea1e8c3724ed318578a1d2de5398dde8999238f0a3a91fd56e4b",
+          "run": "A",
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact tasks::tests::provider_setup::kind_scope_and_expiry_denials_cannot_register_an_origin --include-ignored --test-threads=1 --show-output --color=never"
+        }
+      ],
+      "linux_scope": "The provider setup tests exercise delegated grants. Still trace task effects, record retention and paired Session recovery independently."
     },
     "TX-027": {
       "title": "Restart, activate or recover after uncertainty",
@@ -2838,7 +5187,80 @@
             }
           ]
         }
-      }
+      },
+      "linux_cases": [
+        {
+          "role": "positive",
+          "program": "connect_session_runtime",
+          "selector": "membership::load::tests::commands_wait_for_the_load_up_to_a_bound_and_run_in_order",
+          "path": "crates/connect-session-runtime/src/membership/load.rs",
+          "result": "Passed",
+          "source_sha256": "3c658a93c4ae30c8431708050f9fda90060e32a3904f2e6f8cbbfcbe504e7fc0",
+          "run": "R",
+          "command": "cargo test --locked --offline -p connect-session-runtime --lib -- --exact membership::load::tests::commands_wait_for_the_load_up_to_a_bound_and_run_in_order --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "refusal",
+          "program": "connect_service",
+          "selector": "session_runtime::replace_recovery::tests::owner_scope::recovery_rejects_a_key_whose_conversation_differs_from_the_accepted_source",
+          "path": "crates/connect-service/src/session_runtime/replace_recovery_scope_tests.rs",
+          "result": "Passed",
+          "source_sha256": "59ad97bccc548e6d2d2d8fbda668ec53e336d93a5147affed7d8d030445e739c",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::replace_recovery::tests::owner_scope::recovery_rejects_a_key_whose_conversation_differs_from_the_accepted_source --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "recovery",
+          "program": "connect_service",
+          "selector": "session_runtime::replace_recovery::tests::batch::a_late_journal_failure_rolls_back_every_batch_and_recovery_retries_in_order",
+          "path": "crates/connect-service/src/session_runtime/replace_recovery_batch_tests.rs",
+          "result": "Passed",
+          "source_sha256": "1ecdd71fa56cc876235d88b2872e60f1963e46214be8194e3b8ac291cb7dcc52",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::replace_recovery::tests::batch::a_late_journal_failure_rolls_back_every_batch_and_recovery_retries_in_order --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "session_journal",
+          "selector": "refuse_crossed_scope_foreign_attempt_and_malformed_groups_even_when_error_is_ignored",
+          "path": "crates/connect-durable/tests/session_journal.rs",
+          "result": "Passed",
+          "source_sha256": "b3f7c11151d91d665662090313a769b029e9eb799ba1dfb6531099fddf5c1356",
+          "run": "D",
+          "command": "cargo test --locked --offline -p connect-durable --features test-support --test session_journal -- --exact refuse_crossed_scope_foreign_attempt_and_malformed_groups_even_when_error_is_ignored --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "connect_service",
+          "selector": "session_runtime::replace_wiring::tests::the_service_opens_once_recovers_and_starts_the_routed_owner",
+          "path": "crates/connect-service/src/session_runtime/replace_wiring.rs",
+          "result": "Passed",
+          "source_sha256": "363c07a5fbfb1fa80db355afcc7d830deddcf3e3a8e854dbfd02eec60ef277ac",
+          "run": "L",
+          "command": "cargo test --locked --offline -p connect-service --features test-support --lib -- --exact session_runtime::replace_wiring::tests::the_service_opens_once_recovers_and_starts_the_routed_owner --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "session_journal",
+          "selector": "corrupted_phase_never_appears_as_an_authorized_result_or_an_empty_recovery",
+          "path": "crates/connect-durable/tests/session_journal.rs",
+          "result": "Passed",
+          "source_sha256": "b3f7c11151d91d665662090313a769b029e9eb799ba1dfb6531099fddf5c1356",
+          "run": "D",
+          "command": "cargo test --locked --offline -p connect-durable --features test-support --test session_journal -- --exact corrupted_phase_never_appears_as_an_authorized_result_or_an_empty_recovery --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "session_journal",
+          "selector": "admission_and_attempt_share_one_insert_unknown_survives_restart_without_new_attempt",
+          "path": "crates/connect-durable/tests/session_journal.rs",
+          "result": "Passed",
+          "source_sha256": "b3f7c11151d91d665662090313a769b029e9eb799ba1dfb6531099fddf5c1356",
+          "run": "D",
+          "command": "cargo test --locked --offline -p connect-durable --features test-support --test session_journal -- --exact admission_and_attempt_share_one_insert_unknown_survives_restart_without_new_attempt --include-ignored --test-threads=1 --show-output --color=never"
+        }
+      ],
+      "linux_scope": "Bounded loads, crossed identities and failed group rollback were exercised. Still measure a complete installation restart with mixed pending operations and no duplicated grants."
     }
   }
 }

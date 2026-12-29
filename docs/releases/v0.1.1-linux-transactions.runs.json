@@ -1,0 +1,168 @@
+{
+  "A": {
+    "file": "artifact-linux.log",
+    "sha256": "5f326f40a28101da1b0a715521f1adcfda152297091cd2895a53625af832811f",
+    "commit": "74db6a925d1df5be41854e2b3bd65a17a615c39e",
+    "tree": "92016219ea2c50d1f4dd5d8fdffd3bb343c15f3b",
+    "failed": [
+      "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_current_rights_refuse_queued_work_but_captured_outcome_survives",
+      "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_failed_reservation_rolls_back_and_retries_original_schedule_only",
+      "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_freezes_actual_committed_generation_without_initial_or_native_surrogate",
+      "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_recovery_preserves_original_reserved_uncertainty_and_never_replays",
+      "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_schema_refuses_wrong_call_generation_route_or_borrowed_native_facts",
+      "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_snapshot_digest_includes_recipient_only_reservation"
+    ],
+    "reason": "Session replacement owner is not mounted",
+    "scope": "The Store run failed. 39 named checks passed and six telephone DTMF tests stopped at fixture setup because the Session replacement owner was absent."
+  },
+  "L": {
+    "file": "release-control.log",
+    "sha256": "734227a1b510f5c2739e0a81f860aa6c6ee29e7731f3a4eca6577e492aa61ae4",
+    "commit": "9a45a1c7f302b2a198a7781e146af3677b383396",
+    "tree": "37322945d1e0aad74f8351faf98e8fd81d658630",
+    "scope": "Server, service and routed-call tests. The service cases include history ordering, cancellation, retirement and recovery."
+  },
+  "C": {
+    "file": "close-ice-linux.log",
+    "sha256": "b720d96aafda0631f8c5fc18e66e16c8f8e9fd2346d486b7899ccad5e8926e75",
+    "commit": "9a45a1c7f302b2a198a7781e146af3677b383396",
+    "tree": "37322945d1e0aad74f8351faf98e8fd81d658630",
+    "scope": "28 conversation close tests on the same service program. Host refusal was independently checked on the same server program."
+  },
+  "D": {
+    "file": "durable-4bd.log",
+    "sha256": "496432cca9b32e553a0b29416062596a1b917dd47c4a1ae226f3932246d1f8e1",
+    "commit": "4bd3c98900872f412c2b66866d4ca26c421e54d2",
+    "tree": "106ed7b898b4e7e2cd6d2db0211a71dac2ea7272",
+    "writer": {
+      "device_trace": {
+        "journal": "JRN-011",
+        "samples": [
+          {
+            "writes": 2,
+            "rows": 2,
+            "vm_steps": 124,
+            "elapsed_us": 60.042
+          },
+          {
+            "writes": 1,
+            "rows": 1,
+            "vm_steps": 91,
+            "elapsed_us": 20.666
+          },
+          {
+            "writes": 2,
+            "rows": 4,
+            "vm_steps": 269,
+            "elapsed_us": 72.042
+          }
+        ],
+        "elapsed_ms": 2.175298,
+        "vm_steps": 508,
+        "controls": 6,
+        "writes": 5,
+        "reads": 0,
+        "triggers": 0,
+        "trigger_statements": 0,
+        "rows": 7
+      },
+      "movement_trace": {
+        "journal": "JRN-066",
+        "samples": [
+          {
+            "writes": 1,
+            "rows": 1,
+            "vm_steps": 98,
+            "elapsed_us": 42.75
+          },
+          {
+            "writes": 1,
+            "rows": 1,
+            "vm_steps": 91,
+            "elapsed_us": 23.667
+          },
+          {
+            "writes": 1,
+            "rows": 1,
+            "vm_steps": 97,
+            "elapsed_us": 20.25
+          },
+          {
+            "writes": 1,
+            "rows": 1,
+            "vm_steps": 91,
+            "elapsed_us": 22.0
+          },
+          {
+            "writes": 1,
+            "rows": 1,
+            "vm_steps": 97,
+            "elapsed_us": 26.917
+          },
+          {
+            "writes": 1,
+            "rows": 1,
+            "vm_steps": 91,
+            "elapsed_us": 22.083
+          },
+          {
+            "writes": 1,
+            "rows": 1,
+            "vm_steps": 97,
+            "elapsed_us": 19.583
+          },
+          {
+            "writes": 1,
+            "rows": 1,
+            "vm_steps": 91,
+            "elapsed_us": 19.0
+          },
+          {
+            "writes": 2,
+            "rows": 2,
+            "vm_steps": 128,
+            "elapsed_us": 42.375
+          }
+        ],
+        "elapsed_ms": 4.06697,
+        "vm_steps": 953,
+        "controls": 18,
+        "writes": 10,
+        "reads": 0,
+        "triggers": 0,
+        "trigger_statements": 0,
+        "rows": 10
+      }
+    },
+    "scope": "Durable library and integration tests. Includes two metered writer fixtures. Excludes the ignored release-only benchmarks."
+  },
+  "S": {
+    "file": "rtc-store.log",
+    "sha256": "ff876f189de44ba31b195ff272b7a81a65adc2917de27a4c4f040f35bddf758c",
+    "commit": "5de7ccec680168ad83a30c91cec286706c1a4c3b",
+    "tree": "cc06aa3da937000367704f6f2b235cc3a5267280",
+    "scope": "Selected Store and receipt tests. Includes mounted membership and provider replay."
+  },
+  "R": {
+    "file": "fence-rt.log",
+    "sha256": "3f31795c725468e726093438409c10452f63310050f068c6ccb2221a9f67ca62",
+    "commit": "08f7f1034c06235e02a129f1957a219a0f233510",
+    "tree": "22f07e3d751e4db71a1b878dcd349f67dddb465c",
+    "scope": "Runtime tests covering in-memory custody, fences, authority, selections and activation."
+  },
+  "W": {
+    "file": "wire-u0cqoty9/review.json",
+    "sha256": "d4db42077aa4955269e8cb2b3abd3e299c1523a20ee914241ed37d4d7a044413",
+    "commit": "e340815b5a912c53e6314fc4c66132cd42b39588",
+    "tree": "3cda8376124d26f168d88fb50bd1bc0a801ca5c6",
+    "scope": "All 29 named Rust checks from four Cargo programs. No installed language SDK qualification."
+  },
+  "B": {
+    "file": "artifact-linux-b.log",
+    "sha256": "770876bbf7414c13222ad0464f3aafc91dc0a42a4dd2d310d34d9bae4774b458",
+    "commit": "3d52dad975615a244cd13183a7d491ce55555aad",
+    "tree": "506f765614d665210e700783540f1b7374a42d7f",
+    "interrupted": true,
+    "scope": "The Store retry ended at compilation with SIGKILL. No tests ran."
+  }
+}

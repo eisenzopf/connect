@@ -1,20 +1,25 @@
 #!/usr/bin/env python3
 """Reconcile Linux proof obligations with the released TX/JRN/CO-R numbers.
 
-This overlay has no promotion path. A future reviewed receipt verifier must
-bind runs to their exact candidate and scope before any row can close.
+Historical Linux observations are scoped to their source and exact selectors.
+No component pass can close a complete transaction.
 """
+from collections import Counter
 import argparse
 import csv
 import hashlib
 import json
 import re
 import runpy
+import sys
 from copy import deepcopy
 from html import escape
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+import linux_transaction_cases as evidence
+
 DEV = ROOT / 'docs/developer'
 OUTPUT = ROOT / 'docs/releases/v0.1.1-linux-transactions'
 LEDGER = runpy.run_path(str(ROOT / 'scripts/check-transaction-ledger.py'))
@@ -160,8 +165,11 @@ def collect(data):
                         metric_groups=list(METRICS), journal=branches)
     require(len(rows) == 27 and len(seen) == 67 and len(cases) == 63
             and set(cases) - used == set(shared), 'Incomplete review scope')
-    return dict(historical_product=audit['product'], historical_profile=audit['profile'],
-                scope='Linux ARM64 evidence requirements only', limits=LIMITS, metrics=METRICS,
+    reports = evidence.ledger(rows)
+    for row in rows.values():
+        row['linux_scope'] = evidence.SCOPE[row['flow']]
+    return dict(linux_reports=reports, component_totals=evidence.totals(rows), historical_product=audit['product'], historical_profile=audit['profile'],
+                scope='Linux ARM64 component observations and open transaction obligations', limits=LIMITS, metrics=METRICS,
                 shared_requirements=shared, required_cases=cases, transactions=rows)
 
 
@@ -189,28 +197,52 @@ h2{margin-top:.4rem}table{border-collapse:collapse;width:100%;text-align:left}
 th,td{vertical-align:top;padding:.55rem .3rem;border-bottom:1px solid #d1dfe8}
 th{background:#e8f1f5}td a{white-space:nowrap}dt{font-weight:650}dd{margin:0 0 .6rem}
 summary{cursor:pointer;color:#005a8a}details{margin:.8rem 0}.scroll{overflow-x:auto}
-small{color:#436079}span{color:#834600;font-weight:700}
+code{overflow-wrap:anywhere}.failure{color:#982218}small{color:#436079}span{color:#834600;font-weight:700}
 @media(min-width:680px){dl{display:grid;grid-template-columns:9rem 1fr;gap:.3rem}}
 </style>
 <header id="top"><small>Connect v0.1.1 · Ubuntu ARM64</small><h1>Linux transaction evidence</h1>
 <p><strong>27 open transactions · 67 journal paths · 0 fully qualified</strong></p>
 <p>The historical audit at <code>950e310f6</code> describes macOS. This register preserves its findings
-and lists what Linux reviewers still need. Two writer fixtures have scoped measurements.
-No complete Linux transaction receipt has been accepted here.</p>
+and compares them with named Linux checks. Historical conflicts are not Linux failure counts.
+Component checks cannot establish full request cost, all transport paths or release qualification.
+The server and SDK still require a common candidate with the complete traces below.</p>
 <p><a href="v0.1.1.md">Release record</a> · <a href="../developer/connect-contract-master.html">Contract master</a>
 · <a href="../developer/connect-top-down-validation.html">Validation index</a>
 · <a href="v0.1.1-linux-transactions.json">Machine-readable register</a>
 · <a href="../../scripts/check-linux-transaction-proof.py">Generator and checks</a></p></header>
+<section id="sources"><h2>Linux component results</h2>''']
+    total = register['component_totals']
+    reports = register['linux_reports']
+    out.append(f'<p>{total["selectors"]} distinct checks · {total["passed"]} passed · '
+               f'{total["failed"]} failed · {total["links"]} transaction links. '
+               'Shared tests count once. Results span revisions and do not certify a newer build.</p>')
+    out.append('<table><thead><tr><th>Source</th><th>Report</th><th>Scope</th></tr></thead><tbody>')
+    for tag, run in reports.items():
+        out.append(f'<tr><td>{run["commit"][:9]}</td><td><code>{escape(run["file"])}</code></td>'
+                   f'<td>{escape(run["scope"])}</td></tr>')
+    out.append('</tbody></table><p>The <a href="v0.1.1-linux-transactions.runs.json">report manifest</a> '
+               'pins the Git trees and log hashes. The '
+               '<a href="v0.1.1-linux-transactions.selectors.tsv">selector list</a> binds each role to test source. '
+               'Linux host attribution for older Cargo transcripts comes from the '
+               '<a href="v0.1.1.md">release record</a>. These logs lack standalone binary hashes.</p>'
+               '<p>Use <code>python3 -B scripts/check-linux-transaction-proof.py --verify-logs .local/review</code> '
+               'for a private audit. Use <code>--commands TX-001</code> to print exact local Linux rerun commands. '
+               'A zero-test filter never supplies proof. Use <code>--require-qualified</code> for the release gate.</p></section>')
+    out.append('''
 <nav id="index"><h2>Transaction index</h2>
 <p>Each path has its own write budget. A plus sign separates appends. A zero means no append.
 Compare alternatives separately. Count a shared checkpoint once.</p>
 <div class="scroll"><table><thead><tr><th>Transaction</th><th>Historical finding</th>
-<th>Journal paths</th><th>Linux</th></tr></thead><tbody>''']
+<th>Journal paths</th><th>Linux</th></tr></thead><tbody>''')
     rows = register['transactions']
     for tx, row in rows.items():
+        counts = Counter(c['result'] for c in row['linux_cases'])
+        label = f'{counts["Passed"]} passed'
+        if counts['Failed']:
+            label += f' · {counts["Failed"]} failed'
         paths = ' '.join(f'<a href="#{code}">{code}</a>' for code in row['journal'])
         out.append(f'<tr><td><a href="#{tx}">{tx}</a> {escape(row["title"])}</td>'
-                   f'<td>{row["historical_status"].title()}</td><td>{paths}</td><td><span>Open</span></td></tr>')
+                   f'<td>{row["historical_status"].title()}</td><td>{paths}</td><td><span>Open</span><br>{label}</td></tr>')
     out.append('''</tbody></table></div></nav>
 <section id="metrics"><h2>Evidence required for each transaction</h2>
 <p>Use the <a href="../../contracts/connect-operations.md#L372">operation contract</a> and
@@ -226,7 +258,21 @@ writes per append including trigger work. Exact replay and transient operations 
                    f'<a href="../developer/connect-runtime-contract-audit.html#{row["flow"]}">Historical assessment</a>'
                    f'</small><h2>{tx} · {escape(row["title"])}</h2><p>{escape(row["owner"])}</p>'
                    f'<h3>Audit challenge</h3><p>{escape(row["audit_challenge"])}</p>'
-                   '<h3>Proposed checks</h3>')
+                   f'<h3>Linux scope</h3><p>{escape(row["linux_scope"])}</p>')
+        if any(c['result'] == 'Failed' for c in row['linux_cases']):
+            out.append('<p class="failure">Six gateway tests stopped during setup at 74db6a925. '
+                       'The Session replacement owner was absent. This run did not reach the signal assertions.</p>')
+        out.append('<details><summary>Exact component tests and rerun commands</summary>'
+                   '<p>Roles describe the component exercised. Compare the stronger proposed checks separately.</p>')
+        for c in row['linux_cases']:
+            tag = c['run']
+            source = reports[tag]['commit'][:9] if tag else 'No run'
+            label = c['result']
+            style = ' class="failure"' if label == 'Failed' else ''
+            out.append(f'<p{style}><strong>{c["role"].title()} · {label} · {source}</strong> '
+                       f'<a href="../../{escape(c["path"])}">{escape(c["program"])}</a> '
+                       f'{escape(c.get("wire_case", ""))}<br><code>{escape(c["command"])}</code></p>')
+        out.append('</details><h3>Proposed transaction checks</h3>')
         out.append(definitions({k.title(): v for k, v in row['proposed_checks'].items()}))
         out.append('<h3>Journal paths and planned writes</h3><div class="scroll"><table><thead>'
                    '<tr><th>Path</th><th>Branch</th><th>Writes per append</th></tr></thead><tbody>')
@@ -236,6 +282,15 @@ writes per append including trigger work. Exact replay and transient operations 
                        f' <small>({escape(branch["scope"])})</small></td><td>{costs}</td></tr>')
         out.append('</tbody></table></div>')
         for code, branch in row['journal'].items():
+            for program, result in reports['D']['writer'].items():
+                if result['journal'] != code:
+                    continue
+                samples = ' + '.join(str(s['writes']) for s in result['samples'])
+                out.append(f'<p><strong>{code} · Linux writer fixture at 4bd3c9890.</strong> '
+                           f'{samples} writes across {len(result["samples"])} appends, {result["rows"]} rows, '
+                           f'{result["controls"]} controls, zero SQL reads and zero triggers. '
+                           f'{result["vm_steps"]} VM steps in {result["elapsed_ms"]} ms. '
+                           'This is a separate run from the earlier fixture below.</p>')
             result = branch.get('historical_writer_only')
             if result:
                 out.append(f'<p><strong>{code} · writer fixture only.</strong> At <code>{result["source"]}</code>, '
@@ -287,19 +342,39 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--write', action='store_true', help='regenerate only the Linux register')
     parser.add_argument('--self-test', action='store_true')
+    parser.add_argument('--verify-logs', type=Path, help='Verify exact evidence under the private review directory')
+    parser.add_argument('--commands', metavar='TX-001', help='Print exact local Linux rerun commands for one row')
+    parser.add_argument('--require-qualified', action='store_true', help='Fail if any complete transaction is open')
     args = parser.parse_args()
+    if args.commands and (args.write or args.self_test or args.verify_logs or args.require_qualified):
+        parser.error("--commands cannot be combined with a verification or generation mode")
     data = inputs()
     register = collect(data)
+    if args.commands:
+        if args.commands not in register['transactions']:
+            parser.error('unknown transaction')
+        for case in register['transactions'][args.commands]['linux_cases']:
+            print(case['command'])
+        return
     if args.self_test:
         self_test(data)
+        evidence.self_test()
+    if args.verify_logs:
+        evidence.verify_raw(register, args.verify_logs)
     for suffix, text in [('json', json.dumps(register, indent=2, ensure_ascii=False) + '\n'),
                          ('html', render(register, data['index']))]:
         path = Path(f'{OUTPUT}.{suffix}')
         if args.write:
             path.write_text(text)
         require(path.read_text() == text, 'Review stale register before --write: ' + path.name)
-    print('27 TX open, 67 JRN paths, 63 paired requirements, two historical writer fixtures. '
-          'No behavior tested or qualified.')
+    t = register['component_totals']
+    print(f'27 TX open, 67 JRN paths, 63 paired requirements. Linux components at their recorded revisions: '
+          f'{t["passed"]} passed, {t["failed"]} failed. No complete transaction qualified.')
+    if args.require_qualified:
+        pending = [k for k, row in register['transactions'].items()
+                   if row['linux_status'] != 'Qualified' or not row['verified_receipts']]
+        if pending:
+            raise SystemExit('No complete transaction proof for ' + ', '.join(pending))
 
 
 if __name__ == '__main__':
