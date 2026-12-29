@@ -25,8 +25,14 @@ TOKEN = re.compile(r'[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*')
 TESTFILE = re.compile(r'crates/([a-z0-9-]+)/tests/([a-z0-9_]+)\.rs')
 DASHTEST = re.compile(r'--test[ =",\']+([a-z0-9_]+)')
 STATES = ("pass", "fail", "ignored")
-KINDS = ("known-red", "ignored-by-design", "ignored-not-evidence", "not-evidence")
+KINDS = ("known-red", "ignored-by-design", "ignored-not-evidence", "not-evidence",
+         "not-run-since-migration", "no-fault-fails-it")
 SIGNERS = ("independent validator", "adversarial validator")
+# The owner's decision of 2026-12-29: old proofs are no longer ported one by one. What is taken out of
+# the confirming run is listed on this page, by name, and a line of these two kinds must be on it.
+NOT_RUN_PAGE = "docs/engineering/not-run-since-the-migration.md"
+NOT_RUN_SIGNERS = SIGNERS + ("owner",)
+NOT_RUN_WORDS = "not known whether the product still does this"
 
 
 def _read(path):
@@ -287,7 +293,14 @@ def read_exceptions(path):
       (a load or soak test, one that needs a carrier, a provider or hardware); the reason says which, and
       `tracked at` is the file and line of the #[ignore]. It passes the final run. On a test that is named
       as evidence it fails: that test needs ignored-by-design and its log. An ignored test of a required
-      program with no line at all fails, so switching a red test off cannot turn the run green."""
+      program with no line at all fails, so switching a red test off cannot turn the run green.
+    not-run-since-migration: a whole program (*) or one test that the owner's decision takes out of the
+      confirming run. It needs the owner's and both validators' signatures, `tracked at` is the page
+      NOT_RUN_PAGE, and the page must hold the program's name and, for one test, the test's name. Its
+      line reads "NOT RUN", never passed. A test with such a line that passes fails the run: it is
+      evidence again and the line goes.
+    no-fault-fails-it: one test, never *, that no planted fault could make fail. It runs and may pass,
+      and is printed as not evidence. Same signatures and page."""
     out = {}
     if not path or not os.path.exists(path):
         return out
@@ -300,7 +313,14 @@ def read_exceptions(path):
                              "a reason, an owner, where it is tracked, and who signed")
         if any("FILL IN" in c for c in cols):
             raise SystemExit(f"{path}:{number}: a drafted line still says FILL IN")
-        if (cols[3] == "not-evidence") != (cols[2] == "*"):
+        if cols[3] in ("not-run-since-migration", "no-fault-fails-it"):
+            if cols[3] == "no-fault-fails-it" and cols[2] == "*":
+                raise SystemExit(f"{path}:{number}: no-fault-fails-it names one test, never *")
+            if cols[6] != NOT_RUN_PAGE:
+                raise SystemExit(f"{path}:{number}: {cols[3]} is tracked at {NOT_RUN_PAGE}")
+            if not all(s in cols[7].lower() for s in NOT_RUN_SIGNERS):
+                raise SystemExit(f"{path}:{number}: {cols[3]} needs these signatures: {NOT_RUN_SIGNERS}")
+        elif (cols[3] == "not-evidence") != (cols[2] == "*"):
             raise SystemExit(f"{path}:{number}: not-evidence is for a whole program (*); {cols[3]} names one test, never *")
         if cols[3] == "not-evidence" and not all(s in cols[7].lower() for s in SIGNERS):
             raise SystemExit(f"{path}:{number}: not-evidence needs both signatures: {SIGNERS}")
@@ -374,8 +394,33 @@ def judge(repo, results, exceptions, exact=None, problems=(), final=False, log_r
             return exceptions[key]
         return None
 
+    page = os.path.join(repo, NOT_RUN_PAGE)
+    page = _read(page) if os.path.isfile(page) else ""
+
+    def on_page(crate, program, test):
+        """A line of the two owner-decided kinds counts only when the page names what it takes out."""
+        missing = [name for name in (program, None if test == "*" else test.rsplit("::", 1)[-1])
+                   if name and f"`{name}`" not in page]
+        if missing or NOT_RUN_WORDS not in page:
+            lines.append(f"EXCEPTION NOT ON THE PAGE\t{crate}\t{program}\t{test}\t{NOT_RUN_PAGE} must name it "
+                         f"and say \"{NOT_RUN_WORDS}\"")
+            failures.append(lines[-1])
+
     for crate, program in sorted(required):
         tests = result_of(results, crate, program)
+        whole = exceptions.get((crate, program, "*"))
+        if whole and whole[0] == "not-run-since-migration":
+            used.add((crate, program, "*"))
+            on_page(crate, program, "*")
+            ran = collections.Counter((tests or {}).values())
+            lines.append(f"PROGRAM NOT RUN since the migration\t{crate}\t{program}\t{NOT_RUN_WORDS}"
+                         + (f"\t(a result file is here: {ran['pass']} pass / {ran['fail']} fail; it is not counted)" if tests else ""))
+            for key in sorted(exceptions):
+                if key[:2] == (crate, program) and key[2] != "*":
+                    used.add(key)
+                    lines.append(f"EXCEPTION UNUSED\t{crate}\t{program}\t{key[2]}\tthe program is taken out as a whole")
+                    failures.append(lines[-1])
+            continue
         if exception(crate, program, "*"):
             lines.append(f"PROGRAM excepted as not-evidence\t{crate}\t{program}\tsigned: {exceptions[(crate, program, '*')][4]}")
             for key in sorted(exceptions):
@@ -407,7 +452,19 @@ def judge(repo, results, exceptions, exact=None, problems=(), final=False, log_r
             got, found = tests[test], exception(crate, program, test)
             kind = found[0] if found else None
             wanted = {"fail": "known-red", "ignored": "ignored-by-design"}.get(got)
-            if got == "pass" and kind is None:
+            if kind == "no-fault-fails-it":
+                on_page(crate, program, test)
+                if got == "pass":
+                    lines.append(f"PASS, NOT EVIDENCE (no planted fault makes it fail)\t{crate}\t{program}\t{test}")
+                else:
+                    lines.append(f"EVIDENCE {'RED' if got == 'fail' else 'NOT RUN (ignored)'}\t{crate}\t{program}\t{test}"
+                                 "\tno-fault-fails-it is for a test that passes")
+                    failures.append(lines[-1])
+            elif kind == "not-run-since-migration" and got != "pass":
+                on_page(crate, program, test)
+                lines.append(f"EVIDENCE NOT RUN since the migration\t{crate}\t{program}\t{test}\t{NOT_RUN_WORDS}"
+                             + ("\t(red here; not counted)" if got == "fail" else ""))
+            elif got == "pass" and kind is None:
                 if ((crate, program), test) in named_tests:
                     lines.append(f"EVIDENCE pass\t{crate}\t{program}\t{test}")
             elif got == "pass":
