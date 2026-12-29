@@ -75,3 +75,29 @@ def picture_holes(report):
 
     walk(report)
     return out
+
+
+def silences(report, limit_ms=100):
+    """For each person's sound as someone else heard it: how many moves cut it, and the longest silence
+    outside a move. A route no move cut belongs to people the moves did not involve; `over_limit` marks
+    one of those whose longest silence passed `limit_ms`. Read by people, judged by nothing."""
+    out = []
+
+    def walk(value, route=None):
+        if isinstance(value, list):
+            for item in value:
+                walk(item, route)
+        elif isinstance(value, dict):
+            if isinstance(value.get("index"), int):
+                route = value["index"]
+            coverage = value.get("transition_coverage") if "decoded_window_frames" not in value else None
+            if isinstance(coverage, dict) and "maximum_clean_gap_ms" in coverage:
+                cuts = len(coverage.get("original_public_cuts") or [])
+                longest = coverage.get("maximum_clean_gap_ms")
+                out.append(dict(route=route, moves=cuts, longest_silence_ms=longest,
+                    over_limit=bool(cuts == 0 and isinstance(longest, (int, float)) and longest > limit_ms)))
+            for item in value.values():
+                walk(item, route)
+
+    walk(report)
+    return out

@@ -96,7 +96,7 @@ def native_late_controls_verified(report):
         and "revoked-primary-device-refuses-while-independent-replacement-and-other-devices-remain-usable" in report.get("checks", []))
 
 
-def evaluate_cell(cell, report, report_sha256, *, environment, revision):
+def evaluate_cell(cell, report, report_sha256, *, environment, revision, server_logs=()):
     """Evaluate all 12 native / 14 browser requirements, without short circuit."""
     from .transport_matrix_execution import browser_selection_verified, browser_resource_plateau_verified, browser_renderer_drain
     from .matrix_idle import idle_verdict
@@ -278,9 +278,11 @@ def evaluate_cell(cell, report, report_sha256, *, environment, revision):
         evaluated=len(outcomes), report_sha256=report_sha256, integrity=integrity,
         producer_outcome=producer)
     # Read by people, judged by nothing: what each move cost in picture, and every read the server refused.
-    from .calls_started import picture_holes, refused_read_records
+    from .calls_started import picture_holes, refused_read_records, silences
+    from .server_log_records import records as server_log_records
     cell["move_records"] = dict(picture_holes=picture_holes(report), refused_reads=reads_refused(report),
-        refused_read_records=refused_read_records(report))
+        refused_read_records=refused_read_records(report), silences=silences(report),
+        server=server_log_records(server_logs))
     failures = [observation.get("failure", {}), *programme.get("failures", [])]
     cell["library_gaps"] = [dict(kind=f.get("kind"), problem=f.get("problem"),
         stage=f.get("stage", "device-replacement"), report_sha256=report_sha256)

@@ -260,10 +260,13 @@ def execute_selected(matrix, ids, output, execute, *, storage_admit=None, drain_
                         for name in cell["required_checks"]
                     }
                     continue
-                evaluate_cell(cell, report, report_sha256, environment=matrix["execution_environment"], revision=matrix["source_revision"])
+                directory = output / "cells" / cell["server"] / cell["network"] / cell["transport"] / cell["signing"]
+                # The cell's own server logs, read before the archive takes them: mixer timing and waiting reads.
+                server_logs = [path.read_text(errors="replace") for path in sorted(directory.rglob("*-server.log"))] if directory.is_dir() else []
+                evaluate_cell(cell, report, report_sha256, environment=matrix["execution_environment"], revision=matrix["source_revision"],
+                              server_logs=server_logs)
                 from lib.matrix_archive import archive_joined, archive_native_scratch
                 from lib.matrix_archive_drain import build_abort_joined
-                directory = output / "cells" / cell["server"] / cell["network"] / cell["transport"] / cell["signing"]
                 scratch = report.get("mac_local_scratch") if is_mac_local_native(cell) else None
                 if directory.is_dir() or scratch is not None:
                     try:
