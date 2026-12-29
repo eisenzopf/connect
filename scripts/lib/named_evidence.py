@@ -30,7 +30,7 @@ KINDS = ("known-red", "ignored-by-design", "ignored-not-evidence", "not-evidence
 SIGNERS = ("independent validator", "adversarial validator")
 # The owner's decision of 2026-12-29: old proofs are no longer ported one by one. What is taken out of
 # the confirming run is listed on this page, by name, and a line of these two kinds must be on it.
-NOT_RUN_PAGE = "docs/engineering/not-run-since-the-migration.md"
+NOT_RUN_PAGE = "docs/engineering/gate-6-tests-not-ported.md"
 NOT_RUN_SIGNERS = SIGNERS + ("owner",)
 NOT_RUN_WORDS = "not known whether the product still does this"
 
