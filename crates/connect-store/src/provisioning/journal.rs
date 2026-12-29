@@ -43,6 +43,13 @@ struct Envelope {
 fn err<T>(_: T) -> Error {
     Error::storage()
 }
+#[derive(Clone, Copy)]
+pub(crate) struct IdentityRevocation<'a> {
+    pub(crate) tenant: &'a str,
+    pub(crate) identity: &'a str,
+    pub(crate) at: i64,
+    pub(crate) correlated: bool,
+}
 impl Decision {
     fn sign(&self, writer: &Durable) -> Result<[u8; 32]> {
         let encoded = serde_json::to_vec(&("provisioning/v1", self)).map_err(err)?;
@@ -94,6 +101,35 @@ impl Decision {
             body,
             deliveries: vec![],
         })
+    }
+    /// Only the sealed identity.revoke original may withdraw its
+    /// memberships. Its grant list shares one mutation and receipt.
+    fn revocation(&self, actor: &str, fact: &Fact) -> Result<Option<IdentityRevocation<'_>>> {
+        if self.kind != "identity.revoke" {
+            return Ok(None);
+        }
+        let ProvisioningOutcome::Identity {
+            identity_id,
+            revoked: true,
+            ..
+        } = &self.outcome
+        else {
+            return Err(Error::storage());
+        };
+        let correlated = self.owner == actor
+            && fact.subject_kind == SUBJECT_PROVISIONING
+            && fact.tenant_k == self.tenant_key
+            && fact.actor_k == self.principal
+            && fact.subject_k == session_address(self.tenant_key, self.principal, &self.id)
+            && self.at.checked_mul(1000) == Some(fact.occurred_ms)
+            && matches!(&fact.phase, Phase::Immediate { mutation_id, digest }
+                if mutation_id == &self.id && !mutation_id.is_empty() && *digest == self.digest);
+        Ok(Some(IdentityRevocation {
+            tenant: &self.tenant,
+            identity: identity_id,
+            at: self.at,
+            correlated,
+        }))
     }
     fn publish_identity(&self, index: &crate::identity::directory::Directory) -> Result<()> {
         if let Some(person) = &self.person {
@@ -275,7 +311,7 @@ pub(super) fn commit(
     person: Option<Person>,
 ) -> Result<()> {
     let at = now();
-    let grants = crate::membership::journal::AdminGrant::prepare(store, &tx, command, outcome, at)?;
+    let grants = crate::membership::journal::AdminGrant::prepare(&tx, command, outcome, at)?;
     let mut decision = decision(
         &tx,
         actor,
@@ -405,6 +441,13 @@ fn append(
         decision,
     };
     let fact = env.decision.fact(serde_json::to_vec(&env).map_err(err)?)?;
+    if let Some(grants) = &env.decision.grants {
+        grants.stage(
+            store,
+            &bound.grants,
+            env.decision.revocation(&actor.identity_id, &fact)?,
+        )?;
+    }
     let tx = MovementTransaction::new(tx);
     let debit = store.reserve_application_receipt(&tx)?;
     writer.append_application(&tx, &fact).map_err(|e| match e {
@@ -521,4 +564,68 @@ pub(crate) fn inspect(
         d.install(index, true)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod revocation_tests {
+    use super::*;
+
+    #[test]
+    fn a_foreign_receipt_cannot_authorize_the_identity_loss() {
+        let original = Decision {
+            tenant: "tenant".into(),
+            tenant_key: 10,
+            principal: 11,
+            owner: "admin".into(),
+            id: "revoke".into(),
+            kind: "identity.revoke".into(),
+            digest: [7; 32],
+            at: 42,
+            outcome: ProvisioningOutcome::Identity {
+                identity_id: "subject".into(),
+                alias: "subject".into(),
+                identity_kind: IdentityKind::Human,
+                revision: 1,
+                revoked: true,
+            },
+            grants: Some(Default::default()),
+            binding: None,
+            issued: None,
+            resource: None,
+            person: None,
+        };
+        let fact = original.fact(Vec::new()).unwrap();
+        let correlated = |actor, fact: &Fact| {
+            original
+                .revocation(actor, fact)
+                .unwrap()
+                .unwrap()
+                .correlated
+        };
+        assert!(correlated("admin", &fact));
+        assert!(!correlated("other", &fact));
+        let edits: [fn(&mut Fact); 6] = [
+            |f| f.tenant_k += 1,
+            |f| f.actor_k += 1,
+            |f| f.subject_k = 0,
+            |f| f.occurred_ms += 1,
+            |f| {
+                f.phase = Phase::Immediate {
+                    mutation_id: "other".into(),
+                    digest: [7; 32],
+                }
+            },
+            |f| {
+                f.phase = Phase::Immediate {
+                    mutation_id: "revoke".into(),
+                    digest: [8; 32],
+                }
+            },
+        ];
+        for edit in edits {
+            let mut changed = fact.clone();
+            edit(&mut changed);
+            assert!(!correlated("admin", &changed));
+        }
+    }
 }
