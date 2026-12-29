@@ -241,14 +241,17 @@ async fn a_call_over_the_limit_is_refused_and_an_ended_call_gives_its_place_back
         .end_routed_inbound_session(&first.session.id, "caller-hung-up")
         .unwrap();
     assert!(f.drained(), "the ended call holds no place in the Store");
-    // The journal still counts the ended Session against the same limit
-    // (it keeps its room until its records are retired), so the Session
-    // owner refuses the next call. That refusal too writes nothing and
-    // gives the Store's place back.
+    // An ended Session no longer counts against the limit: the next call
+    // is admitted, in one commit, and takes the one place.
     let saved = f.commits();
-    assert_eq!(f.invite("call-2").unwrap_err().code, "capacity-exceeded");
-    assert_eq!(f.commits(), saved);
-    assert!(f.drained());
+    let second = f.invite("call-2").unwrap();
+    assert_ne!(second.session.id, first.session.id);
+    assert_eq!(f.commits(), saved + 1, "the next call is one commit");
+    // While that call is open the limit holds again, and the refusal
+    // writes nothing.
+    let saved = f.commits();
+    assert_eq!(f.invite("call-3").unwrap_err().code, "capacity-exceeded");
+    assert_eq!(f.commits(), saved, "a call over the limit writes nothing");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
