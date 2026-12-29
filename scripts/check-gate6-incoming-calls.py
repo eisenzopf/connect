@@ -18,6 +18,7 @@ not depend on it: it works as a row of its own and as a sentence of G6-100.
 import argparse
 import datetime
 import json
+import os
 import platform
 import subprocess
 import sys
@@ -87,8 +88,14 @@ def main():
             # A live run replaces the dedicated log, passed or not, so that an
             # older pass can never stand for this commit.
             tree = subprocess.run(['git', 'rev-parse', 'HEAD^{tree}'], cwd=ROOT, capture_output=True, text=True).stdout.strip()
-            dedicated = ROOT / ic.REFUSAL_LOG
-            dedicated.write_text(ic.refusal_log_text(commit, tree, command, text))
+            guest = os.environ.get('CONNECT_NAMED_GUEST_LOG_ROOT')
+            dedicated = (Path(guest) if guest else ROOT) / ic.REFUSAL_LOG
+            log_text = ic.refusal_log_text(commit, tree, command, text)
+            if guest:
+                dedicated.parent.mkdir(parents=True, exist_ok=True)
+                log_text = log_text.replace('\n', f' run {Path(guest).name}\n', 1)
+            with dedicated.open('x' if guest else 'w') as handle:
+                handle.write(log_text)
             report['dedicated_log'] = dict(path=ic.REFUSAL_LOG, sha256=ic.digest(dedicated), tree=tree)
         report.update(
             check='gate6-incoming-calls-refusal', carried_by=args.carried_by,

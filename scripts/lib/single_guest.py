@@ -11,6 +11,8 @@ import platform
 import re
 import uuid
 
+from . import guest_dedicated
+
 PLACE = "single-guest"
 RECEIPT = "single-guest.json"
 
@@ -46,13 +48,15 @@ def stamp(run):
     return f"place {PLACE} arch aarch64 os Linux ubuntu 24.04 run {run}"
 
 
-def finish(out, run, files, successful):
+def finish(out, run, files, successful, exceptions, commit, tree):
+    logs = guest_dedicated.digests(Path(out).resolve() / run, exceptions, commit, tree) if successful else {}
     with (Path(out) / RECEIPT).open("w") as handle:
-        json.dump({"run": run, "state": "complete" if successful else "failed", "files": files},
+        json.dump({"run": run, "state": "complete" if successful else "failed", "files": files,
+                   "before_final": guest_dedicated.HOOK, "dedicated": logs},
                   handle, sort_keys=True, indent=2)
 
 
-def verify(out, assigned):
+def verify(out, assigned, exceptions, commit, tree):
     require_guest()
     root = Path(out)
     try:
@@ -63,6 +67,10 @@ def verify(out, assigned):
         raise SystemExit("invalid single-guest run identifier")
     if receipt.get("state") != "complete":
         raise SystemExit("single-guest run failed or did not finish")
+    folder = root.resolve() / receipt["run"]
+    if (receipt.get("before_final") != guest_dedicated.HOOK
+            or receipt.get("dedicated") != guest_dedicated.digests(folder, exceptions, commit, tree)):
+        raise SystemExit("missing hook or changed guest dedicated logs")
     expected = {f"{crate}--{program}.tsv" for crate, program in assigned}
     files = receipt.get("files")
     actual = {str(p.relative_to(root)) for p in root.rglob("*.tsv")}
@@ -76,4 +84,4 @@ def verify(out, assigned):
                 or not header.startswith(f"# {path.stem} commit ")
                 or header.count(" place ") != 1 or not header.endswith(" " + stamp(receipt["run"]))):
             raise SystemExit(f"wrong run, platform or modified single-guest result: {name}")
-    return {key: PLACE for key in assigned}
+    return {key: PLACE for key in assigned}, folder

@@ -35,7 +35,9 @@ machines share the last step; the file is committed before the run). Each result
 program's place and stops on a second result file for one program; a red program is never moved.
 
 --single-guest runs every assigned program on one local Ubuntu 24.04 ARM64 guest, in a fresh
-folder. No --place or --only. Use --final or check the same folder with --single-guest --final.
+folder with the exact --before-final command in confirming-run-commands.txt. The incoming-call
+address and the verified AV fixture directory and ffmpeg must be available on the guest. No --place
+or --only. Use --final or check the same folder with --single-guest --final.
 """
 import argparse
 import hashlib
@@ -48,7 +50,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
-from lib import named_evidence, single_guest  # noqa: E402
+from lib import guest_dedicated, named_evidence, single_guest  # noqa: E402
 from lib.judging_run import refuse_recording  # noqa: E402
 
 # The features each crate's tests are built with. A crate not listed is built without features. For
@@ -123,6 +125,10 @@ def main():
     args = parser.parse_args()
     if args.single_guest:
         single_guest.require_exceptions(args.repo, args.exceptions)
+        if os.path.realpath(args.repo) != os.path.realpath(ROOT) or "CONNECT_NAMED_GUEST_LOG_ROOT" in os.environ:
+            parser.error("--single-guest cannot override the checkout or log root")
+        if (not args.list or args.before_final) and args.before_final != [guest_dedicated.HOOK]:
+            parser.error(f"--single-guest requires exactly --before-final '{guest_dedicated.HOOK}'")
     if args.single_guest and (args.only or args.place is not None or args.threads != 1 or args.time_limit != 3600):
         parser.error("--single-guest requires the full run with the committed thread count and time limits")
 
@@ -169,6 +175,8 @@ def main():
     guest_run = single_guest.start(args.out) if args.single_guest else None
     if not guest_run and os.path.exists(os.path.join(args.out, single_guest.RECEIPT)):
         parser.error("cannot rerun individual programs in a single-guest folder")
+    if guest_run:
+        folder = guest_dedicated.prepare(args.out, guest_run)
     files = {}
     os.makedirs(os.path.join(args.out, "logs"), exist_ok=True)
     bad = 0
@@ -223,15 +231,18 @@ def main():
         counts = {state: sum(1 for test in listed if states.get(test, "fail") == state) for state in named_evidence.STATES}
         print(f"RAN\t{name}\texit {code}\t" + "\t".join(f"{counts[state]} {state}" for state in named_evidence.STATES), flush=True)
         bad += bool(counts["fail"]) or code != 0
+        if guest_run and (crate, program) == guest_dedicated.AV_PROGRAM:
+            bad += not guest_dedicated.av(args.repo, folder, binary, exceptions, commit)
     for extra in args.before_final:
-        code = subprocess.run(extra, shell=True, cwd=args.repo).returncode
+        code = (guest_dedicated.refusal(args.repo, folder) if guest_run
+                else subprocess.run(extra, shell=True, cwd=args.repo).returncode)
         print(f"BEFORE THE FINAL CHECK\texit {code}\t{extra}", flush=True)
         bad += code != 0
     if (git("rev-parse", "HEAD"), git("status", "--porcelain")) != (commit, ""):
         print("FAIL: the commit or a file that is not ignored changed while the programs ran")
         return 1
     if guest_run:
-        single_guest.finish(args.out, guest_run, files, not bad)
+        single_guest.finish(args.out, guest_run, files, not bad, exceptions, commit, tree)
     if args.final:
         check = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "check-named-evidence-ran.py"), "--repo", args.repo,
                                 "--results", args.out, "--exceptions", args.exceptions, "--final", "--quiet", *(["--single-guest"] if guest_run else [])]).returncode

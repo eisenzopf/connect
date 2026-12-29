@@ -80,6 +80,9 @@ def main():
     args = parser.parse_args()
     if args.single_guest:
         single_guest.require_exceptions(args.repo, args.exceptions)
+        if (args.log_root is not None or os.path.realpath(args.repo) != os.path.realpath(ROOT)
+                or "CONNECT_NAMED_GUEST_LOG_ROOT" in os.environ):
+            parser.error("--single-guest cannot override the checkout or log root")
     if args.single_guest and (not args.final or len(args.results) != 1 or args.list_naming or args.draft_ignored or args.commit or args.tree):
         parser.error("--single-guest requires --final on the current checkout with exactly one --results folder")
     if bool(args.commit) != bool(args.tree):
@@ -110,17 +113,17 @@ def main():
             problems.append(f"TREE NOT CLEAN\t{len(changed.splitlines())} files differ from {commit} or are untracked and not ignored\tthe final run reads a committed tree only")
     # The committed assignment binds the final run, however many directories it reads.
     assigned = named_evidence.places(args.repo) if args.final else None
+    exceptions = named_evidence.read_exceptions(args.exceptions)
     if args.single_guest:
         if not assigned:
             parser.error("--single-guest requires the complete committed assignment")
-        assigned = single_guest.verify(args.results[0], assigned)
+        assigned, args.log_root = single_guest.verify(args.results[0], assigned, exceptions, commit, tree)
         print("Checking one local Ubuntu 24.04 Linux aarch64 guest run")
     elif args.final and any(os.path.exists(os.path.join(folder, single_guest.RECEIPT)) for folder in args.results):
         parser.error("single-guest results cannot be used in a split run")
     if args.final and len(args.results) > 1 and assigned is None:
         problems.append(f"PLACES MISSING\t{named_evidence.PLACES}\tresults from more than one directory need the committed assignment")
     results = named_evidence.read_results(args.results, commit, tree, made, problems, with_logs=args.final, assigned=assigned)
-    exceptions = named_evidence.read_exceptions(args.exceptions)
     lines, failures, programs, tests = named_evidence.judge(
         args.repo, results, exceptions, problems=problems, final=args.final, log_root=args.log_root,
         commit=commit, tree=tree)
