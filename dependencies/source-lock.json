@@ -4562,6 +4562,12 @@
       "path": "patches/rvoip/connect-publication-receipt-reader.patch",
       "sha256": "9212ed721b43abdeeb69fe0ebc12a616163d28f2943c5c793216138ac10641fc",
       "source": "Wake the physical WSS delivery reader on the first verified handoff.received. Retain the verification timestamp for the original notice deadline, independent of the separate handoff.presented drain signal."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-publication-receipt-write-fence.patch",
+      "sha256": "5e7a6f447b44b53ce9dc113a0f586541599eca6c6d4ca3cdd6626ea830f1b4cb",
+      "source": "Stop queued receiver video retries when a signed receipt wins before submission. Preserve an in-flight flush and store only verified receipt times inside the original deadline."
     }
   ]
 }
