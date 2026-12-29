@@ -4268,7 +4268,7 @@
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/host.rs:358",
             "crates/connect-service/src/session_runtime/membership_journal/end_attempt.rs:419",
-            "crates/connect-session-runtime/src/membership/lifecycle/staging/media.rs:235",
+            "crates/connect-session-runtime/src/membership/lifecycle/staging/media.rs:243",
             "crates/connect-service/src/session_runtime/membership_journal/end_attempt.rs:478",
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:192"
           ]
@@ -4374,7 +4374,7 @@
           ]
         }
       ],
-      "route_sha256": "79d0b4bed7e26987d166d83b9481368ed827b802560fce195448f6458cd5c4b7"
+      "route_sha256": "156333fa67e83a3b8f19cd10407782c3db0fa702c0d10dfbc0d141d928c616e9"
     },
     "connection.offer": {
       "stages": [
@@ -4820,7 +4820,7 @@
           ]
         }
       ],
-      "route_sha256": "92569a465d1139c7ef194d27ea0801884f8ea2a147677597bb8484f81c55caa3"
+      "route_sha256": "31d4a1745441b8871bfd3a8af0392b6ad4e9d02999ac2193fad01e110314cf01"
     },
     "connection.end": {
       "stages": [
