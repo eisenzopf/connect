@@ -2102,8 +2102,8 @@
       "crates/connect-store/src/peer_authority/connection_media/session_offer/read.rs:76",
       "crates/connect-store/src/peer_authority/connection_media/session_offer/read.rs:468",
       "crates/connect-store/src/peer_authority/connection_media/session_offer/read.rs:533",
-      "crates/connect-service/src/canonical_media/lifetime.rs:200",
-      "crates/connect-service/src/canonical_media/lifetime.rs:210"
+      "crates/connect-service/src/canonical_media/lifetime.rs:224",
+      "crates/connect-service/src/canonical_media/lifetime.rs:234"
     ],
     "first": "Contract",
     "alignment": "Define disclosure and refusal semantics per transport for settled decisions. Verify authority ordering and the mapped SDK errors.",

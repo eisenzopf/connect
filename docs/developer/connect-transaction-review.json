@@ -3403,7 +3403,7 @@
             "crates/connect-store/src/transitions/native_consultations.rs:754",
             "crates/connect-store/src/transitions/native_consultations.rs:914",
             "crates/connect-service/src/canonical_consultation.rs:601",
-            "crates/connect-service/src/canonical_consultation.rs:734"
+            "crates/connect-service/src/canonical_consultation.rs:741"
           ]
         },
         {
@@ -3451,7 +3451,7 @@
           ]
         }
       ],
-      "route_sha256": "5fca46ba198a9336576b5f7fc7f6835f0b502584813d214cc665f3e492dcf04a"
+      "route_sha256": "9c6251a9a93b4f914e4fab9b1ed29c57e031cd6158cbab4a2f8f455a04c2e76f"
     },
     "session.consult.return": {
       "stages": [
@@ -3536,7 +3536,7 @@
             "crates/connect-service/src/canonical_consultation_return.rs:77",
             "crates/connect-store/src/transitions/native_returns/custody.rs:629",
             "crates/connect-service/src/canonical_consultation_return.rs:448",
-            "crates/connect-service/src/canonical_consultation_return.rs:544"
+            "crates/connect-service/src/canonical_consultation_return.rs:559"
           ]
         },
         {
@@ -3584,7 +3584,7 @@
           ]
         }
       ],
-      "route_sha256": "19e822be83b9dda916d39dde3a1918bec3b2204fcd00c4b57f989abe92b871c2"
+      "route_sha256": "a49608f45a06d14f33d622fd01047073900af366b80813d09f4815cb2603ffa0"
     },
     "session.handoff": {
       "stages": [
@@ -3669,7 +3669,7 @@
             "crates/connect-store/src/transitions/native_handoffs/owned_journal.rs:214",
             "crates/connect-service/src/canonical_handoff/managed_final.rs:310",
             "crates/connect-service/src/canonical_handoff/managed_final/publication.rs:190",
-            "crates/connect-service/src/canonical_handoff.rs:1163"
+            "crates/connect-service/src/canonical_handoff.rs:1172"
           ]
         },
         {
@@ -3717,7 +3717,7 @@
           ]
         }
       ],
-      "route_sha256": "46b9b5e3f6cb7b168d58f7f42a8f7498f70d080d70c69cf3c1b9d378ce6e4983"
+      "route_sha256": "89324b6bb4c2896b3c20f2aca0997ef4e9123ee98a7c9c4fa95f73e148e87965"
     },
     "session.update": {
       "stages": [
@@ -4820,7 +4820,7 @@
           ]
         }
       ],
-      "route_sha256": "ff82bf29231ecffd8422be69bac6998720a3374575e5f95812fcd5a2165aaa45"
+      "route_sha256": "9854f179c2790769bb96a778c8c415cee3c6fb767cbab8f87d5c21451144eb6c"
     },
     "connection.end": {
       "stages": [

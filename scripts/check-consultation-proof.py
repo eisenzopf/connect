@@ -29,7 +29,24 @@ ADDITIONAL_PINS = ()
 # Exact (tested commit, caller path) -> (reviewed current SHA-256, reviewer,
 # reason). A later edit needs fresh review. Never exempt YAML, Cargo, or the
 # test selectors. These approvals preserve historical execution links only.
-REVIEWED_DRIFT = {}
+_BASE = "21d610dc17464b670dad8f605e3bc09d58db6d75"
+_SUPPLEMENT = "96c774367d200867e4c2e81f62916d1617d84ef3"
+REVIEWED_DRIFT = {
+    (_SUPPLEMENT, "crates/connect-service/src/canonical_consultation.rs"): (
+        "740519be0f0dfb53731aeb21dec19c3f6f7ff8c0b992b170e2e01dfa1cebd1a4",
+        "review_fuzz + version", "Test-only hold of the exact successful private switch report"),
+    (_SUPPLEMENT, "crates/connect-service/src/canonical_consultation_return.rs"): (
+        "2814a4f9d6b60a825e494ba477484b3c6df0e11d15f677863dbd78bc8e602381",
+        "review_fuzz + version", "Test-only hold of the exact successful return report"),
+}
+for _tested in (_BASE, _SUPPLEMENT):
+    REVIEWED_DRIFT[_tested, "crates/connect-service/src/canonical_consultation/live.rs"] = (
+        "77f373fd47a12579273822813a863c9b4c98b4d4024709a1ad24558bc89c54da",
+        "review_repairs + version", "Physical owner settles fenced handoffs. Preserve refused returns.")
+    REVIEWED_DRIFT[_tested, "crates/connect-session-runtime/src/session/consultation.rs"] = (
+        "fc4e324dd857de77e06ac93298ac47c50ecd58725e56ed0ec82c5032eecaa1f0",
+        "review_repairs + version", "Additional revoked-cut path for an exact reserved follower")
+
 CALLERS = {
     "crates/connect-service/src/canonical_consultation.rs",
     "crates/connect-service/src/canonical_consultation_return.rs",
