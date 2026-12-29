@@ -16,7 +16,7 @@ cargo test --locked --offline --no-fail-fast -p connect-media --lib -- --test-th
 # The checkers' own unit tests, the SDK folder and the video scripts (ruled 2026-12-28; none is left out in silence).
 python3 -m unittest discover -s scripts/tests -p 'test_*.py'
 node --test scripts/tests/*.test.mjs scripts/video/*.test.mjs
-node --test sdk/tests/*.test.mjs
+python3 scripts/run-gate6-sdk-tests.py sdk/tests/*.test.mjs
 
 # Last: every named evidence program and library by name, the gate checks that write the dedicated logs of
 # ignored tests, and the final check. Red, missing, ignored without its log, or 'not run' fails the run.
