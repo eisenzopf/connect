@@ -1,6 +1,9 @@
 //! Operation.notice belongs to the original physical publication. It cannot
 //! settle a cut, select a route or retire the previous receiver.
-use super::{next_retry, DispatchError, Duration, Instant, DELIVERY_LIFETIME, RETRY_OFFSETS_MS};
+use super::{
+    next_retry, DispatchError, Duration, Instant, PublicationAuthority, DELIVERY_LIFETIME,
+    RETRY_OFFSETS_MS,
+};
 use connect_orchestration::{
     typed::connection_selection::{step, Event, GuardValues, OperationNotice, State},
     Effect,
@@ -65,10 +68,12 @@ impl<T> Notice<T> {
         origin: &Arc<T>,
         now: Instant,
         received: Option<Instant>,
-        validate: impl FnOnce() -> (bool, bool),
+        authority: &PublicationAuthority,
+        binding_matches: impl FnOnce() -> bool,
     ) -> Result<Option<Action>, DispatchError> {
         if let Some(at) = received.filter(|&at| at >= self.published && at < self.until) {
-            let (binding, authorized) = validate();
+            let binding = binding_matches();
+            let authorized = authority.permits_receipt(at);
             return self
                 .decide(origin, Input::Received { binding }, at, authorized)
                 .map(Some);
@@ -200,13 +205,21 @@ mod tests {
         assert!(notice.decide(&origin, Input::Retry, now, true).is_err());
     }
 
-    #[test]
-    fn a_delayed_reader_uses_the_verified_receipt_instant_and_rechecks_authority() {
+    #[tokio::test(start_paused = true)]
+    async fn a_delayed_reader_honors_a_bounded_delivery_lease_and_rechecks_revocation() {
         let origin = Arc::new(1);
         let now = Instant::now();
         let until = now + Duration::from_secs(1);
-        let before = until - Duration::from_nanos(1);
-        let late = until + Duration::from_nanos(1);
+        let revoked = tokio_util::sync::CancellationToken::new();
+        let live = revoked.clone();
+        let authority = PublicationAuthority::checking((), until, move || !live.is_cancelled());
+        tokio::time::advance(Duration::from_secs(1) - Duration::from_nanos(1)).await;
+        let before = Instant::now();
+        assert!(authority.delivery.current());
+        tokio::time::advance(Duration::from_nanos(2)).await;
+        let late = Instant::now();
+        assert!(before < until && late > until);
+        assert!(!authority.delivery.current());
         for (receipt, expected) in [
             (Some(before), Action::Acknowledged),
             (Some(until), Action::Expired),
@@ -215,13 +228,21 @@ mod tests {
         ] {
             let mut notice = Notice::published(&origin, now, until);
             assert_eq!(
-                notice.terminal(&origin, late, receipt, || (true, true)),
+                notice.terminal(&origin, late, receipt, &authority, || true),
                 Ok(Some(expected))
             );
         }
-        let mut revoked = Notice::published(&origin, now, until);
-        assert!(revoked
-            .terminal(&origin, late, Some(before), || (true, false))
+        // No delayed receipt can reopen dispatch, override a revoked
+        // route or cross a changed generation.
+        assert!(!authority.delivery.current());
+        let mut changed = Notice::published(&origin, now, until);
+        assert!(changed
+            .terminal(&origin, late, Some(before), &authority, || false)
+            .is_err());
+        revoked.cancel();
+        let mut denied = Notice::published(&origin, now, until);
+        assert!(denied
+            .terminal(&origin, late, Some(before), &authority, || true)
             .is_err());
     }
 

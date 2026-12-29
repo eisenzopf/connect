@@ -2,6 +2,7 @@
 //! beyond the sealed OLD floor. The signed delivery and the durable result
 //! both carry that same frame, incarnation, cut and original operation.
 use super::{NativeMove, Video};
+use crate::canonical_receiver_video_release::PublicationAuthority;
 use connect_protocol::{
     replacement_receiver_video_release::{
         OriginalFrameFloor, PresentationFloor, ReceiverVideoRelease, PROFILE,
@@ -9,7 +10,6 @@ use connect_protocol::{
     Error, Result,
 };
 use rvoip_core::staged_streams::receive_drain::{ReceiveDrainControl, ReceiveDrainEnd};
-use rvoip_uctp::v2::auth_dispatch::AuthorityLease;
 use std::sync::{atomic::Ordering, Arc};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -223,12 +223,16 @@ impl Video {
             + remaining.min(crate::canonical_receiver_video_release::DELIVERY_LIFETIME))
         .min(ready.dispatch.deadline());
         let physical_stop = physical.lifetime.clone();
-        let lease = AuthorityLease::checking(Arc::new(binding.clone()), deadline, move || {
-            epoch.current()
-                && !physical_stop.is_cancelled()
-                && !stop.is_cancelled()
-                && matches!(warm.scopes().as_slice(),[s] if s.is_current() && s.is_published() && s.target().physical_writer_incarnation==writer)
-        });
+        let lease = PublicationAuthority::checking(
+            Arc::new(binding.clone()),
+            deadline,
+            move || {
+                epoch.current()
+                    && !physical_stop.is_cancelled()
+                    && !stop.is_cancelled()
+                    && matches!(warm.scopes().as_slice(),[s] if s.is_current() && s.is_published() && s.target().physical_writer_incarnation==writer)
+            },
+        );
         ready
             .dispatch
             .record_publication_effect(effect)

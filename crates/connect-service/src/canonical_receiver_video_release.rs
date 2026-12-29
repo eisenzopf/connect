@@ -91,12 +91,42 @@ pub(crate) struct Reservation {
     slot: Mutex<Option<(mpsc::OwnedPermit<Box<Publication>>, Arc<Slot>)>>,
 }
 
+/// A signed receipt can reach the reader after its delivery lease ends.
+/// Keep the exact same live authority check for both paths. Only the
+/// dispatcher's verified receipt can supply a historical timestamp.
+pub(crate) struct PublicationAuthority {
+    delivery: AuthorityLease,
+    current: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+impl PublicationAuthority {
+    pub(crate) fn checking<T: Send + Sync + 'static>(
+        guard: T,
+        deadline: Instant,
+        current: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Self {
+        let current = Arc::new(current);
+        let check = current.clone();
+        Self {
+            delivery: AuthorityLease::checking(guard, deadline, move || check()),
+            current,
+        }
+    }
+
+    fn permits_receipt(&self, verified_at: Instant) -> bool {
+        self.delivery
+            .deadline()
+            .is_some_and(|end| verified_at < end)
+            && (self.current)()
+    }
+}
+
 struct Publication {
     slot: Arc<Slot>,
     origin: Arc<ReceiverVideoReleaseOrigin>,
     binding: ReadyMediaBinding,
     release: Value,
-    installed: AuthorityLease,
+    installed: PublicationAuthority,
     first: Option<ReceiverVideoDelivery>,
     notice: Notice<ReceiverVideoReleaseOrigin>,
     attempt: usize,
@@ -109,14 +139,12 @@ impl Repeat for Publication {
         let received = self.origin.receipt().and_then(|r| r.acknowledged_at());
         Ok(self
             .notice
-            .terminal(&self.origin, now, received, || {
+            .terminal(&self.origin, now, received, &self.installed, || {
                 // rvoip verified handoff.received on the signed physical peer,
                 // matching the original operation, notice, track digest and receiver.
-                let binding = self.release["stream_generation"].as_u64()
-                    == Some(self.binding.generation)
+                self.release["stream_generation"].as_u64() == Some(self.binding.generation)
                     && self.release["connection_generation"].as_u64()
-                        == Some(self.binding.connection_generation);
-                (binding, self.installed.current())
+                        == Some(self.binding.connection_generation)
             })?
             .is_some())
     }
@@ -130,7 +158,7 @@ impl Repeat for Publication {
         if self.retired(now)? || self.attempt >= RETRY_OFFSETS_MS.len() {
             return Err(DispatchError::Authority);
         }
-        let authorized = self.installed.current();
+        let authorized = self.installed.delivery.current();
         if self.first.is_none() {
             if self
                 .notice
@@ -148,7 +176,7 @@ impl Repeat for Publication {
             None => self.origin.delivery(
                 &self.binding,
                 self.release.clone(),
-                self.installed.retained(),
+                self.installed.delivery.retained(),
             ),
         }?;
         Ok(delivery.retaining_publication_slot(self.slot.clone()))
@@ -180,10 +208,10 @@ impl Reservation {
         origin: Arc<ReceiverVideoReleaseOrigin>,
         binding: ReadyMediaBinding,
         release: Value,
-        installed: AuthorityLease,
+        installed: PublicationAuthority,
         published: Instant,
     ) -> Result<(), DispatchError> {
-        let first = origin.delivery(&binding, release.clone(), installed.retained())?;
+        let first = origin.delivery(&binding, release.clone(), installed.delivery.retained())?;
         let (permit, slot) = self
             .slot
             .try_lock()
@@ -192,7 +220,7 @@ impl Reservation {
             .ok_or(DispatchError::Closed)?;
         let deadline = origin
             .deadline()
-            .min(installed.deadline().unwrap_or(origin.deadline()));
+            .min(installed.delivery.deadline().unwrap_or(origin.deadline()));
         if let Some(receipt) = origin.receipt() {
             receipt.bind_ack_reader(self.ack_reader.clone())?;
         }
@@ -412,6 +440,7 @@ mod tests {
 
     struct Notice {
         notice: super::Notice<OnceLock<Instant>>,
+        authority: super::PublicationAuthority,
         attempt: usize,
         confirmed: Arc<OnceLock<Instant>>,
         outcome: Arc<OnceLock<super::Action>>,
@@ -428,7 +457,8 @@ mod tests {
                 &self.confirmed,
                 now,
                 self.confirmed.get().copied(),
-                || (true, true),
+                &self.authority,
+                || true,
             )?
             else {
                 return Ok(false);
@@ -477,6 +507,11 @@ mod tests {
                         &confirmed,
                         published,
                         published + DELIVERY_LIFETIME,
+                    ),
+                    authority: super::PublicationAuthority::checking(
+                        (),
+                        published + DELIVERY_LIFETIME,
+                        || true,
                     ),
                     attempt: 0,
                     confirmed: confirmed.clone(),
@@ -533,6 +568,11 @@ mod tests {
                     &confirmed,
                     published,
                     published + DELIVERY_LIFETIME,
+                ),
+                authority: super::PublicationAuthority::checking(
+                    (),
+                    published + DELIVERY_LIFETIME,
+                    || true,
                 ),
                 attempt: 0,
                 confirmed: confirmed.clone(),
