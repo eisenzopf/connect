@@ -314,23 +314,34 @@ impl Worker {
                     .await;
                     match job {
                         Ok(Ok(Some(job))) => {
-                            let admission_store = service.store.clone();
-                            let admission_job = job.clone();
-                            let admission_role = owned_role.clone();
                             let configuration = drivers
                                 .iter()
                                 .find(|d| d.name() == job.route.connector)
                                 .map(|d| d.configuration())
                                 .unwrap_or_default();
-                            let permit = tokio::task::spawn_blocking(move || {
-                                admission_store.admit_configured_provider_dispatch(
-                                    &admission_role,
-                                    &admission_job,
-                                    &connect_store::AuthorityWait::new(Duration::from_secs(2)),
-                                    &configuration,
-                                )
-                            })
-                            .await;
+                            // A busy Store is asked again; each attempt waits
+                            // inside the Store, so this is no timer loop.
+                            let permit = loop {
+                                let admission_store = service.store.clone();
+                                let admission_job = job.clone();
+                                let admission_role = owned_role.clone();
+                                let configuration = configuration.clone();
+                                let permit = tokio::task::spawn_blocking(move || {
+                                    admission_store.admit_configured_provider_dispatch(
+                                        &admission_role,
+                                        &admission_job,
+                                        &connect_store::AuthorityWait::new(Duration::from_secs(2)),
+                                        &configuration,
+                                    )
+                                })
+                                .await;
+                                match permit {
+                                    Ok(Err(error))
+                                        if error.code == "authority-busy"
+                                            && !cancelled.is_cancelled() => {}
+                                    other => break other,
+                                }
+                            };
                             let permit=match permit {
                                 Ok(Ok(permit))=>permit,
                                 Ok(Err(error)) if matches!(error.code.as_str(),"forbidden"|"unauthorized"|"conflict")=>{
@@ -412,17 +423,20 @@ impl Worker {
                             };
                             match saved {
                                 Ok(Ok(())) => {}
-                                // The Store refused this one result. The job stays
-                                // admitted and is never sent again; it is settled as
-                                // uncertain when the installation next starts. Other
-                                // senders' work goes on.
-                                Ok(Err(error)) if error.code != "storage-unavailable" => {
+                                // The Store refused this one result, whatever the
+                                // reason (a full limit is answered as unavailable
+                                // storage). The job stays admitted and is never sent
+                                // again; it is settled as uncertain when the
+                                // installation next starts. Other senders' work
+                                // goes on; a Store that cannot be read at all ends
+                                // the worker at the next claim.
+                                Ok(Err(error)) => {
                                     tracing::warn!(
                                         code = %error.code,
                                         "Provider result not recorded; the job stays admitted"
                                     );
                                 }
-                                _ => {
+                                Err(_) => {
                                     tracing::warn!(
                                 "Provider result not committed; stopping worker with uncertain job"
                             );
