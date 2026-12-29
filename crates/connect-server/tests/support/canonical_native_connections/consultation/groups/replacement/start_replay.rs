@@ -69,7 +69,9 @@ mod tests {
         let (kind, payload) = match code {
             Some(code) => (
                 "error",
-                json!({"code":code,"category":"authorization","reason":"authority_unavailable"}),
+                // The signed 503 that this helper repeats is the busy store.
+                // Other codes are refused whatever their category says.
+                json!({"code":code,"category":"storage","reason":"storage_unavailable"}),
             ),
             None => ("ack", json!({})),
         };

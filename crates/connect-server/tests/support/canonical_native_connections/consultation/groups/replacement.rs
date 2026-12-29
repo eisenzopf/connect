@@ -2169,7 +2169,11 @@ async fn replacement_with_av_transfer_body(
                 assert_eq!(switch.provider, "native-replacement-commit");
                 assert_eq!((switch.state, switch.attempt), (EffectState::Confirmed, 1));
                 if activation_barrier_audit {
-                    assert_eq!(r.effects, captured_effects);
+                    // Nothing of a move is saved before its result. The read
+                    // taken while the save was held back shows no effect, and
+                    // the saved result shows the one switch, tried once: the
+                    // repeated command moved nothing again.
+                    assert!(captured_effects.is_empty(), "{captured_effects:?}");
                     activation::stopped_without_ready(&f, candidate, &r);
                 }
                 if let Some(probe) = sdk_probe {

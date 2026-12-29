@@ -509,7 +509,15 @@ pub(super) async fn replacement_stopped(
             .await
             .err()
             .expect("revoked controller cannot recover");
-        assert_eq!(error.certainty, sdk::Certainty::ReadOnly);
+        // After its login was withdrawn the SDK calls a read "refused"
+        // (connect-client sdk/error.rs `ended`); a read that fails for
+        // another reason stays "read only". Neither claims an outcome.
+        let certainty = if error.kind == sdk::ErrorKind::Authentication {
+            sdk::Certainty::Refused
+        } else {
+            sdk::Certainty::ReadOnly
+        };
+        assert_eq!(error.certainty, certainty, "{:?}", error.kind);
         assert!(matches!(
             error.kind,
             sdk::ErrorKind::Cancelled
