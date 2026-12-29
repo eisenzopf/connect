@@ -1095,7 +1095,7 @@
     "crates/connect-protocol/tests/public_error_codes.rs": "e1045c67e9a40ee4f04019d4f9e7289db46e9623761b2530fba6f46b5ccf4215",
     "crates/connect-protocol/tests/task_contract.rs": "27d111e9c826d5d13080b9d7a8fd83bdcf200535d09f220aba149b75f6f3f942",
     "crates/connect-server/src/transports/http.rs": "3ddfcd6c990e3ccbc3d91e6e9a683789edb2526fa7b481a07ec939e95f827cf9",
-    "dependencies/source-lock.json": "45ffaa695e2ee276a0ac3d4e55d1e121f6fcf54e82d5f097ae5a69249bbb1bdc",
+    "dependencies/source-lock.json": "17feedd75d55c9861cbc227e4df1758ac9b65ad24f8970d1f73596d663996d2e",
     "scripts/generate-application-http-openapi.py": "446f18f31b5d737b61e5efd84bd0a6cbe7cc7729ac0ec73741efc6725db9c026"
   }
 }
