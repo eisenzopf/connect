@@ -88,7 +88,8 @@ class NamedEvidence(unittest.TestCase):
         # A whole program: no result file is needed, the line says NOT RUN, also in the final run.
         lines, failures = self.taken_out(None, whole, text)
         self.assertEqual(failures, [])
-        self.assertEqual([line.split("\t")[0] for line in lines], ["PROGRAM NOT RUN since the migration"])
+        self.assertEqual([line.split("\t")[0] for line in lines], ["PROGRAM NOT RUN since the migration", "CHECKER NOT EVIDENCE"])
+        self.assertEqual(lines[1].split("\t")[1:4], ["scripts/check-sample.py", "connect-server", "gate9_sample_program"])
         self.assertFalse(any("pass" in line.split("\t")[0].lower() for line in lines))
         # The page must name it and must hold the sentence.
         for bad in (None, f"{words}\n- `another_program`\n", "- `gate9_sample_program`\n"):

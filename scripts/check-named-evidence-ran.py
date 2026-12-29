@@ -117,6 +117,12 @@ def main():
     print(f"named programs: {programs}; named tests: {tests}; failing lines: {len(failures)}")
     kinds = collections.Counter(value[0] for value in exceptions.values())
     print("exceptions: " + "; ".join(f"{kinds[kind]} {kind}" for kind in named_evidence.KINDS))
+    weak = sorted({line.split("\t")[1] for line in lines if line.startswith("CHECKER NOT EVIDENCE\t")})
+    for line in ([] if not args.quiet else [line for line in lines if line.startswith("CHECKER NOT EVIDENCE\t")]):
+        print(line)
+    if weak:
+        print(f"CHECKER SCRIPTS that name a program not run since the migration: {len(weak)}. Their results are not evidence "
+              "for those programs: " + ", ".join(weak))
     out = [key for key, value in exceptions.items() if value[0] == "not-run-since-migration"]
     print(f"NOT RUN since the migration, by signed lines: {sum(1 for key in out if key[2] == '*')} whole programs and "
           f"{sum(1 for key in out if key[2] != '*')} single tests. They are not evidence of anything; "

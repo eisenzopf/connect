@@ -66,6 +66,19 @@ def places(repo):
     return out
 
 
+def checkers_naming(repo, crate, program):
+    """The scripts (not their tests) that start `program` with --test. Their sources are bound by digest in
+    evidence records, so they are not changed; the check names them instead, and none of them is evidence
+    for a program that was taken out."""
+    out = []
+    for pattern in ("*.py", "*.mjs", "*.sh"):
+        for path in sorted(glob.glob(os.path.join(repo, "scripts", pattern))):
+            text = _read(path)
+            if program in DASHTEST.findall(text) and (crate in text or "-p" not in text):
+                out.append(os.path.relpath(path, repo))
+    return out
+
+
 def must_run(repo):
     path = os.path.join(repo, MUST_RUN)
     if not os.path.isfile(path):
@@ -468,6 +481,9 @@ def judge(repo, results, exceptions, exact=None, problems=(), final=False, log_r
             ran = collections.Counter((tests or {}).values())
             lines.append(f"PROGRAM NOT RUN since the migration\t{crate}\t{program}\t{NOT_RUN_WORDS}"
                          + (f"\t(a result file is here: {ran['pass']} pass / {ran['fail']} fail; it is not counted)" if tests else ""))
+            for script in checkers_naming(repo, crate, program):
+                lines.append(f"CHECKER NOT EVIDENCE\t{script}\t{crate}\t{program}\tit names a program not run since the "
+                             "migration: whatever this script reported, it proves nothing about that program today")
             for key in sorted(exceptions):
                 if key[:2] == (crate, program) and key[2] != "*":
                     used.add(key)
