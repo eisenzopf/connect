@@ -38,24 +38,58 @@ pub(super) fn check_admission(
     }
 }
 
-pub(super) struct Delivery {
-    operation: Option<String>,
-    target: Option<String>,
-    payload: Value,
-}
+pub(super) struct Delivery(Envelope);
 
 impl Delivery {
     fn name(&self) -> &str {
-        self.payload["msg_id"].as_str().unwrap_or_default()
+        self.0.original()["payload"]["msg_id"]
+            .as_str()
+            .unwrap_or_default()
     }
 
-    fn matches(&self, send: &Step, target: &str) -> bool {
-        self.target.as_deref() == Some(target)
-            && self.operation.is_some()
-            && self.operation == send.operation
+    fn target(&self) -> Option<&str> {
+        self.0.scope(WireScope::Connection)
+    }
+
+    /// The native writer scopes the frame to the receiving device, supplies
+    /// its authenticated publisher and preserves the original wire audience.
+    /// A history reply with the same message ID is not a live delivery.
+    fn matches(
+        &self,
+        send: &Step,
+        conversation: &str,
+        target: &str,
+        sender: &str,
+        reader: &str,
+        audience: &Value,
+    ) -> bool {
+        let frame = &self.0;
+        let payload = &frame.original()["payload"];
+        frame.kind() == "message.send"
+            && frame.scope(WireScope::Conversation) == Some(conversation)
+            && frame.scope(WireScope::Session) == Some(SESSION)
+            && self.target() == Some(target)
+            && frame.scope(WireScope::Reply).is_none()
+            && frame.expected_revision().is_none()
+            && send.operation.is_some()
+            && frame.scope(WireScope::Operation) == send.operation.as_deref()
+            && payload["from"] == sender
+            && &payload["to"] == audience
+            && audience
+                .as_array()
+                .is_some_and(|ids| ids.iter().any(|id| id == reader))
+            && payload.get("in_reply_to_msg").is_none()
+            && payload
+                .get("attachments")
+                .is_none_or(|a| a.as_array().is_some_and(Vec::is_empty))
+            && payload
+                .get("reliability")
+                .is_none_or(|r| *r == json!({"mode":"reliable_ordered"}))
+            && payload["body_encoding"].as_str().unwrap_or("utf8")
+                == send.payload["body_encoding"].as_str().unwrap_or("utf8")
             && ["msg_id", "label", "content_type", "body"]
                 .iter()
-                .all(|&key| send.payload[key].is_string() && self.payload[key] == send.payload[key])
+                .all(|&key| send.payload[key].is_string() && payload[key] == send.payload[key])
     }
 }
 
@@ -64,13 +98,13 @@ pub(super) fn note(member: &Member, frame: &Envelope) {
     if frame.kind() != "message.send" {
         return;
     }
-    let delivery = Delivery {
-        operation: frame.scope(WireScope::Operation).map(str::to_owned),
-        target: frame.scope(WireScope::Connection).map(str::to_owned),
-        payload: frame.original()["payload"].clone(),
-    };
+    let delivery = Delivery(frame.clone());
     if std::env::var_os("CONNECT_FUZZ_TRACE").is_some() {
-        eprintln!("fuzz message {} on {:?}", delivery.name(), delivery.target);
+        eprintln!(
+            "fuzz message {} on {:?}",
+            delivery.name(),
+            delivery.target()
+        );
     }
     member.inbox.lock().unwrap().push(delivery);
 }
@@ -125,7 +159,6 @@ pub(super) fn verify_deliveries(
     run: &[Observation],
     findings: &mut Vec<Finding>,
 ) {
-    let moved = world.moved.lock().unwrap();
     for (actor, member) in world.members.iter().enumerate() {
         let recipient = format!("$p{actor}");
         let mut received = std::collections::BTreeSet::new();
@@ -149,17 +182,23 @@ pub(super) fn verify_deliveries(
                 let Some(alias) = selected.and_then(|(_,step)| step.connection.as_ref()) else {
                     return false;
                 };
+                let Some(sender) = world.members.get(send.actor) else { return false };
+                let audience = resolve(world, &send.payload["to"]);
+                let moved = world.moved.lock().unwrap();
                 send.payload["to"]
                     .as_array()
                     .is_some_and(|to| to.iter().any(|p| p == recipient.as_str()))
-                    && delivery.matches(send, moved.get(alias).unwrap_or(alias))
+                    && delivery.matches(
+                        send, &world.cid, moved.get(alias).unwrap_or(alias),
+                        &sender.participant, &member.participant, &audience,
+                    )
                     && received.insert(name.to_owned())
             });
             if !valid {
                 findings.push(Finding {
                     check: "C10".into(),
                     step: sent.map_or(0, |(at, _)| at),
-                    what: format!("unexpected, duplicate or mismatched Data frame {name} for actor {actor} on {:?}", delivery.target),
+                    what: format!("unexpected, duplicate or mismatched Data frame {name} for actor {actor} on {:?}", delivery.target()),
                 });
             }
         }
@@ -307,23 +346,60 @@ fn c10_requires_the_move_controls_sends_and_both_recipient_reads() {
 #[test]
 fn c10_rejects_a_stale_device_different_operation_or_corrupted_body() {
     let case = Case::from_json(include_str!("regressions/data-to-a-moved-device.json")).unwrap();
-    let send = case
-        .steps
-        .iter()
-        .find(|s| s.operation.as_deref() == Some("op-m4"))
-        .unwrap();
-    let mut delivery = Delivery {
-        operation: send.operation.clone(),
-        target: Some("successor".into()),
-        payload: send.payload.clone(),
-    };
-    assert!(delivery.matches(send, "successor"));
-    assert!(!delivery.matches(send, "old"));
-    delivery.operation = Some("another".into());
-    assert!(!delivery.matches(send, "successor"));
-    delivery.operation = send.operation.clone();
-    delivery.payload["body"] = json!("wrong");
-    assert!(!delivery.matches(send, "successor"));
+    for (op, target, sender, reader) in [
+        ("op-m3", "a1-c0", "p0", "p1"),
+        ("op-m4", "successor", "p1", "p0"),
+    ] {
+        let send = case
+            .steps
+            .iter()
+            .find(|s| s.operation.as_deref() == Some(op))
+            .unwrap();
+        let mut wire = json!({
+            "v":2, "type":"message.send", "id":"frame", "ts":"2026-12-29T00:00:00Z",
+            "cid":"room", "sid":SESSION, "connid":target, "operation_id":op,
+            "payload":send.payload,
+        });
+        wire["payload"]["from"] = json!(sender);
+        wire["payload"]["to"] = json!([reader]);
+        let matches = |value: Value| {
+            Delivery(Envelope::from_value(value).unwrap()).matches(
+                send,
+                "room",
+                target,
+                sender,
+                reader,
+                &json!([reader]),
+            )
+        };
+        assert!(matches(wire.clone()));
+        for (field, value) in [
+            ("cid", json!("elsewhere")),
+            ("sid", json!("another-session")),
+            ("connid", json!("a0-c0")),
+            ("operation_id", json!("another")),
+            ("in_reply_to", json!("history-query")),
+            ("expected_revision", json!(1)),
+        ] {
+            let mut wrong = wire.clone();
+            wrong[field] = value;
+            assert!(!matches(wrong), "unexpected {field} accepted");
+        }
+        for (field, value) in [
+            ("from", json!("impostor")),
+            ("to", json!(["elsewhere"])),
+            ("to", json!([reader, "extra"])),
+            ("to", json!("all")),
+            ("in_reply_to_msg", json!("earlier")),
+            ("body", json!("wrong")),
+        ] {
+            let mut wrong = wire.clone();
+            wrong["payload"][field] = value;
+            assert!(!matches(wrong), "unexpected payload {field} accepted");
+        }
+        wire["payload"].as_object_mut().unwrap().remove("from");
+        assert!(!matches(wire));
+    }
 }
 
 #[test]
