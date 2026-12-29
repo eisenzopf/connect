@@ -101,7 +101,7 @@ def main():
     exceptions = named_evidence.read_exceptions(args.exceptions)
     present = set(named_evidence.programs(args.repo))
     named_programs, named_tests, _ = named_evidence.named(args.repo, {})
-    wanted = sorted(key for key in (set(named_programs) | {key for key, _ in named_tests} | set(named_evidence.named_libs(args.repo)) | set(named_evidence.must_run(args.repo) or ())) & present
+    wanted = sorted(key for key in (set(named_programs) | {key for key, _ in named_tests} | set(named_evidence.named_libs(args.repo)) | set(named_evidence.must_run(args.repo) or ()) | named_evidence.required_programs(args.repo)) & present
                     if exceptions.get(key + ("*",), ("",))[0] not in ("not-evidence", "not-run-since-migration"))
     not_run = sorted(key[:2] for key, line in exceptions.items() if key[2] == "*" and line[0] == "not-run-since-migration")
     if args.only:

@@ -103,6 +103,31 @@ class NamedEvidence(unittest.TestCase):
         _, failures = self.required(both, line, whole)
         self.assertTrue(any("its program is taken out" in l for l in failures))
 
+    def test_only_the_cells_of_the_required_list_name_a_program_never_its_reason(self):
+        root, read = self.tree("# names nothing", f"{LONG}\tpass\nother_case\tpass\n")
+        tests = root / "crates" / "connect-server" / "tests"
+        (tests / "gate9_other_program.rs").write_text("#[test]\nfn a_case_of_the_other_program_that_nobody_names() {}\n")
+        listed = root / named_evidence.REQUIRED_BY_NAME
+        other = ("connect-server", "gate9_other_program")
+        # A reason that names another program and one of its tests adds nothing.
+        listed.write_text(f"connect-server\tgate9_sample_program\t{LONG}\treplaces --test gate9_other_program "
+                          "a_case_of_the_other_program_that_nobody_names in crates/connect-server/tests/gate9_other_program.rs\n")
+        self.assertEqual(named_evidence.required_programs(str(root)), {PROGRAM})
+        programs, tests_named, _ = named_evidence.named(str(root), read)
+        self.assertNotIn(other, programs)
+        self.assertFalse(any(key == other for key, _ in tests_named))
+        lines, failures, count, _ = named_evidence.judge(str(root), read, {}, exact=self.exact, final=True)
+        self.assertEqual((failures, count), ([], 1))
+        self.assertFalse(any("gate9_other_program" in line for line in lines))
+        # A reason that says nothing of the program hides nothing: the cells alone demand it.
+        listed.write_text(f"connect-server\tgate9_sample_program\t{LONG}\tno name in this sentence\n")
+        self.assertEqual(named_evidence.required_programs(str(root)), {PROGRAM})
+        (root / "results" / "connect-server--gate9_sample_program.tsv").unlink()
+        failures = named_evidence.judge(str(root), named_evidence.read_results([str(root / "results")]), {},
+                                        exact=self.exact, final=True)[1]
+        self.assertTrue(any(line.startswith("REQUIRED TEST") and "no result file" in line for line in failures))
+        self.assertTrue(any(line.startswith("PROGRAM MISSING") for line in failures))
+
     def test_a_missing_required_list_fails_the_check(self):
         root, read = self.tree(NAMED, f"{LONG}\tpass\nother_case\tpass\n")
         self.assertEqual(named_evidence.judge(str(root), read, {}, exact=self.exact, final=True)[1], [])

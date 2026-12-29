@@ -20,7 +20,11 @@ NOT_NAMING = {"scripts/lib/named_evidence.py", "scripts/check-named-evidence-ran
               "scripts/fixtures/named-evidence-exceptions.tsv",
               # A list of known failures claims nothing passed (ruled 2026-12-28). Its tests stay judged
               # as members of the Store library, which is required through other names.
-              "docs/developer/store-library-failures-8d768b72d.csv"}
+              "docs/developer/store-library-failures-8d768b72d.csv",
+              # The list of tests required by name is read by its cells (required_by_name): the crate and
+              # program cells name the program, the test cell the test. Its reason cell is free text and
+              # names nothing, so a sentence there can neither add a program nor hide one.
+              "scripts/fixtures/required-tests-by-name.tsv"}
 TOKEN = re.compile(r'[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*')
 TESTFILE = re.compile(r'crates/([a-z0-9-]+)/tests/([a-z0-9_]+)\.rs')
 DASHTEST = re.compile(r'--test[ =",\']+([a-z0-9_]+)')
@@ -90,6 +94,7 @@ def must_run(repo):
 # or taken out as "replaced by a named test of today". "crate<TAB>program<TAB>test<TAB>reason". No exception
 # line can excuse one: a name that is missing, fits several tests, is red, is ignored or is excepted fails.
 REQUIRED_BY_NAME = "scripts/fixtures/required-tests-by-name.tsv"
+assert REQUIRED_BY_NAME in NOT_NAMING
 
 
 def required_by_name(repo):
@@ -108,6 +113,11 @@ def required_by_name(repo):
         seen.add(tuple(cells[:3]))
         out.append(tuple(cells))
     return out
+
+
+def required_programs(repo):
+    """The programs that the list of tests required by name makes the runner run and the check demand."""
+    return {(crate, program) for crate, program, _test, _reason in required_by_name(repo) or ()}
 
 
 # What a result file's first line says when the run refused the recording switch
