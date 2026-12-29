@@ -1445,10 +1445,13 @@ pub(crate) fn commit_if(
     } else {
         None
     };
-    if matches!(env.sip.action, Action::Signal(_)) {
+    let reserved = if matches!(env.sip.action, Action::Signal(_)) {
         let p = env.sip.progress.as_ref().ok_or_else(Error::storage)?;
         store.hold_telephone_provider(&p.conversation, &p.session, &p.record, false)?;
-    }
+        Some(p)
+    } else {
+        None
+    };
     // The hold is named after the call. A release's progress names the decision.
     let ended = matches!(
         env.sip.action,
@@ -1456,7 +1459,21 @@ pub(crate) fn commit_if(
     )
     .then(|| child.as_ref().map(|v| v.start.clone()))
     .flatten();
-    tx.commit().map_err(err)?;
+    let mut vetoed = false;
+    if tx.commit_with_veto(|| vetoed = true).is_err() {
+        // No INVITE can have been granted on a veto. Never release a prior
+        // submission or interpret an ambiguous commit as a failed attempt.
+        drop(streams);
+        drop(s);
+        if let Some(p) = reserved.filter(|_| vetoed) {
+            store.retire_provider_release(
+                &p.conversation,
+                &p.session,
+                format!("sip:{}", p.record),
+            )?;
+        }
+        return Err(Error::storage());
+    }
     debit.committed();
     if let (Some(index), Some(entry)) = (streams.as_mut(), update) {
         index.insert(entry.connection.clone(), entry);

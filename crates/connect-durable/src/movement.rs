@@ -280,6 +280,14 @@ impl<'c> MovementTransaction<'c> {
     }
 
     pub fn commit(self) -> Result<i64> {
+        self.commit_with_veto(|| {})
+    }
+
+    /// Observe only an explicit SQLite commit-hook veto of this transaction.
+    /// The caller may then discard its provisional reservation. An IO error,
+    /// an unrelated constraint or a missing acknowledgement proves nothing.
+    /// Every failed COMMIT still fences the writer until recovery.
+    pub fn commit_with_veto(self, vetoed: impl FnOnce()) -> Result<i64> {
         let claim = self
             .claim
             .into_inner()
@@ -293,11 +301,14 @@ impl<'c> MovementTransaction<'c> {
             _ => None,
         };
         let connection = order::tag(&self.tx);
-        if self.tx.commit().is_err() {
+        if let Err(error) = self.tx.commit() {
             drop(store);
             head.fenced = true;
             drop(head);
             claim.wake.fence();
+            if commit_veto(&error) {
+                vetoed();
+            }
             return Err(Error::Storage);
         }
         if let (Some(index), Some(binding)) = (store.as_mut(), claim.binding.as_ref()) {
@@ -868,5 +879,26 @@ impl Durable {
                 names,
             })
             .map_err(|_| Error::Invalid("reused movement transaction"))
+    }
+}
+
+fn commit_veto(error: &rusqlite::Error) -> bool {
+    matches!(error, rusqlite::Error::SqliteFailure(code, _)
+        if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_COMMITHOOK)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::commit_veto;
+    use rusqlite::ffi;
+
+    #[test]
+    fn only_the_exact_commit_hook_refusal_proves_a_veto() {
+        let veto = |code| commit_veto(&rusqlite::Error::SqliteFailure(ffi::Error::new(code), None));
+        assert!(veto(ffi::SQLITE_CONSTRAINT_COMMITHOOK));
+        assert!(!veto(ffi::SQLITE_CONSTRAINT));
+        assert!(!veto(ffi::SQLITE_CONSTRAINT_TRIGGER));
+        assert!(!veto(ffi::SQLITE_IOERR));
+        assert!(!veto(ffi::SQLITE_BUSY));
     }
 }

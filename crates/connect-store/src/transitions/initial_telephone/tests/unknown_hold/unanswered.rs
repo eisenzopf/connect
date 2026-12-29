@@ -288,6 +288,8 @@ fn ending_a_session_looks_only_at_its_own_dials_however_full_the_server_is() {
 fn first_dial_commit_failure_grants_no_signaling_and_recovers_without_a_provider_claim() {
     let mut phones = Phones::new(true);
     let first = phones.invite("before-dial");
+    let retained = phones.invite("already-submitted");
+    phones.caller.begin_dial(phones.store(), &retained);
     let operation = {
         let store = phones.store();
         let origin = phones.caller.dial(store, &first, 1).unwrap();
@@ -330,6 +332,17 @@ fn first_dial_commit_failure_grants_no_signaling_and_recovers_without_a_provider
         .unwrap();
         assert!(call.binding.is_some());
         assert!(!call.submitted);
+        // Check the live directory before recovery can discard a leaked hold.
+        store
+            .require_session_provider_releases(&first.conversation_id, &first.session_id)
+            .unwrap();
+        assert_eq!(
+            store
+                .require_session_provider_releases(&retained.conversation_id, &retained.session_id)
+                .unwrap_err()
+                .code,
+            "reconciliation-required"
+        );
         origin.operation_id().to_owned()
     };
     phones.restart();
