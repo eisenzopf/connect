@@ -1040,3 +1040,62 @@ fn a_wrong_offset_is_a_recorded_conflict_and_stages_no_bytes() {
     f.finish("offset", &a);
     assert_eq!(f.stored(&a).0, "ready");
 }
+
+#[test]
+fn room_held_by_an_upload_that_expired_while_the_installation_was_stopped_is_free_after_the_start()
+{
+    let f = Fixture::new(false);
+    let database = f.store.path().to_path_buf();
+    let at = crate::now();
+    let clock = crate::test_clock::Clock::at(at);
+    let kept = f.begin("kept", None);
+    f.append("kept", &kept);
+    f.finish("kept", &kept);
+    let held = f.begin("held", Some(at + 30));
+    f.append("held", &held);
+    f.finish("held", &held);
+    let room = |store: &Store| {
+        let reg = store.artifact_registry().unwrap();
+        let state = reg.state.lock().unwrap();
+        (state.reserved, state.uploads[&held.id].retired)
+    };
+    assert_eq!(room(&f.store), (2 * BYTES.len() as u64, false));
+    drop(f.writer);
+    drop(f.store);
+
+    // The upload's own time passes while nothing runs.
+    clock.set(at + 32);
+    let started = Store::open(&database, Default::default()).unwrap();
+    let _writer = bind_test_writer(&started, &[]);
+    // Read before any new upload begins: a begin expires by the clock itself
+    // and would hide a start that left the room held.
+    assert_eq!(
+        room(&started),
+        (BYTES.len() as u64, true),
+        "the start left the room of an expired upload held"
+    );
+    let refused = started
+        .execute(
+            &f.credential,
+            &Operation::ArtifactGet {
+                conversation_id: f.cid.clone(),
+                artifact_id: held.id.clone(),
+                offset: 0,
+                limit: 6,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(refused.code, "forbidden");
+    let read = started
+        .execute(
+            &f.credential,
+            &Operation::ArtifactGet {
+                conversation_id: f.cid.clone(),
+                artifact_id: kept.id.clone(),
+                offset: 0,
+                limit: 6,
+            },
+        )
+        .unwrap();
+    assert!(matches!(read, Outcome::ArtifactChunk(_)));
+}
