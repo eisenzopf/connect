@@ -2,9 +2,11 @@
 """Collect Linux aarch64 server consultation traces for independent review.
 
 After scripts/prepare-dependencies.sh, run python3 scripts/collect-consultation-proof.py
-in a clean checkout. Exit 0 means the selected tests produced attributable traces,
-not that every Open rule was exercised. Never edits the proof list or master index.
+in a clean checkout. Use --additional for the separate follow-up selectors.
+Exit 0 means the selected tests produced attributable traces. Unobserved rules
+stay open. Collection never edits the proof list or master index.
 """
+import argparse
 import hashlib
 import json
 import os
@@ -59,18 +61,38 @@ CASES = {
 }
 
 
-def binding(suite, selector):
+# This cohort is deliberately separate. A pass from the first capture may
+# never be substituted for a missing test in this one (or vice versa).
+ADDITIONAL = {
+    "behaviour_consultation_reservation": [
+        "reservation_loss::remote_loss_abandons_a_reservation_before_commit",
+        "reservation_loss::remote_loss_abandons_a_reservation_before_rollback",
+    ],
+    "behaviour_return_after_departure": [
+        "a_return_admitted_before_the_agents_device_ends_leaves_the_caller_alone",
+        "private_switch_report_after_consultant_departure",
+        "restore_report_after_consultant_departure",
+        "restore_report_after_both_departures",
+    ],
+}
+MODULES = {
+    ("behaviour_private_consultation", "private_switch_faults"): "behaviour/private_switch_faults.rs",
+    ("behaviour_consultation_reservation", "reservation_loss"): "behaviour/reservation_loss.rs",
+}
+
+
+def binding(suite, selector, cases=CASES):
     """Bind the qualified libtest selector to its exact Rust module and function."""
     root = TESTS / f"{suite}.rs"
     path = root
     module, _, function = selector.rpartition("::")
     if (not re.fullmatch("[a-z0-9_]+", function)
-            or selector not in CASES.get(suite, ())):
+            or selector not in cases.get(suite, ())):
         raise ValueError("Unknown consultation selector " + selector)
     if module:
-        if (suite, module) != ("behaviour_private_consultation", "private_switch_faults"):
+        if (suite, module) not in MODULES:
             raise ValueError("Unknown consultation module " + module)
-        path = TESTS / "behaviour/private_switch_faults.rs"
+        path = TESTS / MODULES[suite, module]
         declaration = f'#[path = "{path.relative_to(TESTS)}"]\nmod {module};'
         if (ROOT / root).read_text().count(declaration) != 1:
             raise ValueError("Missing exact consultation module " + module)
@@ -93,19 +115,19 @@ def revision():
     return git("rev-parse", "HEAD")
 
 
-def rules():
+def rules(require_open=True):
     model = json.loads((ROOT / MODEL).read_text())
     index = json.loads((ROOT / MASTER).read_text().split('id="data">', 1)[1].split("</script>", 1)[0])
     consultation = {row["id"] for row in model["transitions"]
                     if "Session.consultation" in {*row["from"], *row["assign"]}}
     live = {row["id"] for row in index["rows"] if row["kind"] == "YAML v3"} & consultation
     pending = {row["id"] for row in index["rows"] if row["status"] == "Open"} & live
-    if model["model_version"] != 3 or not pending:
+    if model["model_version"] != 3 or (require_open and not pending):
         raise ValueError("Expected Open consultation rules in the v3 master")
     return live, pending
 
 
-def artifacts(output):
+def artifacts(output, cases=CASES):
     binaries = {}
     for line in output.splitlines():
         event = json.loads(line)
@@ -113,14 +135,14 @@ def artifacts(output):
             continue
         target = event["target"]
         suite = target["name"]
-        if suite not in CASES or "test" not in target["kind"]:
+        if suite not in cases or "test" not in target["kind"]:
             continue
         source = ROOT / TESTS / f"{suite}.rs"
         if (suite in binaries or not event["profile"]["test"]
                 or Path(target["src_path"]).resolve() != source):
             raise ValueError(f"Ambiguous or wrong test artifact for {suite}")
         binaries[suite] = Path(event["executable"]).resolve(strict=True)
-    if missing := CASES.keys() - binaries.keys():
+    if missing := cases.keys() - binaries.keys():
         raise ValueError(f"Missing test suites: {sorted(missing)}")
     return binaries
 
@@ -165,21 +187,24 @@ def decisions(raw, selector, live):
     return found
 
 
-def collect(directory, report):
+def collect(directory, report, additional=False):
+    cases = ADDITIONAL if additional else CASES
+    if additional:
+        report["case_set"] = "additional"
     commit = report["commit"] = revision()
     live, pending = rules()
     report["open"] = sorted(pending)
     report["inputs"] = {str(p): sha(ROOT / p) for p in (MASTER, MODEL, Path("Cargo.lock"))}
-    sources = {TESTS / f"{suite}.rs" for suite in CASES}
-    sources.update(Path(binding(suite, selector).split("#")[0])
-                   for suite in CASES for selector in CASES[suite])
+    sources = {TESTS / f"{suite}.rs" for suite in cases}
+    sources.update(Path(binding(suite, selector, cases).split("#")[0])
+                   for suite in cases for selector in cases[suite])
     report["sources"] = {str(path): sha(ROOT / path) for path in sorted(sources)}
     env = {**os.environ, "RUST_LOG": TARGET + "=debug"}
     env.pop("RUST_TEST_NOCAPTURE", None)
     report["environment"] = {k: env.get(k) for k in ("RUST_LOG", "RUST_MIN_STACK", "CARGO_NET_OFFLINE")}
     build = ["cargo", "test", "--locked", "-p", "connect-server", "--features", "test-support",
              "--no-run", "--message-format=json"]
-    for suite in CASES:
+    for suite in cases:
         build.extend(["--test", suite])
     report["build"] = build
     with (directory / "cargo.jsonl").open("wb") as out, (directory / "cargo.stderr").open("wb") as err:
@@ -188,17 +213,17 @@ def collect(directory, report):
     report["build_logs"] = {p: sha(directory / p) for p in ("cargo.jsonl", "cargo.stderr")}
     if status:
         raise ValueError("Cargo failed, see cargo.stderr and cargo.jsonl")
-    binaries = artifacts((directory / "cargo.jsonl").read_text())
+    binaries = artifacts((directory / "cargo.jsonl").read_text(), cases)
     hashes = report["binaries"] = {suite: sha(path) for suite, path in binaries.items()}
     if revision() != commit:
         raise ValueError("Revision changed during build")
     runs = report["runs"] = []
     candidates = {}
-    for suite, selectors in CASES.items():
+    for suite, selectors in cases.items():
         binary = binaries[suite]
         for selector in selectors:
             log = directory / f"{suite}.{selector}.log"
-            source = binding(suite, selector)
+            source = binding(suite, selector, cases)
             cmd = [str(binary), "--exact", selector, "--show-output", "--test-threads=1", "--color=never"]
             print(f"Running {suite}::{selector}", flush=True)
             run = {"source": source, "suite": suite, "selector": selector, "command": cmd, "log": log.name}
@@ -231,6 +256,9 @@ def collect(directory, report):
 def main():
     if (platform.system(), platform.machine()) != ("Linux", "aarch64"):
         raise SystemExit("Linux aarch64 required")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--additional", action="store_true", help="Collect the separate follow-up suite only")
+    args = parser.parse_args()
     base = ROOT / ".local"
     base.mkdir(exist_ok=True)
     directory = Path(tempfile.mkdtemp(dir=base, prefix="consultation-proof-"))
@@ -238,7 +266,7 @@ def main():
     report = {"platform": platform.platform(), "machine": platform.machine(),
               "started": time.time(), "complete": False}
     try:
-        collect(directory, report)
+        collect(directory, report, args.additional)
         report["complete"] = True
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         report["error"] = str(error)

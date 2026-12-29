@@ -80,6 +80,22 @@ class ConsultationProof(unittest.TestCase):
                 self.assertEqual((ROOT / path).read_text().count(f"\nasync fn {name}() {{"), 1, selector)
                 self.assertEqual(selector.split("::")[-1], name)
 
+    def test_follow_up_selectors_are_separate_and_exact(self):
+        follow_up = collector["ADDITIONAL"]
+        self.assertEqual(sum(map(len, follow_up.values())), 6)
+        self.assertTrue(follow_up.keys().isdisjoint(collector["CASES"]))
+        sources = set()
+        for suite, selectors in follow_up.items():
+            for selector in selectors:
+                with self.assertRaisesRegex(ValueError, "Unknown consultation selector"):
+                    collector["binding"](suite, selector)
+                source = collector["binding"](suite, selector, follow_up)
+                self.assertNotIn(source, sources)
+                sources.add(source)
+                self.assertEqual(source.split("#")[1], selector.split("::")[-1])
+        with self.assertRaisesRegex(ValueError, "Missing test suites"):
+            collector["artifacts"]('{"reason":"build-finished","success":true}', follow_up)
+
     def test_another_module_cannot_supply_a_nested_test(self):
         suite = "behaviour_private_consultation"
         selector = next(s for s in collector["CASES"][suite] if "::" in s)
@@ -98,16 +114,20 @@ class ReviewedConsultationProof(unittest.TestCase):
         self.checker = checker
         self.verify = checker["verify"]
         self.proof = json.loads(checker["PROOF"].read_text())
-        self.live, self.pending = collector["rules"]()
+        self.live, self.pending = collector["rules"](require_open=False)
 
     def test_distinct_tests_and_multiple_decisions(self):
         rows, linux = self.verify(self.proof, self.live)
-        self.assertEqual(len(linux), 17)
+        later = self.proof.get("additional", [])
+        self.assertEqual(len(linux), 17 + sum(len(extra["rows"]) for extra in later))
+        for extra in later:
+            for row in extra["rows"]:
+                self.assertEqual(linux[row], extra["linux"]["commit"])
         supplemental = self.proof["supplement"]
         self.assertEqual(len(supplemental["rows"]), 12)
         self.assertEqual(len(supplemental["linux"]["runs"]), 24)
         self.assertEqual(self.live - rows.keys(), self.pending)
-        self.assertNotIn("ORCH-CONSULT/withdrawn-reserving", rows)
+        self.assertNotIn("ORCH-CONSULT/withdrawn-reserving", self.proof["rows"] | supplemental["rows"])
         self.assertEqual(linux["ORCH-CONSULT/withdrawn-preparing"], supplemental["linux"]["commit"])
         self.assertEqual(linux[ROW], self.proof["linux"]["commit"])
         key = "ORCH-HANDOFF/begin-linked-heard"
@@ -180,6 +200,53 @@ class ReviewedConsultationProof(unittest.TestCase):
         linux["runs"].pop()
         with self.assertRaisesRegex(ValueError, "Incomplete or duplicate"):
             resolve(linux, {ROW})
+
+    def test_follow_up_receipts_must_be_independently_pinned_and_cannot_reuse_the_supplement(self):
+        self.proof.setdefault("additional", []).append(self.proof["supplement"])
+        with self.assertRaisesRegex(ValueError, "unreviewed additional"):
+            self.verify(self.proof, self.live)
+        pins = (*self.checker["ADDITIONAL_PINS"], self.checker["SUPPLEMENT"])
+        with patch.dict(self.verify.__globals__, ADDITIONAL_PINS=pins):
+            with self.assertRaisesRegex(ValueError, "Wrong consultation case set"):
+                self.verify(self.proof, self.live)
+
+    def test_review_rejects_mixed_case_sets_before_attribution(self):
+        with TemporaryDirectory() as tmp:
+            for additional in (True, False):
+                summary = {"commit": "1" * 40, "case_set": None if additional else "additional"}
+                (Path(tmp) / "results.json").write_text(json.dumps(summary))
+                with self.assertRaisesRegex(ValueError, "Wrong consultation case set"):
+                    self.checker["candidate"](Path(tmp), self.live, self.pending, additional=additional)
+
+    def test_reviewed_drift_is_historical_per_revision_file_and_reviewer_only(self):
+        check = self.checker["sources_current"]
+        prior = self.proof["supplement"]["linux"]
+        path = "crates/connect-service/src/canonical_consultation.rs"
+        current = self.checker["digest"]((ROOT / path).read_bytes())
+        commit = prior["commit"]
+        evidence = dict(prior, sources={path: "f" * 64})
+        approval = (current, "independent reviewer", "specific source-only change")
+        with patch.dict(self.checker["REVIEWED_DRIFT"], {}, clear=True) as reviewed, \
+                patch.dict(check.__globals__, tested_digest=lambda rev, file: "f" * 64):
+            for key, grant in [
+                ((commit, path), (current, "", "missing reviewer")),
+                ((commit, path), (current, "reviewer", "")),
+                ((commit, path), ("a" * 64, *approval[1:])),
+                (("0" * 40, path), approval),
+                ((commit, path + ".other"), approval),
+            ]:
+                with patch.dict(reviewed, {key: grant}), self.assertRaisesRegex(ValueError, "Stale"):
+                    check(evidence)
+            reviewed[commit, path] = approval
+            check(evidence)
+            with self.assertRaisesRegex(ValueError, "Stale"):
+                check(evidence, historical=False)
+            with patch.dict(evidence["sources"], {path: "0" * 64}), self.assertRaisesRegex(ValueError, "Stale"):
+                check(evidence)
+            model = "orchestration/connect.yaml"
+            reviewed[commit, model] = (self.checker["digest"]((ROOT / model).read_bytes()), *approval[1:])
+            with patch.dict(evidence["inputs"], {model: "f" * 64}), self.assertRaisesRegex(ValueError, "Stale"):
+                check(evidence)
 
     def test_raw_replay_cannot_succeed_from_a_summary(self):
         with TemporaryDirectory() as tmp:

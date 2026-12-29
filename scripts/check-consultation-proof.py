@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Verify reviewed server execution links. Supply --log-dir for raw Linux trace replay."""
+"""Verify reviewed server execution links. Supply --log-dir for raw Linux trace replay.
+
+Use --additional --review DIR for a candidate from collect-consultation-proof.py
+--additional. After independent review, append the projection to the proof's
+additional array and its fingerprint to ADDITIONAL_PINS in the same change.
+"""
 import argparse
 from collections import defaultdict
 import hashlib
@@ -20,6 +25,11 @@ LINUX = "e00052ee33303bd00429de31b952dffd0961589230056167660f86b6fb4282ed"
 # Fingerprint the separate, independently reviewed supplemental receipt.
 # A successful --review is a candidate only. Pinning requires a code review.
 SUPPLEMENT = "507b1162160771300cfb66ba9eea29df42530675e16a347a797f8da2c33a44ee"
+ADDITIONAL_PINS = ()
+# Exact (tested commit, caller path) -> (reviewed current SHA-256, reviewer,
+# reason). A later edit needs fresh review. Never exempt YAML, Cargo, or the
+# test selectors. These approvals preserve historical execution links only.
+REVIEWED_DRIFT = {}
 CALLERS = {
     "crates/connect-service/src/canonical_consultation.rs",
     "crates/connect-service/src/canonical_consultation_return.rs",
@@ -30,6 +40,11 @@ CALLERS = {
     "crates/connect-store/src/transitions/consultation_owner.rs",
     "crates/connect-store/src/runtime_membership/topology/attempts/control.rs",
     "crates/connect-session-runtime/src/session/consultation.rs",
+}
+ADDITIONAL_CALLERS = CALLERS | {
+    "crates/connect-service/src/canonical_media/lifetime.rs",
+    "crates/connect-service/src/canonical_media/continuation_fixture.rs",
+    "crates/connect-service/src/canonical_native/worker.rs",
 }
 OBSERVED = {"ORCH-CONSULT/cancel-preparing", "ORCH-CONSULT/consult.refused",
             "ORCH-CONSULT/handoff-published", "ORCH-CONSULT/prepare-deadline-preparing",
@@ -59,7 +74,8 @@ def replay(directory, linux, live):
     raw = (directory / "results.json").read_bytes()
     require(digest(raw) == linux["report_sha256"], "Wrong Linux capture")
     report = json.loads(raw, object_pairs_hook=unique)
-    require(report["complete"] is True and report["build_exit"] == 0
+    require(report.get("case_set") == linux.get("case_set"), "Wrong consultation case set")
+    require(report["complete"] is True and "error" not in report and report["build_exit"] == 0
             and report["machine"] == "aarch64" and report["platform"].startswith("Linux-")
             and report["environment"]["RUST_LOG"] == COLLECTOR["TARGET"] + "=debug"
             and all(report[key] == linux[key] for key in ("commit", "inputs", "binaries", "platform")),
@@ -82,55 +98,85 @@ def replay(directory, linux, live):
         require(found == stored["decision_lines"], "Wrong decision attribution " + name)
 
 
-def sources_current(linux):
+def tested_digest(commit, path):
+    require(re.fullmatch("[0-9a-f]{40}", commit), "Invalid revision")
+    return digest(subprocess.check_output(["git", "show", commit + ":" + path], cwd=ROOT))
+
+
+def sources_current(linux, historical=True):
     inputs = {key: linux["inputs"][key] for key in ("Cargo.lock", "orchestration/connect.yaml")}
     for path, sha in {**inputs, **linux["sources"]}.items():
-        require(digest((ROOT / path).read_bytes()) == sha, "Stale consultation binding " + path)
+        current = digest((ROOT / path).read_bytes())
+        if current == sha:
+            continue
+        approval = REVIEWED_DRIFT.get((linux["commit"], path))
+        require(historical and path in ADDITIONAL_CALLERS and approval
+                and len(approval) == 3 and current == approval[0]
+                and all(text.strip() for text in approval[1:])
+                and tested_digest(linux["commit"], path) == sha,
+                "Stale consultation binding " + path)
 
 
-def supplemental_rows(linux, pending):
+def cohort(additional):
+    return ((COLLECTOR["ADDITIONAL"], ADDITIONAL_CALLERS) if additional
+            else (COLLECTOR["CASES"], CALLERS))
+
+
+def supplemental_rows(linux, pending, *, additional=False, historical=True):
     """Bind every decision to one exact compiled selector. Source paths are local."""
-    cases = COLLECTOR["CASES"]
+    cases, callers = cohort(additional)
+    require(linux.get("case_set") == ("additional" if additional else None), "Wrong consultation case set")
     expected = [(suite, selector) for suite in cases for selector in cases[suite]]
     require([(r["suite"], r["selector"]) for r in linux["runs"]] == expected,
             "Incomplete or duplicate consultation selectors")
-    require(set(linux["binaries"]) == cases.keys(), "Wrong compiled suites")
+    require(set(linux["binaries"]) == cases.keys()
+            and all(re.fullmatch("[0-9a-f]{64}", sha) for sha in linux["binaries"].values()),
+            "Wrong compiled suites")
     files = {str(COLLECTOR["TESTS"] / f"{suite}.rs") for suite in cases}
     additions = defaultdict(list)
     for run in linux["runs"]:
-        source = COLLECTOR["binding"](run["suite"], run["selector"])
+        source = COLLECTOR["binding"](run["suite"], run["selector"], cases)
         require(source == run["source"], "Wrong nested source or selector")
         files.add(source.split("#")[0])
         for row in run["decision_lines"]:
             if row in pending:
                 additions[row].append(source)
-    require(set(linux["sources"]) == files | CALLERS, "Wrong consultation source inventory")
-    sources_current(linux)
+    require(set(linux["sources"]) == files | callers, "Wrong consultation source inventory")
+    sources_current(linux, historical=historical)
     return dict(additions)
 
 
-def candidate(directory, live, pending):
+def candidate(directory, live, pending, *, additional=False):
     """Replay a complete capture before offering a redacted projection for review."""
     raw = (directory / "results.json").read_bytes()
     report = json.loads(raw, object_pairs_hook=unique)
     require(re.fullmatch("[0-9a-f]{40}", report["commit"]), "Invalid revision")
+    cases, callers = cohort(additional)
+    require(report.get("case_set") == ("additional" if additional else None), "Wrong consultation case set")
     require(sorted(pending) == report["open"], "Different Open consultation rows")
     build = ["cargo", "test", "--locked", "-p", "connect-server", "--features", "test-support",
              "--no-run", "--message-format=json"]
-    for suite in COLLECTOR["CASES"]:
+    for suite in cases:
         build.extend(["--test", suite])
     require(report["build"] == build, "Wrong cargo selection")
     linux = {key: report[key] for key in ("commit", "inputs", "platform", "sources", "binaries")}
     # The guest collected exact test hashes in a clean checkout. Bind the
     # corresponding caller sources to that commit, even if HEAD has moved.
-    for path in CALLERS:
-        original = subprocess.check_output(["git", "show", report["commit"] + ":" + path], cwd=ROOT)
-        linux["sources"][path] = digest(original)
+    require(set(linux["inputs"]) == {"Cargo.lock", "orchestration/connect.yaml",
+                                     "docs/developer/connect-contract-master.html"}, "Wrong captured inputs")
+    require(not callers.intersection(report["sources"]), "Unexpected caller in collected tests")
+    linux["sources"] = dict(report["sources"])
+    for path in callers:
+        linux["sources"][path] = tested_digest(report["commit"], path)
+    if additional:
+        linux["case_set"] = "additional"
     linux["report_sha256"] = digest(raw)
     linux["runs"] = [{key: run[key] for key in ("suite", "selector", "source", "decision_lines", "sha256")}
                      for run in report["runs"]]
-    additions = supplemental_rows(linux, pending)
-    require(additions == report["review_candidates"] and
+    additions = supplemental_rows(linux, pending, additional=additional, historical=False)
+    for path, sha in {**report["inputs"], **report["sources"]}.items():
+        require(tested_digest(report["commit"], path) == sha, "Wrong tested source " + path)
+    require(additions and additions == report["review_candidates"] and
             sorted(pending - additions.keys()) == report["unobserved"], "Wrong candidate mapping")
     replay(directory, linux, live)
     # The executable path in each exact command must be the one built by Cargo,
@@ -142,7 +188,7 @@ def candidate(directory, live, pending):
             continue
         target = event["target"]
         suite = target["name"]
-        if suite in COLLECTOR["CASES"] and "test" in target["kind"]:
+        if suite in cases and "test" in target["kind"]:
             require(suite not in binaries and event["profile"]["test"] is True and
                     target["src_path"].endswith(f'/{COLLECTOR["TESTS"]}/{suite}.rs'),
                     "Wrong executable target " + suite)
@@ -175,12 +221,19 @@ def verify(proof, live, directory=None):
     require(attributed == {row: rows[row] for row in OBSERVED}, "Wrong rule-to-test binding")
     commits = {row: linux["commit"] for row in OBSERVED}
     receipts = [linux]
-    if SUPPLEMENT is not None or "supplement" in proof:
-        supplement = proof.get("supplement")
-        require(fingerprint(supplement) == SUPPLEMENT, "Changed or unreviewed supplement")
+    extra_receipts = proof.get("additional", [])
+    require(isinstance(extra_receipts, list) and len(extra_receipts) == len(ADDITIONAL_PINS),
+            "Missing or unreviewed additional receipt")
+    for index, (supplement, pin) in enumerate(zip(
+            [proof.get("supplement"), *extra_receipts], [SUPPLEMENT, *ADDITIONAL_PINS], strict=True)):
+        require(fingerprint(supplement) == pin, "Changed or unreviewed supplement")
         extra = supplement["linux"]
-        additions = supplemental_rows(extra, live - rows.keys())
+        additions = supplemental_rows(extra, live - rows.keys(), additional=index > 0)
         require(additions and additions == supplement["rows"], "Wrong supplemental coverage")
+        require(all(run["decision_lines"].keys() <= live for run in extra["runs"]),
+                "Trace names an inactive consultation row")
+        require(all(extra["report_sha256"] != other["report_sha256"] for other in receipts),
+                "Duplicate Linux capture")
         rows = {**rows, **additions}
         commits.update(dict.fromkeys(additions, extra["commit"]))
         receipts.append(extra)
@@ -201,14 +254,17 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--review", type=Path, help="Print a candidate receipt for review. Never accepts evidence.")
     mode.add_argument("--log-dir", type=Path, help="Exported directory from collect-consultation-proof.py")
+    parser.add_argument("--additional", action="store_true", help="Review the separate follow-up case set")
     args = parser.parse_args()
+    if args.additional and not args.review:
+        parser.error("--additional requires --review DIR. --log-dir identifies pinned receipts by digest.")
     model = json.loads((ROOT / "orchestration/connect.yaml").read_text())
     retired = json.loads((ROOT / "orchestration/superseded-v2-rows.json").read_text())
     live = {r["id"] for r in model["transitions"] if "Session.consultation" in {*r["from"], *r["assign"]}}
     live -= set(retired["history_only"]) | {r["id"] for r in retired["rows"]}
     rows, observed = bindings(live, args.log_dir)
     if args.review:
-        proposal = candidate(args.review, live, live - rows.keys())
+        proposal = candidate(args.review, live, live - rows.keys(), additional=args.additional)
         print(json.dumps(proposal, indent=2, sort_keys=True))
         raise SystemExit(0)
     mode = "Replayed exported logs" if args.log_dir else "Checked pinned links only"
