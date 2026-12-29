@@ -133,7 +133,7 @@ impl Service {
     ) -> Result<(OperationRecord, connect_store::PeerSessionProjection)> {
         let runtime = self.canonical_runtime.get().ok_or_else(Error::storage)?;
         let result = runtime
-            .run_member_command(credential, request, authority, pending, current)
+            .run_member_command(credential, request, authority, pending, current, false)
             .await?;
         Ok(result)
     }
@@ -864,6 +864,7 @@ impl crate::canonical_runtime::Runtime {
         authority: Option<StoreInvocationAuthority>,
         pending: Option<PendingInvitation>,
         current: impl Fn() -> bool + Send + Sync + 'static,
+        routed: bool,
     ) -> Result<(OperationRecord, connect_store::PeerSessionProjection)> {
         request.normalize()?;
         let runtime = self;
@@ -872,6 +873,14 @@ impl crate::canonical_runtime::Runtime {
         let signed = authority.is_some();
         let checked = request.clone();
         let proof = tokio::task::spawn_blocking(move || {
+            if routed {
+                if signed {
+                    return Err(Error::forbidden());
+                }
+                return store
+                    .admit_routed_session(&credential, &checked)
+                    .map(Arc::new);
+            }
             let peer = authority
                 .as_ref()
                 .map(|a| a.peer_guard().ok_or_else(Error::forbidden))
@@ -978,7 +987,8 @@ impl crate::canonical_runtime::Runtime {
                         admission,
                         request,
                         task,
-                        move || !stop.is_cancelled() && check.current() && current(),
+                        check.routed_shutdown(),
+                        move || !stop.is_cancelled() && check.issue_current() && current(),
                         move |slot, decision, seq| {
                             host.dispatch(slot, decision);
                             if let Some((runtime, scheduled)) = policy {

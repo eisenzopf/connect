@@ -534,7 +534,7 @@ impl Writer {
         current: impl Fn() -> bool + Send + Sync + 'static,
         publish: impl FnOnce(SlotRef, Decision, i64) + Send + 'static,
     ) -> crate::back_reference::Work<'_, Result<Outcome, Refusal>> {
-        self.execute_with_task(admission, request, None, current, publish)
+        self.execute_with_task(admission, request, None, false, current, publish)
     }
 
     pub(crate) fn execute_with_task(
@@ -542,6 +542,7 @@ impl Writer {
         admission: Admission,
         request: Request,
         mut task: Option<Box<connect_store::RuntimeTaskSession>>,
+        routed_shutdown: bool,
         current: impl Fn() -> bool + Send + Sync + 'static,
         publish: impl FnOnce(SlotRef, Decision, i64) + Send + 'static,
     ) -> crate::back_reference::Work<'_, Result<Outcome, Refusal>> {
@@ -793,6 +794,7 @@ impl Writer {
                                 &stamp,
                                 &retained,
                                 &body.request,
+                                routed_shutdown,
                                 self.clock,
                                 &self.journal,
                                 &mut fact,

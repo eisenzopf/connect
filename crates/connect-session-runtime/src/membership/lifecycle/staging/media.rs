@@ -125,6 +125,28 @@ impl Session {
         actor: &Actor,
         expected: Option<u64>,
     ) -> Result<EndTurn, Refusal> {
+        self.reserve_owned_end(stamp, actor, expected, None)
+    }
+
+    /// The installed host holds the original route and its current grant.
+    /// The staged ticket pins the owner, attempt and immutable command digest.
+    pub fn reserve_staged_shutdown(
+        &mut self,
+        stamp: &MembershipStamp,
+        actor: &Actor,
+        expected: Option<u64>,
+        original: &str,
+    ) -> Result<EndTurn, Refusal> {
+        self.reserve_owned_end(stamp, actor, expected, Some(original))
+    }
+
+    fn reserve_owned_end(
+        &mut self,
+        stamp: &MembershipStamp,
+        actor: &Actor,
+        expected: Option<u64>,
+        shutdown: Option<&str>,
+    ) -> Result<EndTurn, Refusal> {
         self.with_membership(|owner, s| {
             if stamp.issuer() != &actor.identity
                 || s.owner_tick() >= stamp.deadline()
@@ -137,9 +159,7 @@ impl Session {
             let authorized = live.actor(actor).is_some_and(|id| {
                 live.state_of(id) == Some(PresenceState::Accepted) || live.is_manager(actor)
             });
-            let turn = s
-                .model()
-                .session_end(from, authorized, expected, live.revision())?;
+            let revision = live.revision();
             let proposal = owner.exact(stamp)?;
             proposal.check_base(s)?;
             if proposal.submitted
@@ -153,6 +173,22 @@ impl Session {
             if proposal.issuing_end {
                 return Err(Refusal::Unavailable);
             }
+            let turn = if let Some(original) = shutdown {
+                if !authorized {
+                    return Err(Refusal::Forbidden);
+                }
+                if expected != Some(revision) {
+                    return Err(Refusal::StaleRevision);
+                }
+                let correlated = stamp.original().id.as_str() == original
+                    && proposal.decision.intent.as_ref().is_some_and(|i| {
+                        i.original == stamp.original().id && i.base_revision == revision
+                    });
+                s.model().routed_shutdown(from, correlated)?
+            } else {
+                s.model()
+                    .session_end(from, authorized, expected, revision)?
+            };
             proposal.issuing_end = true;
             Ok(turn)
         })

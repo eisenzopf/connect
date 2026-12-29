@@ -398,3 +398,104 @@ async fn one_call_starts_one_assistant_leg_and_asks_no_host_to_dial_out() {
     assert_eq!(resolved.assistant_identity_id, f.bot);
     assert_eq!(resolved.assistant_id, f.route.target);
 }
+
+/// Follow both callers all the way to the live owner. The operation ID and
+/// reason are deliberately identical to those the route would choose.
+#[cfg(feature = "test-support")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_routed_shutdown_selects_the_shutdown_row_and_replay_never_joins_twice() {
+    use connect_protocol::session_control::{Action, Request};
+    let f = Fixture::new(Limits::default()).await;
+    let public = f.invite("public-end").unwrap().session.id;
+    let routed = f.invite("shutdown").unwrap().session.id;
+    let mut rows = f.service.session_end_rows_for_test().unwrap();
+    let end = |sid: &str| Operation::SessionControl {
+        request: Request {
+            operation_id: format!("route-end-{sid}"),
+            conversation_id: f.room.clone(),
+            session_id: sid.into(),
+            expected_revision: Some(
+                f.store
+                    .session_view(&f.caller.id, &f.room, sid)
+                    .unwrap()
+                    .topology_revision,
+            ),
+            by_participant: None,
+            action: Action::End {
+                reason_code: 0,
+                reason: "server-shutdown".into(),
+            },
+        },
+    };
+    let saved = f.commits();
+    let error = f
+        .service
+        .execute(f.messaging.id.clone(), end(&routed))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "forbidden");
+    assert!(rows.try_recv().is_err());
+    assert_eq!(f.commits(), saved);
+
+    let public_end = end(&public);
+    let first = f
+        .service
+        .execute(f.caller.id.clone(), public_end.clone())
+        .await
+        .unwrap();
+    assert!(matches!(&first, Outcome::SessionControl(result) if result.session.state == "ended"));
+    assert_eq!(rows.try_recv().unwrap(), (public, "ORCH-END/session.end"));
+    let saved = f.commits();
+    assert_eq!(
+        f.service
+            .execute(f.caller.id.clone(), public_end)
+            .await
+            .unwrap(),
+        first
+    );
+    assert_eq!(f.commits(), saved);
+    assert!(!f.drained());
+
+    let ended = f
+        .store
+        .end_routed_inbound_session(&routed, "server-shutdown")
+        .unwrap();
+    assert_eq!(ended.state, "ended");
+    assert_eq!(ended.ended_reason.as_deref(), Some("server-shutdown"));
+    assert_eq!(
+        rows.try_recv().unwrap(),
+        (routed.clone(), "ORCH-END/shutdown")
+    );
+    assert!(f.drained());
+    let saved = f.commits();
+    assert_eq!(
+        f.store
+            .end_routed_inbound_session(&routed, "media-leg-ended")
+            .unwrap(),
+        ended
+    );
+    assert_eq!(f.commits(), saved);
+    assert!(rows.try_recv().is_err());
+
+    // A physical loss that wins first keeps its own original on shutdown.
+    let lost = f.invite("media-end").unwrap().session.id;
+    let original = f
+        .store
+        .end_routed_inbound_session(&lost, "media-leg-ended")
+        .unwrap();
+    assert_eq!(original.ended_reason.as_deref(), Some("media-leg-ended"));
+    assert_eq!(
+        rows.try_recv().unwrap(),
+        (lost.clone(), "ORCH-END/session.end")
+    );
+    let saved = f.commits();
+    assert_eq!(
+        f.store
+            .end_routed_inbound_session(&lost, "server-shutdown")
+            .unwrap(),
+        original
+    );
+    assert_eq!(f.commits(), saved);
+    assert!(rows.try_recv().is_err());
+    assert!(f.drained());
+}

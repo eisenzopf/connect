@@ -46,6 +46,15 @@ pub fn grace(
     event: engagement::Event,
     inputs: &engagement::GuardValues,
 ) -> Result<GraceChange, Refusal> {
+    grace_with_row(state, event, inputs).map(|(change, _)| change)
+}
+
+/// Return the same decision with the exact selected v3 transition identifier.
+pub fn grace_with_row(
+    state: Engagement,
+    event: engagement::Event,
+    inputs: &engagement::GuardValues,
+) -> Result<(GraceChange, &'static str), Refusal> {
     let (next, step) = engagement::step(
         engagement::State {
             session_engagement: state,
@@ -65,4 +74,5 @@ pub fn grace(
         }
         _ => Err(Refusal::OutOfState),
     }
+    .map(|change| (change, step.id))
 }

@@ -161,6 +161,7 @@ impl Runtime {
                         None,
                         None,
                         || true,
+                        true,
                     ))?;
                     Ok((record, current.session))
                 };

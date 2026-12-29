@@ -283,23 +283,27 @@ impl Index {
         &self,
         credential: &str,
         request: &Request,
-        generation: &Generation,
-    ) -> Result<bool> {
+        tenant: &str,
+    ) -> Result<Option<Generation>> {
         if !matches!(&request.action, Action::End { reason, .. } if reason == "server-shutdown") {
-            return Ok(false);
+            return Ok(None);
         }
         let index = self.0.get().ok_or_else(Error::forbidden)?;
         let entries = index.directory.read().map_err(|_| Error::storage())?;
         let sid = &request.session_id;
+        let Some(route) = entries.bindings.routes.get(sid) else {
+            return Ok(None);
+        };
+        if route.credential != credential || route.end.as_deref() != Some(request) {
+            return Ok(None);
+        }
         let session = entries.attached(sid)?;
-        if !generation.same(&session.generation) {
+        if session.tenant != tenant
+            || session.view.session.conversation_id != request.conversation_id
+        {
             return Err(Error::forbidden());
         }
-        Ok(entries
-            .bindings
-            .routes
-            .get(sid)
-            .is_some_and(|r| r.credential == credential && r.end.as_deref() == Some(request)))
+        Ok(Some(session.generation.clone()))
     }
 
     /// A writer can suspend a live projection while applying an observation.

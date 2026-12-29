@@ -17,6 +17,8 @@ pub struct RuntimeSessionAdmission {
     credential: RuntimeCredentialWitness,
     // Immutable issuance facts, separate from the public projection.
     codec: Option<Arc<(Request, Actor)>>,
+    // Populated only for the original shutdown selected by the routed adapter.
+    shutdown: Option<crate::runtime_membership::Generation>,
     _fences: Arc<AuthorityGuardSet>,
 }
 
@@ -33,6 +35,20 @@ impl RuntimeSessionAdmission {
             && self.credential.current()
             && self.directory.current()
             && self.gateway.as_ref().is_none_or(|g| g.current())
+    }
+
+    /// The generation binds physical issue only. A successful End retires
+    /// that generation and must still disclose its receipt to a current caller.
+    pub fn routed_shutdown(&self) -> bool {
+        self.shutdown.is_some()
+    }
+
+    pub fn issue_current(&self) -> bool {
+        self.current()
+            && self
+                .shutdown
+                .as_ref()
+                .is_none_or(|generation| generation.current())
     }
 
     pub fn directory(&self) -> RuntimeSessionDirectory {
@@ -90,6 +106,7 @@ impl RuntimeSessionAdmission {
             gateway,
             credential,
             codec,
+            shutdown: None,
             _fences: fences,
         };
         if !admission.current() {
@@ -292,6 +309,24 @@ impl Store {
             guard
         };
         RuntimeSessionAdmission::bind(directory, &metadata, witness, guard, gateway, request, None)
+    }
+
+    /// Trusted adapter ingress only. A normal client cannot claim a server
+    /// shutdown by copying the reason, Session or operation ID.
+    pub fn admit_routed_session(
+        &self,
+        credential: &str,
+        request: &Request,
+    ) -> Result<RuntimeSessionAdmission> {
+        let mut proof = self.admit_runtime_session(credential, request, None)?;
+        if matches!(request.action, Action::End { .. }) {
+            proof.shutdown = self.require_runtime_owner()?.memberships.routed_shutdown(
+                credential,
+                request,
+                &proof.tenant,
+            )?;
+        }
+        Ok(proof)
     }
 
     pub fn admit_runtime_session(

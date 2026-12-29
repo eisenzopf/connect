@@ -16,7 +16,6 @@ pub struct RuntimeSessionEnd {
     actor: Actor,
     guard: Arc<AuthorityGuardSet>,
     scope: crate::runtime_membership::EndScope,
-    routed_shutdown: bool,
     request: Request,
     principal: durable::PrincipalKey,
     digest: [u8; 32],
@@ -82,12 +81,7 @@ impl Store {
         let digest = durable::session_end_digest(
             &serde_json::to_vec(&request).map_err(|_| Error::storage())?,
         );
-        let routed_shutdown =
-            owner
-                .memberships
-                .routed_shutdown(credential, &request, &scope.generation)?;
         Ok(RuntimeSessionEnd {
-            routed_shutdown,
             owner,
             store: self.clone(),
             actor: meta.actor,
@@ -126,9 +120,6 @@ impl RuntimeSessionEnd {
     }
     pub fn session(&self) -> &SessionView {
         &self.scope.view.session
-    }
-    pub fn routed_shutdown(&self) -> bool {
-        self.routed_shutdown
     }
     pub fn reconnecting(&self) -> bool {
         self.scope.reconnecting

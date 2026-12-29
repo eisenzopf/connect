@@ -42,6 +42,8 @@ pub(crate) struct Host {
     pub(super) closes: std::sync::RwLock<HashMap<String, close_journal::Record>>,
     pub(super) close_receipts: AtomicU64,
     ready: OnceCell<()>,
+    #[cfg(feature = "test-support")]
+    end_rows: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<(String, &'static str)>>,
     #[cfg(test)]
     pub(super) silenced: std::sync::atomic::AtomicUsize,
     /// A test holds back the renewal, so that only a request can publish.
@@ -235,6 +237,7 @@ impl Host {
         stamp: &MembershipStamp,
         admission: &Admission,
         request: &Request,
+        routed_shutdown: bool,
         clock: Instant,
         journal: &Durable,
         fact: &mut Fact,
@@ -296,12 +299,24 @@ impl Host {
                 }
                 // Read the holders in the same turn that reserves the end:
                 // from here no device can attach until the end settles.
-                let reserved =
-                    s.reserve_staged_end(stamp, &admission.actor, request.expected_revision);
+                let reserved = if routed_shutdown {
+                    s.reserve_staged_shutdown(
+                        stamp,
+                        &admission.actor,
+                        request.expected_revision,
+                        &request.operation_id,
+                    )
+                } else {
+                    s.reserve_staged_end(stamp, &admission.actor, request.expected_revision)
+                };
                 (reserved.map(|turn| (turn, s.attachment_ids())), Vec::new())
             })
             .map_err(|_| Refusal::Unavailable)??;
         let (turn, attached) = turn;
+        #[cfg(feature = "test-support")]
+        if let Some(rows) = self.end_rows.get() {
+            let _ = rows.send((request.session_id.clone(), turn.selected_row()));
+        }
         // Record what physically holds this Session in the signed attempt, so
         // a restart settles it only by the rule of the row it settles.
         let release = {
@@ -1184,3 +1199,23 @@ impl Server {
 #[cfg(test)]
 #[path = "host/tests.rs"]
 mod tests;
+
+#[cfg(feature = "test-support")]
+impl crate::Service {
+    /// One observer per installation. Capture actual successful reservations,
+    /// before any journal or join result, without a process-global subscriber.
+    pub fn session_end_rows_for_test(
+        &self,
+    ) -> Option<tokio::sync::mpsc::UnboundedReceiver<(String, &'static str)>> {
+        let writer = self
+            .canonical_runtime
+            .get()?
+            .session_owner
+            .get()?
+            .membership
+            .get()?;
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        writer.host.end_rows.set(sender).ok()?;
+        Some(receiver)
+    }
+}
