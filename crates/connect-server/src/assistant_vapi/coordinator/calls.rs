@@ -26,6 +26,36 @@ pub(super) struct Assistant {
     pub cleanup: Arc<AtomicBool>,
 }
 
+/// Split the assistant's own group into those who have a connection now and
+/// those who have none. Only names of the group go in, so a member of the
+/// Session outside it is never listened to, whatever connections exist.
+fn audible_now(group: Vec<String>, connected: impl Fn(&str) -> bool) -> (Vec<String>, Vec<String>) {
+    group.into_iter().partition(|member| connected(member))
+}
+
+#[cfg(test)]
+mod audible_tests {
+    use super::audible_now;
+
+    #[test]
+    fn only_members_of_the_group_are_listened_to() {
+        // "outsider" has a connection and is not in the assistant's group.
+        let connected = ["outsider", "anna"];
+        let group = vec!["anna".to_owned(), "ben".to_owned()];
+        let (heard, quiet) = audible_now(group, |p| connected.contains(&p));
+        assert_eq!(heard, ["anna"]);
+        assert_eq!(quiet, ["ben"]);
+    }
+
+    #[test]
+    fn a_group_nobody_of_which_is_connected_hears_nobody() {
+        let connected = ["outsider"];
+        let (heard, quiet) = audible_now(vec!["anna".to_owned()], |p| connected.contains(&p));
+        assert!(heard.is_empty());
+        assert_eq!(quiet, ["anna"]);
+    }
+}
+
 /// The people of a call's group whom it cannot hear yet.
 struct Quiet {
     participants: Vec<String>,
@@ -255,7 +285,7 @@ impl Assistant {
                 .service
                 .store
                 .session_sources(&self.conversation, &self.session)?;
-            let (heard, quiet): (Vec<_>, Vec<_>) = others.into_iter().partition(|p| sources.has(p));
+            let (heard, quiet) = audible_now(others, |p| sources.has(p));
             drop(selected); // No media/context reader may cover a stream mutation.
             if heard.is_empty() {
                 if !std::mem::replace(&mut told, true) {
@@ -359,7 +389,12 @@ impl Assistant {
             selected,
             self.target.profile.clone(),
             self.secrets.clone(),
-            Some(NativePeer::returning(audio, back, renew.clone())),
+            Some(NativePeer::returning(
+                audio,
+                back,
+                renew.clone(),
+                self.stop.clone(),
+            )),
         )
         .await;
         let mut ready = false;

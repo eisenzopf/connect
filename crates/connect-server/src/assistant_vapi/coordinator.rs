@@ -276,6 +276,7 @@ impl SessionInitializer for PublicVapiCoordinator {
                 cleanup: cleanup.clone(),
             };
             let mut work = Box::pin(assistant.run());
+            let mut ended = false;
             let result = tokio::select! {
                 biased;
                 departure = join.departed() => {
@@ -283,6 +284,10 @@ impl SessionInitializer for PublicVapiCoordinator {
                     // Never drop the task while it owns an external call. A
                     // committed leave may race the old media read's refusal.
                     let result = (&mut work).await;
+                    // A Session that ended for everybody took nothing from
+                    // the assistant alone. It is an ordinary end, like a leave.
+                    ended = join.session_ended();
+                    let departure = if ended { Ok(()) } else { departure };
                     match (departure, result) {
                         (Err(loss), Ok(())) => Err(loss),
                         (Ok(()), Err(error))
@@ -305,6 +310,7 @@ impl SessionInitializer for PublicVapiCoordinator {
                 &reported.0,
                 &reported.1,
                 result.as_ref().err().map(|e| e.code.as_str()),
+                ended,
             );
             state.send_replace(AssistantVapiStatus::Stopped {
                 problem: result.as_ref().err().map(|e| e.code.clone()),

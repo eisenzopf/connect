@@ -211,13 +211,18 @@ async fn nobody_ever_speaks_and_the_wait_ends_with_the_session() {
         })
         .await
         .unwrap();
-    // An ended Session takes the assistant's place in it away. The word for
-    // that end is the same as for a call that was running.
-    stopped(&host, &r.cid, &a, Duration::from_secs(10)).await;
+    // A Session that ended for everybody is an ordinary end.
+    let problem = stopped(&host, &r.cid, &a, Duration::from_secs(10)).await;
     assert_eq!(a.provider.creates(), 0);
     let lines = logs::of(&r.cid);
+    assert_eq!(problem, None, "{lines:?}");
     assert_eq!(told(&r.cid, "Hosted assistant step failed"), 0, "{lines:?}");
-    assert_eq!(told(&r.cid, "Hosted assistant stopped"), 1, "{lines:?}");
+    let end = lines
+        .iter()
+        .find(|line| field(line, "message") == "Hosted assistant stopped")
+        .unwrap_or_else(|| panic!("{lines:?}"));
+    assert_eq!(field(end, "reason"), "session-ended");
+    assert_eq!(field(end, "level"), "INFO");
     let people = connections(&r.f, &r.f.client.credential, &r.cid).await;
     assert!(
         people.values().all(|state| state != "ready"),
@@ -226,5 +231,68 @@ async fn nobody_ever_speaks_and_the_wait_ends_with_the_session() {
     ai.close();
     r.host.close();
     r.guest.close();
+    r.f.server.shutdown().await.unwrap();
+}
+
+/// Somebody the call already hears drops their connection and comes back on
+/// a new one. They were in the call, so the same provider call goes on and
+/// hears them again. A device that comes and goes never costs a new call.
+#[tokio::test]
+async fn somebody_who_comes_back_on_a_new_connection_keeps_the_same_call() {
+    let mut r = room(guest_scope(), vec![]).await;
+    let call = establish_call(&mut r).await;
+    let a = add_assistant(&mut r, assistant_scope()).await;
+    let host = host_assistant(&r.f, &a);
+    let mut ai = CanonicalClient::open(a.config.clone()).await.unwrap();
+    assert_eq!(
+        join(&mut r, &a, &mut ai, &host).await,
+        AssistantVapiStatus::ContextReady
+    );
+    assert!(
+        feed_until_heard(
+            &r.guest,
+            call.guest_handle,
+            &a.provider,
+            1_000,
+            Duration::from_secs(8)
+        )
+        .await,
+        "the call hears the person before they drop"
+    );
+    r.guest.close();
+    let mut back = CanonicalClient::open(r.guest_config.clone()).await.unwrap();
+    let again = offer_connection(
+        &mut back,
+        &r.cid,
+        "guest-conn-2",
+        "guest-offer-2",
+        "guest-voice-2",
+    )
+    .await;
+    assert!(
+        feed_until_heard(
+            &back,
+            again.handle(),
+            &a.provider,
+            1_000,
+            Duration::from_secs(8)
+        )
+        .await,
+        "the same call hears the person who came back: {:?}",
+        logs::of(&r.cid)
+    );
+    assert_eq!(
+        (a.provider.creates(), a.provider.ends()),
+        (1, 0),
+        "a returning device caused another provider call: {:?}",
+        logs::of(&r.cid)
+    );
+    assert_eq!(
+        host.status(&r.cid, SESSION, &a.identity, a.epoch),
+        Some(AssistantVapiStatus::ContextReady)
+    );
+    back.close();
+    ai.close();
+    r.host.close();
     r.f.server.shutdown().await.unwrap();
 }

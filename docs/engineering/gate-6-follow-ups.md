@@ -170,6 +170,13 @@ Store unit tests ported off the old device-move set-up (28 December)
 - A warning in the server's status before a phone's route account expires.
 - `connect setup demo` and the documented `connect voice-route` refuse on a current installation.
 - The wording of the release notice; the list of public error codes.
+- Hosted assistant: text written in the conversation during a call reaches the running provider
+  call (today a call gets the text that exists when it is created; the lower-level update exists and
+  has no caller in the server). Two tests of the assistant group stay red and named until then:
+  `the_same_call_goes_on_when_someone_leaves` and `two_people_who_join_together_get_one_new_call`.
+- Hosted assistant: somebody whose sound arrives later is added to the running provider call in
+  place (today the call is renewed, so two people who connect one after the other cost two provider
+  calls).
 
 ## After the gate
 

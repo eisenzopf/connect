@@ -93,6 +93,9 @@ struct NativePeer {
     /// Asks a running call to end so that another one follows through this
     /// peer. Only a call that gives its peer back listens to it.
     renew: CancellationToken,
+    /// The stop of the job that owns this peer. It ends a wait before the
+    /// call exists; the call itself has its own stop.
+    stop: CancellationToken,
 }
 struct Returned {
     audio: PublicNativeAudio,
@@ -105,17 +108,20 @@ impl NativePeer {
             audio,
             back: None,
             renew: CancellationToken::new(),
+            stop: CancellationToken::new(),
         }
     }
     fn returning(
         audio: PublicNativeAudio,
         back: oneshot::Sender<Returned>,
         renew: CancellationToken,
+        stop: CancellationToken,
     ) -> Self {
         Self {
             audio,
             back: Some(back),
             renew,
+            stop,
         }
     }
     /// True when the peer was handed over, or closed and drained.
@@ -219,6 +225,10 @@ impl AssistantVapiContextSession {
             let timing = profile.context_timing;
             // A call that gives its peer back can be tried again by its job.
             let repeatable = peer.as_ref().is_some_and(|peer| peer.back.is_some());
+            let stopped = peer
+                .as_ref()
+                .map(|peer| peer.stop.clone())
+                .unwrap_or_default();
             let context = match async {
                 validation?;
                 let (result, mut wake) = tokio::task::spawn_blocking(move || {
@@ -232,9 +242,16 @@ impl AssistantVapiContextSession {
                     // Somebody else's step holds this Conversation and nothing
                     // was reserved. Its release is the event to go on at.
                     Err(e) if repeatable && e.code == "authority-busy" && wake.blocked() => {
-                        match tokio::time::timeout(Duration::from_secs(5), wake.released()).await {
-                            Ok(_) => Err(problem_error(ADMISSION_RELEASED)),
-                            Err(_) => Err(e),
+                        // A bounded wait: the release, the job's stop, or 5 s.
+                        tokio::select! {
+                            biased;
+                            _ = stopped.cancelled() => Err(e),
+                            released = tokio::time::timeout(ADMISSION_WAIT, wake.released()) => {
+                                match released {
+                                    Ok(_) => Err(problem_error(ADMISSION_RELEASED)),
+                                    Err(_) => Err(e),
+                                }
+                            }
                         }
                     }
                     result => result,
@@ -396,6 +413,8 @@ impl Drop for AssistantVapiContextSession {
 /// A call could not start because another step held its Conversation, and
 /// that step has finished since. Nothing was reserved or sent.
 const ADMISSION_RELEASED: &str = "assistant-admission-released";
+/// Longest wait for that step to finish.
+const ADMISSION_WAIT: Duration = Duration::from_secs(5);
 /// A call ended because its job asked for another one through the same peer.
 const RENEWED: &str = "assistant-call-renewed";
 fn problem_error(code: &str) -> Error {

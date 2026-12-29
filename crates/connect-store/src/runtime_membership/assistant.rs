@@ -13,6 +13,9 @@ pub struct AssistantJoin {
     accepted_at_revision: u64,
     claimed: AtomicBool,
     left: AtomicBool,
+    /// The whole Session was ending when this appearance ended. Nothing was
+    /// taken from the assistant alone.
+    ended: AtomicBool,
     lifetime: Generation,
 }
 
@@ -45,6 +48,12 @@ impl AssistantJoin {
 
     pub fn current(&self) -> bool {
         self.lifetime.current()
+    }
+
+    /// After `departed`: the Session itself was ending, for everybody. This
+    /// names the kind of end only and grants nothing.
+    pub fn session_ended(&self) -> bool {
+        self.ended.load(Ordering::Acquire)
     }
 
     /// A normal Session leave retains the exact conversation membership.
@@ -151,6 +160,7 @@ impl Session {
                     accepted_at_revision: self.view.session.topology_revision,
                     claimed: AtomicBool::new(false),
                     left: AtomicBool::new(false),
+                    ended: AtomicBool::new(false),
                     lifetime: Generation::default(),
                 }));
             }
@@ -203,6 +213,11 @@ impl Store {
         session.closing_hosts.store(true, Ordering::Release);
         for member in session.original.values() {
             if let Some(join) = member.assistant.get() {
+                // Only the end of the whole Session fences its hosts. Say so
+                // before the waiters wake, unless this place was lost before.
+                if join.current() {
+                    join.ended.store(true, Ordering::Release);
+                }
                 retired.invalidate(&join.lifetime);
             }
         }

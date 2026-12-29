@@ -74,13 +74,17 @@ creates no provider call. The publication of the first connection is the event
 it goes on at; nothing is asked again on a timer, and the wait ends when the
 assistant leaves or its Session ends. When a member of the call's group gets
 their first connection during a call, that call ends as for somebody who
-joined and the next one hears them too. People who are still connecting hold
+joined and the next one hears them too, so two people who connect one after
+the other cost two provider calls. Somebody the call already hears who drops
+and comes back on a new connection stays in the same call. People who are still connecting hold
 the Conversation for moments; a call that finds it held is tried again after
-that step has finished, at most eight times.
+that step has finished, at most eight times and five seconds each; the
+job's stop ends that wait at once.
 
 When a hosted assistant's work stops, the server writes one line with target
 `connect_server::assistant_vapi`: `Hosted assistant stopped` with a closed
-`reason` word (`finished` for an assistant that left), and before it
+`reason` word (at info level `finished` for an assistant that left and
+`session-ended` for a Session that ended for everybody), and before it
 `Hosted assistant step failed` with the `step` (`native-peer`, `selection`,
 `preparation`, `provider-context`, `provider-call` or `cleanup`). A line never
 carries the provider's text, an address, a provider reference or a key. An AI
