@@ -220,6 +220,7 @@ async fn setup() -> Setup {
         accounts: vec![MessageAccount {
             connector: "local-contributor".into(),
             secret_reference: "isolated-fixture-key".into(),
+            receive_only: false,
         }],
         endpoints: vec![ProviderMessageEndpoint {
             route_id: "contributed-route".into(),

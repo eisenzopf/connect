@@ -648,14 +648,8 @@ async fn main() -> Result<()> {
             }
         },
         Command::Serve { config, http_bind } => {
-            let mut config = connect_server::canonical::CanonicalServerConfig::load(&config)?;
-            if let Some(address) = http_bind {
-                config.http_bind = Some(address);
-            }
-            connect_server::cli::serve::run_canonical(
-                connect_server::canonical::RunningCanonicalServer::start(config).await?,
-            )
-            .await?;
+            connect_server::cli::serve::serve_canonical(&config, http_bind, Default::default())
+                .await?;
         }
         Command::TaskDiagnostics(arguments) => arguments.execute().await?,
         Command::Health { config } | Command::Diagnostics { config } => {

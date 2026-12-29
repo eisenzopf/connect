@@ -117,6 +117,32 @@ impl Worker {
         authority: Option<Arc<dyn crate::SmsPolicy>>,
         expire: bool,
     ) -> anyhow::Result<Self> {
+        Self::with_configured_accounts(
+            service,
+            drivers,
+            operator,
+            bindings,
+            routes,
+            authority,
+            expire,
+            &Default::default(),
+        )
+        .await
+    }
+    /// The same, with the connectors whose account the operator marked as
+    /// receive-only. Such a connector must receive and must not be able to
+    /// send; every other connector must be able to send.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn with_configured_accounts(
+        service: Arc<Service>,
+        drivers: Vec<Arc<dyn Connector>>,
+        operator: String,
+        bindings: Vec<connect_store::ProviderMessageEndpoint>,
+        routes: Vec<connect_store::Route>,
+        authority: Option<Arc<dyn crate::SmsPolicy>>,
+        expire: bool,
+        receive_only: &std::collections::BTreeSet<String>,
+    ) -> anyhow::Result<Self> {
         anyhow::ensure!(
             routes.len() <= bindings.len()
                 && routes.iter().enumerate().all(|(i, r)| r.enabled
@@ -136,13 +162,25 @@ impl Worker {
                 seen.insert(driver.name().to_owned()),
                 "One message account per connector must be selected explicitly"
             );
-            anyhow::ensure!(
-                driver.manifest().messaging
-                    && driver.manifest().operations.contains(
-                        &connect_connector_api::manifest::ConnectorOperation::MessageSend
-                    ),
-                "Canonical message routes require sending capability"
-            );
+            let manifest = driver.manifest();
+            let sends = manifest
+                .operations
+                .contains(&connect_connector_api::manifest::ConnectorOperation::MessageSend);
+            if receive_only.contains(driver.name()) {
+                anyhow::ensure!(
+                    manifest.messaging
+                        && !sends
+                        && manifest.operations.contains(
+                            &connect_connector_api::manifest::ConnectorOperation::MessageReceive
+                        ),
+                    "A receive-only message account requires a connector that receives and cannot send"
+                );
+            } else {
+                anyhow::ensure!(
+                    manifest.messaging && sends,
+                    "Canonical message routes require sending capability"
+                );
+            }
         }
         for p in &bindings {
             let driver = drivers
