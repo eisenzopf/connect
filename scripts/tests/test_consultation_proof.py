@@ -209,7 +209,7 @@ class ConsultationProof(unittest.TestCase):
                 if row == asked:
                     line = line.replace("asked=false", "asked=true")
                 block.append(line)
-            raw = LOG.replace("example", selector).replace(template, "\n".join(block))
+            raw = LOG.replace("example", selector).replace(LOG.splitlines()[6], "\n".join(block))
             return collector["decisions"](raw, selector, live, revoked=True, seen=seen)
 
         seen = set()
