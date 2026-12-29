@@ -192,12 +192,12 @@
     }
   },
   "component_totals": {
-    "links": 228,
-    "selectors": 226,
+    "links": 230,
+    "selectors": 228,
     "observed": 217,
     "passed": 211,
     "failed": 6,
-    "unrun": 9,
+    "unrun": 11,
     "pass_roles": {
       "positive": 26,
       "refusal": 26,
@@ -4236,10 +4236,30 @@
         {
           "role": "supplemental",
           "program": "behaviour_telephone",
+          "selector": "telephone::telephone_after_move::tones_keyed_on_the_phone_reach_the_other_person_after_the_move",
+          "path": "crates/connect-server/tests/behaviour/telephone_after_move.rs",
+          "result": "Unrun",
+          "source_sha256": "fb5e23bcf81646acca98e17013116f1ed9f4a7b58b247d336dbfb33ca1a20ec7",
+          "run": null,
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::tones_keyed_on_the_phone_reach_the_other_person_after_the_move --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "behaviour_telephone",
+          "selector": "telephone::telephone_after_move::a_moved_phone_without_send_permission_cannot_publish_a_tone",
+          "path": "crates/connect-server/tests/behaviour/telephone_after_move.rs",
+          "result": "Unrun",
+          "source_sha256": "fb5e23bcf81646acca98e17013116f1ed9f4a7b58b247d336dbfb33ca1a20ec7",
+          "run": null,
+          "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::a_moved_phone_without_send_permission_cannot_publish_a_tone --include-ignored --test-threads=1 --show-output --color=never"
+        },
+        {
+          "role": "supplemental",
+          "program": "behaviour_telephone",
           "selector": "telephone::telephone_after_move::tones_reach_the_phone_after_the_call_moved_to_it",
           "path": "crates/connect-server/tests/behaviour/telephone_after_move.rs",
           "result": "Unrun",
-          "source_sha256": "02d887fa8d98c01d5b54c1a119a93bdfb5208096ffa6c31bd25a9ac6fdf794b5",
+          "source_sha256": "fb5e23bcf81646acca98e17013116f1ed9f4a7b58b247d336dbfb33ca1a20ec7",
           "run": null,
           "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::tones_reach_the_phone_after_the_call_moved_to_it --include-ignored --test-threads=1 --show-output --color=never"
         },
@@ -4249,7 +4269,7 @@
           "selector": "telephone::telephone_after_move::a_tone_goes_to_the_old_device_and_not_to_a_phone_still_being_added",
           "path": "crates/connect-server/tests/behaviour/telephone_after_move.rs",
           "result": "Unrun",
-          "source_sha256": "02d887fa8d98c01d5b54c1a119a93bdfb5208096ffa6c31bd25a9ac6fdf794b5",
+          "source_sha256": "fb5e23bcf81646acca98e17013116f1ed9f4a7b58b247d336dbfb33ca1a20ec7",
           "run": null,
           "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::a_tone_goes_to_the_old_device_and_not_to_a_phone_still_being_added --include-ignored --test-threads=1 --show-output --color=never"
         },
@@ -4259,7 +4279,7 @@
           "selector": "telephone::telephone_after_move::no_tone_reaches_a_phone_that_is_no_longer_entitled_to_the_call",
           "path": "crates/connect-server/tests/behaviour/telephone_after_move.rs",
           "result": "Unrun",
-          "source_sha256": "02d887fa8d98c01d5b54c1a119a93bdfb5208096ffa6c31bd25a9ac6fdf794b5",
+          "source_sha256": "fb5e23bcf81646acca98e17013116f1ed9f4a7b58b247d336dbfb33ca1a20ec7",
           "run": null,
           "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::no_tone_reaches_a_phone_that_is_no_longer_entitled_to_the_call --include-ignored --test-threads=1 --show-output --color=never"
         },
@@ -4269,7 +4289,7 @@
           "selector": "telephone::telephone_after_move::a_tone_of_unknown_outcome_is_not_reported_as_busy_and_is_never_sent_later",
           "path": "crates/connect-server/tests/behaviour/telephone_after_move.rs",
           "result": "Unrun",
-          "source_sha256": "02d887fa8d98c01d5b54c1a119a93bdfb5208096ffa6c31bd25a9ac6fdf794b5",
+          "source_sha256": "fb5e23bcf81646acca98e17013116f1ed9f4a7b58b247d336dbfb33ca1a20ec7",
           "run": null,
           "command": "cargo test --locked --offline -p connect-server --features test-support --test behaviour_telephone -- --exact telephone::telephone_after_move::a_tone_of_unknown_outcome_is_not_reported_as_busy_and_is_never_sent_later --include-ignored --test-threads=1 --show-output --color=never"
         },
@@ -4314,6 +4334,7 @@
           "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_freezes_actual_committed_generation_without_initial_or_native_surrogate --include-ignored --test-threads=1 --show-output --color=never",
           "coverage": [
             "session_signal::evidence::tests::moved_phone_recovers_only_the_reserved_generation_and_never_reissues_a_tone",
+            "telephone::telephone_after_move::tones_keyed_on_the_phone_reach_the_other_person_after_the_move",
             "telephone::telephone_after_move::tones_reach_the_phone_after_the_call_moved_to_it",
             "telephone::telephone_after_move::a_tone_goes_to_the_old_device_and_not_to_a_phone_still_being_added"
           ],
@@ -4329,6 +4350,7 @@
           "run": "A",
           "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_current_rights_refuse_queued_work_but_captured_outcome_survives --include-ignored --test-threads=1 --show-output --color=never",
           "coverage": [
+            "telephone::telephone_after_move::a_moved_phone_without_send_permission_cannot_publish_a_tone",
             "telephone::telephone_after_move::two_receivers::a_sender_revoked_after_preparation_sends_no_tone",
             "telephone::telephone_after_move::two_receivers::a_recipient_removed_while_the_write_waits_gets_no_tone",
             "session_signal::evidence::tests::recovery_keeps_confirmed_sibling_and_marks_only_the_unanswered_attempt_unknown"

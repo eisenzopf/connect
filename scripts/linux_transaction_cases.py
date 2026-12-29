@@ -15,7 +15,7 @@ PREFIX = ROOT / 'docs/releases/v0.1.1-linux-transactions'
 SELECTORS = Path(str(PREFIX) + '.selectors.tsv')
 REPORTS = Path(str(PREFIX) + '.runs.json')
 # Review the selector, role, source and report together before changing either digest.
-SELECTOR_SHA = '6a36910d34f44a8e0277b096dd32c2de8b2232d7e2764091ad528dac172f5668'
+SELECTOR_SHA = '299a474174dba5180aaabc284abeae11da96f45f14400e7cce7592f9619fc547'
 REPORT_SHA = 'b03548e1f76639cce7cd8b69514781ae007d342ea90c88a7b93da6122157d9a6'
 ROLES = ['positive', 'refusal', 'recovery']
 TRACE = {'device_trace': ('JRN-011', [2, 1, 2]), 'movement_trace': ('JRN-066', [1] * 8 + [2])}
@@ -43,7 +43,8 @@ def command(package, program, selector):
 # inherit a result from either failed attempt or supersede the legacy ID.
 SIGNALS = {
     'current_rights_refuse_queued_work_but_captured_outcome_survives': (
-        ['a_sender_revoked_after_preparation_sends_no_tone',
+        ['a_moved_phone_without_send_permission_cannot_publish_a_tone',
+         'a_sender_revoked_after_preparation_sends_no_tone',
          'a_recipient_removed_while_the_write_waits_gets_no_tone',
          'recovery_keeps_confirmed_sibling_and_marks_only_the_unanswered_attempt_unknown'],
         'Check the already captured SIP outcome after authority withdrawal.'),
@@ -53,6 +54,7 @@ SIGNALS = {
         'Inject a failed reservation commit and verify only the original schedule is eligible.'),
     'freezes_actual_committed_generation_without_initial_or_native_surrogate': (
         ['moved_phone_recovers_only_the_reserved_generation_and_never_reissues_a_tone',
+         'tones_keyed_on_the_phone_reach_the_other_person_after_the_move',
          'tones_reach_the_phone_after_the_call_moved_to_it',
          'a_tone_goes_to_the_old_device_and_not_to_a_phone_still_being_added'],
         'Correlate the installed gateway generation with the actual delivery attempt.'),
