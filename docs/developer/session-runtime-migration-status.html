@@ -68,7 +68,7 @@ th{font-weight:600}
 <h2 id="linux-011">Linux ARM64 · v0.1.1</h2>
 <p><a href="../releases/v0.1.1.md">Release checks and reproducible commands</a> · <a href="../releases/v0.1.1-review.md">94 open reviews by master ID</a>. The source index validated 16,032 items. Strict qualification still requires evidence for 27 transactions, 12 wire operations and 55 chart rows. The original workstream table tracks the migration baseline. Its two Done rows do not qualify the Linux release.</p>
 <p>RT-0 and RT-4 · Each of 6,300 measured appends used two writes with zero reads and zero triggers. Device and movement fixtures also used single-write checkpoints. These measurements cover the ledger. End-to-end load and recovery remain open.</p>
-<p>RT-4 and RT-7 · Linux fuzzing exposed a consultation that stayed accepted after withdrawal, and an exhausted journal reported as busy. The fixes settle the original before cleanup and distinguish capacity from contention. Both withdrawal rules still need attributable server traces.</p>
+<p>RT-4 and RT-7 · Linux fuzzing exposed a consultation that stayed accepted after withdrawal, and an exhausted journal reported as busy. The fixes settle the original before cleanup and distinguish capacity from contention. All four seed profiles passed with zero findings in 21 runs. Both withdrawal rules still need attributable server traces.</p>
 <p>Historical receipts · 14 changed inputs affect 62 of the 108 supplemental checks across RT-0, RT-5, RT-7, RT-9 and RT-12. Run <code>python3 scripts/check-runtime-workstreams.py --historical</code> with full Git history to compare the signed-off inputs. The default verifier requires current evidence.</p>
 <h2>Earlier migration checkpoints</h2>
 <div id="batch-dependency">
