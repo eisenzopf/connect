@@ -1338,7 +1338,7 @@
           "symbol": "snapshot_ids"
         },
         {
-          "source": "crates/connect-store/src/identity/directory.rs:352",
+          "source": "crates/connect-store/src/identity/directory.rs:372",
           "symbol": "lookup"
         },
         {
@@ -1623,7 +1623,7 @@
           "symbol": "Store::prepare_initial_telephone"
         },
         {
-          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:515",
+          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:510",
           "symbol": "Store::prepare_telephone_publication"
         },
         {
@@ -2835,15 +2835,15 @@
           "symbol": "stage"
         },
         {
-          "source": "crates/connect-store/src/membership/journal.rs:395",
+          "source": "crates/connect-store/src/membership/journal.rs:402",
           "symbol": "State::install"
         },
         {
-          "source": "crates/connect-store/src/membership/journal.rs:366",
+          "source": "crates/connect-store/src/membership/journal.rs:373",
           "symbol": "State::bind_participant"
         },
         {
-          "source": "crates/connect-store/src/membership/journal.rs:351",
+          "source": "crates/connect-store/src/membership/journal.rs:358",
           "symbol": "State::bind_room"
         },
         {
@@ -2893,7 +2893,7 @@
       ],
       "readers": [
         {
-          "source": "crates/connect-store/src/membership/journal.rs:493",
+          "source": "crates/connect-store/src/membership/journal.rs:512",
           "symbol": "Index::recover"
         },
         {
@@ -2905,7 +2905,7 @@
           "symbol": "event"
         },
         {
-          "source": "crates/connect-store/src/membership/journal.rs:245",
+          "source": "crates/connect-store/src/membership/journal.rs:252",
           "symbol": "Decision::saved"
         },
         {
@@ -3042,15 +3042,15 @@
           "symbol": "complete"
         },
         {
-          "source": "crates/connect-store/src/identity/directory.rs:376",
+          "source": "crates/connect-store/src/identity/directory.rs:396",
           "symbol": "crate::Store::prepare_runtime_identities"
         },
         {
-          "source": "crates/connect-store/src/identity/directory.rs:270",
+          "source": "crates/connect-store/src/identity/directory.rs:290",
           "symbol": "Directory::create"
         },
         {
-          "source": "crates/connect-store/src/identity/directory.rs:296",
+          "source": "crates/connect-store/src/identity/directory.rs:316",
           "symbol": "Directory::bind"
         },
         {
@@ -3104,11 +3104,11 @@
           "symbol": "Directory::bootstrap"
         },
         {
-          "source": "crates/connect-store/src/identity/directory.rs:352",
+          "source": "crates/connect-store/src/identity/directory.rs:372",
           "symbol": "lookup"
         },
         {
-          "source": "crates/connect-store/src/identity/directory.rs:363",
+          "source": "crates/connect-store/src/identity/directory.rs:383",
           "symbol": "keys"
         },
         {
@@ -3208,11 +3208,11 @@
       ],
       "readers": [
         {
-          "source": "crates/connect-store/src/membership/journal.rs:493",
+          "source": "crates/connect-store/src/membership/journal.rs:512",
           "symbol": "Index::recover"
         },
         {
-          "source": "crates/connect-store/src/membership/journal.rs:641",
+          "source": "crates/connect-store/src/membership/journal.rs:660",
           "symbol": "shared"
         },
         {
@@ -5630,13 +5630,13 @@
     {
       "group": "WR-022",
       "method": "stage_confirmed_topology",
-      "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:654",
+      "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:649",
       "symbol": "Store::prepare_telephone_publication"
     },
     {
       "group": "WR-022",
       "method": "append_all",
-      "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:845",
+      "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:840",
       "symbol": "emit"
     },
     {
@@ -6432,7 +6432,7 @@
         },
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:639",
+          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:634",
           "symbol": "Store::prepare_telephone_publication"
         },
         {
@@ -6492,7 +6492,7 @@
         },
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:635",
+          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:630",
           "symbol": "Store::prepare_telephone_publication"
         },
         {
@@ -6627,12 +6627,12 @@
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:652",
+          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:647",
           "symbol": "Store::prepare_telephone_publication"
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:784",
+          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:779",
           "symbol": "Store::settle_telephone_connection_cleanup"
         },
         {
@@ -10012,17 +10012,17 @@
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:734",
+          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:729",
           "symbol": "Store::complete_telephone_route_publication"
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:659",
+          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:654",
           "symbol": "Store::prepare_telephone_publication"
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:772",
+          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:767",
           "symbol": "Store::settle_telephone_connection_cleanup"
         },
         {
@@ -11328,12 +11328,12 @@
       "writes": [
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:668",
+          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:663",
           "symbol": "Store::prepare_telephone_publication"
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:782",
+          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:777",
           "symbol": "Store::settle_telephone_connection_cleanup"
         }
       ],
@@ -11460,7 +11460,7 @@
       "writes": [
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:664",
+          "source": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs:659",
           "symbol": "Store::prepare_telephone_publication"
         }
       ],

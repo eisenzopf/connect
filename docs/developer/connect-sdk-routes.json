@@ -5320,11 +5320,11 @@
       {
         "layer": "service",
         "fn": "ReplaceCarriers::finish",
-        "ref": "crates/connect-service/src/session_runtime/replace/settlement.rs:19",
+        "ref": "crates/connect-service/src/session_runtime/replace/settlement.rs:31",
         "note": "Invalidate obsolete lifecycle snapshots before a completed cut. Retire the original connection in the matching appearance. Wake only observers waiting for this topology revision.",
         "branch_refs": [
-          "crates/connect-service/src/session_runtime/replace/settlement.rs:157",
-          "crates/connect-service/src/session_runtime/replace/settlement.rs:228",
+          "crates/connect-service/src/session_runtime/replace/settlement.rs:169",
+          "crates/connect-service/src/session_runtime/replace/settlement.rs:234",
           "crates/connect-service/src/session_runtime/durable_sink.rs:318",
           "crates/connect-service/src/session_runtime/replace/operations.rs:137",
           "crates/connect-service/src/session_runtime/publications.rs:263"
