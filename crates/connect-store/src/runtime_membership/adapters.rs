@@ -53,6 +53,26 @@ pub(crate) fn live(c: &Connection, sid: &str) -> Result<Arc<SessionProjection>> 
     inspect(c, sid, |s| Ok(s.view.clone()))
 }
 
+/// Like movement, but distinguish a handoff asked for before media starts.
+/// The admission caller must check all resource rights before disclosing this
+/// result. Workers and replays keep their own authority and lifetime checks.
+pub(crate) fn handoff_admission(c: &Connection, cid: &str, sid: &str) -> Result<Generation> {
+    inspect(c, sid, |s| {
+        if s.view.session.conversation_id != cid {
+            return Err(Error::forbidden());
+        }
+        if s.movement_active() {
+            return Ok(s.generation.clone());
+        }
+        if matches!(s.view.session.state.as_str(), "accepted" | "ready")
+            && s.reconnect_deadline.is_none()
+        {
+            return Err(Error::new("not-ready", "Handoff needs a started Session"));
+        }
+        Err(Error::forbidden())
+    })
+}
+
 pub(crate) fn ready(c: &Connection, cid: &str, sid: &str) -> Result<Arc<SessionProjection>> {
     let view = live(c, sid)?;
     if view.session.conversation_id != cid

@@ -1569,3 +1569,41 @@ fn handoff_publication(leave: bool, confirmed: bool, clean: bool) {
         assert_eq!(read().err().unwrap().code, "forbidden");
     });
 }
+
+#[test]
+fn fresh_handoff_distinguishes_waiting_for_media_from_a_crossed_session() {
+    use crate::runtime_membership::adapters::handoff_admission;
+    let (f, original) = unloaded();
+    f.store.load_runtime_memberships().unwrap();
+    for (index, state) in ["accepted", "ready", "active"].into_iter().enumerate() {
+        let mut next = roster(&f, &original, index as u64 + 1);
+        next.session.state = state.into();
+        f.store.publish_runtime_roster(next).unwrap();
+        let c = f.store.connection().unwrap();
+        assert_eq!(
+            handoff_admission(&c, "another", &original.session)
+                .err()
+                .unwrap()
+                .code,
+            "forbidden"
+        );
+        let current = handoff_admission(&c, &original.conversation, &original.session);
+        if state == "active" {
+            assert!(current.unwrap().current());
+        } else {
+            assert_eq!(current.err().unwrap().code, "not-ready");
+        }
+    }
+    let mut ended = ended_roster(&f, &original);
+    ended.session.revision = 4;
+    ended.session.topology_revision = 4;
+    f.store.publish_runtime_roster(ended).unwrap();
+    let c = f.store.connection().unwrap();
+    assert_eq!(
+        handoff_admission(&c, &original.conversation, &original.session)
+            .err()
+            .unwrap()
+            .code,
+        "forbidden"
+    );
+}

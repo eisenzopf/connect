@@ -411,12 +411,22 @@ impl Store {
         // Only fresh movement requires active engagement. Original replay
         // above and consultation admission keep their separate authority.
         let engagement = match &request.intent {
-            TransitionIntent::Handoff { .. } | TransitionIntent::Replace { .. } => {
-                Some(crate::runtime_membership::adapters::movement(
+            // Pin the generation before checking the named participants and
+            // devices. Only a caller with every right may learn that the
+            // Session has not started yet.
+            TransitionIntent::Handoff { .. } => {
+                Some(crate::runtime_membership::adapters::handoff_admission(
                     &tx,
                     &request.conversation_id,
                     &request.session_id,
-                )?)
+                ))
+            }
+            TransitionIntent::Replace { .. } => {
+                Some(Ok(crate::runtime_membership::adapters::movement(
+                    &tx,
+                    &request.conversation_id,
+                    &request.session_id,
+                )?))
             }
             _ => None,
         };
@@ -438,6 +448,7 @@ impl Store {
                 "Operation admission authority changed",
             ));
         }
+        let engagement = engagement.transpose()?;
         capacity(&tx, self, 2)?; // record plus a reserved terminal decision
                                  // A movement consumes receipt and journal slots, never message
                                  // storage. The installed owner already accounts for both budgets.
