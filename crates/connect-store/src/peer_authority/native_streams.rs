@@ -179,10 +179,15 @@ pub(super) fn scopes_for_admission(
     recover_due: bool,
 ) -> Result<Vec<AuthorityScope>> {
     let mut scopes = command_scopes(store, c, actor, device, key, intent, recover_due)?;
-    if intent.is_ice_restart() {
-        // The restart reads the media of its connection under this admission.
-        // One that arrived by a device move also depends on what the move was
-        // admitted with, which the command itself does not name.
+    if intent.is_ice_restart()
+        || intent.command == connect_protocol::native_streams::Command::Data
+    {
+        // The restart, and the sending of a message, read the media of their
+        // connection under this admission. A connection that arrived by a
+        // device move also depends on what the move was admitted with (its
+        // record and the connections it was moved beside), which the command
+        // itself does not name. Without them the message was accepted and its
+        // sending then refused.
         let origins = store.session_origins(&intent.conversation_id, &intent.session_id)?;
         if let Some(admitted) = origins
             .iter()
