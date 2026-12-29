@@ -345,7 +345,9 @@ class NamedEvidence(unittest.TestCase):
             found = re.search(r'-p (\S+)(?: --features (\S+))?', line)
             self.assertEqual(found.group(2) or "", runner.FEATURES.get(found.group(1), ""), line)
             self.assertIn("--locked --offline --no-fail-fast", line)
-        self.assertRegex(commands[-1], r'^python3 scripts/run-named-evidence\.py .*--final\b')
+        self.assertRegex(commands[-2], r'^python3 scripts/run-named-evidence\.py --place guest ')
+        self.assertNotIn("--final", commands[-2])
+        self.assertRegex(commands[-1], r'^python3 scripts/check-named-evidence-ran\.py --final --results \S+ --results \S+$')
         whole = (SCRIPTS / "fixtures" / "confirming-run-commands.txt").read_text()
         self.assertNotRegex(whole, r'(?i)known failures? *=|list of known failures\n')
         self.assertIn("It knows no list of known failures.", whole)
@@ -532,6 +534,14 @@ class NamedEvidence(unittest.TestCase):
         self.assertEqual(count(["--place", "guest"]) + count(["--place", "cloud"]), whole)
         # Everything of the server and the service stays in the gate's own guest.
         self.assertTrue(all(place == "guest" for (crate, _), place in assigned.items() if crate in ("connect-server", "connect-service")))
+        # The second place gets only what the written rule lets go: no judged wall-clock time, no guest fixture.
+        from lib import confirming_places
+        repo, known = str(SCRIPTS.parent), named_evidence.programs(str(SCRIPTS.parent))
+        for (crate, program), place in sorted(assigned.items()):
+            found = confirming_places.needs_the_guest(repo, crate, program, known[(crate, program)])
+            self.assertEqual(place, "guest" if any(found) else "cloud", f"{crate}--{program}: clock {found[0]}, fixture {found[1]}")
+        self.assertTrue(any(confirming_places.CLOCK.findall("assert!(started.elapsed() < Duration::from_secs(1));")))
+        self.assertTrue(any(confirming_places.FIXTURE.findall('env::var("CONNECT_GATE6_AV_FIXTURE_DIR")')))
 
     def test_results_must_belong_to_the_commit_and_hold_the_whole_listing(self):
         root = Path(tempfile.mkdtemp())

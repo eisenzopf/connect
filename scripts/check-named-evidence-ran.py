@@ -103,7 +103,8 @@ def main():
         changed = git("status", "--porcelain")
         if changed:
             problems.append(f"TREE NOT CLEAN\t{len(changed.splitlines())} files differ from {commit} or are untracked and not ignored\tthe final run reads a committed tree only")
-    assigned = named_evidence.places(args.repo) if args.final and len(args.results) > 1 else None
+    # The committed assignment binds the final run, however many directories it reads.
+    assigned = named_evidence.places(args.repo) if args.final else None
     if args.final and len(args.results) > 1 and assigned is None:
         problems.append(f"PLACES MISSING\t{named_evidence.PLACES}\tresults from more than one directory need the committed assignment")
     results = named_evidence.read_results(args.results, commit, tree, made, problems, with_logs=args.final, assigned=assigned)

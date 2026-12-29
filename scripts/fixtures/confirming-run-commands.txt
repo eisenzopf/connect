@@ -18,8 +18,14 @@ python3 -m unittest discover -s scripts/tests -p 'test_*.py'
 node --test scripts/tests/*.test.mjs scripts/video/*.test.mjs
 node --test sdk/tests/
 
-# Last: every named evidence program and library by name, the gate checks that write the dedicated
-# logs of ignored tests, and the final check. Red, missing, ignored without its log, or 'not run' fails the run.
+# Last: every named evidence program and library by name, the gate checks that write the dedicated logs of
+# ignored tests, and the final check. Red, missing, ignored without its log, or 'not run' fails the run.
+# The programs are shared by two Linux places as scripts/fixtures/confirming-run-places.tsv says (committed
+# before the run): this guest, and a second Linux machine that runs, on a clean checkout of the same commit,
+#     python3 scripts/run-named-evidence.py --place cloud --out .local/gate-6/named-evidence-cloud
+# Its whole folder (result files and logs/) is copied here unchanged before the final check. Each program
+# runs in exactly one place; a red one is never moved; the check refuses a result that is not from its place.
 # G6-100 is a label the incoming-call check copies into its report; it decides nothing. The check has no
 # Gate 6 row of its own yet; when it has one, this line changes by a patch.
-python3 scripts/run-named-evidence.py --out .local/gate-6/named-evidence --final --before-final 'python3 scripts/check-gate6-incoming-calls.py --carried-by G6-100 --refusal-only'
+python3 scripts/run-named-evidence.py --place guest --out .local/gate-6/named-evidence --before-final 'python3 scripts/check-gate6-incoming-calls.py --carried-by G6-100 --refusal-only'
+python3 scripts/check-named-evidence-ran.py --final --results .local/gate-6/named-evidence --results .local/gate-6/named-evidence-cloud
