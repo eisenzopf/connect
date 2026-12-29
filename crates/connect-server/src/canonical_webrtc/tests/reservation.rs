@@ -35,7 +35,7 @@ pub(in crate::canonical_webrtc) struct Reservation {
     id: ConnectionId,
 }
 impl Reservation {
-    fn new(
+    pub(super) fn new(
         physical: &CancellationToken,
         permit: OwnedSemaphorePermit,
         id: ConnectionId,
