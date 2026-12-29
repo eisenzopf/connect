@@ -315,7 +315,9 @@ impl Views {
             .into_inner()
             .map_err(|_| Refusal::Unavailable)?;
         let mut state = self.state.write().map_err(|_| Refusal::Unavailable)?;
-        let mut new_sessions = 0;
+        // Only a Session that is open holds a place under the Session limit.
+        let mut opened = 0;
+        let mut ended = 0;
         let mut new_receipts = 0;
         let mut recovered = connect_durable::SessionCharge::default();
         let add = |total: &mut connect_durable::SessionPromise, live: &Live| {
@@ -324,9 +326,15 @@ impl Views {
             total.receipts = total.receipts.saturating_add(promised.receipts);
         };
         for (key, live) in &staged.sessions {
+            let open = !terminal(&live.session.state);
             match state.sessions.get(key) {
-                Some(old) => add(&mut recovered.before, old),
-                None => new_sessions += 1,
+                Some(old) => {
+                    add(&mut recovered.before, old);
+                    if !terminal(&old.session.state) && !open {
+                        ended += 1;
+                    }
+                }
+                None => opened += u64::from(open),
             }
             add(&mut recovered.after, live);
             if state.sessions.get(key).is_some_and(|old| {
@@ -352,7 +360,7 @@ impl Views {
                 return Err(Refusal::Conflict);
             }
         }
-        self.restored(new_sessions, new_receipts)?;
+        self.restored(opened, ended, new_receipts)?;
         recovered.receipts = new_receipts;
         self.budget.adjust(&recovered);
         for (key, mut live) in staged.sessions {
@@ -365,6 +373,8 @@ impl Views {
         for receipt in staged.receipts.into_values().flat_map(HashMap::into_values) {
             state.save(receipt);
         }
+        #[cfg(any(test, feature = "test-support"))]
+        self.recount(&state);
         Ok(())
     }
 
@@ -564,11 +574,15 @@ impl Views {
             live.retention = proposal.retention;
             live.reason_code = Some(proposal.request.action.reason().0);
             live.retire();
+            // Its earlier state was not terminal, or this commit was refused.
+            self.ended();
         }
         state.save(receipt);
         if let Some(held) = proposal.reservation {
             held.retain();
         }
+        #[cfg(any(test, feature = "test-support"))]
+        self.recount(state);
         if let Some(charge) = settled {
             self.budget.adjust(&charge);
         }
@@ -593,6 +607,7 @@ impl Views {
         let mut state = self.state.write().map_err(|_| Refusal::Unavailable)?;
         let live = state.sessions.get_mut(&key).ok_or(Refusal::Unavailable)?;
         live.check(directory, intent)?;
+        let open = !terminal(&live.session.state);
         let before = live.promised();
         let member = live
             .participants
@@ -610,6 +625,9 @@ impl Views {
             live.retention = retention;
             finish(&mut live.session, end);
             live.retire();
+            if open {
+                self.ended();
+            }
             if !self.restoring {
                 self.mains
                     .write()
@@ -618,6 +636,8 @@ impl Views {
             }
         }
         self.settle(before, live.promised());
+        #[cfg(any(test, feature = "test-support"))]
+        self.recount(&state);
         Ok(())
     }
 }

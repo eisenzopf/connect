@@ -921,3 +921,6 @@ async fn a_damaged_mixed_history_is_refused_before_the_server_listens() {
     room.stop().await;
     assert_eq!(served, [], "a damaged history was served");
 }
+
+#[path = "installation_restart/ended_calls.rs"]
+mod ended_calls;

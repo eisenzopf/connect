@@ -602,7 +602,10 @@ impl Host {
         let provisioning = directory.provisioning.as_ref();
         store
             .publish_provisioned_roster(roster, provisioning.ok_or(Refusal::Unavailable)?)
-            .map_err(|_| Refusal::Unavailable)
+            .map_err(|error| match error.code.as_str() {
+                "capacity-exceeded" => Refusal::Capacity,
+                _ => Refusal::Unavailable,
+            })
     }
 
     pub(crate) fn dispatch(&self, slot: SlotRef, decision: Decision) {

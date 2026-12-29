@@ -266,6 +266,9 @@ Then set up each provider you need with the [provider guide](providers.md).
   doesn't know your prices and doesn't stop at an amount of money.
 - `limits` in `server.toml` bounds connections, requests and file sizes. When a
   limit is reached, the server answers 429 or 503 and accepts nothing.
+- `limits.sessions` bounds the Sessions that are open at the same time. A
+  Session that has ended doesn't count. One read of events can name at most
+  that many Sessions, so don't set it below the number of Sessions one reader follows.
 - When you finish a trial, end every Session. Check in the provider's console
   that no call is still running. Then revoke the credentials with `connect revoke`,
   stop the service, and close the ports. Delete keys at the provider that you no longer need.

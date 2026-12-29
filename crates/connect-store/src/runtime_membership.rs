@@ -167,6 +167,9 @@ struct Directory {
     records: std::collections::BTreeMap<String, Arc<terminal_records::Pending>>,
     bindings: bindings::Bindings,
     sessions: HashMap<Arc<str>, Session>,
+    /// How many of `sessions` have not ended. Only these count against the
+    /// Session limit: the roster of an ended Session holds no place.
+    open: u64,
     /// Only reverse edges of currently installed, bounded Sessions.
     dependents: HashMap<Key, BTreeSet<Arc<str>>>,
     suspended: Suspended,
