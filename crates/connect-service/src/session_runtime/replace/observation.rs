@@ -247,8 +247,8 @@ impl<S: Lookup, M: ReplaceMedia> Replacer<S, M> {
             },
             move || {
                 if request {
-                    // A cut or retirement since the write fence can no longer
-                    // be stopped. It governs the target's eventual outcome.
+                    // An issued cut keeps its physical outcome. If it was
+                    // never published, cancel before the next plan.
                     owner.cancel_record(slot, &id, &record, revision);
                 }
             },

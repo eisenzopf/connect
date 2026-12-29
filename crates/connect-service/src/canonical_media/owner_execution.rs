@@ -88,13 +88,16 @@ impl Completion {
         behind: Option<Arc<Connection>>,
     ) {
         let owner = self.owner.owner();
-        if !self.root.plan_again(owner, &self.plan) {
+        let Some(retry) = self.root.plan_again(owner, &self.plan) else {
             tracing::warn!(stage = "plan-again", "The Session no longer holds this cut");
             return;
-        }
+        };
         // The attempt is closed as not made. A selection reaches the Session
         // only while no cut is in flight.
         self.answered = true;
+        if !retry {
+            return;
+        }
         if let Some(person) = behind {
             if !self.root.catch_up(runtime, &person).await {
                 self.root.refuse_preparation(owner);

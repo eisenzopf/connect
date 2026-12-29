@@ -330,6 +330,12 @@ impl Session {
             }
             [] => {
                 m.plan = None;
+                if std::mem::take(&mut m.cancel_on_nonpublication) {
+                    // The unpublished row has restored preparation. Consume
+                    // the admitted event through the ordinary YAML row before
+                    // another owner turn can request a second physical cut.
+                    return self.cancel(original);
+                }
                 self.scheduled.push(DeadlineChange::Arm(
                     original.clone(),
                     m.request.deadline,

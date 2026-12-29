@@ -966,7 +966,8 @@ impl NativeMove {
 
     /// Close the issued attempt as not made and let the Session decide again.
     /// Its owner issues a new plan, or refuses at the original deadline.
-    pub(super) fn plan_again(&self, owner: &SessionRuntime, plan: &CutPlan) -> bool {
+    /// Some(false) means a terminal event settled this attempt in the same turn.
+    pub(super) fn plan_again(&self, owner: &SessionRuntime, plan: &CutPlan) -> Option<bool> {
         let now = owner.now();
         owner
             .turn(self.slot, |s| {
@@ -975,11 +976,18 @@ impl NativeMove {
                     connect_session_runtime::CutOutcome::Unpublished,
                     now,
                 ) {
-                    Ok(effects) => (true, effects),
-                    Err(_) => (false, Vec::new()),
+                    Ok(effects) => (
+                        Some(matches!(
+                            s.phase(&plan.attempt.original),
+                            Some(connect_session_runtime::MovePhase::Preparing)
+                        )),
+                        effects,
+                    ),
+                    Err(_) => (None, Vec::new()),
                 }
             })
-            .unwrap_or(false)
+            .ok()
+            .flatten()
     }
 
     /// The Session holds this move as preparing again. End it as refused.

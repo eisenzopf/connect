@@ -254,6 +254,9 @@ pub(crate) struct Move {
     /// The plan handed to the adapter while the cut is in flight. Completion
     /// applies exactly this plan, never a recomputed one.
     pub(crate) plan: Option<CutPlan>,
+    /// An authorized cancel crossed the issue of this move's physical cut.
+    /// It can only apply if that exact attempt is proved unpublished.
+    pub(crate) cancel_on_nonpublication: bool,
     /// Whether the exact issued cut had a successor sender to fence. This
     /// survives uncertainty and is never a current grant.
     pub(crate) issued_sender: bool,

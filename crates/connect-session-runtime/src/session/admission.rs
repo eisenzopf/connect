@@ -313,6 +313,7 @@ impl Session {
                 target_stay,
                 projected_cut: false,
                 public_claim: None,
+                cancel_on_nonpublication: false,
                 deferred: Vec::new(),
             },
         );
