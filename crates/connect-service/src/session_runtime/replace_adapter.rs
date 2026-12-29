@@ -71,23 +71,6 @@ impl ServiceReplacer {
         entry.scope.native.clone()
     }
 
-    /// Every native move that is prepared and has not ended.
-    pub(crate) fn preparing_native_plans(
-        &self,
-    ) -> Vec<Arc<crate::canonical_media::owner_move::NativeMove>> {
-        let live = self.carriers.lock();
-        live.values()
-            .filter(|entry| {
-                entry.prepared
-                    && !entry.closed
-                    && !entry.cancel_requested
-                    && entry.finished.is_none()
-                    && entry.replayed.is_none()
-            })
-            .filter_map(|entry| entry.scope.native.clone())
-            .collect()
-    }
-
     /// The same plan for a status answer only. It grants nothing and, unlike
     /// `native_plan`, stays readable while the result is being saved.
     pub(crate) fn reported_plan(
