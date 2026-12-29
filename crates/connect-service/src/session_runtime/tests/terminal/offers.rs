@@ -289,9 +289,9 @@ async fn remote_offer_fence_moves_only_the_original_physical_disconnect_generati
         owner.disconnect_native(&c("laptop"), &stale),
         Err(RuntimeError::Stale)
     );
-    assert!(owner.attached("laptop").is_some());
+    assert!(owner.attached("public").is_some());
     owner.disconnect_native(&c("laptop"), bound).unwrap();
-    assert!(owner.attached("laptop").is_none());
+    assert!(owner.attached("public").is_none());
     assert!(matches!(
         owner.release_offer(slot, &offer),
         Ok(Observed::Applied(_))
