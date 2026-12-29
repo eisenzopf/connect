@@ -407,7 +407,7 @@ impl Shared {
                             break ErrorKind::Cancelled;
                         };
                         match result {
-                            Ok(exchange)=>{if let Some(inbox)=command.events {events.start(exchange,inbox,command.reply,command.slot);continue;}if let Some(key)=command.key.as_ref() {if let Err(error)=reconciliations::issued(&owned_native,key) {break error.kind;}}active.push(InFlight {observe_until:None,exchange,key:command.key,reply:Some(command.reply),native:command.native,control,_slot:command.slot})},
+                            Ok(mut exchange)=>{if let Some(inbox)=command.events {exchange.deadline=exchange.deadline.min(command.expires);events.start(exchange,inbox,command.reply,command.slot);continue;}if let Some(key)=command.key.as_ref() {if let Err(error)=reconciliations::issued(&owned_native,key) {break error.kind;}}active.push(InFlight {observe_until:None,exchange,key:command.key,reply:Some(command.reply),native:command.native,control,_slot:command.slot})},
                             Err(error)=> {
                                 interrupted=Some((command.key,command.reply,sent));
                                 break Error::transport(error,None).kind;

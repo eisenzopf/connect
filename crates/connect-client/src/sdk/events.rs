@@ -484,6 +484,16 @@ impl Conversation {
         }
     }
 }
+/// Only a complete, scope-checked, signed refusal can trigger another read.
+/// Never discard a partial delivery and treat its trailing error as a retry.
+pub(super) fn busy_read(batch: &crate::canonical::ReplyBatch) -> bool {
+    let [frame] = batch.frames.as_slice() else {
+        return false;
+    };
+    matches!(frame.payload(), crate::canonical::Payload::Error(p)
+        if p.code == 503 && p.category == "authorization" && p.reason == "authority_unavailable")
+}
+
 impl Client {
     /// Recheck the same journal permission/cursor under current server authority.
     /// This finite read cannot advance, acknowledge or renew the original source.
@@ -493,18 +503,37 @@ impl Client {
         cursor: &Cursor,
         options: RequestOptions,
     ) -> Result<()> {
-        let batch = self
-            .request(
-                "conversation.subscribe",
-                serde_json::json!({"after":cursor.as_str(),"live":false,"limit":1}),
-                crate::canonical::CommandScope {
-                    conversation_id: Some(cid.as_str().into()),
-                    ..Default::default()
-                },
-                None,
-                options,
-            )
-            .await?;
+        options.validate()?;
+        let deadline = tokio::time::Instant::now() + options.timeout;
+        let mut retried = false;
+        let batch = loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(Error::request(ErrorKind::Deadline, None, false));
+            }
+            let batch = self
+                .shared
+                .request(
+                    "conversation.subscribe",
+                    serde_json::json!({"after":cursor.as_str(),"live":false,"limit":1}),
+                    crate::canonical::CommandScope {
+                        conversation_id: Some(cid.as_str().into()),
+                        ..Default::default()
+                    },
+                    None,
+                    RequestOptions {
+                        timeout: remaining,
+                        signal: options.signal.clone(),
+                    },
+                )
+                .await?;
+            if !retried && busy_read(&batch) {
+                retried = true;
+                continue;
+            }
+            check_batch(&batch, None)?;
+            break batch;
+        };
         let details = batch
             .ack()
             .map_err(|e| Error::transport(e, None))?
