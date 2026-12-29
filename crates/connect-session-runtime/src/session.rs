@@ -558,11 +558,32 @@ impl Session {
         participant: &ParticipantId,
         permit: Option<Permit>,
     ) -> Vec<Effect> {
-        self.published.insert(participant.clone());
-        self.apply_permit(participant, permit)
+        self.permit_at(participant, permit, self.topology_revision())
     }
 
-    fn apply_permit(&mut self, participant: &ParticipantId, permit: Option<Permit>) -> Vec<Effect> {
+    pub(crate) fn permit_at(
+        &mut self,
+        participant: &ParticipantId,
+        permit: Option<Permit>,
+        revision: u64,
+    ) -> Vec<Effect> {
+        let Ok(effects) = self.apply_permit(participant, permit, revision) else {
+            return Vec::new();
+        };
+        self.published.insert(participant.clone());
+        effects
+    }
+
+    fn apply_permit(
+        &mut self,
+        participant: &ParticipantId,
+        permit: Option<Permit>,
+        revision: u64,
+    ) -> Result<Vec<Effect>, MoveError> {
+        use connect_orchestration::{
+            typed::session_permit::{step, Event, GuardValues, SessionPermit, State},
+            Effect as RuleEffect,
+        };
         let permit = permit.filter(|p| {
             self.closing_epochs
                 .as_ref()
@@ -570,19 +591,51 @@ impl Session {
                 .is_none_or(|epoch| p.epoch > *epoch)
         });
         let before = self.permits.get(participant).copied();
+        if before == permit {
+            return Ok(Vec::new());
+        }
+        // A permit has its own generation. Losing and regaining a role need
+        // not change the membership epoch carried by an attachment.
+        let previous = self.role_generations.get(participant).copied().unwrap_or(0);
+        let state = State {
+            session_permit: match (before, previous) {
+                (Some(_), _) => SessionPermit::Permitted,
+                (None, 0) => SessionPermit::Absent,
+                (None, _) => SessionPermit::Withdrawn,
+            },
+        };
+        let next = previous.checked_add(1);
+        let event = if permit.is_some() {
+            Event::SessionPermit
+        } else {
+            Event::SessionPermitWithdrawn
+        };
+        let guards = GuardValues {
+            event_epoch: next,
+            fact_epoch: Some(previous),
+            event_revision: Some(revision),
+            fact_revision: Some(self.topology_revision()),
+        };
+        match (step(state, event, &guards), permit, next) {
+            (Ok((state, row)), Some(_), Some(_))
+                if state.session_permit == SessionPermit::Permitted
+                    && row.effects == [RuleEffect::AuthorityInstallRoleDelta] => {}
+            (Ok((state, row)), None, Some(_))
+                if state.session_permit == SessionPermit::Withdrawn
+                    && row.effects == [RuleEffect::AuthorityWithdrawSessionPermit] => {}
+            // Exhaustion must never preserve an active grant. A subsequent
+            // grant cannot wrap the generation and revive an old route.
+            (_, None, None) => {}
+            _ => return Err(MoveError::NotPermitted),
+        }
+        self.role_generations
+            .insert(participant.clone(), next.unwrap_or(u64::MAX));
         // A new epoch clears policy withdrawals; a send gate one of them
         // closed reopens below if the new permit allows sending.
         let mut send_reopens = false;
         if permit.map(|p| p.epoch) != before.map(|p| p.epoch) {
             self.forget_appearance(participant);
             send_reopens = self.withdrawn.remove(participant).is_some_and(|w| w.0);
-        }
-        let role = |p: Permit| (p.epoch, p.may_send, p.may_receive);
-        if permit.map(role) != before.map(role) {
-            *self
-                .role_generations
-                .entry(participant.clone())
-                .or_default() += 1;
         }
         match permit {
             Some(p) => self.permits.insert(participant.clone(), p),
@@ -610,7 +663,7 @@ impl Session {
         if may_send && (!could_send || send_reopens) {
             effects.extend(self.enable_sending(participant));
         }
-        effects
+        Ok(effects)
     }
 
     /// Boundary exception, feature `store-projection`: connect-service's
@@ -651,15 +704,17 @@ impl Session {
         if epoch <= floor {
             return Err(MoveError::NotPermitted);
         }
-        self.projected.insert(participant.clone(), epoch);
-        Ok(self.apply_permit(
+        let effects = self.apply_permit(
             participant,
             Some(Permit {
                 epoch,
                 may_send: true,
                 may_receive: true,
             }),
-        ))
+            self.topology_revision(),
+        )?;
+        self.projected.insert(participant.clone(), epoch);
+        Ok(effects)
     }
 
     /// Integration-test fixtures only (feature `test-support`, never on in

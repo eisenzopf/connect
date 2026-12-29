@@ -205,7 +205,7 @@ impl SessionMembership {
         if session.permit_of(participant) == desired {
             return Vec::new();
         }
-        session.permit(participant, desired)
+        session.permit_at(participant, desired, self.revision())
     }
 
     pub(super) fn publish_all(&self, session: &mut Session) -> Vec<Effect> {

@@ -674,3 +674,33 @@ fn a_private_replacement_cannot_extend_the_incumbents_authorized_audience() {
 }
 
 mod selected;
+
+#[test]
+fn permits_compare_route_revision_and_advance_only_on_role_change() {
+    let mut s = Session::new(16);
+    let who = p("agent");
+    let now = s.topology_revision();
+    s.permit_at(&who, full(1), now + 1);
+    assert!(!s.published.contains(&who));
+    assert!(!s.role_generations.contains_key(&who));
+    s.permit_at(&who, full(1), now);
+    s.permit_at(&who, full(1), now);
+    assert_eq!(s.role_generations[&who], 1);
+    s.install_topology_revision(now + 1);
+    s.permit_at(&who, full(2), now);
+    assert_eq!(s.permit_of(&who), full(1));
+    // A priority withdrawal must not wait for a revision refresh.
+    s.permit_at(&who, None, now);
+    assert_eq!(s.permit_of(&who), None);
+    assert_eq!(s.role_generations[&who], 2);
+    s.permit_at(&who, full(2), now);
+    assert_eq!(s.permit_of(&who), None);
+    s.permit_at(&who, full(2), now + 1);
+    assert_eq!(s.permit_of(&who), full(2));
+    assert_eq!(s.role_generations[&who], 3);
+    s.role_generations.insert(who.clone(), u64::MAX);
+    s.permit(&who, None);
+    s.permit(&who, full(3));
+    assert_eq!(s.permit_of(&who), None);
+    assert_eq!(s.role_generations[&who], u64::MAX);
+}
