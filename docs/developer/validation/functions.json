@@ -5297,6 +5297,77 @@
    ]
   }
  },
+ "crates/connect-server/src/canonical_webrtc.rs": {
+  "sha256": "a25f48a157763053d6ce2d687986ca1d7033cba5fcabf2f6a21e86afddd9450b",
+  "sites": {
+   "415": [
+    [
+     390,
+     476,
+     "worker"
+    ],
+    [
+     "Err",
+     "Error::new"
+    ]
+   ],
+   "425": [
+    [
+     390,
+     476,
+     "worker"
+    ],
+    []
+   ]
+  }
+ },
+ "crates/connect-server/src/canonical_webrtc/replacement.rs": {
+  "sha256": "b49d7443a6e672fa19145301aedd76a0192feb7c57781ed63c1a1503475d9013",
+  "sites": {
+   "16": [
+    [
+     9,
+     50,
+     "start"
+    ],
+    []
+   ],
+   "147": [
+    [
+     122,
+     179,
+     "run"
+    ],
+    []
+   ]
+  }
+ },
+ "crates/connect-server/src/canonical_webrtc/signaling.rs": {
+  "sha256": "ef51cadba0efe171d2c137fb7a956c8fa44fc47bc65ada0894806f5f0de61a8c",
+  "sites": {
+   "47": [
+    [
+     23,
+     69,
+     "SignalingHost::new"
+    ],
+    []
+   ]
+  }
+ },
+ "crates/connect-server/src/canonical_webrtc/tests.rs": {
+  "sha256": "92232f19559e9918dbc5a95862595c5a2d9783d08aa90b87ccdcdace3f4de780",
+  "sites": {
+   "704": [
+    [
+     704,
+     715,
+     "signaling_host_refuses_unimplemented_trickle_and_unbounded_or_ambiguous_profiles"
+    ],
+    []
+   ]
+  }
+ },
  "crates/connect-server/src/cli/sdk_stdio.rs": {
   "sha256": "21ffd324a542a8ea85643ba68f7b8fc30f07c90d220ed4c65485f17b1c4eb9f1",
   "sites": {
@@ -6472,38 +6543,38 @@
   }
  },
  "crates/connect-service/src/canonical_consultation.rs": {
-  "sha256": "af8ab0d7ad70a8195e6ac75eff1ba0cdb501e31774c206b27f1cf949a29a86fb",
+  "sha256": "d15ad8bbf92e89e8628dbc86fdf8d94821ed70b892f09df852032cbad7cbe5d0",
   "sites": {
-   "153": [
+   "182": [
     [
-     153,
-     193,
+     182,
+     222,
      "Runtime::queue_consultation"
     ],
     []
    ],
-   "339": [
+   "368": [
     [
-     339,
-     680,
+     368,
+     720,
      "Runtime::apply_consultation"
     ],
     []
    ],
-   "570": [
+   "601": [
     [
-     339,
-     680,
+     368,
+     720,
      "Runtime::apply_consultation"
     ],
     [
      "start_private_consultation_with_held"
     ]
    ],
-   "694": [
+   "734": [
     [
-     694,
-     751,
+     734,
+     791,
      "Runtime::settle_consultation"
     ],
     []
@@ -6524,47 +6595,46 @@
   }
  },
  "crates/connect-service/src/canonical_consultation_return.rs": {
-  "sha256": "879b9c7fc7582c680f80244c62611b0b463d1f8beaa8f21dbe2459704995dd89",
+  "sha256": "4057a3d94871dea047d1179889d0c3fb526f27b02066174b3935aa9a22d0fe50",
   "sites": {
-   "46": [
+   "47": [
     [
-     46,
-     68,
+     47,
+     69,
      "Runtime::queue_consultation_return"
     ],
     []
    ],
-   "69": [
+   "70": [
     [
-     69,
-     157,
+     70,
+     158,
      "Runtime::begin_original_return"
     ],
     []
    ],
-   "158": [
+   "159": [
     [
-     158,
-     518,
+     159,
+     543,
      "Runtime::apply_consultation_return"
     ],
     []
    ],
-   "444": [
+   "448": [
     [
-     158,
-     518,
+     159,
+     543,
      "Runtime::apply_consultation_return"
     ],
     [
-     "turn",
-     "self.core.change_staged_audio_audience_with_held"
+     "change_staged_audio_audience_with_held"
     ]
    ],
-   "519": [
+   "544": [
     [
-     519,
-     577,
+     544,
+     602,
      "Runtime::settle_consultation_return"
     ],
     []
@@ -21940,6 +22010,29 @@
    ]
   }
  },
+ "sdk/typescript/src/browser_webrtc_restart.ts": {
+  "sha256": "d283d59b7751ff77fb6b8e9ded09c3895d8488b348ab0121456232ef09d751c4",
+  "sites": {
+   "187": [
+    [
+     183,
+     211,
+     "BrowserIceRestart.prepare"
+    ],
+    [
+     "this.gather"
+    ]
+   ],
+   "234": [
+    [
+     228,
+     240,
+     "BrowserIceRestart.gather.changed"
+    ],
+    []
+   ]
+  }
+ },
  "sdk/typescript/src/browser_webrtc_signaling.ts": {
   "sha256": "26a7765be3df43d805d302d2e20bc35cca6da9b536f1d1673130e23403c13a76",
   "sites": {
@@ -21964,6 +22057,25 @@
      346,
      554,
      "CanonicalWebRtcSignaling.offer"
+    ],
+    []
+   ],
+   "419": [
+    [
+     346,
+     554,
+     "CanonicalWebRtcSignaling.offer"
+    ],
+    [
+     "bound",
+     "this.gather"
+    ]
+   ],
+   "588": [
+    [
+     587,
+     608,
+     "CanonicalWebRtcSignaling.gather"
     ],
     []
    ]

@@ -14027,7 +14027,12 @@
     "crates/connect-client/src/sdk/connections.rs#Session::submit_offer",
     "crates/connect-client/src/event_operations.rs#ConnectClient::session_observations",
     "crates/connect-service/src/lib.rs#Service::execute_with_expiry",
-    "crates/connect-service/src/lib.rs#Service::publish_session_observation"
+    "crates/connect-service/src/lib.rs#Service::publish_session_observation",
+    "crates/connect-server/src/canonical_webrtc/signaling.rs#SignalingHost::new",
+    "crates/connect-server/src/canonical_webrtc.rs#worker",
+    "crates/connect-server/src/canonical_webrtc/replacement.rs#start",
+    "crates/connect-server/src/canonical_webrtc/replacement.rs#run",
+    "crates/connect-server/src/canonical_webrtc/tests.rs#signaling_host_refuses_unimplemented_trickle_and_unbounded_or_ambiguous_profiles"
   ],
   "TS": [
     "sdk/typescript/src/node_sdk.ts#NodeClient.constructor.create",
@@ -14197,7 +14202,10 @@
     "sdk/typescript/src/operations.ts#Operations.sipRelease",
     "sdk/typescript/src/node_connections.ts#SdkConnection.constructor",
     "sdk/typescript/src/node_connections.ts#createConnections.answerConsultation",
-    "sdk/typescript/src/browser_sdk.ts#BrowserSession.answerConsultation"
+    "sdk/typescript/src/browser_sdk.ts#BrowserSession.answerConsultation",
+    "sdk/typescript/src/browser_webrtc_signaling.ts#CanonicalWebRtcSignaling.gather",
+    "sdk/typescript/src/browser_webrtc_restart.ts#BrowserIceRestart.prepare",
+    "sdk/typescript/src/browser_webrtc_restart.ts#BrowserIceRestart.gather.changed"
   ],
   "PY": [
     "sdk/python/connect_sdk/client.py#Conversations.create",
