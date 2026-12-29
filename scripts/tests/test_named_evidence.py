@@ -36,6 +36,8 @@ class NamedEvidence(unittest.TestCase):
         (crate / "tests" / "gate9_sample_program.rs").write_text(f"#[test]\nfn {LONG}() {{}}\n#[test]\nfn other_case() {{}}\n")
         (root / "scripts").mkdir()
         (root / "scripts" / "check-sample.py").write_text(checker)
+        (root / "scripts" / "fixtures").mkdir()
+        (root / named_evidence.MUST_RUN).write_text("# none in this sample\n")
         (root / "docs" / "evidence" / "gate-6").mkdir(parents=True)
         (root / "docs" / "evidence" / "gate-6" / "inventory.json").write_text(inventory)
         out = root / "results"
@@ -137,6 +139,16 @@ class NamedEvidence(unittest.TestCase):
         self.assertEqual(judged(None, whole, must=""), [])  # the same line is accepted for a program the list does not name
         self.assertTrue(any(line.startswith("MUST RUN\t") and "no result file" in line for line in judged(None, {})))
         self.assertEqual(judged(f"{LONG}\tpass\nother_case\tpass\n", {}), [])
+        # Before, these programs ran under plain cargo: no line may excuse one of their tests.
+        for kind, state in (("known-red", "fail"), ("not-run-since-migration", "fail"), ("no-fault-fails-it", "pass")):
+            one = {PROGRAM + (LONG,): (kind, "why", "nobody", page, signed)}
+            failures = judged(f"{LONG}\t{state}\nother_case\tpass\n", one)
+            self.assertTrue(any(line.startswith("MUST RUN\t") and "may not excuse a test" in line for line in failures), kind)
+        # Without the list nothing is guarded: that fails.
+        root, read = self.tree(NAMED, f"{LONG}\tpass\nother_case\tpass\n")
+        (root / named_evidence.MUST_RUN).unlink()
+        failures = named_evidence.judge(str(root), read, {}, exact=self.exact, final=True)[1]
+        self.assertEqual([line.split("\t")[0] for line in failures], ["MUST RUN LIST MISSING"])
 
     def test_the_owners_signature_says_when_and_where(self):
         row = "connect-server\tgate9_sample_program\t*\tnot-run-since-migration\told proof\tnobody\t" + named_evidence.NOT_RUN_PAGE + "\t{}\n"

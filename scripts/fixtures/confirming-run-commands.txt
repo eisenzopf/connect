@@ -10,7 +10,8 @@ cargo test --locked --offline --no-fail-fast -p connect-media --lib -- --test-th
 # The 87 programs that stood here in twelve cargo commands until 2026-12-29 are named in
 # scripts/fixtures/confirming-run-programs.txt. The last step runs each of them once, with the same features,
 # environment and thread count; before, each ran twice. The check fails when one of them has no result file or is
-# taken out by a line of the exceptions file. Every test in them must pass: the last step accepts no known failure.
+# taken out by a line of the exceptions file, when a line excuses one of their tests, or when that file is missing.
+# Whoever compares the frozen head's run files before the run compares that file too. Every test in them must pass: the last step accepts no known failure.
 
 # The checkers' own unit tests, the SDK folder and the video scripts (ruled 2026-12-28; none is left out in silence).
 python3 -m unittest discover -s scripts/tests -p 'test_*.py'

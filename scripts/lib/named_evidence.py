@@ -37,14 +37,15 @@ NOT_RUN_WORDS = "not known whether the product still does this"
 # would also match "route owner".
 OWNER_SIGNED = re.compile(r'(?:^|; *)owner \d{4}-\d{2}-\d{2} [^;\s][^;]*')
 # Programs the confirming run must run whatever else is decided: one "crate--program" per line. A line that
-# takes one of them out, or a missing result file for one, fails the check.
+# takes one of them out, a line that excuses one of their tests, a missing result file for one, or a missing
+# list fails the check: these programs ran under plain cargo before, where any red test failed the run.
 MUST_RUN = "scripts/fixtures/confirming-run-programs.txt"
 
 
 def must_run(repo):
     path = os.path.join(repo, MUST_RUN)
     if not os.path.isfile(path):
-        return []
+        return None
     return [tuple(line.strip().split("--", 1)) for line in _read(path).splitlines() if line.strip() and not line.startswith("#")]
 
 
@@ -388,7 +389,7 @@ def judge(repo, results, exceptions, exact=None, problems=(), final=False, log_r
     """Lines to print and the failures among them."""
     named_programs, named_tests, unresolved = named(repo, results)
     libraries = named_libs(repo)
-    required = set(named_programs) | {key for key, _ in named_tests} | set(libraries) | (set(must_run(repo)) & set(programs(repo)))
+    required = set(named_programs) | {key for key, _ in named_tests} | set(libraries) | (set(must_run(repo) or ()) & set(programs(repo)))
     lines, failures, used = list(problems), list(problems), set()
     by_name = collections.defaultdict(list)
     for key in programs(repo):
@@ -515,7 +516,15 @@ def judge(repo, results, exceptions, exact=None, problems=(), final=False, log_r
                     missing = dedicated_log_shows(_read(log), test, commit, tree)
                     if missing:
                         failures.append(lines[-1] + "\t" + missing)
-    for crate, program in must_run(repo):
+    if must_run(repo) is None:
+        lines.append(f"MUST RUN LIST MISSING\t{MUST_RUN}\twithout it nothing guards the programs of the confirming run")
+        failures.append(lines[-1])
+    for crate, program in must_run(repo) or ():
+        for key in sorted(exceptions):
+            if key[:2] == (crate, program) and key[2] != "*" and exceptions[key][0] in ("known-red", "not-run-since-migration", "no-fault-fails-it"):
+                lines.append(f"MUST RUN\t{crate}\t{program}\t{key[2]}\t{MUST_RUN} names the program; a {exceptions[key][0]} line "
+                             "may not excuse a test of it")
+                failures.append(lines[-1])
         whole = exceptions.get((crate, program, "*"))
         if whole and whole[0] in ("not-evidence", "not-run-since-migration"):
             lines.append(f"MUST RUN\t{crate}\t{program}\t{MUST_RUN} names it; a {whole[0]} line may not take it out")
