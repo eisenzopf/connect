@@ -32,7 +32,7 @@ pub(crate) struct NativeMove {
     pub(super) video: Option<Box<super::owner_video::Video>>,
     pub(super) private: Option<established_native::private_rtp::PrivateMove>,
     pub(crate) source: Arc<Connection>,
-    pub(crate) retained: Arc<Connection>,
+    pub(crate) retained: super::owner_kept::Kept,
     pub(crate) endpoint: Arc<VerifiedEndpoint>,
     pub(crate) provisional: Option<Arc<crate::canonical_native::workers::Pending>>,
     pub(crate) credential: crate::StoreCredentialBinding,
@@ -87,7 +87,7 @@ impl NativeMove {
             || !actor.permits("connection.replace")
             || !actor.permits_recipient(&authority.initiator_identity)
             || !actor.permits_recipient(&authority.retained_identity)
-            || !actor.permits_recipient(&endpoint.route_owner)
+            || !endpoint.permits_move(actor)
         {
             return Err(Error::forbidden());
         }
@@ -107,13 +107,19 @@ impl NativeMove {
                 .map_err(|_| Error::forbidden())
         };
         let source = get(&submit.old)?;
-        let retained = get(submit
-            .scope
-            .retained
-            .as_ref()
-            .ok_or_else(Error::forbidden)?)?;
+        let retained = super::owner_kept::Kept::find(
+            runtime,
+            &ConnectionId::from_string(
+                submit
+                    .scope
+                    .retained
+                    .as_ref()
+                    .ok_or_else(Error::forbidden)?
+                    .as_str(),
+            ),
+        )?;
         if source.principal.subject != actor.identity_id
-            || retained.principal.subject != authority.retained_identity
+            || retained.subject() != authority.retained_identity
             || source.origin.membership_epoch() != authority.actor_epoch
             || source.origin.participant_id() != authority.actor_participant_id
             || source.origin.connection_id() != authority.source_connection_id
@@ -122,11 +128,19 @@ impl NativeMove {
         {
             return Err(Error::forbidden());
         }
-        for conn in [&source, &retained] {
-            if conn.origin.session_id() != request.session_id
-                || conn.origin.conversation_id() != request.conversation_id
-                || conn.original_view.session.initiator_identity != authority.initiator_identity
-            {
+        for (session, conversation) in [
+            (source.origin.session_id(), source.origin.conversation_id()),
+            (
+                retained.origin.session_id(),
+                retained.origin.conversation_id(),
+            ),
+        ] {
+            if session != request.session_id || conversation != request.conversation_id {
+                return Err(Error::forbidden());
+            }
+        }
+        for conn in std::iter::once(&source).chain(retained.device().ok()) {
+            if conn.original_view.session.initiator_identity != authority.initiator_identity {
                 return Err(Error::forbidden());
             }
         }
@@ -152,17 +166,23 @@ impl NativeMove {
                 &request.intent,
                 connect_protocol::transitions::TransitionIntent::Replace { video: Some(_), .. }
             );
-        let private = established_native::private_rtp::PrivateMove::capture(
-            runtime,
-            admission.slot,
-            &source,
-            &retained,
-            private_audio,
-        )?;
+        let private = match retained.device() {
+            Ok(kept) => established_native::private_rtp::PrivateMove::capture(
+                runtime,
+                admission.slot,
+                &source,
+                kept,
+                private_audio,
+            )?,
+            // A device of the mover's own or their own phone can take over
+            // beside a called phone. Its account already lists the person kept.
+            Err(_) if !private_audio && telephone.is_none() => return Err(Error::forbidden()),
+            Err(_) => None,
+        };
         if let Some(pair) = &private {
             authority.private_consultation = Some(pair.grant.consultation().to_owned());
         }
-        let sip = if private_audio && private.is_none() {
+        let sip = if (private_audio || retained.is_phone()) && private.is_none() {
             runtime
                 .media
                 .retained_sip(&source)
@@ -170,6 +190,21 @@ impl NativeMove {
         } else {
             None
         };
+        let moves_video = matches!(
+            &request.intent,
+            connect_protocol::transitions::TransitionIntent::Replace { video: Some(_), .. }
+        );
+        // The right that names both people, in both directions, exists only
+        // while these two are the Session's current pair.
+        if retained.is_phone()
+            && !sip.as_ref().is_some_and(|sip| {
+                sip.names(&ConnectionId::from_string(
+                    retained.origin.runtime_connection_id(),
+                ))
+            })
+        {
+            return Err(Error::forbidden());
+        }
         let plan = Arc::new(Self {
             sip,
             private,
@@ -193,6 +228,7 @@ impl NativeMove {
                     .retained
                     .as_ref()
                     .ok_or_else(Error::forbidden)?,
+                moves_video,
             )?,
             slot: admission.slot,
             original,
@@ -209,6 +245,7 @@ impl NativeMove {
             audio: OnceLock::new(),
         });
         plan.admit_current_pair().await?;
+        plan.phone_moves_alone(runtime)?;
         if let Some(destination) = telephone {
             submit.scope.telephone = Some(destination.attach(plan)?);
         } else {
@@ -268,7 +305,16 @@ impl NativeMove {
             return Err(Error::forbidden());
         }
         self.current_member(runtime, &self.source)?;
-        self.current_member(runtime, &self.retained)
+        match self.retained.device() {
+            Ok(kept) => self.current_member(runtime, kept),
+            Err(_) => {
+                let source = ConnectionId::from_string(self.source.origin.runtime_connection_id());
+                if runtime.media.in_private_audio(&source) {
+                    return Err(Error::forbidden());
+                }
+                self.retained.phone_current(runtime, self.slot)
+            }
+        }
     }
 
     /// The same physical connection, membership and credential are still
@@ -327,6 +373,9 @@ impl NativeMove {
             video.stop_bridge();
         }
         self.release_preparation();
+        if let Some(started) = self.started.get().filter(|_| !self.committed()) {
+            started.lifecycle.stop_moving();
+        }
         if let Some(handle) = self.prepared.get() {
             handle.cancel();
         }
@@ -473,7 +522,11 @@ impl ParticipantReplacementLease for Preparation {
                 .map_err(|_| deny())
         };
         let old = current(source)?;
-        let _retained = current(&p.retained)?;
+        match (p.retained.device(), &p.sip) {
+            (Ok(kept), _) => drop(current(kept)?),
+            (Err(_), Some(phone)) => drop(phone.control_owner().map_err(|_| deny())?),
+            (Err(_), None) => return Err(deny()),
+        }
         if old.member.participant() != &self.intent.participant
             || old.member.epoch() != source.origin.membership_epoch()
         {

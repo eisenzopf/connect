@@ -462,6 +462,45 @@ async fn tones_reach_the_phone_after_the_call_moved_to_it() {
     m.finish().await;
 }
 
+/// Beside a phone that somebody moved to, the other person cannot change
+/// device. They are told no more than for a line that does not exist.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nobody_changes_device_beside_a_phone_that_somebody_moved_to() {
+    let mut m = Moved::new().await;
+    let identity = m.host.peer.identity_id.clone();
+    let (_, endpoint) = m
+        .host
+        .device(&identity, "beside-the-phone", &["stream.subscribe"]);
+    let key = m.host.issue(&identity, &["connection.replace"]);
+    let mut http = CanonicalHttpClient::open(m.host.http_config(&key.token))
+        .await
+        .unwrap();
+    for (operation, line) in [
+        ("beside-nobody", "no-such-line"),
+        ("beside-the-phone", m.phone.as_str()),
+    ] {
+        let revision = topology_revision(&m.transfer.reader, &m.call.cid).await;
+        let mut command = replace_command(operation, &m.call.cid, revision, &endpoint);
+        command.connection_id = Some(REMOTE.into());
+        command.intent = TransitionIntent::Replace {
+            endpoint_id: Some(endpoint.clone()),
+            candidate_connid: None,
+            retained_connid: line.into(),
+            video: None,
+        };
+        match http.transition(command).await {
+            Err(connect_client::ClientError::Application(problem)) => {
+                assert_eq!(problem.code, "forbidden", "{operation}: {problem:?}")
+            }
+            other => panic!("{operation} is refused: {:?}", other.map(|u| state_of(&u))),
+        }
+    }
+    assert!(phone_hears(&mut m.call.remote, &m.route.phone).await > 30);
+    assert!(hears_phone(&m.route.phone, &mut m.call.remote).await > 30);
+    assert_eq!(m.route.phone.calls(), 1);
+    m.finish().await;
+}
+
 /// The server recorded the tone but never learned that it did. It must say
 /// that the outcome is unknown, and not that it was only busy. The same
 /// operation never sends the tone, and a restarted server still has it.
@@ -495,6 +534,38 @@ async fn a_tone_of_unknown_outcome_is_not_reported_as_busy_and_is_never_sent_lat
     m.finish().await;
 }
 
+/// A key pressed in the moment the server takes a phone in is answered
+/// `authority-busy` before anything is done with it, and the sender sends it
+/// again (docs/developer/native-dtmf-journal.md). This sends the same tone
+/// again while that is the answer, a bounded number of times. The phone gets
+/// nothing meanwhile, and any other answer is the result.
+async fn tone_past_busy(
+    host: &Host,
+    call: &mut Call,
+    id: &str,
+    phone: &Phone,
+) -> Result<(), String> {
+    const TRIES: usize = 10;
+    for attempt in 1..=TRIES {
+        let answer = tone(host, call, id).await;
+        assert!(
+            !phone.received(Method::Info),
+            "try {attempt}: the phone got a tone"
+        );
+        match answer {
+            Err(busy) if busy.starts_with("send: ") && busy.contains("\"authority-busy\"") => {
+                println!("tone try {attempt} of {TRIES} answered busy");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            answer => {
+                println!("tone answered at try {attempt} of {TRIES}");
+                return answer;
+            }
+        }
+    }
+    Err(format!("busy at each of {TRIES} tries"))
+}
+
 /// While the phone has been answered but the move is not confirmed, the
 /// owner's device is still their place in the call and gets the tone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -504,7 +575,8 @@ async fn a_tone_goes_to_the_old_device_and_not_to_a_phone_still_being_added() {
     let (mut call, person) = call_with_consultant(&mut host).await;
     let transfer = start_transfer(&host, &call, &route, "unconfirmed").await;
     route.phone.wait_for_call(Duration::from_secs(5)).await;
-    assert_eq!(tone(&host, &mut call, "tone-early").await, Ok(()));
+    let early = tone_past_busy(&host, &mut call, "tone-early", &route.phone).await;
+    assert_eq!(early, Ok(()));
     no_tone(&route.phone, "not yet published").await;
     drop(transfer);
     let _ = person.client.shutdown().await;
@@ -539,6 +611,98 @@ async fn no_tone_reaches_a_phone_that_is_no_longer_entitled_to_the_call() {
         no_tone(&m.route.phone, case).await;
         m.finish().await;
     }
+}
+
+/// The owner hangs up the phone and joins again in the browser. They and the
+/// person who stayed hear each other as before the move, and so does a third
+/// person who came in between.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn someone_who_hung_up_the_phone_joins_again_and_everyone_hears_everyone() {
+    let Moved {
+        mut call,
+        person,
+        transfer,
+        phone,
+        route,
+        host,
+    } = Moved::new().await;
+    let (cid, reader) = (call.cid.clone(), transfer.reader);
+    route.phone.hang_up().await;
+    let gone = wait_connection(&reader, &cid, &phone, "retired", Duration::from_secs(5)).await;
+    assert_eq!(gone.map(|(state, _)| state).as_deref(), Some("retired"));
+
+    let mut client = person.client;
+    let handle = join_audio(&mut client, &cid, "third-offer", CONSULTED, "third-voice").await;
+    wait_completed(&host, &person.config.credential, &cid, "third-offer").await;
+    let mut third = Party::new(client, CONSULTED, handle, 0x7468_6972);
+    let remote = &mut call.remote;
+    hear_each_other(
+        &reader,
+        &cid,
+        (&mut third, "third-voice"),
+        (remote, "remote-voice"),
+    )
+    .await;
+    both_heard(&mut third, remote, "after the phone").await;
+
+    let mut back = come_back(&host, &cid).await;
+    for (person, voice) in [(&mut *remote, "remote-voice"), (&mut third, "third-voice")] {
+        hear_each_other(&reader, &cid, (&mut back, "back-voice"), (person, voice)).await;
+    }
+    both_heard(&mut back, remote, "back again").await;
+    both_heard(&mut back, &mut third, "back again").await;
+    both_heard(&mut third, remote, "all three").await;
+    // What the ended phone still sends reaches nobody, nor does the device
+    // from before the move.
+    drain(remote).await;
+    assert_eq!(hears_phone(&route.phone, remote).await, 0, "ended phone");
+    drain(remote).await;
+    assert!(!hears(&mut call.old, remote).await, "old device");
+    for party in [back, third] {
+        let _ = party.client.shutdown().await;
+    }
+    close(call).await;
+    host.finish().await;
+}
+
+/// Being taken out of the call is not the same as hanging up. The owner may not
+/// join again on any device, and the person who stayed hears neither the phone
+/// nor the device from before the move.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn someone_taken_out_while_on_the_phone_cannot_join_again() {
+    let mut moved = Moved::new().await;
+    let cid = moved.call.cid.clone();
+    let owner = &moved.host.owner.identity_id;
+    let (config, _) = moved.host.device(owner, "came-back", &["stream.subscribe"]);
+    let mut back = CanonicalClient::open(config).await.unwrap();
+    remove_owner(&moved.host, &moved.call).await;
+    for name in ["came-back", moved.phone.clone().as_str()] {
+        let joined = offer_audio(&mut back, &cid, &format!("back-{name}"), name).await;
+        assert!(joined.is_err(), "joined again as {name}: {joined:?}");
+        let remote = &mut moved.call.remote;
+        drain(remote).await;
+        let heard = hears_phone(&moved.route.phone, remote).await;
+        assert_eq!(heard, 0, "the phone of somebody who was taken out");
+        drain(remote).await;
+        assert!(!hears(&mut moved.call.old, remote).await, "old device");
+    }
+    let _ = back.shutdown().await;
+    moved.finish().await;
+}
+
+async fn both_heard(one: &mut Party, other: &mut Party, when: &str) {
+    drain(other).await;
+    assert!(
+        hears(one, other).await,
+        "{when}: {} is silent",
+        one.connection
+    );
+    drain(one).await;
+    assert!(
+        hears(other, one).await,
+        "{when}: {} is silent",
+        other.connection
+    );
 }
 
 /// The owner leaves the conversation altogether.

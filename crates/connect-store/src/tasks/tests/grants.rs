@@ -61,15 +61,23 @@ fn issuance_retry_after_restart_regenerates_secret_without_extending_expiry_or_l
         Fixture::record(restored.execute_task_invocation(&inv, &get(&task)).unwrap()),
         task
     );
-    let c = f.store.connection().unwrap();
-    let stored: String = c
-        .query_row(
-            "SELECT nonce||verifier||issuance_digest||operations_json FROM task_grants",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert!(!stored.contains(issued.expose_secret()));
+    // No file of the installation holds the secret, wherever grants are kept.
+    drop(restored);
+    let secret = issued.expose_secret().as_bytes();
+    let mut files = 0;
+    for entry in std::fs::read_dir(f._dir.path()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            files += 1;
+            let bytes = std::fs::read(&path).unwrap();
+            assert!(
+                !bytes.windows(secret.len()).any(|w| w == secret),
+                "{} holds the grant's secret",
+                path.display()
+            );
+        }
+    }
+    assert!(files >= 1);
 }
 #[test]
 fn grant_cannot_expand_subset_expiry_recipient_or_unregistered_origin() {
@@ -163,16 +171,31 @@ fn forged_signature_unknown_grant_wrong_origin_and_changed_metadata_are_denied()
             .code,
         "forbidden"
     );
-    let c = f.store.connection().unwrap();
-    c.execute("UPDATE task_grants SET operations_json='[\"history\"]'", [])
+    // The grant is a journal fact. A saved fact whose bytes were changed is
+    // not believed: a Store opened on that file does not admit the token.
+    let copy = f._dir.path().join("changed.sqlite3");
+    f.store.backup(&copy).unwrap();
+    let c = rusqlite::Connection::open(&copy).unwrap();
+    let changed = c
+        .execute(
+            // The fact stays well formed: only the grant's expiry is one
+            // second later. Its saved digest no longer matches.
+            "UPDATE durable_journal_facts SET body=CAST(replace(CAST(body AS TEXT),?1,?2) AS BLOB)
+             WHERE subject_kind=37 AND instr(CAST(body AS TEXT),?1)>0",
+            rusqlite::params![
+                format!("\"expires_at\":{}", issued.grant.expires_at),
+                format!("\"expires_at\":{}", issued.grant.expires_at + 1)
+            ],
+        )
         .unwrap();
+    assert!(changed >= 1, "the grant's fact was not found");
     drop(c);
+    // The Store refuses to open on it at all, before any token is looked at.
     assert_eq!(
-        f.store
-            .authenticate_task_grant(token, &issued.grant.binding)
-            .unwrap_err()
-            .code,
-        "forbidden"
+        Store::open_owned_for_test(&copy, Limits::default())
+            .err()
+            .map(|e| e.code),
+        Some("storage-unavailable".into())
     );
 }
 #[test]

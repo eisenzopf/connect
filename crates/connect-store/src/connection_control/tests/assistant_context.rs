@@ -813,7 +813,7 @@ fn routed_assistant_requires_own_identity_installed_profile_and_explicit_unknown
             )
             .unwrap_err()
             .code,
-        "endpoint-unavailable"
+        "reachability-refused"
     );
     assert_eq!(
         f.store
@@ -853,6 +853,51 @@ fn routed_assistant_requires_own_identity_installed_profile_and_explicit_unknown
         .unwrap();
     assert!(read.current());
 }
+/// A binding stands for the missing observation and for nothing else. Here
+/// the Endpoint has its route, no observation, and a binding whose host is
+/// not current (its key is unknown), so the host's permission is missing.
+/// It is refused under both reachability settings, and with the word that
+/// names no right.
+#[test]
+fn a_bound_assistant_endpoint_without_its_hosts_permission_is_refused_despite_the_binding() {
+    use connect_protocol::routing::ReachabilityPolicy::*;
+    let (f, target, endpoint, actor, _, runtime) = routed_setup();
+    let reader = f.store.revalidate(&f.keys[actor]).unwrap();
+    let bound = crate::DiscoveryRuntime {
+        endpoints: runtime
+            .endpoints
+            .clone()
+            .with_assistant_hosts(vec![crate::AssistantEndpointHost {
+                endpoint_id: endpoint.clone(),
+                identity_id: reader.identity_id.clone(),
+                credential_id: reader.credential_id.clone(),
+                native_device_id: "no-such-device".into(),
+                native_device_kind: "service".into(),
+                native_device_platform: "controlled-store".into(),
+                signing_key_id: "no-such-key".into(),
+                signing_algorithm: "EdDSA".into(),
+                secret_ref: "fixture_context_secret".into(),
+            }])
+            .unwrap(),
+        ..Default::default()
+    };
+    for policy in [RequireFresh, AllowUnknown] {
+        assert_eq!(
+            f.store
+                .try_routed_native_assistant_context_read(
+                    &target,
+                    &f.keys[actor],
+                    &endpoint,
+                    &bound,
+                    policy
+                )
+                .unwrap_err()
+                .code,
+            "endpoint-unavailable",
+            "{policy:?}"
+        );
+    }
+}
 #[test]
 fn routed_assistant_creation_rechecks_route_after_preparation_before_possible_provider_io() {
     use connect_protocol::routing::ReachabilityPolicy::AllowUnknown;
@@ -879,7 +924,7 @@ fn routed_assistant_creation_rechecks_route_after_preparation_before_possible_pr
             .err()
             .unwrap()
             .code,
-        "endpoint-unavailable"
+        "assistant-not-assigned"
     );
     assert!(
         lifecycle(&f, &context).creating.is_none(),

@@ -92,7 +92,7 @@ pub(crate) fn intent(
 fn denied<T>(_: T) -> Error {
     Error::forbidden()
 }
-fn proof(a: &AuthorizedEnvelope) -> Result<&connect_store::PeerAuthorityGuard> {
+pub(crate) fn proof(a: &AuthorizedEnvelope) -> Result<&connect_store::PeerAuthorityGuard> {
     a.authority::<StoreInvocationAuthority>()
         .and_then(|a| a.peer_guard())
         .ok_or_else(Error::forbidden)

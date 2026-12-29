@@ -14,6 +14,22 @@ pub struct RuntimeTelephoneFlow {
     pub capabilities: serde_json::Value,
     pub observed_ms: i64,
     pub expires: i64,
+    /// Asked by the Session's start itself. A phone that the server did not
+    /// dial as a called phone carries none.
+    pub rights: Option<Arc<dyn RuntimeTelephoneRights>>,
+}
+
+/// Whether a called phone still holds every right its connection was admitted
+/// with: its endpoint and route credentials, its endpoint and its membership.
+/// Both answers come from memory. Neither reads storage, takes a lock that a
+/// writer can hold, or changes anything.
+pub trait RuntimeTelephoneRights: Send + Sync {
+    /// True only while the phone's published rights stand. A save that takes
+    /// one of them away withdraws the publication before it begins.
+    fn current(&self) -> bool;
+    /// Resolves at the next publication, refusal or withdrawal after this
+    /// call. `None` when there is nothing left to wait for.
+    fn changed(&self) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>;
 }
 
 pub struct RuntimeSessionStatus {
@@ -155,6 +171,7 @@ impl RuntimeTelephoneFlow {
             capabilities: ready.capabilities,
             observed_ms: ready.observed_at_millis,
             expires: ready.expires_at,
+            rights: None,
         }
     }
 }

@@ -114,7 +114,16 @@ pub(in super::super) async fn verify(
         "pre-Core refusal not reached"
     );
     assert_eq!(stopped.record_id, prepared.record_id);
-    assert!(stopped.effects.is_empty());
+    // An operation lists its attempts (connect-operations.md, "Effects of an
+    // operation"). The one switch that was issued and refused before Core is
+    // listed once, and not as confirmed.
+    let [switch] = stopped.effects.as_slice() else {
+        panic!("one issued switch: {:?}", stopped.effects)
+    };
+    eprintln!("the refused switch is listed as {switch:?}");
+    assert_eq!(switch.provider, "native-replacement-commit");
+    assert_eq!(switch.attempt, 1);
+    assert_ne!(switch.state, EffectState::Confirmed);
     assert_eq!(stopped.problem.as_ref().unwrap()["code"], "refused");
     let steps = movement_steps(f, &command.operation_id);
     assert_eq!(steps.len(), 9);

@@ -39,7 +39,7 @@ fn acquire_for(
     let pair = RuntimeController {
         candidate: None,
         source: sources[moving].clone(),
-        retained: sources[staying].clone(),
+        retained: sources[staying].clone().into(),
         tenant: target.tenant.clone(),
         durable_keys: (1, 2),
         initiator,
@@ -233,6 +233,28 @@ fn native_controller_membership_never_substitutes_for_a_telephone_pair() {
     assert!(scope.current() && !scope.telephone_present());
     assert!(!scope.telephone_sender_current(true) && !scope.telephone_sender_current(false));
     assert!(pin!(scope.telephone_retired()).poll(&mut cx).is_ready());
+}
+
+#[test]
+fn a_published_native_move_outlives_a_new_session_revision_until_a_party_leaves() {
+    for leaving in [0, 1] {
+        let (f, _, endpoint, _, sources) = fixture_with_sources();
+        f.store.load_runtime_memberships().unwrap();
+        let scope = acquire(&f, &sources, &endpoint);
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut admission = pin!(scope.invalidated());
+        let mut parties = pin!(scope.parties_retired());
+        assert!(admission.as_mut().poll(&mut cx).is_pending());
+        assert!(parties.as_mut().poll(&mut cx).is_pending());
+        // A finished move publishes its Session revision the same way. No new
+        // work may start under the old one, but both people are still there.
+        give(&f, &f.pids[2], "observer");
+        assert!(!scope.current() && admission.poll(&mut cx).is_ready());
+        assert!(parties.as_mut().poll(&mut cx).is_pending());
+        leave(&f, leaving, view(&f).topology_revision);
+        assert!(parties.poll(&mut cx).is_ready());
+        assert!(pin!(scope.parties_retired()).poll(&mut cx).is_ready());
+    }
 }
 
 #[test]

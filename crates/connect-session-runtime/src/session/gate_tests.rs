@@ -556,6 +556,77 @@ fn observer_replacement(deferred: bool, promote: bool) {
     assert_eq!(s.subscribe(e("phone", "r")), Err(MoveError::NotPermitted));
 }
 
+/// The agent only listens and moves from `a` to `phone`; the customer stays.
+fn silent_move() -> (Session, OriginalId) {
+    let mut s = session();
+    s.subscribe(e("a", "r")).unwrap();
+    s.subscribe(e("r", "a")).unwrap();
+    s.permit(
+        &p("agent"),
+        Some(Permit {
+            epoch: 1,
+            may_send: false,
+            may_receive: true,
+        }),
+    );
+    let original = o("silent-move");
+    s.admit_replacement(MoveRequest {
+        engagement: crate::SessionEngagement::Active,
+        expected_revision: 1,
+        original: original.clone(),
+        digest: "intent".into(),
+        variant: MoveVariant::ReplaceAttachment {
+            participant: p("agent"),
+            old: c("a"),
+            new: c("phone"),
+        },
+        required: vec![TrackKey {
+            track: TrackId::new("audio").unwrap(),
+            direction: Direction::Receive,
+        }],
+        deadline: 10,
+        drain: None,
+        durable: false,
+        successor_may_receive: BTreeSet::new(),
+    })
+    .unwrap();
+    assert!(s.permits_replacement_silence(&original, &c("phone"), &c("r")));
+    (s, original)
+}
+
+#[test]
+fn a_silent_mover_is_granted_no_other_direction() {
+    let (s, original) = silent_move();
+    for (source, receiver) in [("r", "phone"), ("a", "r"), ("b", "r"), ("phone", "phone")] {
+        assert!(!s.permits_replacement_silence(&original, &c(source), &c(receiver)));
+    }
+    assert!(!s.permits_replacement_silence(&o("other"), &c("phone"), &c("r")));
+}
+
+#[test]
+fn a_silent_mover_is_admitted_only_to_someone_who_may_still_receive() {
+    let silent = |change: &dyn Fn(&mut Session)| {
+        let (mut s, original) = silent_move();
+        change(&mut s);
+        s.permits_replacement_silence(&original, &c("phone"), &c("r"))
+    };
+    assert!(silent(&|_| ()));
+    let customer = p("customer");
+    assert!(!silent(&|s| {
+        s.withdraw(&customer, Withdrawal::Receive, 1);
+    }));
+    assert!(!silent(&|s| {
+        s.permit(&customer, None);
+    }));
+    assert!(!silent(&|s| {
+        s.set_floor(&c("r"), Some(Floor::Private(o("consult"))));
+    }));
+    // A mover who may speak again needs the ordinary permission.
+    assert!(!silent(&|s| {
+        s.permit(&p("agent"), full(1));
+    }));
+}
+
 #[test]
 fn a_private_replacement_cannot_extend_the_incumbents_authorized_audience() {
     let mut s = session();

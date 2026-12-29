@@ -1,0 +1,430 @@
+diff --git a/crates/sip/sip-core/src/types/address.rs b/crates/sip/sip-core/src/types/address.rs
+index 862196f..183b341 100644
+--- a/crates/sip/sip-core/src/types/address.rs
++++ b/crates/sip/sip-core/src/types/address.rs
+@@ -54,6 +54,7 @@ use crate::types::param::{GenericValue, Param};
+ use crate::types::uri::Uri;
+ use ordered_float::NotNan;
+ use serde::{Deserialize, Serialize};
++use std::borrow::Cow;
+ use std::fmt;
+ use std::str::FromStr;
+ 
+@@ -623,7 +624,8 @@ impl Address {
+     /// - `Some(None)` if the parameter exists but has no value (flag parameter)
+     /// - `None` if the parameter doesn't exist
+     ///
+-    /// For typed parameters (like Expires, Q, etc.), this returns the string representation.
++    /// A value kept as text is borrowed. A typed value (Expires, Q and the like)
++    /// is written out into an owned string that the caller drops.
+     ///
+     /// # Examples
+     ///
+@@ -643,46 +645,40 @@ impl Address {
+     /// addr.set_param("custom", Some("value"));
+     ///
+     /// // Test parameter retrieval
+-    /// assert_eq!(addr.get_param("tag"), Some(Some("1234")));
++    /// assert_eq!(addr.get_param("tag"), Some(Some("1234".into())));
+     /// assert_eq!(addr.get_param("lr"), Some(None)); // Flag parameter
+-    /// assert_eq!(addr.get_param("custom"), Some(Some("value")));
++    /// assert_eq!(addr.get_param("custom"), Some(Some("value".into())));
+     /// ```
+-    pub fn get_param(&self, key: &str) -> Option<Option<&str>> {
++    pub fn get_param(&self, key: &str) -> Option<Option<Cow<'_, str>>> {
++        fn text(value: &str) -> Option<Option<Cow<'_, str>>> {
++            Some(Some(Cow::Borrowed(value)))
++        }
++        fn written<'a>(value: impl fmt::Display) -> Option<Option<Cow<'a, str>>> {
++            Some(Some(Cow::Owned(value.to_string())))
++        }
+         self.params.iter().find_map(|p| match p {
+-            Param::Branch(val) if key.eq_ignore_ascii_case("branch") => Some(Some(val.as_str())),
+-            Param::Tag(val) if key.eq_ignore_ascii_case("tag") => Some(Some(val.as_str())),
+-            Param::Expires(val) if key.eq_ignore_ascii_case("expires") => {
+-                Some(Some(Box::leak(val.to_string().into_boxed_str())))
+-            } // Inefficient leak!
+-            Param::Received(val) if key.eq_ignore_ascii_case("received") => {
+-                Some(Some(Box::leak(val.to_string().into_boxed_str())))
+-            }
+-            Param::Maddr(val) if key.eq_ignore_ascii_case("maddr") => Some(Some(val.as_str())),
+-            Param::Ttl(val) if key.eq_ignore_ascii_case("ttl") => {
+-                Some(Some(Box::leak(val.to_string().into_boxed_str())))
+-            }
+-            Param::Lr if key.eq_ignore_ascii_case("lr") => Some(None), // Keep as Some(None) for flag params
+-            Param::Q(val) if key.eq_ignore_ascii_case("q") => {
+-                Some(Some(Box::leak(val.to_string().into_boxed_str())))
+-            }
+-            Param::Transport(val) if key.eq_ignore_ascii_case("transport") => {
+-                Some(Some(val.as_str()))
+-            }
+-            Param::User(val) if key.eq_ignore_ascii_case("user") => Some(Some(val.as_str())),
+-            Param::Method(val) if key.eq_ignore_ascii_case("method") => Some(Some(val.as_str())),
+-            // Wrap the Option<&str> in Some to match expected Option<Option<&str>>
+-            Param::Other(k, v_opt) if k.eq_ignore_ascii_case(key) => {
+-                Some(v_opt.as_ref().and_then(|gv| gv.as_str()))
+-            }
+-            Param::Handling(val) if key.eq_ignore_ascii_case("handling") => {
+-                Some(Some(val.as_str()))
+-            }
+-            Param::Duration(val) if key.eq_ignore_ascii_case("duration") => {
+-                Some(Some(Box::leak(val.to_string().into_boxed_str())))
+-            }
++            Param::Branch(val) if key.eq_ignore_ascii_case("branch") => text(val),
++            Param::Tag(val) if key.eq_ignore_ascii_case("tag") => text(val),
++            Param::Expires(val) if key.eq_ignore_ascii_case("expires") => written(val),
++            Param::Received(val) if key.eq_ignore_ascii_case("received") => written(val),
++            Param::Maddr(val) if key.eq_ignore_ascii_case("maddr") => text(val),
++            Param::Ttl(val) if key.eq_ignore_ascii_case("ttl") => written(val),
++            Param::Lr if key.eq_ignore_ascii_case("lr") => Some(None), // a flag
++            Param::Q(val) if key.eq_ignore_ascii_case("q") => written(val),
++            Param::Transport(val) if key.eq_ignore_ascii_case("transport") => text(val),
++            Param::User(val) if key.eq_ignore_ascii_case("user") => text(val),
++            Param::Method(val) if key.eq_ignore_ascii_case("method") => text(val),
++            Param::Other(k, v_opt) if k.eq_ignore_ascii_case(key) => Some(
++                v_opt
++                    .as_ref()
++                    .and_then(|gv| gv.as_str())
++                    .map(Cow::Borrowed),
++            ),
++            Param::Handling(val) if key.eq_ignore_ascii_case("handling") => text(val),
++            Param::Duration(val) if key.eq_ignore_ascii_case("duration") => written(val),
+             Param::Rport(val) if key.eq_ignore_ascii_case("rport") => match val {
+-                Some(port) => Some(Some(Box::leak(port.to_string().into_boxed_str()))),
+-                None => Some(None), // Flag parameter
++                Some(port) => written(port),
++                None => Some(None), // a flag
+             },
+             _ => None,
+         })
+@@ -710,7 +706,7 @@ impl Address {
+     ///
+     /// // Set a parameter with a value
+     /// addr.set_param("custom", Some("value"));
+-    /// assert_eq!(addr.get_param("custom"), Some(Some("value")));
++    /// assert_eq!(addr.get_param("custom"), Some(Some("value".into())));
+     ///
+     /// // For flag parameters like 'lr', it's better to use the specific enum variant
+     /// addr.params.push(Param::Lr);
+@@ -718,7 +714,7 @@ impl Address {
+     ///
+     /// // Replace an existing parameter
+     /// addr.set_param("custom", Some("new-value"));
+-    /// assert_eq!(addr.get_param("custom"), Some(Some("new-value")));
++    /// assert_eq!(addr.get_param("custom"), Some(Some("new-value".into())));
+     /// ```
+     pub fn set_param(&mut self, key: impl Into<String>, value: Option<impl Into<String>>) {
+         let key_string = key.into();
+diff --git a/crates/sip/sip-core/src/types/refer_to.rs b/crates/sip/sip-core/src/types/refer_to.rs
+index 76047f5..29809c6 100644
+--- a/crates/sip/sip-core/src/types/refer_to.rs
++++ b/crates/sip/sip-core/src/types/refer_to.rs
+@@ -300,12 +300,12 @@ impl ReferTo {
+     /// let refer_to = ReferTo::new(address);
+     ///
+     /// // Verify we can get the tag parameter
+-    /// assert_eq!(refer_to.get_param("tag"), Some(Some("1234")));
++    /// assert_eq!(refer_to.get_param("tag"), Some(Some("1234".into())));
+     ///
+     /// // Non-existent parameter
+     /// assert_eq!(refer_to.get_param("unknown"), None);
+     /// ```
+-    pub fn get_param(&self, key: &str) -> Option<Option<&str>> {
++    pub fn get_param(&self, key: &str) -> Option<Option<std::borrow::Cow<'_, str>>> {
+         self.0.get_param(key)
+     }
+ }
+diff --git a/crates/sip/sip-core/src/types/referred_by.rs b/crates/sip/sip-core/src/types/referred_by.rs
+index e6e7c02..1d620cf 100644
+--- a/crates/sip/sip-core/src/types/referred_by.rs
++++ b/crates/sip/sip-core/src/types/referred_by.rs
+@@ -265,12 +265,12 @@ impl ReferredBy {
+     /// let referred_by = ReferredBy::from_str(header).unwrap();
+     ///
+     /// // Verify we can get the cid parameter
+-    /// assert_eq!(referred_by.get_param("cid"), Some(Some("12345@example.com")));
++    /// assert_eq!(referred_by.get_param("cid"), Some(Some("12345@example.com".into())));
+     ///
+     /// // Non-existent parameter
+     /// assert_eq!(referred_by.get_param("unknown"), None);
+     /// ```
+-    pub fn get_param(&self, key: &str) -> Option<Option<&str>> {
++    pub fn get_param(&self, key: &str) -> Option<Option<std::borrow::Cow<'_, str>>> {
+         self.0.get_param(key)
+     }
+ 
+@@ -299,7 +299,11 @@ impl ReferredBy {
+     /// ```
+     pub fn cid(&self) -> Option<&str> {
+         // Extract the cid parameter value
+-        self.get_param("cid").and_then(|opt_val| opt_val)
++        // `cid` is kept as text, so its value is always borrowed.
++        match self.get_param("cid") {
++            Some(Some(std::borrow::Cow::Borrowed(value))) => Some(value),
++            _ => None,
++        }
+     }
+ 
+     /// Set the Content-ID (cid) parameter
+@@ -460,7 +464,7 @@ impl FromStr for ReferredBy {
+     ///
+     /// // Parse with cid parameter
+     /// let referred_by = ReferredBy::from_str("<sip:carol@example.com>;cid=12345@example.com").unwrap();
+-    /// assert_eq!(referred_by.get_param("cid"), Some(Some("12345@example.com")));
++    /// assert_eq!(referred_by.get_param("cid"), Some(Some("12345@example.com".into())));
+     ///
+     /// // Invalid input
+     /// let result = ReferredBy::from_str("invalid-input");
+@@ -589,7 +593,7 @@ mod tests {
+         // The parameter should be in the Address params
+         assert_eq!(referred_by.params().len(), 1);
+         assert!(referred_by.has_param("tag"));
+-        assert_eq!(referred_by.get_param("tag"), Some(Some("1234")));
++        assert_eq!(referred_by.get_param("tag"), Some(Some("1234".into())));
+     }
+ 
+     #[test]
+diff --git a/crates/sip/sip-core/src/types/reply_to.rs b/crates/sip/sip-core/src/types/reply_to.rs
+index 9dec6c3..c9a4655 100644
+--- a/crates/sip/sip-core/src/types/reply_to.rs
++++ b/crates/sip/sip-core/src/types/reply_to.rs
+@@ -244,11 +244,11 @@ impl ReplyTo {
+     /// let header = "<sip:support@example.com>;dept=sales;urgent";
+     /// let reply_to = ReplyTo::from_str(header).unwrap();
+     ///
+-    /// assert_eq!(reply_to.get_param("dept"), Some(Some("sales")));
++    /// assert_eq!(reply_to.get_param("dept"), Some(Some("sales".into())));
+     /// assert_eq!(reply_to.get_param("urgent"), Some(None));
+     /// assert_eq!(reply_to.get_param("unknown"), None);
+     /// ```
+-    pub fn get_param(&self, key: &str) -> Option<Option<&str>> {
++    pub fn get_param(&self, key: &str) -> Option<Option<std::borrow::Cow<'_, str>>> {
+         self.0.get_param(key)
+     }
+ 
+@@ -579,7 +579,7 @@ impl FromStr for ReplyTo {
+     /// let header = "\"Support\" <sip:support@example.com>;dept=sales";
+     /// let reply_to = ReplyTo::from_str(header).unwrap();
+     /// assert_eq!(reply_to.address().display_name(), Some("Support"));
+-    /// assert_eq!(reply_to.get_param("dept").flatten(), Some("sales"));
++    /// assert_eq!(reply_to.get_param("dept").flatten().as_deref(), Some("sales"));
+     /// ```
+     fn from_str(s: &str) -> Result<Self> {
+         // Use all_consuming to ensure entire input is parsed
+@@ -614,7 +614,7 @@ mod tests {
+         assert_eq!(reply_to.uri().scheme, Scheme::Sip);
+         assert_eq!(reply_to.params().len(), 1);
+         assert!(reply_to.has_param("dept"));
+-        assert_eq!(reply_to.get_param("dept"), Some(Some("billing")));
++        assert_eq!(reply_to.get_param("dept"), Some(Some("billing".into())));
+     }
+ 
+     #[test]
+@@ -694,7 +694,7 @@ mod tests {
+         let reply_to = ReplyTo::new(addr);
+ 
+         assert!(reply_to.has_param("dept"));
+-        assert_eq!(reply_to.get_param("dept"), Some(Some("sales")));
++        assert_eq!(reply_to.get_param("dept"), Some(Some("sales".into())));
+     }
+ 
+     #[test]
+@@ -753,7 +753,7 @@ mod tests {
+         assert!(reply_to.has_param("note"));
+         assert_eq!(
+             reply_to.get_param("note"),
+-            Some(Some("Call us at 24/7 service"))
++            Some(Some("Call us at 24/7 service".into()))
+         );
+     }
+ 
+@@ -771,7 +771,7 @@ mod tests {
+ 
+         // Header parameters
+         assert!(reply_to.has_param("priority"));
+-        assert_eq!(reply_to.get_param("priority"), Some(Some("high")));
++        assert_eq!(reply_to.get_param("priority"), Some(Some("high".into())));
+     }
+ 
+     #[test]
+diff --git a/crates/sip/sip-core/src/types/sdp.rs b/crates/sip/sip-core/src/types/sdp.rs
+index aa703a7..92c82b4 100644
+--- a/crates/sip/sip-core/src/types/sdp.rs
++++ b/crates/sip/sip-core/src/types/sdp.rs
+@@ -1700,15 +1700,23 @@ impl MediaDescription {
+     ///     println!("Media ID: {}", value);
+     /// }
+     /// ```
+-    pub fn get_generic_attribute_value(&self, key: &str) -> Option<Option<&str>> {
++    pub fn get_generic_attribute_value(
++        &self,
++        key: &str,
++    ) -> Option<Option<std::borrow::Cow<'_, str>>> {
++        use std::borrow::Cow;
+         self.generic_attributes.iter().find_map(|a| match a {
+-            ParsedAttribute::Value(k, v) if k.eq_ignore_ascii_case(key) => Some(Some(v.as_str())),
++            ParsedAttribute::Value(k, v) if k.eq_ignore_ascii_case(key) => {
++                Some(Some(Cow::Borrowed(v.as_str())))
++            }
+             ParsedAttribute::Flag(k) if k.eq_ignore_ascii_case(key) => Some(None),
+-            ParsedAttribute::Other(k, v) if k.eq_ignore_ascii_case(key) => Some(v.as_deref()),
+-            // Add checks for dedicated fields
++            ParsedAttribute::Other(k, v) if k.eq_ignore_ascii_case(key) => {
++                Some(v.as_deref().map(Cow::Borrowed))
++            }
++            // A typed value is written out into an owned string.
+             ParsedAttribute::Ptime(v) if key.eq_ignore_ascii_case("ptime") => {
+-                Some(Some(Box::leak(v.to_string().into_boxed_str())))
+-            } // Leak! Needs better way
++                Some(Some(Cow::Owned(v.to_string())))
++            }
+             ParsedAttribute::Direction(_)
+                 if key.eq_ignore_ascii_case(
+                     self.direction
+diff --git a/crates/sip/sip-core/tests/parameter_reads_memory.rs b/crates/sip/sip-core/tests/parameter_reads_memory.rs
+new file mode 100644
+index 0000000..559bfec
+--- /dev/null
++++ b/crates/sip/sip-core/tests/parameter_reads_memory.rs
+@@ -0,0 +1,141 @@
++//! Reading a parameter or an attribute must give back all the memory it took.
++
++use rvoip_sip_core::types::param::Param;
++use rvoip_sip_core::types::sdp::{MediaDescription, ParsedAttribute};
++use rvoip_sip_core::types::{Address, Contact, Uri};
++use ordered_float::NotNan;
++use std::alloc::{GlobalAlloc, Layout, System};
++use std::borrow::Cow;
++use std::cell::Cell;
++use std::str::FromStr;
++
++struct Counting;
++
++thread_local! {
++    /// Bytes this thread holds: what it took less what it gave back.
++    static LIVE: Cell<isize> = const { Cell::new(0) };
++}
++
++fn count(change: isize) {
++    // A thread that is being torn down counts nothing.
++    let _ = LIVE.try_with(|live| live.set(live.get() + change));
++}
++
++unsafe impl GlobalAlloc for Counting {
++    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
++        count(layout.size() as isize);
++        System.alloc(layout)
++    }
++    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
++        count(-(layout.size() as isize));
++        System.dealloc(ptr, layout)
++    }
++    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
++        count(new_size as isize - layout.size() as isize);
++        System.realloc(ptr, layout, new_size)
++    }
++}
++
++#[global_allocator]
++static ALLOCATOR: Counting = Counting;
++
++const ROUNDS: usize = 2_000;
++
++/// Bytes this thread still holds after `ROUNDS` runs of `work`, beyond what
++/// one warm-up run left behind.
++fn kept_after(work: impl Fn()) -> isize {
++    work();
++    let before = LIVE.with(Cell::get);
++    for _ in 0..ROUNDS {
++        work();
++    }
++    LIVE.with(Cell::get) - before
++}
++
++fn address() -> Address {
++    let mut address = Address::new(Uri::from_str("sip:alice@example.com").expect("a uri"));
++    address.set_tag("a1");
++    address.set_param("note", Some("text"));
++    address.params.extend([
++        Param::Expires(3600),
++        Param::Q(NotNan::new(0.7).unwrap()),
++        Param::Received("192.0.2.4".parse().unwrap()),
++        Param::Ttl(16),
++        Param::Rport(Some(5062)),
++        Param::Duration(30),
++        Param::Lr,
++    ]);
++    address
++}
++
++#[test]
++fn reading_typed_parameters_keeps_no_memory() {
++    let address = address();
++    for key in ["expires", "q", "received", "ttl", "rport", "duration"] {
++        assert!(
++            matches!(address.get_param(key), Some(Some(_))),
++            "{key} is not read as a value: {:?}",
++            address.params
++        );
++        let kept = kept_after(|| {
++            let _ = address.get_param(key);
++        });
++        assert_eq!(kept, 0, "bytes kept after {ROUNDS} reads of {key}");
++    }
++}
++
++#[test]
++fn the_values_read_are_the_values_written() {
++    let address = address();
++    assert_eq!(address.get_param("expires"), Some(Some("3600".into())));
++    assert_eq!(address.get_param("ttl"), Some(Some("16".into())));
++    assert_eq!(address.get_param("rport"), Some(Some("5062".into())));
++    assert_eq!(address.get_param("received"), Some(Some("192.0.2.4".into())));
++    assert_eq!(address.get_param("lr"), Some(None));
++    assert_eq!(address.get_param("absent"), None);
++    // Text is lent, not copied.
++    assert!(matches!(
++        address.get_param("tag"),
++        Some(Some(Cow::Borrowed("a1")))
++    ));
++    assert!(matches!(
++        address.get_param("note"),
++        Some(Some(Cow::Borrowed("text")))
++    ));
++    // A bare `rport` is a flag.
++    let mut flagged = address.clone();
++    flagged.params.retain(|param| !matches!(param, Param::Rport(_)));
++    flagged.params.push(Param::Rport(None));
++    assert_eq!(flagged.get_param("rport"), Some(None));
++}
++
++#[test]
++fn a_contacts_expires_and_q_keep_no_memory() {
++    let contact = Contact::from_str("<sip:alice@example.com>;expires=3600;q=0.7").expect("contact");
++    assert_eq!(contact.expires(), Some(3600));
++    assert_eq!(contact.q().map(|q| q.into_inner()), Some(0.7));
++    let kept = kept_after(|| {
++        let _ = contact.expires();
++        let _ = contact.q();
++    });
++    assert_eq!(kept, 0, "bytes kept after {ROUNDS} reads");
++}
++
++#[test]
++fn reading_the_packet_time_keeps_no_memory() {
++    let mut media = MediaDescription::new("audio", 49170, "RTP/AVP", vec!["0".to_string()])
++        .with_attribute(ParsedAttribute::Value("mid".to_string(), "audio".to_string()));
++    media.generic_attributes.push(ParsedAttribute::Ptime(20));
++    assert_eq!(
++        media.get_generic_attribute_value("ptime"),
++        Some(Some("20".into()))
++    );
++    assert!(matches!(
++        media.get_generic_attribute_value("mid"),
++        Some(Some(Cow::Borrowed("audio")))
++    ));
++    let kept = kept_after(|| {
++        let _ = media.get_generic_attribute_value("ptime");
++    });
++    assert_eq!(kept, 0, "bytes kept after {ROUNDS} reads");
++}

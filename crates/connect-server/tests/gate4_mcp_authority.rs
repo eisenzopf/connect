@@ -1,6 +1,6 @@
 //! Real HTTP proof of binding, expiry and backing-credential revocation.
 #![allow(clippy::unwrap_used)]
-#[path = "support/mcp_fixture.rs"]
+#[path = "support/task_grant_fixture.rs"]
 mod fixture;
 use connect_mcp::{FixedBindingAuth, RunningMcp};
 use connect_protocol::tasks::{GrantDefinition, InvocationKind, TaskPermission};

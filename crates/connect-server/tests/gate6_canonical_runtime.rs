@@ -338,7 +338,10 @@ async fn canonical_http_sdk_uses_shared_commands_receipts_membership_and_cursor_
     f.server.shutdown().await.unwrap();
 }
 
-#[tokio::test]
+// The fixture invites through the Store directly. That call waits for the
+// Session owner, which a one-thread scheduler refuses on purpose
+// (membership_journal/routed.rs `on_worker`); the server runs multi-threaded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn signed_invitation_decisions_share_http_receipts_without_changing_other_sessions() {
     use connect_protocol::session_decisions::{Decision, Request};
     fn http_request(r: &Request) -> Value {
@@ -1375,6 +1378,8 @@ async fn signed_typed_membership_and_read_calls_verify_receipts_and_current_auth
 
 #[path = "support/canonical_http_cases.rs"]
 mod canonical_http_cases;
+#[path = "support/subscription_rights.rs"]
+mod subscription_rights;
 
 #[path = "support/canonical_session_control.rs"]
 mod general_session_control;

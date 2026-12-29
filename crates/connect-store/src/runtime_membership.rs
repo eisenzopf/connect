@@ -8,7 +8,7 @@ pub use topology::{
 };
 mod assistant;
 pub(crate) mod releases;
-pub use assistant::{AssistantGroup, AssistantJoin};
+pub use assistant::{AssistantGroup, AssistantJoin, SessionSources};
 mod controller;
 mod controls;
 mod ending;
@@ -17,6 +17,7 @@ pub(crate) use ending::EndScope;
 mod load;
 pub use load::{RuntimeCodecPolicy, RuntimeRoster, RuntimeRosterMember};
 mod bindings;
+pub(crate) use bindings::RouteClaim;
 mod invitation_source;
 pub(crate) mod journal_audience;
 mod offer;
@@ -166,6 +167,9 @@ struct Directory {
     records: std::collections::BTreeMap<String, Arc<terminal_records::Pending>>,
     bindings: bindings::Bindings,
     sessions: HashMap<Arc<str>, Session>,
+    /// How many of `sessions` have not ended. Only these count against the
+    /// Session limit: the roster of an ended Session holds no place.
+    open: u64,
     /// Only reverse edges of currently installed, bounded Sessions.
     dependents: HashMap<Key, BTreeSet<Arc<str>>>,
     suspended: Suspended,

@@ -1654,7 +1654,8 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
             let departure = loss.disconnected(after).await;
             let target = target_loss::read(&f, &completed.value.connection, after).await;
             assert_eq!(target.id.as_str(), candidate);
-            assert_eq!(target.generation, generation);
+            // Retirement ends the lifetime at a generation no live device had.
+            assert_eq!(target.generation, generation + 1);
             assert_eq!(target.replaces.as_ref(), Some(connections[0].id()));
             let target_state = target.state;
             let observed_ms = lost_at.elapsed().as_millis() as u64;

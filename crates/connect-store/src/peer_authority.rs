@@ -52,8 +52,9 @@ pub(crate) mod native_data;
 mod native_endpoint;
 mod runtime_replacement;
 pub use runtime_replacement::{
-    RuntimeConnectionCommand, RuntimeController, RuntimeControllerMembership, RuntimeEndRecord,
-    RuntimeOffer, RuntimeOperationGuard, RuntimeReplacement, RuntimeSessionWitness, RuntimeTarget,
+    RetainedOrigin, RuntimeConnectionCommand, RuntimeController, RuntimeControllerMembership,
+    RuntimeEndRecord, RuntimeOffer, RuntimeOperationGuard, RuntimeReplacement,
+    RuntimeSessionWitness, RuntimeTarget,
 };
 mod native_streams;
 #[cfg(feature = "test-support")]
@@ -80,8 +81,8 @@ pub use connection_media::{
     NativeReplacementInstallationObservation, NativeReplacementPacketProjection,
     NativeReplacementPreparationRead, NativeReplacementSelection, NativeReplacementSourceOrigin,
     NativeReplacementSourceRead, NativeReturnRead, NativeReturnSelection, NativeSessionCodecRead,
-    NativeSignalRead, NativeVideoRestoreRead, PendingOfferActivation, SessionRoleMediaRead,
-    SipAudienceOrigin, SipAudienceRead,
+    NativeSignalRead, NativeVideoRestoreRead, PendingOfferActivation, PublicAudienceClosed,
+    SessionRoleMediaRead, SipAudienceOrigin, SipAudienceRead,
 };
 pub use native_data::NativeDataProjection;
 pub use native_streams::{NativeIceOrigin, NativeStreamProjection};
@@ -325,6 +326,10 @@ impl PeerAuthorityGuard {
     }
     pub fn expires_at(&self) -> i64 {
         self.expires_at
+    }
+    /// Whether the readers of this admission also protect these facts.
+    pub(crate) fn covers(&self, store: &Store, scopes: &[AuthorityScope]) -> bool {
+        store.authority_covers(&self._scopes, scopes)
     }
 }
 impl std::fmt::Debug for PeerAuthorityGuard {

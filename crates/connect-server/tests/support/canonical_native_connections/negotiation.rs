@@ -108,14 +108,38 @@ async fn production_native_initial_codec_selection_uses_offered_fallback_within_
         .await;
         // A PCMA-only offer must not silently borrow the usable PCMU format.
         let id = target.send_value("connection.offer", json!({"by_participant":root,"substrate":"quic","capabilities":caps,"streams_offered":[{"id":"unsupported-only","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-a"]}]}), CommandScope { conversation_id: Some(cid.clone()), session_id: Some("native-session".into()), connection_id: Some("fallback-refused".into()), operation_id: Some("fallback-refused".into()), expected_revision: Some(0) }).await.unwrap();
+        // Refused before admission: an error, and nothing saved under its ID.
         let failed = target.receive_control().await.unwrap();
         assert_eq!(failed.original()["in_reply_to"], id);
-        assert_eq!(failed.kind(), "operation.updated");
-        assert_eq!(failed.original()["payload"]["state"], "failed");
-        let ack = target.receive_control().await.unwrap();
-        assert_eq!(ack.kind(), "ack");
-        assert_eq!(ack.original()["in_reply_to"], id);
-        assert_eq!(rusqlite::Connection::open(&f.config.database).unwrap().query_row("SELECT COUNT(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id='fallback-refused'", [], |r| r.get::<_,u64>(0)).unwrap(), 0);
+        assert_eq!(failed.kind(), "error", "{:?}", failed.original());
+        assert_eq!(failed.original()["payload"]["code"], 501);
+        assert_eq!(failed.original()["payload"]["category"], "unsupported");
+        assert_eq!(
+            failed.original()["payload"]["reason"],
+            "unsupported_feature"
+        );
+        let barrier = target.keepalive().await.unwrap();
+        loop {
+            let frame = target.receive_control().await.unwrap();
+            assert_eq!(frame.kind(), "ack", "{:?}", frame.original());
+            if frame.original()["in_reply_to"] == barrier {
+                break;
+            }
+            assert_eq!(frame.original()["in_reply_to"], id);
+        }
+        let unread = target
+            .operation_get(
+                "fallback-refused",
+                CommandScope {
+                    conversation_id: Some(cid.clone()),
+                    ..Default::default()
+                },
+            )
+            .await;
+        assert!(
+            matches!(&unread, Err(connect_client::ClientError::Application(error)) if error.code == "forbidden"),
+            "{unread:?}"
+        );
         let mut authority_refusals = Vec::new();
         for (case, field, value, code, category) in [
             (
@@ -169,6 +193,82 @@ async fn production_native_initial_codec_selection_uses_offered_fallback_within_
             assert_eq!(effects, 0, "{case} must fail before an effect");
             authority_refusals.push(json!({"case":case,"request_id":id,"request_payload":offered,"refusal":refusal.original(),"effects":effects}));
         }
+        // Somebody who may not offer as this participant learns nothing
+        // about the offer itself: the wrong transport is not told to them.
+        let mut offered = target_offer.clone();
+        offered["by_participant"] = json!(peer);
+        offered["substrate"] = json!("webtransport");
+        let id = target
+            .send_value(
+                "connection.offer",
+                offered,
+                CommandScope {
+                    conversation_id: Some(cid.clone()),
+                    session_id: Some("native-session".into()),
+                    connection_id: Some("fallback-neither".into()),
+                    operation_id: Some("fallback-neither".into()),
+                    expected_revision: Some(0),
+                },
+            )
+            .await
+            .unwrap();
+        let refusal = target.receive_control().await.unwrap();
+        assert_eq!(refusal.original()["in_reply_to"], id);
+        assert_eq!(refusal.kind(), "error", "{:?}", refusal.original());
+        assert_eq!(refusal.original()["payload"]["code"], 403);
+        assert_eq!(refusal.original()["payload"]["category"], "auth");
+        let barrier = target.keepalive().await.unwrap();
+        loop {
+            let frame = target.receive_control().await.unwrap();
+            assert_eq!(frame.kind(), "ack", "{:?}", frame.original());
+            if frame.original()["in_reply_to"] == barrier {
+                break;
+            }
+            assert_eq!(frame.original()["in_reply_to"], id);
+        }
+        // The wrong transport is refused alike on a repeat and leaves nothing
+        // behind: the server knows no such operation.
+        let again = authority_refusals[1]["request_payload"].clone();
+        let scope = CommandScope {
+            conversation_id: Some(cid.clone()),
+            session_id: Some("native-session".into()),
+            connection_id: Some("fallback-foreign-substrate".into()),
+            operation_id: Some("fallback-foreign-substrate".into()),
+            expected_revision: Some(0),
+        };
+        let id = target
+            .send_value("connection.offer", again, scope.clone())
+            .await
+            .unwrap();
+        let refusal = target.receive_control().await.unwrap();
+        assert_eq!(refusal.original()["in_reply_to"], id);
+        assert_eq!(refusal.kind(), "error", "{:?}", refusal.original());
+        assert_eq!(
+            refusal.original()["payload"],
+            authority_refusals[1]["refusal"]["payload"]
+        );
+        let barrier = target.keepalive().await.unwrap();
+        loop {
+            let frame = target.receive_control().await.unwrap();
+            assert_eq!(frame.kind(), "ack", "{:?}", frame.original());
+            if frame.original()["in_reply_to"] == barrier {
+                break;
+            }
+            assert_eq!(frame.original()["in_reply_to"], id);
+        }
+        let unread = target
+            .operation_get(
+                "fallback-foreign-substrate",
+                CommandScope {
+                    conversation_id: Some(cid.clone()),
+                    ..Default::default()
+                },
+            )
+            .await;
+        assert!(
+            matches!(&unread, Err(connect_client::ClientError::Application(error)) if error.code == "forbidden"),
+            "{unread:?}"
+        );
         let (mut source_side, mut target_side) = (source, target);
         codecs::decoded_audio(&source_side, &mut target_side, sh, 0, th, 0, 40000).await;
         codecs::decoded_audio(&target_side, &mut source_side, th, 0, sh, 0, 40200).await;
@@ -191,7 +291,9 @@ async fn production_native_initial_codec_selection_uses_offered_fallback_within_
     }
 }
 
-/// Actual signed handler entry, Store writer and replay; no media is prepared.
+/// An ordinary offer naming no format the call has is refused before it is
+/// admitted: the answer is the same error each time, nothing is saved under
+/// its operation ID, and the same ID then serves a usable offer.
 #[tokio::test]
 async fn production_native_preflight_refusal_retires_dormant_slot_and_replays_exact_failure() {
     let f = Fixture::with_native_stream_scope("EdDSA", 12).await;
@@ -213,8 +315,9 @@ async fn production_native_preflight_refusal_retires_dormant_slot_and_replays_ex
         .unwrap()
         .participant_id
         .clone();
-    // Store accepts the Session PCMU preference and creates a dormant row;
-    // actual peer format advertisement has only PCMA, so native planning refuses.
+    // The call speaks PCMU and the device says it has only PCMA, so the offer
+    // is refused before it is admitted (connect-operations.md, validation
+    // before admission, 501 for an unsupported feature).
     let offered = json!({"by_participant":participant,"substrate":"quic",
         "capabilities":{"audio_codecs":[{"name":"pcma","params":{"sample_rate":8000,"channels":1}}],"max_streams_per_connection":8,"identity_assurance_offered":"identified"},
         "streams_offered":[{"id":"refused-pcma","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]});
@@ -225,48 +328,48 @@ async fn production_native_preflight_refusal_retires_dormant_slot_and_replays_ex
         operation_id: Some("preflight-refused".into()),
         expected_revision: Some(0),
     };
-    let sql = rusqlite::Connection::open(&f.config.database).unwrap();
     let mut original = None;
-    let mut generation = None;
     for _ in 0..2 {
         let request = client
             .send_value("connection.offer", offered.clone(), scope.clone())
             .await
             .unwrap();
-        let failed = client.receive_control().await.unwrap();
-        assert_eq!(
-            failed.kind(),
-            "operation.updated",
-            "{:?}",
-            failed.original()
-        );
-        assert_eq!(failed.original()["in_reply_to"], request);
-        let payload = &failed.original()["payload"];
-        assert_eq!(payload["state"], "failed");
-        assert_eq!(payload["problem"]["code"], "unsupported-media-profile");
-        assert!(payload.get("result").is_none());
-        let ack = client.receive_control().await.unwrap();
-        assert_eq!(ack.kind(), "ack");
-        assert_eq!(ack.original()["in_reply_to"], request);
-        assert_eq!(ack.original()["payload"]["details"]["reply_complete"], true);
+        let refusal = client.receive_control().await.unwrap();
+        assert_eq!(refusal.kind(), "error", "{:?}", refusal.original());
+        assert_eq!(refusal.original()["in_reply_to"], request);
+        let payload = refusal.original()["payload"].clone();
+        assert_eq!(payload["code"], 501);
+        assert_eq!(payload["category"], "unsupported");
+        assert_eq!(payload["reason"], "unsupported_feature");
+        let barrier = client.keepalive().await.unwrap();
+        loop {
+            let frame = client.receive_control().await.unwrap();
+            assert_eq!(frame.kind(), "ack", "{:?}", frame.original());
+            if frame.original()["in_reply_to"] == barrier {
+                break;
+            }
+            assert_eq!(frame.original()["in_reply_to"], request);
+        }
         if let Some(original) = &original {
-            assert_eq!(payload, original);
+            assert_eq!(&payload, original, "the repeat is refused alike");
         } else {
-            original = Some(payload.clone());
+            original = Some(payload);
         }
-        let row = sql.query_row("SELECT state,generation,observed_runtime_id,readiness_json FROM connections WHERE id='preflight-refused'", [], |r| Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,Option<String>>(3)?))).unwrap();
-        assert_eq!(row.0, "retired");
+        // Nothing is saved: the server knows no such operation and holds no
+        // connection for it.
+        let unread = client
+            .operation_get(
+                "preflight-refused",
+                CommandScope {
+                    conversation_id: Some(cid.clone()),
+                    ..Default::default()
+                },
+            )
+            .await;
         assert!(
-            row.2.is_none() && row.3.is_none(),
-            "refusal cannot invent a physical observation"
+            matches!(&unread, Err(connect_client::ClientError::Application(error)) if error.code == "forbidden"),
+            "{unread:?}"
         );
-        if let Some(generation) = generation {
-            assert_eq!(row.1, generation);
-        } else {
-            generation = Some(row.1);
-        }
-        assert_eq!(sql.query_row("SELECT COUNT(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id='preflight-refused'", [], |r|r.get::<_,u64>(0)).unwrap(),0);
-        assert_eq!(sql.query_row("SELECT effect_started FROM native_offer_operations n JOIN operations o ON o.record_id=n.operation_record_id WHERE o.operation_id='preflight-refused'", [], |r|r.get::<_,bool>(0)).unwrap(),false);
         assert_eq!(
             f.server
                 .service
@@ -276,13 +379,60 @@ async fn production_native_preflight_refusal_retires_dormant_slot_and_replays_ex
             0
         );
     }
-    assert_eq!(
-        sql.query_row(
-            "SELECT COUNT(*) FROM operations WHERE operation_id='preflight-refused'",
-            [],
-            |r| r.get::<_, u64>(0)
+    // The same IDs on a transport this connection is not on: refused as
+    // unsupported too, and again nothing is kept.
+    let mut elsewhere = offered.clone();
+    elsewhere["substrate"] = json!("webtransport");
+    let request = client
+        .send_value("connection.offer", elsewhere, scope.clone())
+        .await
+        .unwrap();
+    let refusal = client.receive_control().await.unwrap();
+    assert_eq!(refusal.kind(), "error", "{:?}", refusal.original());
+    assert_eq!(refusal.original()["in_reply_to"], request);
+    assert_eq!(Some(&refusal.original()["payload"]), original.as_ref());
+    let barrier = client.keepalive().await.unwrap();
+    loop {
+        let frame = client.receive_control().await.unwrap();
+        assert_eq!(frame.kind(), "ack", "{:?}", frame.original());
+        if frame.original()["in_reply_to"] == barrier {
+            break;
+        }
+        assert_eq!(frame.original()["in_reply_to"], request);
+    }
+    // The refusal reserved nothing: the same operation and connection name
+    // with a format the call has is accepted and answered.
+    let usable = json!({"by_participant":participant,"substrate":"quic",
+        "capabilities":{"audio_codecs":[{"name":"pcmu","params":{"sample_rate":8000,"channels":1}}],"max_streams_per_connection":8,"identity_assurance_offered":"identified"},
+        "streams_offered":[{"id":"usable-pcmu","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]});
+    negotiate_media_payload(
+        &mut client,
+        &cid,
+        "preflight-refused",
+        "preflight-refused",
+        usable,
+    )
+    .await;
+    let accepted = client
+        .operation_get(
+            "preflight-refused",
+            CommandScope {
+                conversation_id: Some(cid.clone()),
+                ..Default::default()
+            },
         )
-        .unwrap(),
+        .await
+        .unwrap();
+    assert_eq!(
+        accepted.state,
+        rvoip_uctp::v2::payloads::OperationState::Completed
+    );
+    assert_eq!(
+        f.server
+            .service
+            .canonical_runtime_snapshot()
+            .unwrap()
+            .connections,
         1
     );
     client.close();

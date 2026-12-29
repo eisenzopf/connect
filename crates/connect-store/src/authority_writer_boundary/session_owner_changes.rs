@@ -213,11 +213,9 @@ mod tests {
         ",
         )
         .unwrap();
-        let mut events = seen.lock().unwrap().clone();
-        // SQLite does not specify the relative order of AFTER triggers on
-        // the same statement. Earlier, independent writes stay ordered.
-        assert_eq!(events.len(), 7);
-        events[5..].sort();
+        // Sessions are no longer rows of this file: the `sessions` table has
+        // no owner trigger, so the last statement reports nothing here.
+        let events = seen.lock().unwrap().clone();
         assert_eq!(
             events,
             vec![
@@ -226,13 +224,10 @@ mod tests {
                 ("owner-operation".into(), "orig".into(), None),
                 ("owner-endpoint".into(), "e".into(), None),
                 ("owner-move".into(), "s".into(), Some("orig".into())),
-                ("owner-session".into(), "s".into(), None),
-                ("session-view".into(), "s".into(), None),
             ]
         );
 
-        // A joined/start fact refreshes the snapshot but does not grant
-        // media. An access change in the same update always dominates.
+        // Nor do changes of a Session row report a view or an observation.
         seen.lock().unwrap().clear();
         c.execute_batch(
             "UPDATE sessions SET state='accepted' WHERE id='s';
@@ -242,19 +237,6 @@ mod tests {
              UPDATE sessions SET state='ended',updated_at=3 WHERE id='s';",
         )
         .unwrap();
-        let observations = seen.lock().unwrap();
-        assert_eq!(
-            observations
-                .iter()
-                .map(|row| row.0.as_str())
-                .collect::<Vec<_>>(),
-            [
-                "session-view",
-                "session-observation",
-                "session-observation",
-                "session-view",
-                "session-view"
-            ],
-        );
+        assert!(seen.lock().unwrap().is_empty());
     }
 }

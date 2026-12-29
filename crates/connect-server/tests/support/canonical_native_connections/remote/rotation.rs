@@ -45,6 +45,27 @@ async fn certificate_witness(f: &Fixture, expected_leaf: Option<&[u8]>) -> Vec<u
     leaf
 }
 
+async fn held(client: &mut CanonicalClient, cid: &str) -> Value {
+    let page = serde_json::to_value(
+        client
+            .conversation_snapshot(cid, serde_json::from_value(json!({})).unwrap())
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(page["has_more"], false);
+    // The cursor is a fresh token on every read; revision and items are the state.
+    json!({"revision": page["revision"], "items": page["items"]})
+}
+fn connections(snapshot: &Value) -> Vec<&Value> {
+    snapshot["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["kind"] == "connection")
+        .collect()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_native_certificate_reload_preserves_signed_media_and_last_good_identity() {
     for algorithm in ["EdDSA", "ES256"] {
@@ -56,19 +77,10 @@ async fn production_native_certificate_reload_preserves_signed_media_and_last_go
             codecs::decoded_audio(&source[0], &mut target[0], scene.sh, 0, scene.th, 0, 100).await;
             codecs::decoded_audio(&target[0], &mut source[0], scene.th, 0, scene.sh, 0, 200).await;
         }
-        let db = rusqlite::Connection::open_with_flags(
-            &scene.f.config.database,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .unwrap();
-        let bindings = || {
-            db.prepare("SELECT id,generation,observed_runtime_id,readiness_json FROM connections ORDER BY id")
-                .unwrap().query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?,
-                    r.get::<_,Option<String>>(2)?,r.get::<_,Option<String>>(3)?)))
-                .unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap()
-        };
-        let before = bindings();
-        assert_eq!(before.len(), 2);
+        // What the conversation holds, as its members read it: its
+        // connections, streams and operations with their revision.
+        let before = held(&mut scene.clients[0], &scene.cid).await;
+        assert_eq!(connections(&before).len(), 2, "{before}");
         let old_leaf = certificate_witness(&scene.f, None).await;
         let mut parameters = rcgen::CertificateParams::new(vec![NAME.into()]).unwrap();
         parameters.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
@@ -107,20 +119,11 @@ async fn production_native_certificate_reload_preserves_signed_media_and_last_go
             codecs::decoded_audio(&source[0], &mut target[0], scene.sh, 0, scene.th, 0, 300).await;
             codecs::decoded_audio(&target[0], &mut source[0], scene.th, 0, scene.sh, 0, 400).await;
         }
-        assert_eq!(before, bindings());
-        assert_eq!(
-            db.query_row("SELECT count(*) FROM native_offer_operations", [], |r| r
-                .get::<_, u64>(0))
-                .unwrap(),
-            2
-        );
-        assert_eq!(
-            db.query_row("SELECT max(attempt) FROM operation_effects", [], |r| r
-                .get::<_, u64>(0))
-                .unwrap(),
-            1
-        );
-        drop(db);
+        // The sound above ran on the stream handles that were opened before
+        // the reload (`scene.sh`, `scene.th`). The reload made no connection
+        // and no offer again: the conversation holds exactly what it held,
+        // at the same revision.
+        assert_eq!(held(&mut scene.clients[0], &scene.cid).await, before);
         for client in scene.clients {
             client.shutdown().await.unwrap();
         }
@@ -129,8 +132,8 @@ async fn production_native_certificate_reload_preserves_signed_media_and_last_go
             "native-certificate-rotation {}",
             json!({"algorithm":algorithm,
             "full_handshakes":3,"last_good_after_invalid_key":true,
-            "decoded_directions_before_and_after":4,"original_media_bindings_preserved":true,
-            "original_offer_rows":2,"maximum_effect_attempt":1,"joined":true})
+            "decoded_directions_before_and_after":4,"original_stream_handles_carry_sound_after":true,
+            "joined":true})
         );
     }
 }

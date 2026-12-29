@@ -1,5 +1,9 @@
 # Installed Vapi task host
 
+> **This page belongs to the 0.1 server.** `connect vapi-task` is refused by name on the current server and no longer starts a second server.
+> `connect serve` hosts chat with a Vapi assistant through `[provider_messages]` ([guide](developer/canonical-provider-messages.md)).
+> Giving a Vapi assistant Connect's task tools has no current way yet.
+
 This optional provider-bound entry point stages one existing Connect task for
 Vapi. The [default local agent connection](AGENT_ACCESS.md) uses a regular
 communication credential across conversations; this composer keeps Vapi's exact

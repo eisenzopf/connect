@@ -25,6 +25,12 @@ async fn production_replacement_av_retains_resources_and_opens_video_only_after_
 }
 
 pub(super) async fn setup() -> (codecs::Running, u16) {
+    let (running, camera, _) = setup_with_source().await;
+    (running, camera)
+}
+
+/// The same call, and the sign-in of the person who stays.
+pub(super) async fn setup_with_source() -> (codecs::Running, u16, CanonicalClientConfig) {
     let f = Fixture::with_native_end_scope("EdDSA", 16).await;
     ready_endpoint(&f).await;
     let config = party_with_capabilities(
@@ -97,6 +103,7 @@ pub(super) async fn setup() -> (codecs::Running, u16) {
             th: stream_handle(&t, "codec-monitor"),
         },
         camera,
+        config,
     )
 }
 
@@ -112,7 +119,7 @@ pub(super) fn stream_handle(frame: &Envelope, id: &str) -> u16 {
     u16::try_from(matching[0]["stream_local_id"].as_u64().unwrap()).unwrap()
 }
 
-async fn control(
+pub(super) async fn control(
     client: &mut CanonicalClient,
     cid: &str,
     connection: &str,

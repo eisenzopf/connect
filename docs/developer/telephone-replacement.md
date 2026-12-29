@@ -70,7 +70,8 @@ Submit `connection.replace` through the signed Rust client or explicit canonical
 HTTP client. Preserve one `operation_id`; assert the current Conversation,
 Session, source `connid` and topology revision. The payload selects the verified
 `endpoint_id` and `retained_connid`, with no destination URI or caller-supplied
-confirmation flag. See the [transition interface](canonical-transitions.md) and
+confirmation flag. The mover's own credential needs `sip_dial` besides
+`connection.replace` and must name the route owner as a recipient. See the [transition interface](canonical-transitions.md) and
 [HTTP/OpenAPI reference](canonical-http.md).
 
 The server records the exact candidate and Call-ID before its once-only INVITE.

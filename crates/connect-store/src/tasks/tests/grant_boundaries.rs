@@ -2,7 +2,6 @@ use super::{
     fixture::Fixture,
     grants::{binding, definition, get, grant},
 };
-use crate::changed_rows::Changed as _;
 use crate::{Scope, Store};
 use connect_protocol::{tasks::*, Limits};
 
@@ -118,24 +117,11 @@ fn lost_membership_and_removed_issuer_operations_deny_previous_authority() {
             .store
             .authenticate_task_grant(issued.expose_secret(), &issued.grant.binding)
             .unwrap();
-        let c = f.change_fixture();
         if membership {
-            c.execute(
-                "UPDATE participants SET active=0 WHERE conversation_id=?1 AND identity_id=?2",
-                rusqlite::params![f.cid, f.owner],
-            )
-            .changed();
+            f.leave(&f.key.id);
         } else {
-            c.execute(
-                "UPDATE credentials SET operations=?1 WHERE id=?2",
-                rusqlite::params![
-                    serde_json::to_string(&vec!["task_grant", "history"]).unwrap(),
-                    f.key.id
-                ],
-            )
-            .changed();
+            f.narrow(&["task_grant", "history"]);
         }
-        drop(c);
         assert_eq!(
             f.store
                 .execute_task_invocation(&handle, &get(&task))

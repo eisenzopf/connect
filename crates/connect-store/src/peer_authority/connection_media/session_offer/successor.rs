@@ -24,6 +24,8 @@ struct Original {
 pub(in crate::peer_authority::connection_media) struct Successor {
     active: Arc<Active>,
     original: Original,
+    /// The routes that were refused while this device was not yet in the call.
+    media: Weak<crate::media_authorization::Registry>,
 }
 
 impl SignedRole {
@@ -60,6 +62,7 @@ impl SignedRole {
         admission: &Generation,
         runtime: &str,
         record: &str,
+        media: Weak<crate::media_authorization::Registry>,
     ) -> Result<Successor> {
         let member = owner.memberships.prepare_offer(
             &self.actor,
@@ -153,6 +156,7 @@ impl SignedRole {
         Ok(Successor {
             active,
             original: self.original.clone(),
+            media,
         })
     }
 }
@@ -163,6 +167,7 @@ impl Successor {
         Self {
             active,
             original: self.original.clone(),
+            media: self.media.clone(),
         }
     }
     /// Also before its publication, unlike [`Self::published`].

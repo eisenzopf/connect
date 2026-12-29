@@ -114,6 +114,11 @@ pub enum ConnectionAction {
         streams: Vec<Offer>,
         mutation: Mutation,
     },
+    AnswerConsultation {
+        consultation: OperationRecordId,
+        audio: Offer,
+        mutation: Mutation,
+    },
     Update {
         update: Update,
         expected_revision: StreamRevision,
@@ -161,6 +166,19 @@ pub(super) async fn execute(
                         .map(OfferedStream::try_from)
                         .collect::<Result<Vec<_>>>()?,
                 )?,
+                mutation.options(options),
+            )
+            .await?
+            .reference_json(),
+        ConnectionAction::AnswerConsultation {
+            consultation,
+            audio,
+            mutation,
+        } => session
+            .answer_consultation(
+                connid,
+                consultation,
+                audio.try_into()?,
                 mutation.options(options),
             )
             .await?
@@ -230,7 +248,11 @@ pub(super) async fn execute(
     })
 }
 pub(super) fn handle_json(v: Connection) -> Value {
-    json!({"id":v.id(),"conversationId":v.conversation_id(),"sessionId":v.session_id(),"receiptStreamRevision":v.receipt_stream_revision()})
+    let mut handle = json!({"id":v.id(),"conversationId":v.conversation_id(),"sessionId":v.session_id(),"receiptStreamRevision":v.receipt_stream_revision()});
+    if let Some(consultation) = v.prepared_consultation() {
+        handle["preparedConsultation"] = json!(consultation);
+    }
+    handle
 }
 fn parameters(v: NegotiatedStream) -> Value {
     json!({"id":v.id,"medium":v.medium,"direction":v.direction,"codec":v.codec,"streamLocalId":v.stream_local_id})

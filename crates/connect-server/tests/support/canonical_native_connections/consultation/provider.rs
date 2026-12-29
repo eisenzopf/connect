@@ -1550,8 +1550,23 @@ pub(super) async fn case(
         }
         println!("private-provider packet probe: sent={source_packets} received={primary_packets} marked={received}");
         let input_frames = fixture.private_audio.load(Ordering::SeqCst);
-        let observed = live::operation(&f, &credential.id, &command.operation_id).await;
-        assert_eq!(observed.record_id, record_id);
+        // Sound flows before its result is saved, so the record may still say
+        // that the consultation is being prepared. Read until it is settled,
+        // with a limit, and then demand the one right ending.
+        let settled = tokio::time::Instant::now() + Duration::from_secs(15);
+        let observed = loop {
+            let observed = live::operation(&f, &credential.id, &command.operation_id).await;
+            assert_eq!(observed.record_id, record_id);
+            use connect_protocol::transitions::OperationState as State;
+            let open = matches!(
+                observed.state,
+                State::Accepted | State::Preparing | State::Ready | State::Committing
+            );
+            if !open || tokio::time::Instant::now() >= settled {
+                break observed;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
         assert!(
             received > 10 && input_frames > 10,
             "primary={input_frames} provider={received} state={:?} bridge={:?} runtime={:?}",

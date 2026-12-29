@@ -162,62 +162,63 @@ async fn production_initial_sip_subscription_waits_for_binding_metadata_without_
     }
 }
 
+/// The connection's binding is published, and a subscription on an
+/// established connection reads that published binding without its lock.
+/// So while the lock is held the subscription neither waits for it nor ends
+/// unknown: it completes, once.
 pub(super) async fn binding_busy(f: &Fixture, client: &mut CanonicalClient, cid: &str) {
     let service = f.server.service.clone();
     let (entered, ready) = tokio::sync::oneshot::channel();
-    let (release, released) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (let_go, freed) = tokio::sync::oneshot::channel();
     let holder = tokio::task::spawn_blocking(move || {
         service
             .with_canonical_native_binding_for_test("initial-native", || {
                 let _ = entered.send(());
-                // Unwinding the test also drops the sender and releases metadata.
-                let _ = released.recv_timeout(Duration::from_secs(5));
+                // Held until the test says so. Unwinding the test drops the
+                // sender, which releases the metadata as well.
+                let _ = released.recv_timeout(Duration::from_secs(8));
+                let _ = let_go.send(());
             })
             .unwrap()
     });
     ready.await.unwrap();
-    let store = f.server.store.clone();
-    let key = store
-        .authenticate(&f.client.credential)
-        .unwrap()
-        .credential_id;
-    let observe = tokio::task::spawn_blocking(move || {
-        // Independent of the runtime workers that may be waiting on metadata.
-        // Long enough for the request to arrive and to reach the held lock.
-        for _ in 0..40 {
-            std::thread::sleep(Duration::from_millis(10));
-            // It may be known by now, but nothing has been applied for it.
-            let read = connect_protocol::transitions::OperationAction::Get {
-                operation_id: "initial-select-phone".into(),
-            };
-            if let Ok(row) = store.execute_operation_action(&key, read) {
-                assert_eq!(row.state, OperationState::Accepted, "{row:?}");
-                assert!(row.result.is_none() && row.effects.is_empty(), "{row:?}");
-            }
-        }
-        let _ = release.send(());
-    });
-    let started = std::time::Instant::now();
-    tokio::join!(
-        async {
-            select_phone(client, cid).await;
-            assert!(
-                started.elapsed() >= Duration::from_millis(400),
-                "the request did not wait for the held binding"
-            );
-        },
-        async { observe.await.unwrap() }
+    tokio::time::timeout(Duration::from_secs(5), select_phone(client, cid))
+        .await
+        .expect("the subscription waited for the held binding");
+    let mut freed = freed;
+    assert!(
+        freed.try_recv().is_err(),
+        "the binding was let go before the subscription was answered"
     );
-    holder.await.unwrap();
     let key = f
         .server
         .store
         .authenticate(&f.client.credential)
         .unwrap()
         .credential_id;
+    // Read while the binding is still held.
     let done = status(f, &key, "initial-select-phone").await;
     assert_eq!(done.state, OperationState::Completed);
     assert_eq!(connection_stream_revision(f, "initial-native"), 2);
+    release.send(()).unwrap();
+    holder.await.unwrap();
+    // The command is in the journal once, under one subject.
+    let db = rusqlite::Connection::open_with_flags(
+        &f.config.database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let recorded: (u64, u64) = db
+        .query_row(
+            "SELECT COUNT(*), COUNT(DISTINCT subject_kind || ':' || subject_k) \
+             FROM durable_journal_facts WHERE mutation_id='initial-select-phone'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(recorded, (1, 1), "the subscription was recorded once");
+    assert_eq!(status(f, &key, "initial-select-phone").await, done);
     // The parent fixture now verifies the same selected route with real marked
     // duplex audio and its original packet thresholds before normal cleanup.
 }

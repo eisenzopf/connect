@@ -3,7 +3,7 @@ from dataclasses import FrozenInstanceError
 from connect_sdk import (
     CodecOutcome, Connection, ConnectionCodecRenegotiate, ConnectionId,
     GateOutcome, HoldConnection, Mute, MutationOptions, NonEmpty, OfferedStream,
-    OperationId, ParticipantId, ParticipantStreams, Quality, QualityOutcome, IceRestartOutcome,
+    OperationId, OperationRecordId, ParticipantId, ParticipantStreams, Quality, QualityOutcome, IceRestartOutcome,
     RequestOptions, ResumeConnection, SdkError, StreamId, StreamRevision, StreamTarget, MediaConnection,
 )
 from _python_sdk_fixture import PythonSdkFixture
@@ -49,6 +49,20 @@ class TypedPythonConnections(PythonSdkFixture):
         self.assertEqual((unavailable.exception.kind,unavailable.exception.certainty),('unsupported','read-only'))
         self.assertEqual((await connection.streams.by_id('audio').refresh(OPTIONS)).ownership,'observation')
         with self.assertRaises(FrozenInstanceError):connection.receipt_stream_revision=100
+
+    async def test_answered_consultation_names_its_record_and_takes_one_duplex_audio_stream(self):
+        client=self.client({'preparedConsultation':'asked'})
+        connections=client.conversations.by_id('room').sessions.by_id('session').connections
+        audio=OfferedStream(StreamId('audio'),'audio','sendrecv',NonEmpty('g.711-mu'))
+        answered=await connections.answer_consultation(ConnectionId('connection'),OperationRecordId('asked'),audio,mutation())
+        self.assertEqual(answered.reference_json(),reference())
+        self.assertEqual((await answered.wait(OPTIONS)).value.prepared_consultation,'asked')
+        action=self.calls()[0]['request']['action']['action']
+        self.assertEqual((action['type'],action['consultation'],action['audio']['direction']),('answer_consultation','asked','sendrecv'))
+        before=len(self.calls())
+        for wrong in [OfferedStream(StreamId('audio'),'video','sendrecv',NonEmpty('vp8')),OfferedStream(StreamId('audio'),'audio','recvonly',NonEmpty('g.711-mu'))]:
+            with self.assertRaises(SdkError):await connections.answer_consultation(ConnectionId('connection'),OperationRecordId('asked'),wrong,mutation())
+        self.assertEqual(len(self.calls()),before)
 
     async def test_quality_gates_and_codecs_return_distinct_immutable_typed_receipts(self):
         client=self.client();connection=self.connection(client)

@@ -329,10 +329,8 @@ pub(crate) fn context(
             return invitation_context(c, &record, &leg, Some((intent, endpoint))).map(Some);
         }
         if marker(intent)?.is_some() {
-            return Err(Error::new(
-                "not-ready",
-                "Private native invitation is not registered",
-            ));
+            // Never tell whether a private consultation exists.
+            return Err(Error::forbidden());
         }
         return Ok(None);
     }
@@ -562,7 +560,13 @@ type HistoricalRegistration = (
 );
 fn historical_registration(c: &Connection, record: &str) -> Result<HistoricalRegistration> {
     let handed_off:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_handoffs n JOIN handoff_operations o ON o.record_id=n.operation_record_id JOIN handoff_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id AND e.state='confirmed' WHERE n.applied_json IS NOT NULL AND json_extract(o.intent_json,'$.payload_extensions.consultation_record_id')=?1)",[record],|r|r.get(0)).map_err(|_|Error::storage())?;
-    let restored:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_returns r JOIN issued_consultation_effects e ON e.id=r.effect_id AND e.state='confirmed' WHERE r.consultation_record_id=?1 AND r.applied_json IS NOT NULL)",[record],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let restored: bool = c
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM restored_consultations WHERE operation_record_id=?1)",
+            [record],
+            |r| r.get(0),
+        )
+        .map_err(|_| Error::storage())?;
     let unavailable:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM issued_private_provider_contexts p WHERE p.operation_record_id=?1 AND (p.closed_at IS NOT NULL OR ((p.uncertain=1 OR p.export_uncertain=1) AND p.delivered_at IS NULL)))",[record],|r|r.get(0)).map_err(|_|Error::storage())?;
     if handed_off || restored || unavailable {
         return Err(Error::forbidden());

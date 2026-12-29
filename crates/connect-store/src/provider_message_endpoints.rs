@@ -572,6 +572,16 @@ mod tests {
             let old: u64 = c
                 .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
                 .unwrap();
+            if table == "provider_message_endpoints" {
+                assert_eq!(old, 0, "a binding wrote the retired table");
+                // Bindings are signed facts now. One route has at most one.
+                return crate::participant_routes::bindings::installed(&c)
+                    .unwrap()
+                    .routing
+                    .binding(&self.p.route_id)
+                    .unwrap()
+                    .map_or(0, |_| 1);
+            }
             if table == "connector_receipt_events" {
                 assert_eq!(old, 0, "connector receipt wrote the retired table");
                 return crate::messages::journal::providers::test_projection(&c)
@@ -600,13 +610,11 @@ mod tests {
             .s
             .bind_provider_message_endpoints(&f.root, &[changed])
             .is_err());
-        let c = f.s.connection().unwrap();
-        assert!(c
-            .execute("UPDATE provider_message_endpoints SET source_json='{}'", [])
-            .is_err());
-        assert!(c
-            .execute("DELETE FROM provider_message_endpoints", [])
-            .is_err());
+        // The refused change left the one original binding in force. (The
+        // table these lines once tried to rewrite holds no binding now;
+        // `count` asserts that it stays empty.)
+        assert_eq!(f.count("provider_message_endpoints"), 1);
+        assert!(f.s.provider_message_endpoint_current(&f.p).unwrap());
     }
     #[test]
     fn selected_account_reference_is_required_before_single_use_transport_admission() {
@@ -713,15 +721,11 @@ mod tests {
                     &BTreeMap::from([("private-key".into(), "secret:MESSAGE_KEY".into())])
                 )
                 .is_err());
-            let admitted: bool =
-                f.s.connection()
+            let admitted =
+                crate::messages::journal::providers::job(&f.s.connection().unwrap(), &job.id)
                     .unwrap()
-                    .query_row(
-                        "SELECT admitted FROM provider_dispatch WHERE job_id=?1",
-                        [job.id],
-                        |r| r.get(0),
-                    )
-                    .unwrap();
+                    .unwrap()
+                    .admitted;
             assert!(!admitted);
         }
     }
@@ -797,16 +801,12 @@ mod tests {
                 .unwrap()
                 .unwrap();
         assert_eq!(job.route.id, "bound");
-        let n: u64 = f
-            .s
-            .connection()
+        let n = crate::messages::journal::providers::test_projection(&f.s.connection().unwrap())
             .unwrap()
-            .query_row(
-                "SELECT count(*) FROM provider_jobs WHERE route_id='earlier' AND state='pending'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
+            .jobs
+            .iter()
+            .filter(|job| job.route == "earlier" && job.state == "pending")
+            .count();
         assert_eq!(n, 1);
     }
     #[test]

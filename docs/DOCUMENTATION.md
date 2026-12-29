@@ -14,15 +14,18 @@ are supporting engineering material, not the first reading assignment.
 | `docs/start/` | Published first conversation and current source entry | Published demo remains explicitly versioned; clean installed Gate 6 quickstart is G6-082 |
 | `docs/concepts/` | Shared vocabulary, authority, lifecycles and context | G6-083 adds contract-traced state/sequence figures and schema-checked synthetic consultation/failed-move examples; runtime qualification stays separate |
 | `docs/tutorials/parley.html` | Progressive application path | Scenario/fixtures are G6-071; executed installed checkpoints require G6-079/G6-084 |
-| `docs/reference/` | SDK, generated HTTP contracts and UCTP discovery | Standalone rendered references and installed snippet/curl execution are G6-085 |
-| `docs/hosting/` | Local configuration, target platform and truthful readiness | Complete Linux/provider guide requires G6-086 prerequisites |
-| `CONTRIBUTING.md` and connector guide | Contribution entry and ownership | Complete installed contribution walkthrough is G6-087 |
-| `docs/engineering/` | Plans, decisions, release history and scoped proof | Earlier entry content is retained here with repaired relative links; existing plan/evidence paths remain stable |
+| `docs/reference/` | SDK, generated HTTP contracts and UCTP discovery | Drafts of the HTTP, SDK and protocol references are here. Their tables come from the contract files (`generate-reference-pages.py`). Execution on an installed candidate is still open in G6-085 |
+| `docs/hosting/` | Local configuration, target platform and truthful readiness | Drafts for Linux ARM64 and for providers are here. The deployment check is still open in G6-086 |
+| `CONTRIBUTING.md` and connector guide | Contribution entry and ownership | `docs/contributing/` has draft guides for connectors and independent clients. The installed walkthrough is still open in G6-087 |
+| `docs/engineering/` | Plans, decisions, release history and scoped proof | Earlier entry content is retained here with repaired relative links; existing plan/evidence paths remain stable; `gate-6-follow-ups.md` lists what the Gate 6 reviews set aside for later |
 
 `navigation.json` defines topic IDs, labels, routes and scope descriptions. The
 same generator renders navigation into repository Markdown, the website entry
 pages and the generated-contract reference index. It also renders the terminology
 table. Change the map first; `--check` refuses drift or missing local targets.
+The tables in `docs/reference/server-http.html`, `sdk.html` and `protocol.html`
+come from the contracts. Run `python3 scripts/generate-reference-pages.py` after a
+contract changes; `--check` refuses drift.
 Page-specific prose must use these terms and cite the canonical contract when
 explaining semantics. The current model decision owns lifecycle terminology;
 an earlier baseline is historical when its rules differ.

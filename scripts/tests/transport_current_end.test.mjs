@@ -40,7 +40,7 @@ function scenario(mode = "normal") {
             const indices = [1, 2, 3, 5].filter(index => roles[index] === role);
             batches.push({ client: roleOwners.get(role), indices: [...indices], request, options });
             if (mode === "read-503" && batches.filter(batch => batch.client === roleOwners.get(role)).length === 1) {
-                reads.push(...indices);throw { problem: { code: 503, reason: "storage-unavailable" } };
+                reads.push(...indices);throw { problem: { code: 503, reason: "storage_unavailable" } };
             }
             if (mode === "original-then-snapshot-failure" && role === "two") throw observationFailure;
             const items = [];
@@ -118,10 +118,10 @@ test("foreign current connection result fails while sibling outcomes remain join
     const s = scenario("foreign-result"); await assert.rejects(endRetainedConnections(s.args)); assert.equal(s.sends.length, 4);
     assert.equal(s.saved.filter(v => v.kind === "receipt").length, 3);
 });
-test("503 retries only retirement metadata under the unchanged cutoff", async () => {
-    const s = scenario("read-503"), result = await endRetainedConnections(s.args);
-    assert.equal(result.retained_connections_retired, 4); assert.equal(s.sends.length, 4); assert.equal(s.reads.length, 8);
-    assert.ok(result.receipts.every(v => v.original_cutoff_monotonic_ms === 67000));
+test("a read that the server refuses as busy ends the run and is not repeated", async () => {
+    const s = scenario("read-503");
+    await assert.rejects(endRetainedConnections(s.args), error => error.problem.reason === "storage_unavailable");
+    assert.equal(s.sends.length, 4); assert.equal(s.reads.length, 4);
 });
 test("current authorization refusal has no read retry or new end", async () => {
     const s = scenario("auth-refusal"); await assert.rejects(endRetainedConnections(s.args));

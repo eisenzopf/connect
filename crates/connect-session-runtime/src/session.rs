@@ -86,6 +86,10 @@ pub struct Attachment {
     pub participant: ParticipantId,
     /// Advances on every role or lifecycle change of this attachment.
     pub generation: u64,
+    /// This device's stay in the call. A changed right to speak keeps it. It
+    /// advances once the device is asked to leave, also while a cut is still
+    /// in flight, or once its person may no longer listen.
+    pub stay: u64,
     pub sends: bool,
     pub state: AttachmentState,
 }
@@ -265,6 +269,8 @@ pub struct Session {
     // physical outcome. Independent cuts may proceed in the same Session.
     publishing: BTreeSet<OriginalId>,
     cut_waiters: HashMap<OriginalId, OriginalId>,
+    /// A move being ended in this turn because the call changed under it.
+    outdated: Option<OriginalId>,
     ended: bool,
     /// Holds the fenced incarnation until its terminal journal commit.
     pub(crate) interrupted_end: bool,
@@ -340,6 +346,7 @@ impl Session {
             next_cut: 0,
             publishing: BTreeSet::new(),
             cut_waiters: HashMap::new(),
+            outdated: None,
             ended: false,
             interrupted_end: false,
             terminal_commit: None,
@@ -694,6 +701,39 @@ impl Session {
             && !permit.may_send)
             .then(|| self.role_generations.get(participant).copied())
             .flatten()
+    }
+
+    /// `source` takes over for a device of someone who only listens, and
+    /// `receiver` stays. The mover has no stream, so neither an edge nor a
+    /// right to send can be asked for, as `permits_replacement_receive` does.
+    /// What remains is the receiver's own right to hear the public call.
+    /// This admits no route.
+    pub fn permits_replacement_silence(
+        &self,
+        original: &OriginalId,
+        source: &ConnectionId,
+        receiver: &ConnectionId,
+    ) -> bool {
+        let Some(MoveVariant::ReplaceAttachment { old, new, .. }) =
+            self.moves.get(original).map(|m| &m.request.variant)
+        else {
+            return false;
+        };
+        source == new
+            && ![old, new].contains(&receiver)
+            && matches!(
+                self.phase(original),
+                Some(MovePhase::Preparing | MovePhase::CutInFlight { .. })
+            )
+            && self.attachments.get(new).is_some_and(|a| {
+                matches!(&a.state, AttachmentState::Candidate(id) if id == original)
+                    && self
+                        .listens_only(new, &a.participant, a.membership_epoch)
+                        .is_some()
+            })
+            && self.may_receive(receiver)
+            && self.floor_admits(old, receiver)
+            && self.floor_admits(new, receiver)
     }
 
     pub fn permit_of(&self, participant: &ParticipantId) -> Option<Permit> {

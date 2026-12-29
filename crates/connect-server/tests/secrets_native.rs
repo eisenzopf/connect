@@ -197,9 +197,12 @@ fn native_keychain_child() {
 
 fn checkpoint_vault_lifecycle(root: &std::path::Path, keychain: &std::path::Path, password: &str) {
     use connect_connectors::setup::SetupSecretStore;
-    use connect_server::{cli::init, setup_vault::CheckpointVault};
+    use connect_server::{
+        cli::{canonical_init, init},
+        setup_vault::CheckpointVault,
+    };
     let directory = root.join("installation");
-    init::initialize(&directory, false, "127.0.0.1:0".parse().expect("bind"))
+    canonical_init::initialize(&directory, false, "127.0.0.1:0".parse().expect("bind"))
         .expect("private installation");
     let operator = directory.join("operator.toml");
     let server = directory.join("server.toml");
@@ -243,7 +246,8 @@ fn checkpoint_vault_lifecycle(root: &std::path::Path, keychain: &std::path::Path
     assert_eq!(std::fs::read(&state).expect("retained"), protected);
     let mut chain = SecKeychain::open(keychain).expect("open disposable");
     chain.unlock(Some(password)).expect("unlock disposable");
-    let client = connect_client::ClientConfig::load(&operator).expect("operator");
+    let client =
+        connect_client::canonical::CanonicalClientConfig::load(&operator).expect("operator");
     let installation = connect_store::Store::authorize_secret_storage_file(
         &directory.join("state.sqlite3"),
         &client.credential,
@@ -269,6 +273,7 @@ fn checkpoint_vault_lifecycle(root: &std::path::Path, keychain: &std::path::Path
     assert_eq!(std::fs::read(&state).expect("same checkpoint"), protected);
     let store = connect_store::Store::open(&directory.join("state.sqlite3"), Default::default())
         .expect("fixture store");
+    connect_service::Service::mount_connector_store(&store).expect("credential journal");
     let actor = store
         .authenticate(&client.credential)
         .expect("operator actor");
@@ -280,14 +285,13 @@ fn checkpoint_vault_lifecycle(root: &std::path::Path, keychain: &std::path::Path
         )
         .expect("replacement authority");
     store
-        .revoke(&actor, &client.credential_id)
+        .revoke(&actor, &actor.credential_id)
         .expect("revoke old authority");
     assert!(vault.read(&reference).is_err());
     assert!(connect_connectors::setup::migrate_secrets(&state, &vault).is_err());
     assert_eq!(std::fs::read(&state).expect("revoked retained"), protected);
     let mut replacement_client = client;
     replacement_client.credential = replacement.token;
-    replacement_client.credential_id = replacement.id;
     let replacement_path = directory.join("replacement.toml");
     init::private_write(
         &replacement_path,

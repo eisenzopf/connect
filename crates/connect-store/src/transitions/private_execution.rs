@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
         Arc, RwLock, Weak,
     },
     thread::ThreadId,
@@ -35,8 +35,8 @@ pub(crate) mod standing;
 #[cfg(test)]
 pub(crate) use control::LOSE_ANSWER;
 pub(crate) use control::{
-    awaits_provider, bind_return, hand_out, hydrate, initializing, issued_return, physical,
-    prepare_parent, provider_ending, IssuedReturn, Physical, Return,
+    audience_cut, awaits_provider, bind_return, hand_out, hydrate, initializing, issued_return,
+    physical, prepare_parent, provider_ending, AudienceCut, IssuedReturn, Physical, Return,
 };
 mod readers;
 pub(crate) mod receipts;
@@ -342,6 +342,9 @@ struct Attempt {
     /// Set once a begin gave its caller the attempt, and never cleared. It
     /// outlives the attempt and every token made from it.
     handed_out: Arc<AtomicBool>,
+    /// Whether the call is still open to everybody: see `AudienceCut`. Kept
+    /// in this process only, beside the record.
+    cut: Arc<AtomicU8>,
     applied: Option<Arc<String>>,
     decoded: bool,
     failure: Option<String>,
@@ -395,6 +398,7 @@ impl State {
             started: false,
             unchanged: false,
             handed_out: Default::default(),
+            cut: Default::default(),
             applied: None,
             decoded: false,
             failure: None,
@@ -907,7 +911,28 @@ fn stage_inner(
             route,
         )?;
     }
+    // The commit that closes the call's audience ends the routes between the
+    // caller and everybody but the consulted person. For a consulted device
+    // that is the record of the switch, or of a switch nobody can vouch for.
+    // Until then the media engine has changed nothing and the call goes on.
+    let late = match &change {
+        Change::Prepare { plan, .. } if !origin.restore => {
+            floor::closes_at_the_switch(c, id, &origin.session, &json(&plan.selection)?)?
+        }
+        _ => false,
+    };
     if matches!(change, Change::Prepare { .. }) {
+        tracing::debug!(target: "connect_store::private_execution", original = %id,
+            at_the_switch = late, "When this consultation closes its call");
+    }
+    let closes = match (&change, previous.as_deref()) {
+        (Change::Prepare { .. }, _) => !late,
+        (Change::Applied(_) | Change::Uncertain, Some(a)) => {
+            a.target.is_none() && !a.origin.restore
+        }
+        _ => false,
+    };
+    if closes {
         if let Some(primary) = floor::primary(c, id)? {
             store
                 .authority_writer_boundary
@@ -943,17 +968,16 @@ fn stage_inner(
             c.query_row("SELECT o.operation_id,o.owner_id,o.conversation_id,m.participant_id,m.membership_epoch,o.revision+COALESCE(connect_private_execution_v1(o.record_id,'steps'),0),o.state
                 FROM private_execution_operations o JOIN operation_members m ON m.operation_record_id=o.record_id AND m.identity_id=o.owner_id
                 WHERE o.record_id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).map_err(err)?;
-        let state =
-            if matches!(change, Change::Uncertain) || state == "unknown" {
-                OperationState::Unknown
-            } else if state == "preparing"
-                || (state == "accepted"
-                    && matches!(change, Change::Prepare { .. } | Change::Restore(_)))
-            {
-                OperationState::Preparing
-            } else {
-                return Err(Error::forbidden());
-            };
+        let state = if matches!(change, Change::Uncertain) || state == "unknown" {
+            OperationState::Unknown
+        } else if state == "preparing"
+            || (state == "accepted"
+                && matches!(change, Change::Prepare { .. } | Change::Restore(_)))
+        {
+            OperationState::Preparing
+        } else {
+            return Err(Error::forbidden());
+        };
         let revision = previous.checked_add(1).ok_or_else(Error::storage)?;
         store
             .authority_writer_boundary
@@ -1036,6 +1060,9 @@ fn stage_inner(
             return Err(Error::storage());
         }
         let next = Arc::new(state.next(&env.data)?);
+        if late {
+            next.opens_until_the_switch();
+        }
         state.staged = Some((std::thread::current().id(), next.clone()));
         next
     };
@@ -1215,6 +1242,92 @@ mod tests {
         accept(&mut s, e(4, Change::Decoded));
         assert!(s.next(&e(5, Change::Decoded)).is_err());
         assert!(s.next(&e(5, Change::Applied("{}".into()))).is_err());
+    }
+    /// The call of a consultation is open to everybody only between the
+    /// prepare and the step before the media engine is given the switch, only
+    /// in the process that prepared and began it, and only for the kind of
+    /// consultation that was said to close at the switch.
+    #[test]
+    fn the_call_is_open_only_until_the_engine_is_given_the_switch() {
+        let e = |version, change| evidence(false, "op", version, change);
+        let prepared = |open: bool| {
+            let mut s = State::default();
+            let reserve = Change::Prepare {
+                plan: plan("op"),
+                credential: "cred".into(),
+                runtime: "runtime".into(),
+                expires: 50,
+            };
+            let a = s.next(&e(1, reserve)).unwrap();
+            if open {
+                a.opens_until_the_switch();
+            }
+            s.publish(Arc::new(a));
+            s
+        };
+        let cut = |s: &State| control::AudienceCut::of_for_test(&s.records["op"]);
+        let handed_out = |s: &State| s.records["op"].handed_out.store(true, Ordering::Release);
+
+        // Every other consultation closes its call when it is prepared.
+        let mut s = prepared(false);
+        assert_eq!(s.closed("op"), Some(true));
+        accept(&mut s, e(2, Change::Begin));
+        handed_out(&s);
+        cut(&s).nothing_published();
+        assert_eq!(s.closed("op"), Some(true));
+
+        let mut s = prepared(true);
+        assert_eq!(s.closed("op"), Some(false));
+        accept(&mut s, e(2, Change::Begin));
+        // The begin is saved and its caller has not got the attempt: nobody
+        // in this process can say what the engine did.
+        assert_eq!(s.closed("op"), Some(true));
+        handed_out(&s);
+        assert_eq!(s.closed("op"), Some(false));
+        // The claims of the three people stand all the time.
+        assert_eq!(s.holding("op"), Some(true));
+        cut(&s).close();
+        assert_eq!(s.closed("op"), Some(true));
+        cut(&s).nothing_published();
+        assert_eq!(s.closed("op"), Some(false));
+        // A recorded switch or a doubted one closes it whatever the mark says.
+        for change in [Change::Applied("{}".into()), Change::Uncertain] {
+            let mut s = prepared(true);
+            accept(&mut s, e(2, Change::Begin));
+            handed_out(&s);
+            accept(&mut s, e(3, change));
+            cut(&s).nothing_published();
+            assert_eq!(s.closed("op"), Some(true));
+        }
+        // A switch that is proved to have changed nothing leaves it open.
+        let mut s = prepared(true);
+        accept(&mut s, e(2, Change::Begin));
+        handed_out(&s);
+        cut(&s).close();
+        cut(&s).nothing_published();
+        accept(&mut s, e(3, Change::NotApplied));
+        assert_eq!(s.closed("op"), Some(false));
+
+        // Read back from the journal by another process: prepared and begun,
+        // no result. Nothing is open, whatever kind it was.
+        let mut s = State::default();
+        accept(
+            &mut s,
+            e(
+                1,
+                Change::Prepare {
+                    plan: plan("op"),
+                    credential: "cred".into(),
+                    runtime: "runtime".into(),
+                    expires: 50,
+                },
+            ),
+        );
+        assert_eq!(s.closed("op"), Some(true));
+        accept(&mut s, e(2, Change::Begin));
+        assert_eq!(s.closed("op"), Some(true));
+        cut(&s).nothing_published();
+        assert_eq!(s.closed("op"), Some(true));
     }
     #[test]
     fn private_stream_replay_needs_the_intervening_handoff_for_exact_receiver_order() {

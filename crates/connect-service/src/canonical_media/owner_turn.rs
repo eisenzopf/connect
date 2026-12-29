@@ -6,7 +6,7 @@ use super::{
 };
 use crate::session_runtime::durable_sink::ExternalAttempt;
 use connect_protocol::{Error, Result};
-use connect_session_runtime::CutPlan;
+use connect_session_runtime::{CutPlan, Edge};
 use rvoip_core::{
     ids::ConversationId,
     orchestrator::participant_control::{
@@ -146,16 +146,49 @@ fn resources(
             &held.root.candidate,
             |id: &connect_session_runtime::ConnectionId| ConnectionId::from_string(id.as_str()),
         );
-        let heard = issued
-            .add_receivers
+        // Somebody may only see the device that moves, or only be seen on it.
+        let sound = |edge: &&Edge| edge.track.as_str() == "audio";
+        let heard = issued.add_receivers.iter().filter(sound);
+        let heard = heard.map(|e| (new.clone(), name(&e.source)));
+        let hearing = issued.switch_sources.iter().filter(sound);
+        let hearing = hearing.map(|e| (name(&e.receiver), new.clone()));
+        // The Session has no route of a called phone. The programme below asks
+        // for both of its directions and for nothing else.
+        let phone = held
+            .root
+            .sip
+            .as_ref()
+            .filter(|_| held.root.retained.is_phone());
+        let selected = requirements
+            .replacement_audio_edges
             .iter()
-            .map(|e| (new.clone(), name(&e.source)));
-        let hearing = issued
-            .switch_sources
-            .iter()
-            .map(|e| (name(&e.receiver), new.clone()));
-        if heard.chain(hearing).collect::<BTreeSet<_>>() != requirements.replacement_audio_edges {
+            .filter(|(to, from)| !phone.is_some_and(|sip| sip.names(to) || sip.names(from)))
+            .cloned();
+        if heard.chain(hearing).collect::<BTreeSet<_>>() != selected.collect() {
             tracing::warn!(stage = "carried-edges", "Replacement cut refused");
+            return Err(StreamControlError::Authority);
+        }
+    }
+    // The pictures are compared by themselves. Core may still name one that a
+    // person lost their part in. It gets no route, so nothing flows for it.
+    let mut edges = requirements.replacement_rtp_edges.clone();
+    if held.root.moves_others() {
+        let mut shown = held.root.issued_pictures(issued);
+        let others = held.root.edges.others();
+        let mut known = true;
+        edges.retain(|edge| {
+            if edge.source.binding.negotiated.requested.medium != Medium::Video {
+                return true;
+            }
+            let pair = (&edge.target.connection, &edge.source.connection);
+            if shown.remove(&(pair.0.clone(), pair.1.clone())) {
+                return true;
+            }
+            known &= others.names_picture(pair.1, pair.0);
+            false
+        });
+        if !known || !shown.is_empty() {
+            tracing::warn!(stage = "carried-pictures", "Replacement cut refused");
             return Err(StreamControlError::Authority);
         }
     }
@@ -163,7 +196,7 @@ fn resources(
         held,
         &issued.attempt,
         successor,
-        &requirements.replacement_rtp_edges,
+        &edges,
         &requirements.replacement_rtp_publishers,
     )?;
     let bank = FinalResourceBank::capture(requirements, |id| {
@@ -218,13 +251,30 @@ impl Prepared {
             attempt_id: &attempt.id,
             effect_id: &attempt.idempotency_key,
         };
+        // Tries that Core refused only because the new device's packet had
+        // grown too old. Each waits for one further packet, and the move's own
+        // deadline and its cancellation, awaited first below, end them all.
+        let mut too_old_rounds = 0_u32;
         loop {
-            tokio::select! {
-                _ = root.cancel.cancelled() => return Err(Error::forbidden()),
-                _ = cancel.cancelled() => return Err(Error::forbidden()),
-                _ = tokio::time::sleep_until(until) => return Err(Error::forbidden()),
-                result = token.wait_for_current_warm_claim() => result.map_err(|_| Error::forbidden())?,
+            let claim = tokio::select! {
+                _ = root.cancel.cancelled() => Err("cancelled"),
+                _ = cancel.cancelled() => Err("cancelled"),
+                _ = tokio::time::sleep_until(until) => Err("deadline"),
+                result = token.wait_for_current_warm_claim() => result.map_err(|_| "packet"),
+            };
+            if let Err(ended) = claim {
+                if too_old_rounds > 0 {
+                    tracing::warn!(
+                        stage = "core",
+                        rounds = too_old_rounds,
+                        ended,
+                        "Replacement cut ended while it waited for a packet that is not too old"
+                    );
+                }
+                return Err(Error::forbidden());
             }
+            #[cfg(feature = "test-support")]
+            runtime.media.switch_faults.before_cut().await;
             root.check_cut(issued)?;
             // Held until this turn ends, so nobody can lose a right between
             // the proof and the switch.
@@ -239,6 +289,8 @@ impl Prepared {
                 ) => {
                     waiting("resources", &error, &refused);
                     drop(proofs);
+                    #[cfg(feature = "test-support")]
+                    runtime.media.switch_faults.found_busy().await;
                     root.wait_release(&cancel, refused).await?;
                     continue;
                 }
@@ -265,7 +317,6 @@ impl Prepared {
                 };
                 let current = Current::capture(&held, binding, &bank, &pair, &proofs)?;
                 let authority = held.current(&scope)?;
-                started.lifecycle.begin_movement();
                 Ok::<_, ParticipantControlError>(runtime.core.try_commit_prepared_managed_cut(
                     entering.take().ok_or(ParticipantControlError::Authority)?,
                     FinalControlGrant::Replacement {
@@ -287,6 +338,8 @@ impl Prepared {
                     }
                     token = entering.take().ok_or_else(Error::forbidden)?;
                     drop(pair);
+                    #[cfg(feature = "test-support")]
+                    runtime.media.switch_faults.found_busy().await;
                     root.wait_release(&cancel, refused).await?;
                     continue;
                 }
@@ -300,8 +353,24 @@ impl Prepared {
                 }
                 Ok(ManagedCutAttempt::StillUnpublished(same)) => {
                     waiting("core", same.reason(), &refused);
+                    // Nothing was locked. The new device's next packet, for
+                    // which the next turn waits first, is the only way on.
+                    let too_old = same.packet_too_old();
                     token = same.into_prepared();
                     drop(pair);
+                    if too_old {
+                        too_old_rounds += 1;
+                        tracing::debug!(
+                            stage = "core",
+                            round = too_old_rounds,
+                            "Replacement cut waits for the next packet: the claimed one grew too old"
+                        );
+                        #[cfg(feature = "test-support")]
+                        runtime.media.switch_faults.found_too_old().await;
+                        continue;
+                    }
+                    #[cfg(feature = "test-support")]
+                    runtime.media.switch_faults.found_busy().await;
                     root.wait_release(&cancel, refused).await?;
                     continue;
                 }

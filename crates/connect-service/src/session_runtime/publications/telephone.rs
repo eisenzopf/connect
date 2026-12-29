@@ -53,6 +53,7 @@ impl SessionRuntime {
                 target,
                 runtime: bound.runtime,
                 generation: a.generation,
+                stay: a.stay,
                 identity: bound.identity,
                 origin: Origin::Telephone(Arc::downgrade(line)),
                 claimed_candidate: false,

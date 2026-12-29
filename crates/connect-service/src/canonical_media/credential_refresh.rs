@@ -276,6 +276,7 @@ impl Policy {
             ),
             owner_view: old.owner_view.clone(),
             owner_attachment: old.owner_attachment.clone(),
+            renewed: Default::default(),
             routes: old.routes.clone(),
         });
         Ok(next)
@@ -319,6 +320,9 @@ impl Policy {
         }
         drop(entries);
         for (old, _) in pairs {
+            // Only now can the ordinary route answer for the new sign-in.
+            old.renewed
+                .store(true, std::sync::atomic::Ordering::Release);
             old.physical_retirement.changed.notify_waiters();
         }
         Ok(())

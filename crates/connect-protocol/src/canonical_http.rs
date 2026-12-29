@@ -108,6 +108,13 @@ pub const PROBLEMS: &[(&str, u16, &str, &str)] = &[
         "unsupported",
         "unsupported_feature",
     ),
+    // A private consultation with somebody who is neither a person nor an AI.
+    (
+        "unsupported-consultant",
+        501,
+        "unsupported",
+        "unsupported_feature",
+    ),
     ("resync-required", 409, "state", "resync_required"),
     // The effect may have happened: recover by status or reconcile under the
     // original ID, never by a new one.
@@ -182,6 +189,9 @@ pub const PROBLEMS: &[(&str, u16, &str, &str)] = &[
     // A fenced, reloading or stopping Session owner. Nothing was recorded;
     // retry with the same logical operation ID.
     ("unavailable", 503, "state", "session_unavailable"),
+    // The end of a fenced Session whose directory or roster is lost. Nothing
+    // was recorded, and only a restart of the server can record it.
+    ("recovery-required", 503, "state", "session_unavailable"),
     // Temporary; retry with the same logical operation ID. Some "not-ready"
     // producers are unmet preconditions that waiting will not fix; they are
     // to be renamed in a separate change.
@@ -351,6 +361,31 @@ mod problem_table {
         let unknown = Problem::from_error(&crate::Error::new("no-such-code", "fixture"));
         assert_eq!((unknown.code, unknown.category.as_str()), (500, "internal"));
         assert_eq!(unknown.server_code(), Some("internal"));
+    }
+
+    /// Both were once produced by the server without a row here, and a client
+    /// was told "500 internal" for a refusal the contract names.
+    #[test]
+    fn a_refused_consultant_and_an_end_only_a_restart_can_record_have_their_own_problems() {
+        for (code, expected) in [
+            (
+                "unsupported-consultant",
+                (501, "unsupported", "unsupported_feature"),
+            ),
+            ("recovery-required", (503, "state", "session_unavailable")),
+        ] {
+            let problem = Problem::from_error(&crate::Error::new(code, "fixture"));
+            assert_eq!(
+                (
+                    problem.code,
+                    problem.category.as_str(),
+                    problem.reason.as_str()
+                ),
+                expected,
+                "{code}"
+            );
+            assert_ne!(problem.code, 500, "{code} must not be told as internal");
+        }
     }
 }
 

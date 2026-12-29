@@ -25,6 +25,8 @@ struct Receipt {
     native_activation: NativeActivationBoundary,
     private_successor: Option<serde_json::Value>,
     private_receiver_revisions: Option<std::collections::BTreeMap<String, (u64, u64)>>,
+    /// What the new device itself reported ready, as the commit recorded it.
+    physical_readiness: Option<serde_json::Value>,
 }
 
 impl Successor {
@@ -174,7 +176,24 @@ impl NativeMediaOrigin {
             if let NativeActivationAudience::Public { streams } =
                 &receipt.native_activation.audience
             {
-                let observed: Vec<String> = streams.iter().map(|s| s.stream_id.clone()).collect();
+                // Ready is what the new device itself reported, as on a
+                // connection that was offered: the cut names only the streams
+                // that took over a running programme, and a stream the device
+                // brought of its own, such as its data stream, is not among
+                // them. A cut stream that the device did not report is refused.
+                let observed = super::super::reported_streams(
+                    receipt
+                        .physical_readiness
+                        .as_ref()
+                        .ok_or_else(Error::forbidden)?,
+                )
+                .map_err(|_| Error::forbidden())?;
+                if streams
+                    .iter()
+                    .any(|cut| !observed.iter().any(|label| *label == cut.stream_id))
+                {
+                    return Err(Error::forbidden());
+                }
                 active
                     .ready_streams
                     .set(observed.into())
@@ -214,6 +233,15 @@ impl NativeMediaOrigin {
             );
         }
         active.phase_changed.notify(usize::MAX);
+        // Its routes can be registered as soon as Core has switched, before
+        // this commit. They were refused then and would otherwise stay silent
+        // until somebody else writes.
+        if let Some(media) = runtime.activated.media.upgrade() {
+            media.reconsider_refusals();
+        }
+        // A called phone beside this device asks for its routes again on the
+        // next commit. The one that saved this move came just before.
+        owner.store_changed(&[], true, &[]);
         Ok(())
     }
 }

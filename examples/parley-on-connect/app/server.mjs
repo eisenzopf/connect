@@ -23,7 +23,7 @@ async function body(request) {
 
 /** Local fixture UI only. Operator/provider credentials and SDK configurations
  * are never a route, response field, URL parameter or browser storage value. */
-export async function startAppServer({ gateway, sdkDirectory, roles, port = 0, onError = () => {} }) {
+export async function startAppServer({ gateway, sdkDirectory, roles, port = 0, awayMs = 15000, onError = () => {} }) {
     if (!gateway || !Array.isArray(roles) || roles.length > 5 || !roles.some(v => v.role === "owner") ||
         roles.some(v => typeof v.label !== "string" || !["owner", "assistant", "booker", "organizer", "observer"].includes(v.role)) ||
         !Number.isSafeInteger(port) || port < 0 || port > 65535) fail("invalid-app-request");
@@ -81,6 +81,14 @@ export async function startAppServer({ gateway, sdkDirectory, roles, port = 0, o
     await new Promise((done, reject) => { server.once("error", reject); server.listen(port, "127.0.0.1", () => { server.off("error", reject); done(); }); });
     origin = "http://127.0.0.1:" + server.address().port; cookieName = "parley_" + server.address().port;
     function count(request, name) { return request.rawHeaders.filter((value, index) => index % 2 === 0 && value.toLowerCase() === name).length; }
+    // An open and visible page asks at least every few seconds. A page that is
+    // closed, hidden or cut off asks nothing, and its person has left.
+    const pages = new Map();
+    function present(role) {
+        clearTimeout(pages.get(role));
+        if (closing) return;
+        pages.set(role, setTimeout(() => { pages.delete(role); void Promise.resolve(gateway.leave?.(role)).catch(onError); }, awayMs).unref());
+    }
     async function handle(request, response) {
         if (request.httpVersion !== "1.1" || count(request, "host") !== 1 || request.headers.host !== new URL(origin).host ||
             count(request, "origin") > 1 || (request.headers.origin !== undefined && request.headers.origin !== origin) ||
@@ -120,6 +128,7 @@ export async function startAppServer({ gateway, sdkDirectory, roles, port = 0, o
         const session = cookies.length === 1 ? sessions.get(cookies[0].slice(cookieName.length + 1)) : undefined;
         if (!session || session.expires <= Date.now()) { json(response, 401, { error: { code: "app-session-expired" } }); return; }
         const actor = session.role, mediaOwner = session.mediaOwner, input = await body(request); let value;
+        present(actor);
         const mediaAction = async action => {
             if (session.role !== actor || session.mediaOwner !== mediaOwner) fail("app-media-stopped");
             const result = await action();
@@ -138,7 +147,7 @@ export async function startAppServer({ gateway, sdkDirectory, roles, port = 0, o
                 try {
                     const [capabilities, conversations] = await Promise.all([gateway.capabilities(actor), gateway.conversations(actor, input.cursor)]);
                     value = { actor, mode: "fixture", roles, contacts: gateway.contacts(actor), capabilities,
-                        operations: gateway.progress(actor), ...conversations };
+                        operations: gateway.progress(actor), assistant: gateway.assistant?.() ?? { mode: "manual", voice: false }, ...conversations };
                 } catch (error) {
                     json(response, 503, { actor, mode: "fixture", roles, contacts: gateway.contacts(actor),
                         operations: gateway.progress(actor), error: publicError(error) }); return;
@@ -162,11 +171,13 @@ export async function startAppServer({ gateway, sdkDirectory, roles, port = 0, o
             case "/api/media/close":
                 object(input, ["leaseId"]);
                 value = await mediaAction(() => gateway.mediaRetire(actor, mediaOwner, input)); break;
+            case "/api/file": object(input, ["conversationId", "fileId"]); value = await gateway.file(actor, input.conversationId, input.fileId); break;
             case "/api/view": object(input, ["conversationId"], ["cursor"]); value = await gateway.view(actor, input.conversationId, input.cursor); break;
             case "/api/prepare": object(input, ["key", "action"]); value = await gateway.prepareIntent(actor, input.key, input.action); break;
             case "/api/lookup": object(input, ["key"]); value = { operation: gateway.lookupKey(actor, input.key) }; break;
             case "/api/submit": object(input, ["operationId"]); value = await gateway.recover(actor, input.operationId); break;
             case "/api/recover": object(input, ["operationId"]); value = await gateway.recover(actor, input.operationId); break;
+            case "/api/assistant": object(input, ["key", "action"]); value = await gateway.askAssistant(actor, input.key, input.action); break;
             case "/api/reconnect": object(input, []); value = await gateway.reconnect(actor); break;
             default: json(response, 404, { error: { code: "not-found" } }); return;
         }
@@ -181,7 +192,7 @@ export async function startAppServer({ gateway, sdkDirectory, roles, port = 0, o
     }
     return { origin, async close() {
         if (!closed) closed = (async () => {
-            closing = true;
+            closing = true; for (const timer of pages.values()) clearTimeout(timer);
             const stopped = new Promise((done, reject) => server.close(error => error ? reject(error) : done()));
             for (const socket of sockets) socket.destroy();
             const result = await Promise.allSettled([gateway.close(), stopped]);

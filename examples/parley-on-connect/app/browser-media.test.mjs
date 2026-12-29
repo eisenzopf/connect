@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import vm from "node:vm";
-import { MediaTimeline, CaptureClock, senderReport, rtpTimestamp, playoutTime } from "./ui/media-clock.mjs";
+import { MediaTimeline, CaptureClock, senderReport, rtpTimestamp, PlayoutDelay, PlayoutLine, playoutTime } from "./ui/media-clock.mjs";
 const report = (ssrc, rtp, ntp) => ({ ssrc, rtp, ntp: ntp.toString(), packets: 1, octets: 3, cname: "synthetic" });
 test("capture reports pair distinct original device clocks with the same current wall clock without refreshing old frames", () => {
     let now = 1000000;
@@ -113,4 +113,35 @@ test("the actual capture worklet holds one message credit, preserves source samp
     for (let i = 0; i < 8; i++) quantum();
     assert.equal(messages.length, 2); assert.equal(messages[1].firstFrame, 3840);
     capture.port.onmessage({ data: "stop" }); assert.equal(quantum(), false); assert.equal(messages.length, 2);
+});
+test("without sender reports a late first packet does not push later sound into the future", () => {
+    let now = 1000000;
+    const timeline = new MediaTimeline(() => now); timeline.register("audio", 48000);
+    // The first packet waited 200 ms while the call was set up.
+    assert.deepEqual(timeline.timestamp("audio", 7, 0), { timestampUs: 1000000, synchronized: false, changed: false, clockChanged: false });
+    now = 1010000;
+    assert.deepEqual(timeline.timestamp("audio", 7, 9600), { timestampUs: 1010000, synchronized: false, changed: false, clockChanged: true });
+    // From here every packet keeps its place, also when it is late itself.
+    now = 1035000;
+    assert.deepEqual(timeline.timestamp("audio", 7, 10560), { timestampUs: 1030000, synchronized: false, changed: false, clockChanged: false });
+});
+test("sound that always arrives too late is played later, one late frame or one good source changes nothing", () => {
+    const delay = new PlayoutDelay(), phone = {}, browser = {}, near = wanted => assert.ok(Math.abs(delay.seconds - wanted) < 1e-9, `${delay.seconds} instead of ${wanted}`);
+    for (let frame = 0; frame < 20; frame++) delay.observe(phone, frame % 5 === 4 ? 0.01 : -0.03);
+    near(0);
+    for (let frame = 0; frame < 5; frame++) { near(0); delay.observe(browser, 0.06); delay.observe(phone, -0.01 - frame / 1000); }
+    near(0.034);
+    for (let frame = 0; frame < 5; frame++) delay.observe(phone, -0.5);
+    near(0.08); delay.clear(); near(0);
+});
+test("frames that belong together are played without a break; a gap or a shifted clock starts again", () => {
+    const line = new PlayoutLine(), near = (value, wanted) => assert.ok(Math.abs(value - wanted) < 1e-9, `${value} instead of ${wanted}`);
+    near(line.at(1000000, 20000, 0.5), 0.5);
+    // The audio clock was read early, then late.
+    near(line.at(1020000, 20000, 0.5134), 0.52); near(line.at(1040001, 20000, 0.5492), 0.54);
+    // Two frames are missing: their time stays silent.
+    near(line.at(1100000, 20000, 0.6005), 0.6005);
+    // The next one follows, but the clock moved by more than a frame.
+    near(line.at(1120000, 20000, 0.65), 0.65); near(line.at(1140000, 20000, 0.668), 0.67);
+    line.clear(); near(line.at(1160000, 20000, 0.7001), 0.7001);
 });

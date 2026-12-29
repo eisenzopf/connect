@@ -118,6 +118,8 @@ pub(crate) struct Desk {
     pub(crate) endpoint: String,
     pub(crate) key: String,
     pub(crate) controller: connect_client::canonical::CanonicalHttpClient,
+    /// The agent's own connection, from which they ask.
+    pub(crate) from: String,
 }
 /// A consulted person's leg that the server has answered, and that the person
 /// has not. It is muted, and the consultation waits for it.
@@ -130,6 +132,12 @@ pub(crate) struct Offered {
     callback: rvoip_uctp::v2::Envelope,
     scope: connect_client::canonical::CommandScope,
 }
+/// A private consultation that waits for the person it names.
+#[allow(dead_code)]
+pub(crate) struct Asked {
+    pub(crate) consult: TransitionCommand,
+    pub(crate) record: String,
+}
 /// One private connection admitted for one consultation.
 pub(crate) struct Leg {
     pub(crate) consult: TransitionCommand,
@@ -137,6 +145,30 @@ pub(crate) struct Leg {
     pub(crate) connection: String,
     pub(crate) handle: u16,
     pub(crate) policy: Value,
+}
+
+/// One duplex audio stream for the consultation that `record` names.
+pub(crate) fn private_offer(record: &str) -> Value {
+    json!({"substrate":"quic","capabilities":pcmu_capabilities(),
+        "private_consultation":{"profile":"connect-private-audio-v1","operation_record_id":record},
+        "streams_offered":[{"id":"private-voice","kind":"audio","direction":"sendrecv",
+            "codec_preferences":["g.711-mu"]}]})
+}
+/// Send an offer for a new connection, and read the first word about it.
+pub(crate) async fn send_offer(
+    cid: &str,
+    client: &mut CanonicalClient,
+    connection: &str,
+    offer: Value,
+) -> rvoip_uctp::v2::Envelope {
+    let operation = format!("offer-{connection}");
+    let mut scope = replace_support::scope(cid, Some(connection), Some(&operation));
+    scope.expected_revision = Some(0);
+    client
+        .send_value("connection.offer", offer, scope)
+        .await
+        .unwrap();
+    control(client).await.unwrap()
 }
 
 impl Offered {
@@ -156,6 +188,25 @@ impl Offered {
 impl Desk {
     /// The desk, and the consulted person's own connected device.
     pub(crate) async fn new(call: &mut Call) -> (Self, CanonicalClient) {
+        Self::with(call, IdentityKind::Human).await
+    }
+    /// The same with a consultant of another kind.
+    pub(crate) async fn with(call: &mut Call, kind: IdentityKind) -> (Self, CanonicalClient) {
+        Self::invited(call, kind, "voice").await
+    }
+    /// The same in a Session of another medium, such as one with pictures.
+    pub(crate) async fn invited(
+        call: &mut Call,
+        kind: IdentityKind,
+        medium: &str,
+    ) -> (Self, CanonicalClient) {
+        let member_kind = kind.as_str();
+        let (media, capabilities) = if medium == "voice" {
+            (vec!["audio".to_owned()], json!({"audio":["g.711-mu"]}))
+        } else {
+            let both = json!({"audio":["g.711-mu"],"video":["vp8"]});
+            (vec!["audio".to_owned(), "video".to_owned()], both)
+        };
         let cid = call.cid.clone();
         let store = call.f.server.store.clone();
         let admin = store.authenticate(&call.f.admin).unwrap().credential_id;
@@ -165,7 +216,7 @@ impl Desk {
                 ProvisioningCommand::Identity {
                     operation_id: "consultant-identity".into(),
                     alias: "consultant".into(),
-                    kind: IdentityKind::Human,
+                    kind: kind,
                     display_name: None,
                 },
             )
@@ -199,7 +250,7 @@ impl Desk {
                 "add-consultant",
                 Some(before.revision),
                 serde_json::from_value(json!({"type":"conversation.participant.add",
-                    "payload":{"identity_id":identity_id,"kind":"human","role":"consultant"}}))
+                    "payload":{"identity_id":identity_id,"kind":member_kind,"role":"consultant"}}))
                 .unwrap(),
             )
             .await
@@ -220,12 +271,11 @@ impl Desk {
             &call.f,
             &identity_id,
             221,
-            vec!["audio".into()],
+            media,
             scope,
             chrono::Utc::now().timestamp() + 600,
         );
         let mut candidate = CanonicalClient::open(config.clone()).await.unwrap();
-        let capabilities = json!({"audio":["g.711-mu"]});
         let revision = replace_support::topology_revision(call).await;
         call.old
             .session_command(request(
@@ -234,7 +284,7 @@ impl Desk {
                 revision,
                 Action::Invite {
                     participants: vec![target.clone()],
-                    medium: "voice".into(),
+                    medium: medium.into(),
                     intent: "conference".into(),
                     capabilities: capabilities.clone(),
                 },
@@ -262,6 +312,7 @@ impl Desk {
             endpoint,
             key: key.id,
             controller,
+            from: PRIMARY.into(),
         };
         (desk, candidate)
     }
@@ -281,7 +332,7 @@ impl Desk {
             .unwrap()
     }
     /// Remove the consulted person from the Conversation.
-    #[cfg(feature = "test-support")]
+    #[allow(dead_code)]
     pub(crate) async fn remove_consulted(&mut self, call: &Call) {
         let snapshot = self
             .controller
@@ -316,7 +367,7 @@ impl Desk {
             operation_id: operation.into(),
             conversation_id: call.cid.clone(),
             session_id: SESSION.into(),
-            connection_id: Some(PRIMARY.into()),
+            connection_id: Some(self.from.clone()),
             expected_revision: replace_support::topology_revision(call).await,
             intent: TransitionIntent::Consult {
                 retained_connid: REMOTE.into(),
@@ -351,9 +402,7 @@ impl Desk {
             .native_consultation_origin(&self.key, consult.clone())
             .unwrap();
         let offer_operation = format!("offer-{connection}");
-        let offer = json!({"substrate":"quic","capabilities":pcmu_capabilities(),
-            "private_consultation":{"profile":"connect-private-audio-v1","operation_record_id":origin.record_id()},
-            "streams_offered":[{"id":"private-voice","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]});
+        let offer = private_offer(origin.record_id());
         store
             .register_native_consultation_leg(
                 &origin,
@@ -369,13 +418,26 @@ impl Desk {
                 &self.endpoint,
             )
             .unwrap();
-        let mut offered = replace_support::scope(&cid, Some(connection), Some(&offer_operation));
-        offered.expected_revision = Some(0);
-        candidate
-            .send_value("connection.offer", offer, offered.clone())
-            .await
-            .unwrap();
-        let answer = control(candidate).await.unwrap();
+        let answer = send_offer(&cid, candidate, connection, offer).await;
+        Self::offered(
+            call,
+            candidate,
+            answer,
+            connection,
+            origin.record_id(),
+            consult,
+        )
+        .await
+    }
+    /// Read the server's answer to a private offer, and its own offer.
+    async fn offered(
+        call: &Call,
+        candidate: &mut CanonicalClient,
+        answer: rvoip_uctp::v2::Envelope,
+        connection: &str,
+        record: &str,
+        consult: TransitionCommand,
+    ) -> Offered {
         assert_eq!(
             answer.kind(),
             "connection.answer",
@@ -388,15 +450,43 @@ impl Desk {
             .unwrap() as u16;
         let callback = control(candidate).await.unwrap();
         assert_eq!(callback.kind(), "connection.offer");
+        let operation = format!("offer-{connection}");
+        let mut scope = replace_support::scope(&call.cid, Some(connection), Some(&operation));
+        scope.expected_revision = Some(0);
         Offered {
-            record: origin.record_id().to_owned(),
+            record: record.into(),
             consult,
             connection: connection.into(),
             handle,
-            operation: offer_operation,
+            operation,
             callback,
-            scope: offered,
+            scope,
         }
+    }
+    /// The agent asks, over the public interface only. Returns the record ID
+    /// that the application tells the consulted person.
+    #[allow(dead_code)]
+    pub(crate) async fn ask(&mut self, call: &Call, operation: &str) -> Asked {
+        let consult = self.request(call, operation).await;
+        self.controller.transition(consult.clone()).await.unwrap();
+        let scope = replace_support::scope(&call.cid, Some(PRIMARY), None);
+        let policy = self.controller.operation_get(operation, scope).await;
+        let policy = serde_json::to_value(policy.unwrap()).unwrap();
+        let record = policy["record_id"].as_str().unwrap().to_owned();
+        Asked { consult, record }
+    }
+    /// The consulted person's device joins by itself, up to its own answer.
+    #[allow(dead_code)]
+    pub(crate) async fn claim(
+        call: &Call,
+        candidate: &mut CanonicalClient,
+        asked: &Asked,
+        connection: &str,
+    ) -> Offered {
+        let offer = private_offer(&asked.record);
+        let answer = send_offer(&call.cid, candidate, connection, offer).await;
+        let consult = asked.consult.clone();
+        Self::offered(call, candidate, answer, connection, &asked.record, consult).await
     }
     /// The consulted person accepts, and the agent's request goes on.
     pub(crate) async fn join(
@@ -423,11 +513,18 @@ impl Desk {
             .await
             .unwrap();
         let policy = serde_json::to_value(policy).unwrap()["record_id"].clone();
-        let consult = offered.consult;
-        self.controller.transition(consult.clone()).await.unwrap();
+        self.controller
+            .transition(offered.consult.clone())
+            .await
+            .unwrap();
+        self.leg(offered, policy)
+    }
+    /// The server went on by itself once the device was ready.
+    #[allow(dead_code)]
+    pub(crate) fn leg(&self, offered: Offered, policy: Value) -> Leg {
         Leg {
             record: offered.record,
-            consult,
+            consult: offered.consult,
             connection: offered.connection,
             handle: offered.handle,
             policy,
@@ -443,7 +540,7 @@ impl Desk {
             (&call.f, &owner),
             &mut self.controller,
             &call.cid,
-            Some(PRIMARY),
+            Some(&self.from),
             operation,
             &[state],
             Duration::from_secs(20),

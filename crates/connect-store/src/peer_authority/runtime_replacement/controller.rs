@@ -7,7 +7,7 @@ use connect_protocol::transitions::{TransitionCommand, TransitionIntent};
 #[derive(Clone)]
 pub struct RuntimeController {
     pub source: Arc<NativeMediaOrigin>,
-    pub retained: Arc<NativeMediaOrigin>,
+    pub retained: RetainedOrigin,
     pub target: Arc<VerifiedEndpoint>,
     pub candidate: Option<Arc<RuntimeCandidate>>,
     pub tenant: String,
@@ -44,11 +44,13 @@ impl RuntimeController {
             (None, Some(public), Some(offer)) if offer.matches(store, self, public) => {}
             _ => return Err(Error::forbidden()),
         }
-        for origin in [source, retained] {
-            origin.require_runtime(store)?;
-            if origin.session_id() != command.session_id
-                || origin.conversation_id() != command.conversation_id
-            {
+        source.require_runtime(store)?;
+        retained.require_runtime(store)?;
+        for (session, conversation) in [
+            (source.session_id(), source.conversation_id()),
+            (retained.session_id(), retained.conversation_id()),
+        ] {
+            if session != command.session_id || conversation != command.conversation_id {
                 return Err(Error::forbidden());
             }
         }
@@ -62,7 +64,7 @@ impl RuntimeController {
             || target.identity != actor.identity_id
             || !actor.permits_recipient(&self.initiator)
             || !actor.permits_recipient(&self.retained_owner)
-            || !actor.permits_recipient(&target.route_owner)
+            || !target.permits_move(actor)
             || !store.endpoint_directory()?.current(target)
         {
             return Err(Error::forbidden());
@@ -96,10 +98,12 @@ impl RuntimeController {
             AuthorityScope::conversation(self.source.conversation_id(), mode)?,
             AuthorityScope::identity(&self.initiator, mode)?,
             AuthorityScope::identity(&self.retained_owner, mode)?,
-            AuthorityScope::identity(&self.target.route_owner, mode)?,
             AuthorityScope::connection(self.source.connection_id(), mode)?,
             AuthorityScope::connection(self.retained.connection_id(), mode)?,
         ];
+        if let Some(account) = self.target.route_account() {
+            scopes.push(AuthorityScope::identity(account, mode)?);
+        }
         if let Some(candidate) = &self.candidate {
             scopes.push(AuthorityScope::connection(
                 candidate.origin().connection_id(),

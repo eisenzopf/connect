@@ -587,7 +587,9 @@ fn native_wire_cancellation_fences_media_origin_and_held_control_without_retirin
                 "forbidden"
             );
         }
-        Err(error) => assert_eq!(error.code, "forbidden"),
+        // The same authorized person asks again under the name their own
+        // cancelled offer still reserves: the name is taken, and they may know.
+        Err(error) => assert_eq!(error.code, "conflict", "{error}"),
     }
     assert!(f.store.try_native_media_read(&other, None).is_ok());
     let state: String = f

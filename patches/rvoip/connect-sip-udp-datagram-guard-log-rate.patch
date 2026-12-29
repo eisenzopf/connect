@@ -1,0 +1,125 @@
+diff --git a/crates/sip/sip-transport/src/transport/udp/mod.rs b/crates/sip/sip-transport/src/transport/udp/mod.rs
+index 07c7214..9c7e641 100644
+--- a/crates/sip/sip-transport/src/transport/udp/mod.rs
++++ b/crates/sip/sip-transport/src/transport/udp/mod.rs
+@@ -10,7 +10,7 @@ use std::fmt;
+ use std::net::SocketAddr;
+ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+ use std::sync::{Arc, Mutex as StdMutex};
+-use std::time::Instant;
++use std::time::{Duration, Instant};
+ 
+ use bytes::Bytes;
+ use tokio::sync::mpsc;
+@@ -574,11 +574,16 @@ async fn process_udp_datagram(
+         Ok(event) => event,
+         Err(_) => {
+             diagnostics::record_udp_parse_failed();
+-            warn!(
+-                worker_id,
+-                %source,
+-                "Dropping UDP datagram: handling it panicked"
+-            );
++            // At most one line per interval, whatever the number of such
++            // datagrams: a flood of them must not flood the log.
++            if let Some(unreported) = PANICKED_DATAGRAM_LOG.note(Instant::now()) {
++                warn!(
++                    worker_id,
++                    %source,
++                    unreported,
++                    "Dropping UDP datagram: handling it panicked"
++                );
++            }
+             return;
+         }
+     };
+@@ -605,6 +610,56 @@ async fn process_udp_datagram(
+     }
+ }
+ 
++/// Shortest time between two warnings about a datagram whose handling
++/// panicked.
++const PANICKED_DATAGRAM_LOG_INTERVAL: Duration = Duration::from_secs(10);
++
++/// Decides which dropped datagrams are worth a log line: the first one, and
++/// then one per [`PANICKED_DATAGRAM_LOG_INTERVAL`]. It is asked only when a
++/// datagram is dropped and starts no timer; the drops in between are counted
++/// and reported with the next line.
++struct PanickedDatagramLog {
++    state: std::sync::Mutex<PanickedDatagramLogState>,
++}
++
++struct PanickedDatagramLogState {
++    last_line: Option<Instant>,
++    unreported: u64,
++}
++
++impl PanickedDatagramLog {
++    const fn new() -> Self {
++        Self {
++            state: std::sync::Mutex::new(PanickedDatagramLogState {
++                last_line: None,
++                unreported: 0,
++            }),
++        }
++    }
++
++    /// Notes one dropped datagram. `Some(n)` asks for a log line, where `n`
++    /// is the number of earlier drops that got none.
++    fn note(&self, now: Instant) -> Option<u64> {
++        let mut state = self
++            .state
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        let due = match state.last_line {
++            None => true,
++            Some(last) => now.saturating_duration_since(last) >= PANICKED_DATAGRAM_LOG_INTERVAL,
++        };
++        if due {
++            state.last_line = Some(now);
++            Some(std::mem::take(&mut state.unreported))
++        } else {
++            state.unreported = state.unreported.saturating_add(1);
++            None
++        }
++    }
++}
++
++static PANICKED_DATAGRAM_LOG: PanickedDatagramLog = PanickedDatagramLog::new();
++
+ /// Datagram prefix that makes [`udp_datagram_event`] panic, so that tests can
+ /// drive the worker's panic isolation. Compiled into test builds only.
+ #[cfg(test)]
+@@ -1171,4 +1226,32 @@ Content-Length: 0\r\n\r\n";
+         assert!(!transport.is_closed());
+         transport.close().await.ok();
+     }
++
++    #[test]
++    fn a_flood_of_panicking_datagrams_writes_one_line_per_interval() {
++        let log = PanickedDatagramLog::new();
++        let start = Instant::now();
++
++        // The first drop is reported at once.
++        assert_eq!(log.note(start), Some(0));
++        // A flood inside the interval writes nothing.
++        for millisecond in 1..=5_000u64 {
++            assert_eq!(log.note(start + Duration::from_millis(millisecond)), None);
++        }
++        assert_eq!(
++            log.note(start + PANICKED_DATAGRAM_LOG_INTERVAL - Duration::from_millis(1)),
++            None
++        );
++        // The next line comes when the interval has passed and carries the
++        // number of drops that got no line.
++        assert_eq!(log.note(start + PANICKED_DATAGRAM_LOG_INTERVAL), Some(5_001));
++        // Then the count starts again.
++        assert_eq!(
++            log.note(start + PANICKED_DATAGRAM_LOG_INTERVAL + Duration::from_secs(1)),
++            None
++        );
++        assert_eq!(log.note(start + PANICKED_DATAGRAM_LOG_INTERVAL * 2), Some(1));
++        // A clock reading older than the last line is counted, not reported.
++        assert_eq!(log.note(start), None);
++    }
+ }

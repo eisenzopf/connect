@@ -20,7 +20,8 @@ impl SmsPolicy for Alternative {
 async fn alternative_authority_keeps_stop_start_and_replay_at_one_boundary() {
     let temp = tempfile::tempdir().unwrap();
     let store = Arc::new(
-        Store::initialize(&temp.path().join("state.sqlite3"), Default::default()).unwrap(),
+        Store::initialize_owned_for_test(&temp.path().join("state.sqlite3"), Default::default())
+            .unwrap(),
     );
     let a = store.create_identity("a").unwrap();
     let b = store.create_identity("b").unwrap();

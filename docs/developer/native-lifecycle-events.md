@@ -3,7 +3,8 @@
 G6-046 installs signed native lifecycle observations on the physical peer that
 owns the negotiated Connection. `connection.ready` and `stream.opened` require
 observed media flow in the negotiated directions; an accepted operation or a
-signed offer/answer alone cannot establish readiness. `stream.closed` describes
+signed offer/answer alone cannot establish readiness. Audio decides
+`connection.ready` when the Connection has audio; each stream opens by itself. `stream.closed` describes
 a previously announced binding that has disappeared or been replaced.
 
 A busy native registry or current-state reader refuses that packet poll as

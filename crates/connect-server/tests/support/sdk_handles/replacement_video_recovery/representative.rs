@@ -1169,10 +1169,22 @@ async fn send_original(
     stream: &sdk::Stream,
     packet: sdk::RtpPacket,
     retirement: &RetirementWitness,
+    stop: &CancellationToken,
     until: Instant,
     mut first_key_fragment: Option<&mut FirstKeyFragment>,
 ) -> bool {
-    match stream.send_rtp(packet, programme::request(until)).await {
+    // The run stops its publishers just before it stops the server, so a send
+    // that is still under way then ends with the run and proves nothing.
+    let sent = tokio::select! { biased;
+        _ = stop.cancelled() => {
+            if let Some(fragment) = first_key_fragment.as_mut() {
+                fragment.finish("run-stopped");
+            }
+            return false;
+        }
+        sent = stream.send_rtp(packet, programme::request(until)) => sent,
+    };
+    match sent {
         Ok(_) => {
             if let Some(fragment) = first_key_fragment.as_mut() {
                 fragment.finish("admitted");
@@ -1566,7 +1578,7 @@ fn spawn_publisher(
                                     record.fragments.push(FirstKeyFragment {index:part,sequence,entered:Instant::now(),completed:None,outcome:"entered",error:None});
                                     record.fragments.last_mut().unwrap()
                                 });
-                                let result = timeout_at(until,send_original(&video,packet,&retirement,until,fragment)).await;
+                                let result = timeout_at(until,send_original(&video,packet,&retirement,&stop,until,fragment)).await;
                                 if result.is_err() {
                                     if let Some(fragment)=first_key.as_mut().and_then(|guard|guard.record.as_mut()).and_then(|record|record.fragments.last_mut()) {fragment.finish("original-outer-deadline");}
                                 }
@@ -1581,7 +1593,7 @@ fn spawn_publisher(
                             let sequence = sample.index as u16;
                             let packet = sdk::RtpPacket::new(sample.index,rtp(111,sequence,sample.index*960,
                                 0x61000000+source as u32,false,&sample.bytes)).unwrap();
-                            if !timeout_at(until,send_original(&voice,packet,&retirement,until,None)).await.unwrap() {return;}
+                            if !timeout_at(until,send_original(&voice,packet,&retirement,&stop,until,None)).await.unwrap() {return;}
                             progress.lock().unwrap().published_audio_packets += 1;
                         }
                     }
@@ -2123,19 +2135,27 @@ async fn representative_with_algorithm(
     // Every original and replacement peer uses the selected real key family.
     // This is setup-only: the programme/retirement clocks have not started.
     {
-        let c = rusqlite::Connection::open_with_flags(
-            &f.config.database,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .unwrap();
+        let installation = f.server.store.installation_id().unwrap();
         for config in configs.iter().chain(std::iter::once(&replacement_config)) {
             assert_eq!(config.signing_algorithm, algorithm);
             assert_eq!(config.server_algorithm, algorithm);
-            let enrolled: (String, String, String, u64) = c.query_row(
-                "SELECT identity_id,device_id,algorithm,length(public_key) FROM peer_signing_keys WHERE key_id=?1 AND revoked=0",
-                [&config.signing_key_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            ).unwrap();
+            // The server resolves only a current key that is not revoked.
+            let key = f
+                .server
+                .store
+                .resolve_identity_signing_key(
+                    &config.identity_id,
+                    &installation,
+                    &config.signing_key_id,
+                    &config.signing_algorithm,
+                )
+                .unwrap();
+            let enrolled = (
+                key.identity_id,
+                key.device_id,
+                key.algorithm.as_str().to_owned(),
+                key.public_key.len() as u64,
+            );
             assert_eq!(
                 enrolled,
                 (
@@ -2147,19 +2167,8 @@ async fn representative_with_algorithm(
             );
         }
     }
-    let endpoints = [&configs[0].device_id, &replacement_config.device_id].map(|device| {
-        rusqlite::Connection::open_with_flags(
-            &f.config.database,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .unwrap()
-        .query_row(
-            "SELECT id FROM endpoints WHERE device_id=?1",
-            [device],
-            |r| r.get::<_, String>(0),
-        )
-        .unwrap()
-    });
+    let endpoints = [&configs[0].device_id, &replacement_config.device_id]
+        .map(|device| crate::canonical_native_connections::endpoint_of(&f, device));
     let mut clients = Vec::new();
     for config in &configs {
         clients.push(

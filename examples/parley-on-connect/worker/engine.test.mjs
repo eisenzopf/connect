@@ -244,6 +244,29 @@ test("the consumer joins each owned reader before fresh replay and reopens only 
         assert.equal(f.calls.submit.length, 1); // Stable business slot across two facts.
     } finally { f.close(); }
 });
+test("a refused reader is replaced behind the saved cursor without a lost or repeated fact", async () => {
+    const f = await fixture(); try {
+        const after = [], open = new Set(), busy = () => Object.assign(Error("busy"), { problem: { code: 503 } });
+        // Like the SDK's: once refused, a reader gives that answer for ever.
+        const reader = (cursor, answers) => { const id = after.push(cursor); let refused; open.add(id);
+            const answer = async value => { if (refused ??= answers.shift() === "busy" ? busy() : undefined) throw refused; return value; };
+            return { ready: () => answer(cursor), next: () => answer({ done: false, value: event("fact-" + after.filter(Boolean).length) }), close: async () => { open.delete(id); } }; };
+        const scripts = [["ok", "busy"], ["ok"], ["busy"], ["ok", "ok"]];
+        f.sdk.events = cursor => reader(cursor, scripts.shift());
+        f.sdk.readEvent = async ref => { assert.equal(open.size, 0); return event(ref.eventId); };
+        await f.worker().run(f.sdk.events("bootstrap"), { maximumEvents: 2 });
+        assert.deepEqual(after, ["bootstrap", "bootstrap", "cursor-fact-2", "cursor-fact-2"]);
+        assert.deepEqual(f.worker().snapshot().seen, ["fact-2", "fact-4"]); assert.equal(open.size, 0);
+    } finally { f.close(); }
+});
+test("before a cursor is saved a refused reader ends the run and nothing is skipped", async () => {
+    const f = await fixture(); try {
+        const saved = f.state().read(); saved.value.cursor = null; f.state().write(saved.revision, saved.value); await f.restart();
+        let closed = 0; f.sdk.events = () => assert.fail("only the caller knows where its reader began");
+        await assert.rejects(f.worker().run({ ready: async () => { throw Object.assign(Error("busy"), { problem: { code: 503 } }); }, close: async () => { closed++; } }), { problem: { code: 503 } });
+        assert.equal(closed, 1); assert.equal(f.worker().snapshot().cursor, null);
+    } finally { f.close(); }
+});
 test("restart revalidates a semantically corrupted cached model answer before using its saved intent", async () => {
     const f = await fixture({ binding: { ...binding(), approval: { participantId: "owner", purpose: "followup" } } }); try {
         await f.worker().accept(event());

@@ -908,6 +908,60 @@ impl Store {
         handed_out.done()?;
         Ok((NativeConsultationAttempt { lease, reporter }, read))
     }
+    /// A fresh read, with its Writer, for the SAME begun attempt, which the
+    /// media engine has not entered. The caller let the first one go to wait
+    /// for a lock of the engine, so that nobody waits behind it meanwhile.
+    /// The Writer is only tried: a refusal leaves the audio readers asked for
+    /// while the caller waits in its scope. Everything is checked again under
+    /// it: the requester, the attempt (begun once, not applied, not
+    /// cancelled, its lease running), the receiver revisions of the plan and
+    /// the people's rights. Nothing is written. Its existence alone is never
+    /// permission to ask the engine twice.
+    pub fn try_native_consultation_started_read(
+        &self,
+        attempt: &NativeConsultationAttempt,
+    ) -> Result<NativeConsultationRead> {
+        let lease = &attempt.lease;
+        let selection = &lease.selection;
+        let scopes = {
+            let c = self.try_connection()?;
+            bound(&c, self, lease)?;
+            selection.scopes(self, &c, true)?
+        };
+        let held = self.try_scoped_writer(&scopes)?;
+        // The database too is only tried. The caller is a task of the
+        // server, which must not stand still behind another statement while
+        // it holds the Writer: a refusal lets the Writer go and names the
+        // release to wait for.
+        let mut c = self.try_connection()?;
+        c.bind_available_mutation_authority(self, &held)?;
+        let tx = c.transaction().map_err(|_| Error::storage())?;
+        let row = bound(&tx, self, lease)?;
+        if !self.authority_covers(&held, &selection.scopes(self, &tx, true)?) {
+            return Err(Error::forbidden());
+        }
+        let origin = &selection.origin;
+        let begun_once = issued(&tx, &origin.record)?.is_some_and(|a| {
+            a.started
+                && a.applied.is_none()
+                && a.failure.is_none()
+                && a.matches(&lease.attempt, &lease.effect, &lease.hash, &origin.runtime)
+        });
+        if !begun_once
+            || row.record.state != OperationState::Preparing
+            || row.record.cancel_requested
+        {
+            return Err(Error::forbidden());
+        }
+        selection.validate_revisions(&tx, &lease.plan()?)?;
+        let mut read = selection.read_with_authority(self, &tx, held)?;
+        read.limit(lease.expires_at)?;
+        if !read.current() {
+            return Err(Error::forbidden());
+        }
+        tx.commit().map_err(|_| Error::storage())?;
+        Ok(read)
+    }
     /// An engine error after attempt admission is uncertainty, never permission
     /// to call Core again. The caller drops its bounded IO readers first.
     pub fn native_consultation_uncertain(&self, attempt: NativeConsultationAttempt) -> Result<()> {

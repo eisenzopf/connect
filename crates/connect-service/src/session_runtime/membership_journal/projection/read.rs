@@ -462,6 +462,8 @@ impl Views {
                 .ok_or(Refusal::Capacity)?;
             live.session.ended_reason = reason.map(str::to_owned);
             live.retire();
+            // A terminal state returned above: this Session was open.
+            self.ended();
             if !self.restoring {
                 self.mains
                     .write()
@@ -473,6 +475,9 @@ impl Views {
         live.session.updated_at = at_ms / 1000;
         live.session.revision = revision;
         self.settle(before, live.promised());
-        self.current(key, live)
+        let current = self.current(key, live);
+        #[cfg(any(test, feature = "test-support"))]
+        self.recount(&index);
+        current
     }
 }

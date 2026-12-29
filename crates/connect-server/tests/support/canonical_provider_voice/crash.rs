@@ -214,13 +214,17 @@ async fn creation(algorithm: &str) {
     }
     let prepared: Prepared =
         serde_json::from_slice(&std::fs::read(temp.path().join("prepared.json")).unwrap()).unwrap();
-    let db = rusqlite::Connection::open_with_flags(
-        &prepared.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
-    let original_effect:(String,String,u64)=db.query_row("SELECT p.id,e.id,e.attempt FROM provider_session_voice p JOIN external_operation_effects e ON e.id=p.create_effect_id WHERE p.provider_id IS NULL AND e.state='submitting'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
-    assert_eq!(original_effect.2, 1);
+    // The provider has the one create and has not answered it: the kill
+    // falls while the call's creation is in flight.
+    assert_eq!(creates(&provider).await, 1);
+    // What the application sees of that call before the kill.
+    let mut before = CanonicalClient::open(prepared.client.clone())
+        .await
+        .unwrap();
+    let shown = provider_calls(&mut before, &prepared.invitation.conversation_id).await;
+    before.close();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(shown[0].closed_at.is_none(), "{shown:?}");
     child.0.kill().unwrap();
     let death = child.0.wait().unwrap();
     assert_eq!(death.signal(), Some(9));
@@ -251,7 +255,7 @@ async fn creation(algorithm: &str) {
         connect_protocol::events::ProviderCallState::Ended,
     )
     .await;
-    assert_eq!(ended.id, original_effect.0);
+    assert_eq!(ended.id, shown[0].id, "the successor settled another call");
     assert!(ended.closed_at.is_some());
     assert_eq!(ended.operation_id, prepared.invitation.operation_id);
     let receipt = client
@@ -263,38 +267,12 @@ async fn creation(algorithm: &str) {
         queries.load(Ordering::SeqCst) > 0,
         "successor did not query the original provider resource"
     );
-    assert_eq!(
-        db.query_row(
-            "SELECT attempt FROM external_operation_effects WHERE id=?1",
-            [&original_effect.1],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
-        1
-    );
-    assert_eq!(
-        db.query_row("SELECT count(*) FROM provider_session_voice", [], |r| r
-            .get::<_, u64>(0))
-            .unwrap(),
-        1
-    );
-    assert_eq!(
-        db.query_row("SELECT count(*) FROM session_started_facts", [], |r| r
-            .get::<_, u64>(0))
-            .unwrap(),
-        0
-    );
-    assert_eq!(
-        db.query_row("SELECT count(*) FROM connections", [], |r| r
-            .get::<_, u64>(0))
-            .unwrap(),
-        0
-    );
-    let settled: (String, bool, bool) = db.query_row(
-        "SELECT e.state,p.provider_id=?2,p.closed_at IS NOT NULL FROM provider_session_voice p JOIN external_operation_effects e ON e.id=p.create_effect_id WHERE p.id=?1",
-        [&original_effect.0, REMOTE], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
-    ).unwrap();
-    assert_eq!(settled, ("confirmed".into(), true, true));
+    // The successor asked the provider about the original call and did not
+    // create a second one, and the conversation shows that one call and no
+    // connection.
+    assert_eq!(creates(&provider).await, 1, "provider create retried");
+    let after = provider_calls(&mut client, &prepared.invitation.conversation_id).await;
+    assert_eq!(after.len(), 1, "{after:?}");
     worker.shutdown().await.unwrap();
     client.close();
     server.shutdown().await.unwrap();
@@ -312,6 +290,33 @@ async fn creation(algorithm: &str) {
     if let Some(prefix) = std::env::var_os("CONNECT_G6_PROVIDER_CRASH_CAPTURE") {
         let prefix = std::path::PathBuf::from(prefix);
         assert!(prefix.is_absolute() && prefix.starts_with(workspace.join(".local/gate-6")));
-        std::fs::write(prefix.with_extension(format!("{algorithm}.json")),serde_json::to_vec_pretty(&json!({"algorithm":algorithm,"phase":"submitted","killed_signal":death.signal(),"external_http_provider_survived":true,"actual_vapi_sdk":true,"create_posts":1,"original_effect_attempt":1,"original_call_reconciled_by_authenticated_list_and_get":true,"status_gets":queries.load(Ordering::SeqCst),"public_state":"ended","local_media":false,"session_started_facts":0,"connections":0,"replay_preserved_original_receipt":true,"worker_and_server_drained":true})).unwrap()).unwrap();
+        std::fs::write(prefix.with_extension(format!("{algorithm}.json")),serde_json::to_vec_pretty(&json!({"algorithm":algorithm,"phase":"submitted","killed_signal":death.signal(),"external_http_provider_survived":true,"actual_vapi_sdk":true,"create_posts":1,"original_call_reconciled_by_authenticated_list_and_get":true,"status_gets":queries.load(Ordering::SeqCst),"public_state":"ended","local_media":false,"provider_calls_in_conversation":1,"connections_in_conversation":0,"replay_preserved_original_receipt":true,"worker_and_server_drained":true})).unwrap()).unwrap();
     }
+}
+async fn creates(provider: &MockServer) -> usize {
+    provider
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.method.as_str() == "POST" && r.url.path() == "/call")
+        .count()
+}
+async fn provider_calls(
+    client: &mut CanonicalClient,
+    cid: &str,
+) -> Vec<connect_protocol::events::ProviderSessionVoiceView> {
+    let snapshot = client
+        .conversation_snapshot(cid, serde_json::from_value(json!({})).unwrap())
+        .await
+        .unwrap();
+    assert!(!snapshot.items.iter().any(|v| v["kind"] == "connection"));
+    snapshot
+        .items
+        .into_iter()
+        .filter_map(|v| match serde_json::from_value(v) {
+            Ok(connect_protocol::events::SnapshotItem::ProviderCall(c)) => Some(c),
+            _ => None,
+        })
+        .collect()
 }

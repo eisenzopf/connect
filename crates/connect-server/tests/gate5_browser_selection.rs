@@ -66,7 +66,7 @@ async fn selected_peer(
     .unwrap();
     (peer, socket)
 }
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn fresh_selected_invitation_routes_both_members_after_explicit_session_end_without_restart()
 {
     let mut f = video::Fixture::new().await;

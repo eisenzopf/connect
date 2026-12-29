@@ -241,6 +241,17 @@ impl Views {
         ))
     }
 
+    /// Who started this live Session.
+    pub(super) fn initiator(&self, dir: &Directory, sid: &str) -> Option<String> {
+        let state = self.state.read().ok()?;
+        let key = (*state.names.get(sid)?)?;
+        let live = state.sessions.get(&key)?;
+        (key.0 == dir.tenant_k
+            && live.conversation_k == dir.conversation_k
+            && !terminal(&live.session.state))
+        .then(|| live.initiator.clone())
+    }
+
     pub(super) fn invitation_turn(
         &self,
         admission: &Admission,
@@ -304,7 +315,9 @@ impl Views {
             .into_inner()
             .map_err(|_| Refusal::Unavailable)?;
         let mut state = self.state.write().map_err(|_| Refusal::Unavailable)?;
-        let mut new_sessions = 0;
+        // Only a Session that is open holds a place under the Session limit.
+        let mut opened = 0;
+        let mut ended = 0;
         let mut new_receipts = 0;
         let mut recovered = connect_durable::SessionCharge::default();
         let add = |total: &mut connect_durable::SessionPromise, live: &Live| {
@@ -313,9 +326,15 @@ impl Views {
             total.receipts = total.receipts.saturating_add(promised.receipts);
         };
         for (key, live) in &staged.sessions {
+            let open = !terminal(&live.session.state);
             match state.sessions.get(key) {
-                Some(old) => add(&mut recovered.before, old),
-                None => new_sessions += 1,
+                Some(old) => {
+                    add(&mut recovered.before, old);
+                    if !terminal(&old.session.state) && !open {
+                        ended += 1;
+                    }
+                }
+                None => opened += u64::from(open),
             }
             add(&mut recovered.after, live);
             if state.sessions.get(key).is_some_and(|old| {
@@ -341,7 +360,7 @@ impl Views {
                 return Err(Refusal::Conflict);
             }
         }
-        self.restored(new_sessions, new_receipts)?;
+        self.restored(opened, ended, new_receipts)?;
         recovered.receipts = new_receipts;
         self.budget.adjust(&recovered);
         for (key, mut live) in staged.sessions {
@@ -354,6 +373,8 @@ impl Views {
         for receipt in staged.receipts.into_values().flat_map(HashMap::into_values) {
             state.save(receipt);
         }
+        #[cfg(any(test, feature = "test-support"))]
+        self.recount(&state);
         Ok(())
     }
 
@@ -435,6 +456,42 @@ impl Views {
         self.commit_locked(&mut state, accept, next, second)
     }
 
+    /// A routed incoming call: the opening invitation and its one answer
+    /// were saved together, so readers see both or neither.
+    pub(super) fn commit_opening(
+        &self,
+        invite: Proposal,
+        mut accept: Proposal,
+        seq: i64,
+        first: &MembershipStamp,
+        second: &MembershipStamp,
+        slot: connect_session_runtime::SlotRef,
+    ) -> Result<(), Refusal> {
+        let mut state = self.state.write().map_err(|_| Refusal::Unavailable)?;
+        let next = seq.checked_add(1).ok_or(Refusal::Capacity)?;
+        let key = invite.key;
+        if !invite.initial
+            || accept.initial
+            || key != accept.key
+            || invite.seq_base.is_some()
+            || accept.seq_base != Some(0)
+            || state.sessions.contains_key(&key)
+            || second.confirmed_consultation_accept().is_none()
+        {
+            return Err(Refusal::Conflict);
+        }
+        self.commit_locked(&mut state, invite, seq, first)?;
+        if !self.restoring {
+            state
+                .sessions
+                .get_mut(&key)
+                .ok_or(Refusal::Unavailable)?
+                .local_opening = Some(slot);
+        }
+        accept.seq_base = Some(seq);
+        self.commit_locked(&mut state, accept, next, second)
+    }
+
     fn commit_locked(
         &self,
         state: &mut State,
@@ -493,27 +550,10 @@ impl Views {
         if proposal.initial {
             state.index(&proposal.session.id, key);
         }
-        let live = state.sessions.entry(key).or_insert_with(|| Live {
-            local_opening: None,
-            invitation_turn: Default::default(),
-            codec_policy: None,
-            retention: None,
-            reason_code: None,
-            session: proposal.session.clone(),
-            conversation_k: proposal.conversation_k,
-            initiator: proposal.issuer.identity.clone(),
-            counterpart: proposal
-                .changes
-                .iter()
-                .find(|m| m.state == "invited")
-                .map_or_else(
-                    || proposal.issuer.identity.clone(),
-                    |m| m.member.identity.clone(),
-                ),
-            participants: HashMap::new(),
-            seq,
-            width: proposal.width,
-        });
+        let live = state
+            .sessions
+            .entry(key)
+            .or_insert_with(|| Live::opened(&proposal, seq));
         if matches!(proposal.request.action, Action::Renegotiate { .. }) {
             live.codec_policy = Some(connect_store::RuntimeCodecPolicy {
                 request: proposal.request.clone(),
@@ -534,11 +574,15 @@ impl Views {
             live.retention = proposal.retention;
             live.reason_code = Some(proposal.request.action.reason().0);
             live.retire();
+            // Its earlier state was not terminal, or this commit was refused.
+            self.ended();
         }
         state.save(receipt);
         if let Some(held) = proposal.reservation {
             held.retain();
         }
+        #[cfg(any(test, feature = "test-support"))]
+        self.recount(state);
         if let Some(charge) = settled {
             self.budget.adjust(&charge);
         }
@@ -563,6 +607,7 @@ impl Views {
         let mut state = self.state.write().map_err(|_| Refusal::Unavailable)?;
         let live = state.sessions.get_mut(&key).ok_or(Refusal::Unavailable)?;
         live.check(directory, intent)?;
+        let open = !terminal(&live.session.state);
         let before = live.promised();
         let member = live
             .participants
@@ -580,6 +625,9 @@ impl Views {
             live.retention = retention;
             finish(&mut live.session, end);
             live.retire();
+            if open {
+                self.ended();
+            }
             if !self.restoring {
                 self.mains
                     .write()
@@ -588,11 +636,38 @@ impl Views {
             }
         }
         self.settle(before, live.promised());
+        #[cfg(any(test, feature = "test-support"))]
+        self.recount(&state);
         Ok(())
     }
 }
 
 impl Live {
+    /// A Session as its opening invitation describes it, before any row.
+    fn opened(proposal: &Proposal, seq: i64) -> Self {
+        Live {
+            local_opening: None,
+            invitation_turn: Default::default(),
+            codec_policy: None,
+            retention: None,
+            reason_code: None,
+            session: proposal.session.clone(),
+            conversation_k: proposal.conversation_k,
+            initiator: proposal.issuer.identity.clone(),
+            counterpart: proposal
+                .changes
+                .iter()
+                .find(|m| m.state == "invited")
+                .map_or_else(
+                    || proposal.issuer.identity.clone(),
+                    |m| m.member.identity.clone(),
+                ),
+            participants: HashMap::new(),
+            seq,
+            width: proposal.width,
+        }
+    }
+
     fn check(&self, dir: &Directory, intent: &Intent) -> Result<(), Refusal> {
         if self.conversation_k != dir.conversation_k
             || intent.conversation != dir.conversation

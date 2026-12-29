@@ -124,6 +124,25 @@ impl RuntimeSessionMedia for SessionRuntime {
         if attached != slot {
             return Err(Error::forbidden());
         }
+        // Whoever may ask for something beside this phone is checked against
+        // the same facts as beside a device. Without them it is refused.
+        let known = writer
+            .views
+            .initiator(&directory, sid)
+            .is_some_and(|initiator| {
+                self.project_origin(
+                    &id,
+                    slot,
+                    directory.conversation.as_str(),
+                    directory.conversation_k,
+                    &initiator,
+                    flow.membership_epoch,
+                )
+            });
+        if !known {
+            tracing::warn!(target: "connect_service::session_runtime",
+                "Session authorization projection of a telephone unavailable");
+        }
         self.turn(slot, |s| {
             let apply = || -> ApiResult<()> {
                 s.member_public_flow(&id, generation)
@@ -133,6 +152,12 @@ impl RuntimeSessionMedia for SessionRuntime {
                 if live.terminal {
                     return Err(Error::forbidden());
                 }
+                match flow.rights {
+                    Some(rights) => live
+                        .telephone_rights
+                        .insert(flow.runtime_connection_id.clone(), rights),
+                    None => live.telephone_rights.remove(&flow.runtime_connection_id),
+                };
                 live.record_flow(
                     flow.runtime_connection_id,
                     Arc::new(Flow {

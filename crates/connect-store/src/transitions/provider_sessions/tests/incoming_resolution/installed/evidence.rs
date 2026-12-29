@@ -53,6 +53,11 @@ impl Mounted {
         self.store.connection().unwrap().trace(Some(trace));
     }
 
+    /// Every statement, for a test that states which kinds may run.
+    pub fn trace_all(&self, trace: fn(&str)) {
+        self.store.connection().unwrap().trace(Some(trace));
+    }
+
     pub fn counts(&self) -> Counts {
         let c = self.store.connection().unwrap();
         let (facts, deliveries) = c

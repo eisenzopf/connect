@@ -21,9 +21,10 @@ fn task_dispatch_uses_its_selected_purpose_for_owner_and_invocation() {
         assert!(f.store.claim_provider_job().unwrap().is_some());
         assert_eq!(
             decision(&f),
+            // No refusal is recorded, and the claim names the selected grant.
             (
                 "sending".into(),
-                Some("allowed".into()),
+                None,
                 Some("reviewed:selected".into())
             )
         );
@@ -126,22 +127,22 @@ fn removal_and_stale_lease_cannot_fall_back_to_another_eligible_purpose() {
         match unavailable {
             0 => f.store.expire_sms_authorities().unwrap(),
             1 => refresh(&f, 2, false),
-            _ => {
-                f.store
-                    .connection()
-                    .unwrap()
-                    .execute(
-                        "UPDATE sms_grants SET expires_at=?1 WHERE id='selected'",
-                        [f.now],
-                    )
-                    .unwrap();
-            }
+            _ => (),
+        }
+        // The third case: the selected grant's own time has passed. Saved
+        // evidence cannot be changed, so the claim is made after its expiry.
+        // The source's lease (90 seconds) is renewed at that later time with
+        // the same evidence, so the grant's expiry is the only thing passed.
+        let late = (unavailable == 2).then(|| crate::test_clock::Clock::at(f.now + 120));
+        if unavailable == 2 {
+            refresh(&f, 1, true);
         }
         assert!(f.store.claim_provider_job().unwrap().is_none());
         assert_eq!(
             decision(&f).1.as_deref(),
             Some("task-sms-enrollment-unavailable")
         );
+        drop(late);
         // SMS unavailability is not revocation of task history/native authority.
         assert!(f
             .run(&TaskRequest::new(TaskCommand::Recall {
@@ -189,6 +190,43 @@ fn stop_and_start_do_not_revive_the_old_effect_or_cancel_the_task() {
         .state,
         TaskState::Running
     );
+}
+
+#[test]
+fn the_receipts_of_a_held_back_text_name_connects_own_record() {
+    use connect_protocol::{receipts::DeliveryState, Outcome};
+    let (f, _) = setup();
+    let write = |id: &str| super::recall_helpers::send(&f, &f.cid, id, "Requested draft");
+    // One text waits when STOP arrives. The other is written after it.
+    let waiting = write("waiting");
+    f.store
+        .receive_sms_control("stop", "stop-digest", PHONE, SENDER, "STOP", f.now)
+        .unwrap();
+    let later = write("later");
+    assert!(f.store.claim_provider_job().unwrap().is_none());
+    let told: Vec<_> = [waiting, later]
+        .into_iter()
+        .map(|message_id| {
+            let read = Operation::MessageReceipts {
+                conversation_id: f.cid.clone(),
+                message_id,
+                after: None,
+                limit: 10,
+            };
+            let Outcome::MessageReceipts(page) = f.store.execute(&f.key.id, &read).unwrap() else {
+                panic!("receipts")
+            };
+            let mut texts = page
+                .receipts
+                .into_iter()
+                .filter(|r| r.channel == "provider");
+            let text = texts.next().unwrap();
+            assert!(texts.next().is_none());
+            (text.state, text.provenance)
+        })
+        .collect();
+    let held_back = (DeliveryState::Failed, "journal".to_owned());
+    assert_eq!(told, [held_back.clone(), held_back]);
 }
 
 #[test]
@@ -240,7 +278,10 @@ fn sms_storage_failure_preserves_pending_job_without_dispatch_ack() {
     f.store
         .connection()
         .unwrap()
-        .execute_batch("DROP TABLE sms_grants")
+        .execute_batch(
+            "CREATE TRIGGER test_fault BEFORE INSERT ON durable_journal_facts
+             BEGIN SELECT RAISE(ABORT,'test fault'); END;",
+        )
         .unwrap();
     assert_eq!(
         f.store.claim_provider_job().unwrap_err().code,

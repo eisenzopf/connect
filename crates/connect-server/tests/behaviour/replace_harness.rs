@@ -261,6 +261,23 @@ impl Host {
         self.server = Some(server);
     }
 
+    /// Start again while one result could not be saved before the stop. The
+    /// stopping server may report that one failed drain, and nothing else.
+    /// Returns whether it did.
+    pub async fn restart_unsettled(&mut self) -> bool {
+        let stopped = self.server.take().unwrap().shutdown().await;
+        if let Err(error) = &stopped {
+            assert!(
+                error
+                    .to_string()
+                    .contains("failed: canonical runtime retirement; public Session failure: None"),
+                "{error}"
+            );
+        }
+        self.restart().await;
+        stopped.is_err()
+    }
+
     pub async fn finish(mut self) {
         if let Some(server) = self.server.take() {
             server.shutdown().await.unwrap();
@@ -289,7 +306,18 @@ impl Host {
         operations: &[&str],
         seconds: i64,
     ) -> connect_store::IssuedCredential {
-        let mut scope = Scope::collaboration(vec!["*".into()]);
+        self.issue_reaching(identity, operations, seconds, vec!["*".into()])
+    }
+
+    /// The same credential, for these recipients alone.
+    fn issue_reaching(
+        &self,
+        identity: &str,
+        operations: &[&str],
+        seconds: i64,
+        recipients: Vec<String>,
+    ) -> connect_store::IssuedCredential {
+        let mut scope = Scope::collaboration(recipients);
         scope
             .operations
             .extend(operations.iter().map(|op| (*op).to_owned()));
@@ -344,8 +372,34 @@ impl Host {
         operations: &[&str],
         seconds: i64,
     ) -> (CanonicalClientConfig, String) {
+        self.device_that_can(identity, name, operations, seconds, &["audio"])
+    }
+
+    /// The same device, enrolled for the given media.
+    pub fn device_that_can(
+        &self,
+        identity: &str,
+        name: &str,
+        operations: &[&str],
+        seconds: i64,
+        media: &[&str],
+    ) -> (CanonicalClientConfig, String) {
+        let anybody = vec!["*".into()];
+        self.device_that_reaches(identity, name, operations, seconds, media, anybody)
+    }
+
+    /// The same device, whose credential reaches these people alone.
+    pub fn device_that_reaches(
+        &self,
+        identity: &str,
+        name: &str,
+        operations: &[&str],
+        seconds: i64,
+        media: &[&str],
+        recipients: Vec<String>,
+    ) -> (CanonicalClientConfig, String) {
         let actor = self.server().store.authenticate(&self.admin).unwrap();
-        let credential = self.issue_for(identity, operations, seconds);
+        let credential = self.issue_reaching(identity, operations, seconds, recipients);
         let mut config = self.owner.clone();
         config.identity_id = identity.into();
         config.credential = credential.token;
@@ -368,7 +422,7 @@ impl Host {
                     },
                     transport: EndpointTransport::Quic,
                     address: format!("quic://localhost:{}/{name}", self.server().address.port()),
-                    capabilities: vec!["audio".into()],
+                    capabilities: media.iter().map(|m| (*m).into()).collect(),
                     secret_ref: None,
                 },
             )
@@ -462,11 +516,11 @@ impl Host {
                     capabilities: vec!["audio".into()],
                     browser_origin: None,
                     operations: scope.into_iter().collect(),
-                    // The people in the call, and who provisioned the target.
+                    // Only the people in the call. The operator who provisioned
+                    // the device has no part in moving to it.
                     recipients: vec![
                         self.peer.identity_id.clone(),
                         self.owner.identity_id.clone(),
-                        actor.identity_id.clone(),
                     ],
                     credential_expires_at: now + 600,
                     challenge_expires_at: now + 300,
@@ -628,13 +682,26 @@ pub async fn prepare_audio(
     offer_audio_with(client, (cid, SESSION), operation, connection, offer).await
 }
 
-async fn offer_audio_with(
+/// Make `offer`, whose first stream is audio. Returns the handle of that one.
+pub async fn offer_audio_with(
     client: &mut CanonicalClient,
     (cid, session): (&str, &str),
     operation: &str,
     connection: &str,
     offer: Value,
 ) -> u16 {
+    first_handle(&offer_media(client, (cid, session), operation, connection, offer).await)
+}
+
+/// Offer the streams of `offer` for `connection` and confirm the server's
+/// parameter request. Returns the server's answer, which names each handle.
+pub async fn offer_media(
+    client: &mut CanonicalClient,
+    (cid, session): (&str, &str),
+    operation: &str,
+    connection: &str,
+    offer: Value,
+) -> Envelope {
     let capabilities = &offer["capabilities"].clone();
     let scope = CommandScope {
         conversation_id: Some(cid.into()),
@@ -670,7 +737,7 @@ async fn offer_audio_with(
         )
         .await
         .unwrap();
-    first_handle(&answer)
+    answer
 }
 
 /// Both people's other devices get the refusal that any name in use gets.
@@ -737,10 +804,64 @@ pub async fn subscribe(
     revision: u64,
     stream: &str,
 ) {
+    let one = json!([{"strm_id":stream}]);
+    let can = pcmu_capabilities();
+    subscribe_to(client, cid, connection, operation, revision, &one, &can).await;
+}
+
+/// [`subscribe`] to all of `subscriptions` from a device that can do
+/// `capabilities`. Returns the last parameter offer, which names the handle of
+/// every stream that this device now receives.
+pub async fn subscribe_to(
+    client: &mut CanonicalClient,
+    cid: &str,
+    connection: &str,
+    operation: &str,
+    revision: u64,
+    subscriptions: &Value,
+    capabilities: &Value,
+) -> Option<Envelope> {
+    let selection = ("stream.subscribe", json!({"subscriptions":subscriptions}));
+    select_streams(
+        client,
+        cid,
+        connection,
+        operation,
+        revision,
+        selection,
+        capabilities,
+    )
+    .await
+}
+
+/// Send one `selection`, a command and its payload, and see it through.
+pub async fn select_streams(
+    client: &mut CanonicalClient,
+    cid: &str,
+    connection: &str,
+    operation: &str,
+    revision: u64,
+    selection: (&str, Value),
+    capabilities: &Value,
+) -> Option<Envelope> {
+    let place = (cid, SESSION, connection);
+    select_streams_in(client, place, operation, revision, selection, capabilities).await
+}
+
+/// [`select_streams`] in the Session with this ID.
+pub async fn select_streams_in(
+    client: &mut CanonicalClient,
+    (cid, session, connection): (&str, &str, &str),
+    operation: &str,
+    revision: u64,
+    (command, payload): (&str, Value),
+    capabilities: &Value,
+) -> Option<Envelope> {
+    let mut negotiated = None;
     let until = Instant::now() + Duration::from_secs(8);
     let scope = CommandScope {
         conversation_id: Some(cid.into()),
-        session_id: Some(SESSION.into()),
+        session_id: Some(session.into()),
         connection_id: Some(connection.into()),
         operation_id: Some(operation.into()),
         expected_revision: Some(revision),
@@ -749,11 +870,7 @@ pub async fn subscribe(
     tokio::time::timeout_at(until, async {
         let mut reply_to = Some(
             client
-                .send_value(
-                    "stream.subscribe",
-                    json!({"subscriptions":[{"strm_id":stream}]}),
-                    scope.clone(),
-                )
+                .send_value(command, payload, scope.clone())
                 .await
                 .unwrap(),
         );
@@ -785,12 +902,12 @@ pub async fn subscribe(
                     client
                         .answer_connection_offer(
                             &frame,
-                            serde_json::from_value(mirrored_answer(&frame, &pcmu_capabilities()))
-                                .unwrap(),
+                            serde_json::from_value(mirrored_answer(&frame, capabilities)).unwrap(),
                             &scope,
                         )
                         .await
                         .unwrap();
+                    negotiated = Some(frame);
                 }
                 Payload::OperationUpdated(update) if frame.scope(Scope::Reply).is_none() => {
                     assert_eq!(frame.scope(Scope::Operation), Some(operation));
@@ -801,7 +918,7 @@ pub async fn subscribe(
                     let request = reply_to.as_deref().expect("unsolicited subscription reply");
                     assert_eq!(frame.scope(Scope::Reply), Some(request));
                     assert_eq!(update.operation_id.as_str(), operation);
-                    assert_eq!(update.command_type.as_deref(), Some("stream.subscribe"));
+                    assert_eq!(update.command_type.as_deref(), Some(command));
                     assert_eq!(update.expected_revision, Some(revision));
                     let id = update
                         .record_id
@@ -833,7 +950,7 @@ pub async fn subscribe(
                     if state.take().expect("ACK without subscription receipt")
                         == OperationState::Completed
                     {
-                        return;
+                        return negotiated;
                     }
                 }
                 _ => panic!(
@@ -845,7 +962,7 @@ pub async fn subscribe(
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("subscription {operation} exceeded its deadline"));
+    .unwrap_or_else(|_| panic!("subscription {operation} exceeded its deadline"))
 }
 
 /// An established native audio party.
@@ -897,7 +1014,7 @@ pub fn audible(payload: &[u8]) -> bool {
     payload.iter().any(|v| *v != 0xff && *v != 0x7f)
 }
 /// Read one RTP datagram's PCMU payload, if it is audio.
-fn pcmu_payload(bytes: &[u8]) -> Option<(u16, Vec<u8>, u32)> {
+pub fn pcmu_payload(bytes: &[u8]) -> Option<(u16, Vec<u8>, u32)> {
     match observe_native_media_datagram(bytes).ok()? {
         ObservedNativeMediaDatagram::Rtp(packet) => {
             let stream = packet.stream_local_id;
@@ -948,6 +1065,16 @@ pub async fn negotiate_call_in(
     remote_may: &[&str],
     audio: &[&str],
 ) -> Call {
+    negotiate_call_with_media(host, extras, remote_may, json!({"audio":audio})).await
+}
+
+/// The same call in a Session that allows `media`.
+pub async fn negotiate_call_with_media(
+    host: &Host,
+    extras: &[&str],
+    remote_may: &[&str],
+    media: Value,
+) -> Call {
     let mut old = CanonicalClient::open(host.owner.clone()).await.unwrap();
     let (remote_config, _) = host.device(
         &host.peer.identity_id,
@@ -989,7 +1116,6 @@ pub async fn negotiate_call_in(
         .collect::<Vec<_>>();
     invited.sort();
     assert_eq!(invited.len(), people.len());
-    let media = json!({"audio":audio});
     old.session_command(Request {
         operation_id: "replace-invite".into(),
         conversation_id: room.id.clone(),
@@ -998,7 +1124,12 @@ pub async fn negotiate_call_in(
         expected_revision: None,
         action: Action::Invite {
             participants: invited,
-            medium: "voice".into(),
+            medium: if media["data"].is_null() {
+                "voice"
+            } else {
+                "mixed"
+            }
+            .into(),
             intent: "conference".into(),
             capabilities: media.clone(),
         },
@@ -1434,6 +1565,54 @@ pub async fn connection_state(
         .await;
     client.close(request_options()).await.unwrap();
     snapshot.ok().map(|s| (s.state, s.generation))
+}
+
+/// The revision a device's next choice of voices must name.
+pub async fn listening_revision(reader: &CanonicalClientConfig, cid: &str, id: &str) -> u64 {
+    let client = connect_client::sdk::Client::connect(reader.clone(), TENANT.parse().unwrap())
+        .await
+        .unwrap();
+    let state = client
+        .conversation_by_id(cid.parse().unwrap())
+        .session_by_id(SESSION.parse().unwrap())
+        .connection_by_id(id.parse().unwrap())
+        .refresh(request_options())
+        .await
+        .unwrap();
+    client.close(request_options()).await.unwrap();
+    state.stream_revision.unwrap().get()
+}
+
+/// Two people in the call choose to hear each other's named voice.
+pub async fn hear_each_other(
+    reader: &CanonicalClientConfig,
+    cid: &str,
+    (one, voice): (&mut Party, &str),
+    (other, other_voice): (&mut Party, &str),
+) {
+    for (listener, wanted) in [(one, other_voice), (other, voice)] {
+        let revision = listening_revision(reader, cid, &listener.connection).await;
+        let operation = format!("{}-hears-{wanted}", listener.connection);
+        subscribe(
+            &mut listener.client,
+            cid,
+            &listener.connection,
+            &operation,
+            revision,
+            wanted,
+        )
+        .await;
+    }
+}
+
+/// The owner joins the running call again on a device it has not seen before.
+/// Their voice there is called `back-voice`.
+pub async fn come_back(host: &Host, cid: &str) -> Party {
+    let (config, _) = host.device(&host.owner.identity_id, "came-back", &["stream.subscribe"]);
+    let mut client = CanonicalClient::open(config.clone()).await.unwrap();
+    let handle = join_audio(&mut client, cid, "back-offer", "came-back", "back-voice").await;
+    wait_completed(host, &config.credential, cid, "back-offer").await;
+    Party::new(client, "came-back", handle, 0x6261_636b)
 }
 
 pub fn request_options() -> connect_client::sdk::RequestOptions {

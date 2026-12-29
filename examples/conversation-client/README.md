@@ -123,9 +123,10 @@ export CONNECT_REFERENCE_BINARY=/absolute/path/to/runtime/bin/connect
 export CONNECT_REFERENCE_STATE="$HOME/connect-reference-state"
 umask 077
 "$CONNECT_REFERENCE_BINARY" setup init \
-  --directory "$CONNECT_REFERENCE_STATE" --bind 127.0.0.1:4465
+  --directory "$CONNECT_REFERENCE_STATE" --bind 127.0.0.1:4465 \
+  --http-bind 127.0.0.1:8091
 "$CONNECT_REFERENCE_BINARY" serve \
-  --config "$CONNECT_REFERENCE_STATE/server.toml" --http-bind 127.0.0.1:8091
+  --config "$CONNECT_REFERENCE_STATE/server.toml"
 ```
 
 Choose a new directory if that path already belongs to another installation.
@@ -142,12 +143,16 @@ python3 - <<'PY' | "$CONNECT_REFERENCE_BINARY" request \
 import json, os, pathlib, tomllib
 state = pathlib.Path(os.environ["CONNECT_REFERENCE_STATE"])
 peer = tomllib.loads((state / "agent.toml").read_text())
-print(json.dumps({"op": "create", "request_id": "reference-conversation-1",
-                  "participants": [peer["identity_id"]]}))
+print(json.dumps({"command": {"type": "conversation.create", "payload": {
+    "tenant_id": "tnt_default", "policy": "persistent",
+    "initial_participants": [{"identity_id": peer["identity_id"],
+                              "role": "participant"}]}},
+    "scope": {"operation_id": "reference-conversation-1"}}))
 PY
 ```
 
-Keep the returned Conversation ID. The setup above prepares HTTP/native test
+Keep the returned Conversation ID, which is the `cid` in the reply. Repeating
+the command with the same `operation_id` returns the same conversation. The setup above prepares HTTP/native test
 state; it does not provision canonical browser media. Use the separately enrolled
 signed media configuration and explicit canonical host for that lane. Serve only
 the matching public assets as described above.

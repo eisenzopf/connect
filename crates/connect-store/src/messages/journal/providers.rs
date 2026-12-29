@@ -69,6 +69,9 @@ impl Intent {
         }
     }
 }
+/// Reason on a job whose outcome was recorded after the authority it was sent
+/// on had ended. The provider's answer, if any, was not delivered.
+pub(crate) const AUTHORITY_ENDED: &str = "sender-authority-ended";
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Claim {
@@ -510,7 +513,8 @@ impl Routes {
             job.state = "cancelled".into();
             job.denied = Some("opted-out".into());
             job.rank = DeliveryState::Failed;
-            job.provenance = "provider_state".into();
+            // Connect held the text back; there is no verified provider observation.
+            job.provenance = "journal".into();
             job.reported = at;
             job.updated = at;
         }
@@ -674,7 +678,12 @@ impl Routes {
             || (j.external.is_some() && j.external != p.external)
             || (p.remember && (p.external.is_none() || p.state != "completed"))
             || (p.replied && (j.replied || p.state != "completed"))
-            || (p.denied.is_some() && p.state != "cancelled")
+            || (p.denied.is_some()
+                && p.state != "cancelled"
+                && !(p.denied.as_deref() == Some(AUTHORITY_ENDED)
+                    && p.observation.is_some()
+                    && !p.replied
+                    && !p.remember))
         {
             return Err(Error::storage());
         }
@@ -841,12 +850,22 @@ impl Routes {
         } else {
             (
                 match j.state.as_str() {
+                    // Not live: every server path that ends in `delivered` brings an
+                    // observation, and `finish_provider_job` refuses the state.
                     "delivered" => DeliveryState::Delivered,
                     "failed" | "cancelled" => DeliveryState::Failed,
                     "accepted" | "completed" => DeliveryState::Accepted,
                     _ => DeliveryState::Unknown,
                 },
-                "provider_state".to_string(),
+                // No verified provider observation. Only a job that was handed to
+                // the provider can have a state from there. `sending` stays
+                // `journal`: its claim ranks first and the admission not higher.
+                if j.admitted {
+                    "provider_state"
+                } else {
+                    "journal"
+                }
+                .to_string(),
             )
         };
         if publish_delivery
@@ -1013,10 +1032,13 @@ pub(crate) fn status(
                 sms_decision: grant
                     .as_ref()
                     .map(|_| "allowed".into())
-                    .or_else(|| j.denied.clone()),
+                    .or_else(|| j.denied.clone().filter(|reason| reason != AUTHORITY_ENDED)),
                 sms_grant_id: grant,
-                refusal_code: (j.state == "unsupported")
-                    .then(|| "unsupported-message-content".into()),
+                refusal_code: if j.state == "unsupported" {
+                    Some("unsupported-message-content".into())
+                } else {
+                    j.denied.clone().filter(|reason| reason == AUTHORITY_ENDED)
+                },
             });
             if results.len() >= limit as usize {
                 break;

@@ -966,7 +966,7 @@
       "crates/connect-store/src/transitions/rows.rs:536",
       "crates/connect-store/src/peer_authority/runtime_replacement.rs:358",
       "crates/connect-store/src/peer_authority/admission.rs:37",
-      "crates/connect-store/src/peer_authority/runtime_replacement/controller.rs:166",
+      "crates/connect-store/src/peer_authority/runtime_replacement/controller.rs:168",
       "crates/connect-store/src/identity/direct.rs:776",
       "crates/connect-store/src/identity/direct.rs:734",
       "crates/connect-store/src/peer_authority/admission.rs:642",

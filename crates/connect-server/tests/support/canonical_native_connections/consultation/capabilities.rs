@@ -8,7 +8,18 @@ async fn declare(
     connection: &str,
     operation: &str,
 ) -> (String, Value) {
-    let (current, _) = super::super::capabilities::readiness(f, cid, connection);
+    // A read that meets a change of its sources is refused as busy and is
+    // to be repeated with the same cursor. The server needs its turn in
+    // between. Every other refusal is an answer.
+    let until = tokio::time::Instant::now() + Duration::from_secs(5);
+    let (current, _) = loop {
+        match super::super::capabilities::try_readiness(f, cid, connection) {
+            Err(error) if error.code == "authority-busy" && tokio::time::Instant::now() < until => {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            answer => break answer.unwrap(),
+        }
+    };
     let participant = current.participant_id;
     let revision = current.stream_revision.unwrap();
     let descriptor = json!({"audio_codecs":[{"name":"pcmu","params":{}}],"future":{"private_descriptor":operation,"exact":[true,37]}});

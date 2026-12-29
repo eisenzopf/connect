@@ -4,6 +4,8 @@ use sdk::{Direction, Medium, StreamSelector};
 use std::process::Stdio;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 #[cfg(feature = "test-support")]
+#[path = "replacement_video_recovery/journal_attempts.rs"]
+mod journal_attempts;
 #[path = "replacement_video_recovery/preparation_custody.rs"]
 mod preparation_custody;
 #[path = "replacement_video_recovery/readiness.rs"]
@@ -785,14 +787,10 @@ async fn exercise(mode: u8) {
         },
         scope.clone(),
     );
-    let endpoint: String = rusqlite::Connection::open(&f.config.database)
-        .unwrap()
-        .query_row(
-            "SELECT id FROM endpoints WHERE device_id=?1",
-            [&replacement_config.device_id],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let endpoint: String = super::super::canonical_native_connections::endpoint_of(
+        &f,
+        &replacement_config.device_id,
+    );
     let third_identity = if mode == 8 {
         let admin = f.server.store.authenticate(&f.admin).unwrap().credential_id;
         let ProvisioningOutcome::Identity { identity_id, .. } = f

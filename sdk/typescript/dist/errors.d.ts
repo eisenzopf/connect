@@ -8,3 +8,9 @@ export declare class ConnectError extends Error {
 }
 /** Exact signed unavailable refusals; private text never selects recovery. */
 export declare function recoverableReadRefusal(error: unknown): boolean;
+/**
+ * A read that was refused only because a change of the same conversation was
+ * still being saved. The server has already waited for that save inside the
+ * refused read, so the same read may be asked again at once.
+ */
+export declare function unsettledReadRefusal(error: unknown): boolean;

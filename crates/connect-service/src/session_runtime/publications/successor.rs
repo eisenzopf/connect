@@ -6,7 +6,7 @@ use connect_protocol::native_audience::AudienceStreamState;
 use rvoip_core::staged_streams::StreamController;
 
 pub(crate) fn retained_receipt(
-    origin: &NativeMediaOrigin,
+    origin: &connect_store::RetainedOrigin,
     before: u64,
     after: u64,
 ) -> serde_json::Value {
@@ -41,7 +41,7 @@ impl RetainedReceiver {
         Arc::new(Self {
             entry: Arc::downgrade(entry),
             controller: Arc::downgrade(controller),
-            receipt: retained_receipt(&entry.origin, before, after),
+            receipt: retained_receipt(&entry.origin.clone().into(), before, after),
             before,
             after,
             gates,

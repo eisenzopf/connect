@@ -1,0 +1,436 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>UCTP connect/2 protocol reference</title><link rel="stylesheet" href="../developer-docs.css"></head><body>
+<a class="dev-skip" href="#main">Skip to content</a>
+<!-- CONNECT:NAV:START -->
+<nav class="dev-nav" aria-label="Developer documentation"><div class="dev-shell"><ul>
+<li><a href="../start/index.html#install">Install</a></li>
+<li><a href="../start/index.html#first-message">First message</a></li>
+<li><a href="index.html#voice">Voice and video</a></li>
+<li><a href="index.html#handoff">Handoff</a></li>
+<li><a href="../tutorials/parley.html">Parley tutorial</a></li>
+<li><a href="../concepts/index.html">Concepts</a></li>
+<li><a href="../hosting/index.html">Hosting</a></li>
+<li><a href="index.html">SDK and HTTP reference</a></li>
+<li><a href="../../CONTRIBUTING.md">Contribute</a></li>
+<li><a href="../engineering/index.html">Engineering</a></li>
+</ul></div></nav>
+<!-- CONNECT:NAV:END -->
+<header class="dev-shell dev-hero"><p class="dev-eyebrow"><a href="../index.html">Build with Connect</a> / <a href="index.html">Reference</a> / Protocol</p><h1>UCTP protocol reference</h1><p class="dev-lead">The envelopes, transports and rules behind every Connect client, for people who write their own.</p></header>
+<main id="main" tabindex="-1" class="dev-shell">
+<p class="dev-status">This is a Gate 6 draft for the current source, which is not released. The conformance ledger below has no recorded run yet. Independent conformance is task G6-094.</p>
+<nav aria-label="On this page"><ul><li><a href="#versions">Versions</a></li><li><a href="#envelope">Envelope</a></li><li><a href="#types">Envelope types</a></li><li><a href="#transports">Transports</a></li><li><a href="#ledger">Conformance ledger</a></li></ul></nav>
+<section id="versions" class="dev-section"><h2>Versions</h2><ul><li>Envelope version: <code>2</code></li><li>Native QUIC protocol name (ALPN): <code>uctp/2</code></li><li>WebTransport: HTTP/3, ALPN <code>h3</code></li><li>Application profile: <code>connect/2</code></li><li>Media datagram: version 1, <code>rtp-datagram/1</code></li></ul><p>These numbers change independently. The server refuses a version or profile it doesn't know before it does anything. It never falls back to an older one.</p><p>To build a client, follow the <a href="../contributing/independent-client.md">independent client guide</a>. The rules themselves are in the <a href="../../contracts/connect-uctp.md">connect/2 contract</a> and the <a href="../../contracts/schemas/uctp-envelope-2.schema.json">envelope schema</a>.</p></section>
+<section id="envelope" class="dev-section"><h2>Envelope</h2><pre><code>{
+  "v": 2,
+  "type": "message.send",
+  "id": "env_7f0c",
+  "ts": "2026-12-27T12:00:00Z",
+  "cid": "conv_1",
+  "operation_id": "send-1",
+  "payload": {"msg_id": "msg_1", "to": "all", "content_type": "text/plain", "body": "Hello"}
+}</code></pre><ul><li><code>id</code> is new for every envelope, also when you repeat a request.</li><li><code>operation_id</code> names the change itself and stays the same when you repeat it.</li><li>Replies carry <code>in_reply_to</code> with the envelope they answer.</li><li>On a native, WebTransport or WebSocket connection, commands are signed. HTTP uses a bearer instead.</li><li>IDs have 1 to 128 characters out of letters, digits, <code>.</code>, <code>_</code>, <code>~</code> and <code>-</code>.</li></ul></section>
+<section id="types" class="dev-section"><h2>Envelope types</h2><!-- CONNECT:ENVELOPES:START -->
+<div class="dev-table" role="region" tabindex="0" aria-label="Envelope types of connect/2"><table><caption>Envelope types of connect/2</caption><thead><tr><th scope="col">Type</th><th scope="col">Accepted over HTTP</th><th scope="col">Required payload fields</th><th scope="col">Baseline ID</th></tr></thead><tbody>
+<tr><th scope="row"><code>auth.hello</code></th><td>No</td><td><code>device</code>, <code>auth_methods</code>, <code>application_profiles</code></td><td>U6-001</td></tr>
+<tr><th scope="row"><code>auth.challenge</code></th><td>No</td><td><code>nonce</code>, <code>accepted_methods</code></td><td>U6-002</td></tr>
+<tr><th scope="row"><code>auth.response</code></th><td>No</td><td><code>method</code>, <code>credential</code></td><td>U6-003</td></tr>
+<tr><th scope="row"><code>auth.session</code></th><td>No</td><td><code>identity_id</code>, <code>session_token</code>, <code>expires_at</code>, <code>assurance</code>, <code>application_profile</code></td><td>U6-004</td></tr>
+<tr><th scope="row"><code>auth.keepalive</code></th><td>No</td><td><code>session_token</code></td><td>U6-005</td></tr>
+<tr><th scope="row"><code>auth.bye</code></th><td>No</td><td><code>reason</code></td><td>U6-006</td></tr>
+<tr><th scope="row"><code>auth.refresh</code></th><td>No</td><td><code>method</code>, <code>credential</code></td><td>U6-007</td></tr>
+<tr><th scope="row"><code>conversation.create</code></th><td>Yes</td><td><code>tenant_id</code>, <code>policy</code></td><td>U6-008</td></tr>
+<tr><th scope="row"><code>conversation.opened</code></th><td>No</td><td><code>tenant_id</code>, <code>policy</code>, <code>participants</code>, <code>opened_at</code></td><td>U6-009</td></tr>
+<tr><th scope="row"><code>conversation.closed</code></th><td>No</td><td><code>reason_code</code>, <code>reason</code>, <code>closed_at</code></td><td>U6-010</td></tr>
+<tr><th scope="row"><code>conversation.close</code></th><td>Yes</td><td>None</td><td>U6-011</td></tr>
+<tr><th scope="row"><code>conversation.list</code></th><td>Yes</td><td>None</td><td>U6-012</td></tr>
+<tr><th scope="row"><code>session.invite</code></th><td>Yes</td><td><code>to</code>, <code>medium</code>, <code>intent</code>, <code>capabilities_offer</code></td><td>U6-013</td></tr>
+<tr><th scope="row"><code>session.accept</code></th><td>Yes</td><td><code>capabilities_answer</code></td><td>U6-014</td></tr>
+<tr><th scope="row"><code>session.reject</code></th><td>Yes</td><td><code>reason_code</code>, <code>reason</code></td><td>U6-015</td></tr>
+<tr><th scope="row"><code>session.cancel</code></th><td>Yes</td><td><code>reason_code</code>, <code>reason</code></td><td>U6-016</td></tr>
+<tr><th scope="row"><code>session.end</code></th><td>Yes</td><td><code>reason_code</code>, <code>reason</code></td><td>U6-017</td></tr>
+<tr><th scope="row"><code>session.started</code></th><td>No</td><td><code>started_at</code>, <code>participants_present</code>, <code>active_connections</code>, <code>negotiated_capabilities</code></td><td>U6-018</td></tr>
+<tr><th scope="row"><code>session.ended</code></th><td>No</td><td><code>ended_at</code>, <code>reason_code</code>, <code>reason</code></td><td>U6-019</td></tr>
+<tr><th scope="row"><code>session.update</code></th><td>Yes</td><td><code>kind</code>, <code>details</code></td><td>U6-020</td></tr>
+<tr><th scope="row"><code>session.participant.joined</code></th><td>No</td><td><code>participant</code>, <code>via_connection</code></td><td>U6-021</td></tr>
+<tr><th scope="row"><code>session.participant.left</code></th><td>No</td><td><code>participant_id</code>, <code>left_at</code>, <code>reason</code></td><td>U6-022</td></tr>
+<tr><th scope="row"><code>connection.offer</code></th><td>No</td><td><code>substrate</code>, <code>capabilities</code>, <code>streams_offered</code></td><td>U6-023</td></tr>
+<tr><th scope="row"><code>connection.answer</code></th><td>No</td><td><code>substrate</code>, <code>capabilities</code>, <code>streams_answered</code></td><td>U6-024</td></tr>
+<tr><th scope="row"><code>connection.ready</code></th><td>No</td><td><code>streams</code></td><td>U6-025</td></tr>
+<tr><th scope="row"><code>connection.update</code></th><td>No</td><td><code>action</code></td><td>U6-026</td></tr>
+<tr><th scope="row"><code>connection.end</code></th><td>No</td><td><code>reason_code</code>, <code>reason</code></td><td>U6-027</td></tr>
+<tr><th scope="row"><code>connection.ice-candidate</code></th><td>No</td><td><code>candidate</code>, <code>sdp_m_line_index</code>, <code>sdp_mid</code></td><td>U6-028</td></tr>
+<tr><th scope="row"><code>stream.opened</code></th><td>No</td><td><code>stream</code></td><td>U6-029</td></tr>
+<tr><th scope="row"><code>stream.closed</code></th><td>No</td><td><code>strm_id</code>, <code>closed_at</code>, <code>reason_code</code>, <code>reason</code></td><td>U6-030</td></tr>
+<tr><th scope="row"><code>stream.subscribe</code></th><td>No</td><td><code>subscriptions</code></td><td>U6-031</td></tr>
+<tr><th scope="row"><code>stream.unsubscribe</code></th><td>No</td><td><code>strm_ids</code></td><td>U6-032</td></tr>
+<tr><th scope="row"><code>stream.active-speaker</code></th><td>No</td><td><code>active_participant</code>, <code>strm_id</code>, <code>changed_at</code></td><td>U6-033</td></tr>
+<tr><th scope="row"><code>message.send</code></th><td>Yes</td><td><code>msg_id</code>, <code>to</code>, <code>content_type</code>, <code>body</code></td><td>U6-034</td></tr>
+<tr><th scope="row"><code>message.delivered</code></th><td>No</td><td><code>msg_id</code>, <code>to_participant</code>, <code>delivered_at</code></td><td>U6-035</td></tr>
+<tr><th scope="row"><code>message.read</code></th><td>Yes</td><td><code>msg_id</code>, <code>read_at</code></td><td>U6-036</td></tr>
+<tr><th scope="row"><code>message.history</code></th><td>Yes</td><td>None</td><td>U6-037</td></tr>
+<tr><th scope="row"><code>capability.advertise</code></th><td>No</td><td><code>capabilities</code>, <code>trigger</code></td><td>U6-038</td></tr>
+<tr><th scope="row"><code>dtmf.send</code></th><td>No</td><td><code>digits</code>, <code>duration_ms</code>, <code>method</code></td><td>U6-039</td></tr>
+<tr><th scope="row"><code>dtmf.received</code></th><td>No</td><td><code>digits</code>, <code>duration_ms</code>, <code>received_at</code>, <code>source</code></td><td>U6-040</td></tr>
+<tr><th scope="row"><code>recording.vcon-ready</code></th><td>No</td><td><code>vcon_handle</code>, <code>encrypted</code>, <code>signed_by</code></td><td>U6-041</td></tr>
+<tr><th scope="row"><code>recording.vcon-fetch</code></th><td>No</td><td>None</td><td>U6-042</td></tr>
+<tr><th scope="row"><code>recording.vcon-fetched</code></th><td>No</td><td><code>delivery</code>, <code>content_hash</code></td><td>U6-043</td></tr>
+<tr><th scope="row"><code>connection.quality</code></th><td>No</td><td><code>interval_ms</code>, <code>streams</code></td><td>U6-044</td></tr>
+<tr><th scope="row"><code>identity.assurance-changed</code></th><td>No</td><td><code>previous</code>, <code>current</code>, <code>reason</code></td><td>U6-045</td></tr>
+<tr><th scope="row"><code>identity.step-up-request</code></th><td>No</td><td><code>required</code></td><td>U6-046</td></tr>
+<tr><th scope="row"><code>identity.step-up-response</code></th><td>No</td><td><code>method</code>, <code>credential</code></td><td>U6-047</td></tr>
+<tr><th scope="row"><code>error</code></th><td>No</td><td><code>code</code>, <code>category</code>, <code>reason</code></td><td>U6-048</td></tr>
+<tr><th scope="row"><code>ack</code></th><td>No</td><td>None</td><td>U6-049</td></tr>
+<tr><th scope="row"><code>conversation.get</code></th><td>Yes</td><td>None</td><td>Added by connect/2</td></tr>
+<tr><th scope="row"><code>conversation.participant.add</code></th><td>Yes</td><td><code>identity_id</code>, <code>kind</code>, <code>role</code></td><td>Added by connect/2</td></tr>
+<tr><th scope="row"><code>conversation.participant.update</code></th><td>Yes</td><td><code>participant_id</code>, <code>role</code></td><td>Added by connect/2</td></tr>
+<tr><th scope="row"><code>conversation.participant.remove</code></th><td>Yes</td><td><code>participant_id</code></td><td>Added by connect/2</td></tr>
+<tr><th scope="row"><code>conversation.participant.changed</code></th><td>No</td><td><code>participant_id</code>, <code>kind</code>, <code>membership_epoch</code></td><td>Added by connect/2</td></tr>
+<tr><th scope="row"><code>conversation.subscribe</code></th><td>Yes</td><td>None</td><td>Added by connect/2</td></tr>
+<tr><th scope="row"><code>conversation.snapshot</code></th><td>No</td><td><code>revision</code>, <code>cursor</code>, <code>items</code>, <code>has_more</code></td><td>Added by connect/2</td></tr>
+<tr><th scope="row"><code>conversation.event</code></th><td>No</td><td><code>event_id</code>, <code>cursor</code>, <code>kind</code>, <code>revision</code>, <code>data</code></td><td>Added by connect/2</td></tr>
+<tr><th scope="row"><code>session.consult</code></th><td>Yes</td><td><code>retained_connid</code>, <code>private_participants</code></td><td>Added by connect/2</td></tr>
+<tr><th scope="row"><code>session.handoff</code></th><td>Yes</td><td><code>source_participant</code>, <code>target_participant</code>, <code>retained_connid</code>, <code>outgoing</code></td><td>Added by connect/2</td></tr>
+<tr><th scope="row"><code>connection.replace</code></th><td>Yes</td><td><code>retained_connid</code></td><td>Added by connect/2</td></tr>
+<tr><th scope="row"><code>operation.get</code></th><td>Yes</td><td><code>operation_id</code></td><td>Added by connect/2</td></tr>
+<tr><th scope="row"><code>operation.cancel</code></th><td>Yes</td><td><code>operation_id</code></td><td>Added by connect/2</td></tr>
+<tr><th scope="row"><code>operation.reconcile</code></th><td>Yes</td><td><code>operation_id</code>, <code>outcome</code></td><td>Added by connect/2</td></tr>
+<tr><th scope="row"><code>operation.updated</code></th><td>No</td><td><code>operation_id</code>, <code>state</code>, <code>revision</code></td><td>Added by connect/2</td></tr>
+<tr><th scope="row"><code>session.observation</code></th><td>No</td><td><code>kind</code>, <code>participant_id</code>, <code>source</code>, <code>correlation_id</code>, <code>data</code></td><td>Added by connect/2</td></tr>
+<tr><th scope="row"><code>session.consult.return</code></th><td>Yes</td><td><code>consultation_record_id</code>, <code>retained_connid</code></td><td>Added by connect/2</td></tr>
+<tr><th scope="row"><code>stream.epoch</code></th><td>No</td><td><code>profile</code>, <code>strm_id</code>, <code>stream_local_id</code>, <code>original_operation</code>, <code>original_offer</code>, <code>incarnation</code>, <code>stream_generation</code>, <code>connection_generation</code>, <code>revision</code>, <code>direction</code>, <code>epoch</code>, <code>ssrc</code>, <code>first_sequence</code>, <code>first_timestamp</code></td><td>Added by connect/2</td></tr>
+<tr><th scope="row"><code>handoff.published</code></th><td>No</td><td><code>profile</code>, <code>operation_id</code>, <code>effect_id</code>, <code>publication_id</code>, <code>notice_id</code>, <code>target_connection_id</code>, <code>target_generation</code>, <code>owner_incarnation</code>, <code>track_set_sha256</code>, <code>remaining_ms</code></td><td>Added by connect/2</td></tr>
+<tr><th scope="row"><code>handoff.received</code></th><td>No</td><td><code>profile</code>, <code>operation_id</code>, <code>effect_id</code>, <code>publication_id</code>, <code>notice_id</code>, <code>target_connection_id</code>, <code>target_generation</code>, <code>owner_incarnation</code>, <code>track_set_sha256</code>, <code>status</code></td><td>Added by connect/2</td></tr>
+<tr><th scope="row"><code>handoff.presented</code></th><td>No</td><td><code>profile</code>, <code>operation_id</code>, <code>effect_id</code>, <code>publication_id</code>, <code>notice_id</code>, <code>target_connection_id</code>, <code>target_generation</code>, <code>owner_incarnation</code>, <code>track_set_sha256</code>, <code>presented_track_ids</code></td><td>Added by connect/2</td></tr>
+</tbody></table></div>
+<!-- CONNECT:ENVELOPES:END --></section>
+<section id="transports" class="dev-section"><h2>Transports</h2><div class="dev-table" role="region" tabindex="0" aria-label="What each transport carries"><table><caption>What each transport carries</caption><thead><tr><th scope="col">Transport</th><th scope="col">Used by</th><th scope="col">Commands</th><th scope="col">Live events</th><th scope="col">Audio and video</th></tr></thead><tbody>
+<tr><th scope="row">Native QUIC</th><td>Rust, and the Node and Python helper</td><td>Signed, on a reliable stream</td><td>Yes</td><td>RTP in QUIC datagrams</td></tr>
+<tr><th scope="row">WebTransport</th><td>Browsers that support it with datagrams</td><td>Signed, on a reliable stream</td><td>Yes</td><td>RTP in WebTransport datagrams</td></tr>
+<tr><th scope="row">Secure WebSocket with WebRTC</th><td>Other browsers</td><td>Signed, on the WebSocket</td><td>Yes</td><td>WebRTC. It needs its own server setting</td></tr>
+<tr><th scope="row">HTTP</th><td>Backends and tools</td><td>Bearer, one request at a time</td><td>No. Read saved events page by page</td><td>None</td></tr>
+<tr><th scope="row">SIP</th><td>Phones, through the server's own trunk</td><td>None from the phone</td><td>No</td><td>RTP between the server and the carrier</td></tr>
+</tbody></table></div><p>The transport is chosen when the client connects. A live call can't switch its Connection to another transport. To change device, use <code>connection.replace</code>. Which combinations have passed is recorded by task G6-058 and not on this page.</p></section>
+<section id="ledger" class="dev-section"><h2>Conformance ledger</h2><p>This is every clause of the baseline protocol text, with what applies to Connect. The source is <a href="../../contracts/uctp-gate-6-requirements.json">the requirement file</a>.</p>
+<!-- CONNECT:LEDGER:START -->
+<p>207 clauses in 56 sections. The ledger records a conformance run for 0 of them.</p>
+<details><summary>Preamble (3)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of Preamble"><table><caption>Clauses of Preamble</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0001</code></th><td>context cross reference</td><td>context cross reference</td><td>1 to 1</td><td>source context</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0002</code></th><td>context cross reference</td><td>context cross reference</td><td>3 to 3</td><td>source context</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0003</code></th><td>context cross reference</td><td>context cross reference</td><td>5 to 8</td><td>source context</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>1. What UCTP is, what it isn&#x27;t (6)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 1. What UCTP is, what it isn&#x27;t"><table><caption>Clauses of 1. What UCTP is, what it isn&#x27;t</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0004</code></th><td>behavior or context</td><td>mandatory behavior</td><td>14 to 14</td><td>model</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0005</code></th><td>behavior or context</td><td>mandatory behavior</td><td>16 to 16</td><td>model</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0006</code></th><td>behavior or context</td><td>mandatory behavior</td><td>18 to 23</td><td>model</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0007</code></th><td>behavior or context</td><td>mandatory behavior</td><td>25 to 25</td><td>model</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0008</code></th><td>behavior or context</td><td>mandatory behavior</td><td>27 to 30</td><td>model</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0009</code></th><td>behavior or context</td><td>mandatory behavior</td><td>32 to 34</td><td>model</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>1.1 Layering (2)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 1.1 Layering"><table><caption>Clauses of 1.1 Layering</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0010</code></th><td>wire example</td><td>mandatory behavior</td><td>38 to 51</td><td>model</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0011</code></th><td>behavior or context</td><td>mandatory behavior</td><td>53 to 53</td><td>model</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>2. Design principles (1)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 2. Design principles"><table><caption>Clauses of 2. Design principles</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0012</code></th><td>behavior or context</td><td>mandatory behavior</td><td>59 to 67</td><td>model</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>3. Wire format — envelopes (3)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 3. Wire format — envelopes"><table><caption>Clauses of 3. Wire format — envelopes</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0013</code></th><td>behavior or context</td><td>mandatory behavior</td><td>73 to 73</td><td>uctp envelope</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0014</code></th><td>wire example</td><td>mandatory behavior</td><td>75 to 87</td><td>uctp envelope</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0015</code></th><td>behavior or context</td><td>mandatory behavior</td><td>89 to 99</td><td>uctp envelope</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>3.1 ID format (3)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 3.1 ID format"><table><caption>Clauses of 3.1 ID format</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0016</code></th><td>behavior or context</td><td>mandatory behavior</td><td>103 to 103</td><td>uctp envelope</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0017</code></th><td>behavior or context</td><td>mandatory behavior</td><td>105 to 113</td><td>uctp envelope</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0018</code></th><td>explicit normative</td><td>mandatory when condition applies</td><td>115 to 115</td><td>uctp envelope</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>3.2 Reserved fields (1)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 3.2 Reserved fields"><table><caption>Clauses of 3.2 Reserved fields</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0019</code></th><td>behavior or context</td><td>mandatory behavior</td><td>119 to 119</td><td>uctp envelope</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>3.3 Binary encoding (deferred) (1)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 3.3 Binary encoding (deferred)"><table><caption>Clauses of 3.3 Binary encoding (deferred)</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0020</code></th><td>behavior or context</td><td>mandatory behavior</td><td>123 to 123</td><td>uctp envelope</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>4.1 QUIC (native apps, embedded, server-server) (1)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 4.1 QUIC (native apps, embedded, server-server)"><table><caption>Clauses of 4.1 QUIC (native apps, embedded, server-server)</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0021</code></th><td>behavior or context</td><td>mandatory behavior</td><td>131 to 134</td><td>uctp transports</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>4.2 WebTransport (browsers, modern mobile) (1)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 4.2 WebTransport (browsers, modern mobile)"><table><caption>Clauses of 4.2 WebTransport (browsers, modern mobile)</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0022</code></th><td>behavior or context</td><td>mandatory behavior</td><td>138 to 140</td><td>uctp transports</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>4.3 WebSocket (fallback) (1)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 4.3 WebSocket (fallback)"><table><caption>Clauses of 4.3 WebSocket (fallback)</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0023</code></th><td>behavior or context</td><td>mandatory behavior</td><td>144 to 146</td><td>uctp transports</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>4.4 SIP and WebRTC are NOT substrates (1)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 4.4 SIP and WebRTC are NOT substrates"><table><caption>Clauses of 4.4 SIP and WebRTC are NOT substrates</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0024</code></th><td>behavior or context</td><td>mandatory behavior</td><td>150 to 150</td><td>uctp transports</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>5.1 Lifecycle (1)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 5.1 Lifecycle"><table><caption>Clauses of 5.1 Lifecycle</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0025</code></th><td>wire example</td><td>mandatory behavior</td><td>158 to 173</td><td>identity security</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>`auth.hello` (client → server) (6)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of `auth.hello` (client → server)"><table><caption>Clauses of `auth.hello` (client → server)</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0026</code></th><td>wire example</td><td>mandatory behavior</td><td>178 to 195</td><td>identity security</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0027</code></th><td>wire example</td><td>mandatory behavior</td><td>198 to 208</td><td>identity security</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0028</code></th><td>wire example</td><td>mandatory behavior</td><td>211 to 220</td><td>identity security</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0029</code></th><td>wire example</td><td>mandatory behavior</td><td>223 to 236</td><td>identity security</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0030</code></th><td>wire example</td><td>mandatory behavior</td><td>239 to 244</td><td>identity security</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0031</code></th><td>wire example</td><td>mandatory behavior</td><td>247 to 252</td><td>identity security</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>5.3 ReachabilityHint (3)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 5.3 ReachabilityHint"><table><caption>Clauses of 5.3 ReachabilityHint</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0032</code></th><td>behavior or context</td><td>mandatory behavior</td><td>256 to 256</td><td>identity security</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0033</code></th><td>wire example</td><td>mandatory behavior</td><td>258 to 266</td><td>identity security</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0034</code></th><td>behavior or context</td><td>mandatory behavior</td><td>268 to 268</td><td>identity security</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>5.4 Auth methods supported in v0 (2)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 5.4 Auth methods supported in v0"><table><caption>Clauses of 5.4 Auth methods supported in v0</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0035</code></th><td>behavior or context</td><td>negotiated or policy conditional</td><td>272 to 279</td><td>identity security</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0036</code></th><td>behavior or context</td><td>negotiated or policy conditional</td><td>281 to 281</td><td>identity security</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>5.5 Per-request signing (RFC 9421) (3)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 5.5 Per-request signing (RFC 9421)"><table><caption>Clauses of 5.5 Per-request signing (RFC 9421)</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0037</code></th><td>explicit normative</td><td>negotiated or policy conditional</td><td>285 to 285</td><td>identity security</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0038</code></th><td>behavior or context</td><td>mandatory behavior</td><td>287 to 292</td><td>identity security</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0039</code></th><td>explicit normative</td><td>negotiated or policy conditional</td><td>294 to 294</td><td>identity security</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>5.5.1 Inline envelope signatures (10)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 5.5.1 Inline envelope signatures"><table><caption>Clauses of 5.5.1 Inline envelope signatures</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0040</code></th><td>behavior or context</td><td>mandatory behavior</td><td>298 to 298</td><td>identity security</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0041</code></th><td>wire example</td><td>mandatory behavior</td><td>300 to 315</td><td>identity security</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0042</code></th><td>behavior or context</td><td>mandatory behavior</td><td>317 to 317</td><td>identity security</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0043</code></th><td>behavior or context</td><td>mandatory behavior</td><td>319 to 322</td><td>identity security</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0044</code></th><td>behavior or context</td><td>mandatory behavior</td><td>324 to 324</td><td>identity security</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0045</code></th><td>explicit normative</td><td>mandatory when condition applies</td><td>326 to 326</td><td>identity security</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0046</code></th><td>explicit normative</td><td>mandatory when condition applies</td><td>328 to 328</td><td>identity security</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0047</code></th><td>behavior or context</td><td>mandatory behavior</td><td>330 to 330</td><td>identity security</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0048</code></th><td>behavior or context</td><td>mandatory behavior</td><td>332 to 339</td><td>identity security</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0049</code></th><td>explicit normative</td><td>negotiated or policy conditional</td><td>341 to 341</td><td>identity security</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>5.5.2 rvoip secure coordinator profile (3)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 5.5.2 rvoip secure coordinator profile"><table><caption>Clauses of 5.5.2 rvoip secure coordinator profile</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0050</code></th><td>behavior or context</td><td>mandatory behavior</td><td>345 to 345</td><td>identity security</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0051</code></th><td>behavior or context</td><td>mandatory behavior</td><td>347 to 352</td><td>identity security</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0052</code></th><td>behavior or context</td><td>mandatory behavior</td><td>354 to 354</td><td>identity security</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>5.6 IdentityAssurance gradient (3)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 5.6 IdentityAssurance gradient"><table><caption>Clauses of 5.6 IdentityAssurance gradient</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0053</code></th><td>behavior or context</td><td>mandatory behavior</td><td>358 to 358</td><td>identity security</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0054</code></th><td>behavior or context</td><td>mandatory behavior</td><td>360 to 366</td><td>identity security</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0055</code></th><td>behavior or context</td><td>mandatory behavior</td><td>368 to 368</td><td>identity security</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>5.7 Identity vs Participant vs Device (2)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 5.7 Identity vs Participant vs Device"><table><caption>Clauses of 5.7 Identity vs Participant vs Device</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0056</code></th><td>behavior or context</td><td>mandatory behavior</td><td>372 to 375</td><td>identity security</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0057</code></th><td>behavior or context</td><td>mandatory behavior</td><td>377 to 377</td><td>identity security</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>5.8 Identity envelopes (9)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 5.8 Identity envelopes"><table><caption>Clauses of 5.8 Identity envelopes</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0058</code></th><td>behavior or context</td><td>mandatory behavior</td><td>381 to 381</td><td>identity security</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0059</code></th><td>behavior or context</td><td>mandatory behavior</td><td>384 to 384</td><td>identity security</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0060</code></th><td>wire example</td><td>mandatory behavior</td><td>386 to 398</td><td>identity security</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0061</code></th><td>behavior or context</td><td>mandatory behavior</td><td>401 to 401</td><td>identity security</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0062</code></th><td>wire example</td><td>mandatory behavior</td><td>403 to 417</td><td>identity security</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0063</code></th><td>behavior or context</td><td>mandatory behavior</td><td>419 to 419</td><td>identity security</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0064</code></th><td>behavior or context</td><td>mandatory behavior</td><td>422 to 422</td><td>identity security</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0065</code></th><td>wire example</td><td>mandatory behavior</td><td>424 to 433</td><td>identity security</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0066</code></th><td>behavior or context</td><td>mandatory behavior</td><td>435 to 435</td><td>identity security</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>6. Envelope catalog (overview) (2)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 6. Envelope catalog (overview)"><table><caption>Clauses of 6. Envelope catalog (overview)</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0067</code></th><td>behavior or context</td><td>mandatory behavior</td><td>441 to 441</td><td>uctp registry</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0068</code></th><td>behavior or context</td><td>mandatory behavior</td><td>443 to 500</td><td>uctp registry</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>7.1 Conversation lifecycle (12)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 7.1 Conversation lifecycle"><table><caption>Clauses of 7.1 Conversation lifecycle</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0069</code></th><td>behavior or context</td><td>mandatory behavior</td><td>508 to 508</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0070</code></th><td>wire example</td><td>mandatory behavior</td><td>510 to 518</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0071</code></th><td>behavior or context</td><td>mandatory behavior</td><td>520 to 522</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0072</code></th><td>behavior or context</td><td>mandatory behavior</td><td>524 to 524</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0073</code></th><td>wire example</td><td>mandatory behavior</td><td>527 to 541</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0074</code></th><td>behavior or context</td><td>mandatory behavior</td><td>543 to 543</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0075</code></th><td>wire example</td><td>mandatory behavior</td><td>546 to 568</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0076</code></th><td>behavior or context</td><td>mandatory behavior</td><td>570 to 570</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0077</code></th><td>wire example</td><td>mandatory behavior</td><td>573 to 583</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0078</code></th><td>behavior or context</td><td>mandatory behavior</td><td>585 to 585</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0079</code></th><td>wire example</td><td>mandatory behavior</td><td>588 to 605</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0080</code></th><td>behavior or context</td><td>mandatory behavior</td><td>607 to 607</td><td>session media</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>7.2 Session lifecycle (17)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 7.2 Session lifecycle"><table><caption>Clauses of 7.2 Session lifecycle</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0081</code></th><td>wire example</td><td>mandatory behavior</td><td>611 to 632</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0082</code></th><td>wire example</td><td>mandatory behavior</td><td>635 to 648</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0083</code></th><td>behavior or context</td><td>mandatory behavior</td><td>650 to 650</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0084</code></th><td>wire example</td><td>mandatory behavior</td><td>653 to 663</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0085</code></th><td>behavior or context</td><td>mandatory behavior</td><td>665 to 665</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0086</code></th><td>wire example</td><td>mandatory behavior</td><td>668 to 678</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0087</code></th><td>wire example</td><td>mandatory behavior</td><td>681 to 691</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0088</code></th><td>behavior or context</td><td>mandatory behavior</td><td>694 to 694</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0089</code></th><td>wire example</td><td>mandatory behavior</td><td>696 to 705</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0090</code></th><td>behavior or context</td><td>mandatory behavior</td><td>708 to 708</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0091</code></th><td>wire example</td><td>mandatory behavior</td><td>710 to 721</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0092</code></th><td>behavior or context</td><td>mandatory behavior</td><td>724 to 724</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0093</code></th><td>wire example</td><td>mandatory behavior</td><td>726 to 744</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0094</code></th><td>behavior or context</td><td>mandatory behavior</td><td>747 to 747</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0095</code></th><td>wire example</td><td>mandatory behavior</td><td>749 to 762</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0096</code></th><td>wire example</td><td>mandatory behavior</td><td>765 to 782</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0097</code></th><td>wire example</td><td>mandatory behavior</td><td>785 to 796</td><td>session media</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>7.3 Session boundary rules (3)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 7.3 Session boundary rules"><table><caption>Clauses of 7.3 Session boundary rules</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0098</code></th><td>behavior or context</td><td>mandatory behavior</td><td>800 to 800</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0099</code></th><td>behavior or context</td><td>mandatory behavior</td><td>802 to 802</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0100</code></th><td>behavior or context</td><td>mandatory behavior</td><td>804 to 804</td><td>session media</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>7.4 Connection lifecycle (11)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 7.4 Connection lifecycle"><table><caption>Clauses of 7.4 Connection lifecycle</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0101</code></th><td>behavior or context</td><td>mandatory behavior</td><td>808 to 808</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0102</code></th><td>wire example</td><td>mandatory behavior</td><td>810 to 818</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0103</code></th><td>wire example</td><td>mandatory behavior</td><td>821 to 841</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0104</code></th><td>behavior or context</td><td>mandatory behavior</td><td>844 to 844</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0105</code></th><td>behavior or context</td><td>mandatory behavior</td><td>847 to 850</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0106</code></th><td>wire example</td><td>mandatory behavior</td><td>853 to 862</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0107</code></th><td>behavior or context</td><td>mandatory behavior</td><td>865 to 865</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0108</code></th><td>wire example</td><td>mandatory behavior</td><td>867 to 883</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0109</code></th><td>behavior or context</td><td>mandatory behavior</td><td>885 to 887</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0110</code></th><td>wire example</td><td>mandatory behavior</td><td>890 to 902</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0111</code></th><td>behavior or context</td><td>mandatory behavior</td><td>904 to 904</td><td>session media</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>7.5 DTMF (4)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 7.5 DTMF"><table><caption>Clauses of 7.5 DTMF</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0112</code></th><td>wire example</td><td>mandatory behavior</td><td>908 to 918</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0113</code></th><td>behavior or context</td><td>mandatory behavior</td><td>920 to 920</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0114</code></th><td>wire example</td><td>mandatory behavior</td><td>923 to 935</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0115</code></th><td>behavior or context</td><td>mandatory behavior</td><td>937 to 937</td><td>session media</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>7.6 vCon emission and retrieval (6)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 7.6 vCon emission and retrieval"><table><caption>Clauses of 7.6 vCon emission and retrieval</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0116</code></th><td>behavior or context</td><td>mandatory behavior</td><td>941 to 941</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0117</code></th><td>wire example</td><td>mandatory behavior</td><td>944 to 956</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0118</code></th><td>behavior or context</td><td>mandatory behavior</td><td>958 to 958</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0119</code></th><td>wire example</td><td>mandatory behavior</td><td>961 to 968</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0120</code></th><td>wire example</td><td>mandatory behavior</td><td>971 to 982</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0121</code></th><td>behavior or context</td><td>mandatory behavior</td><td>984 to 984</td><td>session media</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>7.7 Multi-party Sessions (8)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 7.7 Multi-party Sessions"><table><caption>Clauses of 7.7 Multi-party Sessions</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0122</code></th><td>behavior or context</td><td>mandatory behavior</td><td>988 to 988</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0123</code></th><td>explicit normative</td><td>mandatory when condition applies</td><td>990 to 996</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0124</code></th><td>wire example</td><td>mandatory behavior</td><td>999 to 1013</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0125</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1015 to 1015</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0126</code></th><td>wire example</td><td>mandatory behavior</td><td>1018 to 1027</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0127</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1029 to 1029</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0128</code></th><td>wire example</td><td>mandatory behavior</td><td>1032 to 1042</td><td>session media</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0129</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1044 to 1044</td><td>session media</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>8. Capability negotiation (3)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 8. Capability negotiation"><table><caption>Clauses of 8. Capability negotiation</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0130</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1050 to 1050</td><td>capabilities</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0131</code></th><td>wire example</td><td>mandatory behavior</td><td>1052 to 1077</td><td>capabilities</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0132</code></th><td>explicit normative</td><td>negotiated or policy conditional</td><td>1079 to 1079</td><td>capabilities</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>8.1 Negotiation algorithm (2)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 8.1 Negotiation algorithm"><table><caption>Clauses of 8.1 Negotiation algorithm</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0133</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1083 to 1083</td><td>capabilities</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0134</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1085 to 1091</td><td>capabilities</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>8.2 Mid-session re-negotiation (1)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 8.2 Mid-session re-negotiation"><table><caption>Clauses of 8.2 Mid-session re-negotiation</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0135</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1095 to 1095</td><td>capabilities</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>8.3 Transcoding (2)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 8.3 Transcoding"><table><caption>Clauses of 8.3 Transcoding</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0136</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1099 to 1099</td><td>capabilities</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0137</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1101 to 1101</td><td>capabilities</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>8.4 Re-advertising capabilities mid-Session (`capability.advertise`) (3)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 8.4 Re-advertising capabilities mid-Session (`capability.advertise`)"><table><caption>Clauses of 8.4 Re-advertising capabilities mid-Session (`capability.advertise`)</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0138</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1105 to 1105</td><td>capabilities</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0139</code></th><td>wire example</td><td>mandatory behavior</td><td>1107 to 1118</td><td>capabilities</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0140</code></th><td>explicit normative</td><td>negotiated or policy conditional</td><td>1120 to 1120</td><td>capabilities</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>9. Messaging (1)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 9. Messaging"><table><caption>Clauses of 9. Messaging</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0141</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1126 to 1126</td><td>messages audiences</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>9.1 `message.send` (3)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 9.1 `message.send`"><table><caption>Clauses of 9.1 `message.send`</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0142</code></th><td>wire example</td><td>mandatory behavior</td><td>1130 to 1154</td><td>messages audiences</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0143</code></th><td>explicit normative</td><td>mandatory when condition applies</td><td>1156 to 1162</td><td>messages audiences</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0144</code></th><td>explicit normative</td><td>mandatory when condition applies</td><td>1164 to 1170</td><td>messages audiences</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>9.2 Receipts (5)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 9.2 Receipts"><table><caption>Clauses of 9.2 Receipts</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0145</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1174 to 1174</td><td>messages audiences</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0146</code></th><td>wire example</td><td>mandatory behavior</td><td>1177 to 1188</td><td>messages audiences</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0147</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1190 to 1190</td><td>messages audiences</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0148</code></th><td>wire example</td><td>mandatory behavior</td><td>1193 to 1203</td><td>messages audiences</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0149</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1205 to 1205</td><td>messages audiences</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>9.3 History (4)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 9.3 History"><table><caption>Clauses of 9.3 History</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0150</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1209 to 1209</td><td>messages audiences</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0151</code></th><td>wire example</td><td>mandatory behavior</td><td>1212 to 1225</td><td>messages audiences</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0152</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1227 to 1227</td><td>messages audiences</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0153</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1229 to 1229</td><td>messages audiences</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>9.4 Large attachments (1)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 9.4 Large attachments"><table><caption>Clauses of 9.4 Large attachments</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0154</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1233 to 1233</td><td>messages audiences</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>10.1 Datagram framing (QUIC and WebTransport) (9)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 10.1 Datagram framing (QUIC and WebTransport)"><table><caption>Clauses of 10.1 Datagram framing (QUIC and WebTransport)</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0155</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1241 to 1241</td><td>streams transports</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0156</code></th><td>wire example</td><td>mandatory behavior</td><td>1243 to 1249</td><td>streams transports</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0157</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1251 to 1259</td><td>streams transports</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0158</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1261 to 1266</td><td>streams transports</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0159</code></th><td>explicit normative</td><td>mandatory when condition applies</td><td>1268 to 1272</td><td>streams transports</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0160</code></th><td>explicit normative</td><td>mandatory when condition applies</td><td>1274 to 1279</td><td>streams transports</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0161</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1281 to 1285</td><td>streams transports</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0162</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1287 to 1287</td><td>streams transports</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0163</code></th><td>explicit normative</td><td>mandatory when condition applies</td><td>1289 to 1296</td><td>streams transports</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>10.2 WebSocket fallback (no datagrams) (2)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 10.2 WebSocket fallback (no datagrams)"><table><caption>Clauses of 10.2 WebSocket fallback (no datagrams)</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0164</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1300 to 1300</td><td>streams transports</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0165</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1302 to 1302</td><td>streams transports</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>10.2.1 `substrate_setup` schema for WebSocket+WebRTC (2)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 10.2.1 `substrate_setup` schema for WebSocket+WebRTC"><table><caption>Clauses of 10.2.1 `substrate_setup` schema for WebSocket+WebRTC</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0166</code></th><td>wire example</td><td>mandatory behavior</td><td>1306 to 1311</td><td>streams transports</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0167</code></th><td>explicit normative</td><td>mandatory when condition applies</td><td>1313 to 1319</td><td>streams transports</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>10.2.2 Trickle ICE (7)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 10.2.2 Trickle ICE"><table><caption>Clauses of 10.2.2 Trickle ICE</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0168</code></th><td>explicit normative</td><td>negotiated or policy conditional</td><td>1323 to 1323</td><td>streams transports</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0169</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1325 to 1325</td><td>streams transports</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0170</code></th><td>wire example</td><td>mandatory behavior</td><td>1327 to 1342</td><td>streams transports</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0171</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1344 to 1344</td><td>streams transports</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0172</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1346 to 1350</td><td>streams transports</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0173</code></th><td>explicit normative</td><td>negotiated or policy conditional</td><td>1352 to 1352</td><td>streams transports</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0174</code></th><td>explicit normative</td><td>recommended with explicit deviation</td><td>1354 to 1354</td><td>streams transports</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>10.3 RTCP / quality feedback (3)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 10.3 RTCP / quality feedback"><table><caption>Clauses of 10.3 RTCP / quality feedback</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0175</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1358 to 1358</td><td>streams transports</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0176</code></th><td>wire example</td><td>mandatory behavior</td><td>1360 to 1380</td><td>streams transports</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0177</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1382 to 1382</td><td>streams transports</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>11.1 `error` envelope (1)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 11.1 `error` envelope"><table><caption>Clauses of 11.1 `error` envelope</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0178</code></th><td>wire example</td><td>mandatory behavior</td><td>1390 to 1401</td><td>errors operations</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>11.2 Error code ranges (4)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 11.2 Error code ranges"><table><caption>Clauses of 11.2 Error code ranges</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0179</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1405 to 1410</td><td>errors operations</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0180</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1412 to 1412</td><td>errors operations</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0181</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1414 to 1414</td><td>errors operations</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0182</code></th><td>explicit normative</td><td>mandatory when condition applies</td><td>1416 to 1416</td><td>errors operations</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>11.3 `ack` envelope (3)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 11.3 `ack` envelope"><table><caption>Clauses of 11.3 `ack` envelope</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0183</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1420 to 1420</td><td>errors operations</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0184</code></th><td>wire example</td><td>mandatory behavior</td><td>1422 to 1428</td><td>errors operations</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0185</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1430 to 1430</td><td>errors operations</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>12. SIP and WebRTC interop (gateway boundary) (1)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 12. SIP and WebRTC interop (gateway boundary)"><table><caption>Clauses of 12. SIP and WebRTC interop (gateway boundary)</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0186</code></th><td>explicit normative</td><td>negotiated or policy conditional</td><td>1436 to 1436</td><td>gateway adapters</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>12.1 SIP interop (2)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 12.1 SIP interop"><table><caption>Clauses of 12.1 SIP interop</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0187</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1440 to 1449</td><td>gateway adapters</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0188</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1451 to 1451</td><td>gateway adapters</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>12.2 WebRTC interop (2)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 12.2 WebRTC interop"><table><caption>Clauses of 12.2 WebRTC interop</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0189</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1455 to 1462</td><td>gateway adapters</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0190</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1464 to 1464</td><td>gateway adapters</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>12.3 Gateway is not a tunnel (1)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 12.3 Gateway is not a tunnel"><table><caption>Clauses of 12.3 Gateway is not a tunnel</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0191</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1468 to 1468</td><td>gateway adapters</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>13. Federation (reserved for v1+) (6)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 13. Federation (reserved for v1+)"><table><caption>Clauses of 13. Federation (reserved for v1+)</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0192</code></th><td>reserved</td><td>reserved</td><td>1474 to 1474</td><td>reserved federation</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0193</code></th><td>reserved</td><td>reserved</td><td>1476 to 1476</td><td>reserved federation</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0194</code></th><td>reserved</td><td>reserved</td><td>1478 to 1482</td><td>reserved federation</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0195</code></th><td>reserved</td><td>reserved</td><td>1484 to 1484</td><td>reserved federation</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0196</code></th><td>reserved</td><td>reserved</td><td>1486 to 1486</td><td>reserved federation</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0197</code></th><td>reserved</td><td>reserved</td><td>1488 to 1488</td><td>reserved federation</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>14. Open questions (2)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 14. Open questions"><table><caption>Clauses of 14. Open questions</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0198</code></th><td>open question with assigned decision</td><td>explicit decision</td><td>1494 to 1494</td><td>explicit design decisions</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0199</code></th><td>open question with assigned decision</td><td>explicit decision</td><td>1496 to 1504</td><td>explicit design decisions</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>15. Gaps in voip-3 surfaced by writing this protocol (3)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 15. Gaps in voip-3 surfaced by writing this protocol"><table><caption>Clauses of 15. Gaps in voip-3 surfaced by writing this protocol</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0200</code></th><td>context cross reference</td><td>context cross reference</td><td>1510 to 1510</td><td>model cross reference</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0201</code></th><td>context cross reference</td><td>context cross reference</td><td>1512 to 1530</td><td>model cross reference</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0202</code></th><td>context cross reference</td><td>context cross reference</td><td>1532 to 1532</td><td>model cross reference</td><td>not run</td></tr>
+</tbody></table></div></details>
+<details><summary>16. Versioning (5)</summary><div class="dev-table" role="region" tabindex="0" aria-label="Clauses of 16. Versioning"><table><caption>Clauses of 16. Versioning</caption><thead><tr><th scope="col">Clause</th><th scope="col">Kind</th><th scope="col">Applies</th><th scope="col">Source lines</th><th scope="col">Owner</th><th scope="col">Conformance run</th></tr></thead><tbody>
+<tr><th scope="row"><code>U6-REQ-0203</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1538 to 1538</td><td>versioning</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0204</code></th><td>explicit normative</td><td>negotiated or policy conditional</td><td>1540 to 1541</td><td>versioning</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0205</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1543 to 1543</td><td>versioning</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0206</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1547 to 1547</td><td>versioning</td><td>not run</td></tr>
+<tr><th scope="row"><code>U6-REQ-0207</code></th><td>behavior or context</td><td>mandatory behavior</td><td>1549 to 1549</td><td>versioning</td><td>not run</td></tr>
+</tbody></table></div></details>
+<!-- CONNECT:LEDGER:END --></section>
+</main><footer class="dev-shell"><a href="index.html">All references</a> · <a href="../engineering/index.html#gate-6">What has been proven so far</a></footer></body></html>

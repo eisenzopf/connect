@@ -599,8 +599,12 @@ pub struct ReadyGate {
 }
 
 impl ReadyGate {
-    /// From the snapshot's [`ReadyInputs`]: one send-and-receive audio
-    /// stream and at most one sending video stream (only the mapped ones
+    /// The stream revision of the muted start, which every challenge names.
+    /// A receiver signs this value. The live revision moves on during preroll.
+    pub const STREAM_REVISION: u64 = 2;
+
+    /// From the snapshot's [`ReadyInputs`]: exactly one audio stream, which
+    /// sends and receives, and at most one sending video stream (only the mapped ones
     /// when a mapping is given). The target generation must follow the
     /// source's.
     pub fn new(
@@ -612,10 +616,13 @@ impl ReadyGate {
         nonce: String,
     ) -> Result<Self> {
         let ready: &ReadyInputs = ReplaceLive::need(&live.ready, "ready")?;
-        let audio = streams
-            .iter()
-            .find(|s| s.medium == Medium::Audio && s.direction == Direction::Both)
-            .ok_or_else(Refusal::forbidden)?;
+        // Exactly one audio stream, never the first of several: a second one
+        // would be negotiated and then belong to nobody.
+        let mut audio = streams.iter().filter(|s| s.medium == Medium::Audio);
+        let audio = match (audio.next(), audio.next()) {
+            (Some(only), None) if only.direction == Direction::Both => only,
+            _ => return Err(Refusal::forbidden()),
+        };
         let video = streams
             .iter()
             .filter(|s| {
@@ -647,7 +654,7 @@ impl ReadyGate {
             "nonce": self.nonce,
             "source_generation": self.source_generation,
             "target_generation": self.target_generation,
-            "stream_revision": 2,
+            "stream_revision": Self::STREAM_REVISION,
         })
     }
 
@@ -683,7 +690,7 @@ impl ReadyGate {
         if o.nonce != self.nonce
             || o.source_generation != self.source_generation
             || o.target_generation != self.target_generation
-            || o.stream_revision != 2
+            || o.stream_revision != Self::STREAM_REVISION
             || o.audio.stream_id != self.audio
             || o.audio.decoded_samples == 0
             || video_mismatch

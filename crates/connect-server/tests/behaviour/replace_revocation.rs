@@ -6,12 +6,16 @@
 #[path = "replace_harness.rs"]
 #[allow(dead_code)]
 mod replace_harness;
+#[path = "replace_quiet_streams.rs"]
+mod replace_quiet_streams;
 #[path = "replace_reserved_name.rs"]
 mod replace_reserved_name;
 #[path = "replace_third_person.rs"]
 mod replace_third_person;
 #[path = "replace_twice.rs"]
 mod replace_twice;
+#[path = "replace_video_call.rs"]
+mod replace_video_call;
 use replace_harness::*;
 
 use connect_client::canonical::{CanonicalClient, CanonicalClientConfig, CommandScope};
@@ -48,6 +52,27 @@ fn device(host: &Host, name: &str, operations: &[&str]) -> Device {
         endpoint,
         revision: 1,
     }
+}
+
+/// The owner lets this person only listen and watch from now on.
+async fn only_listens(host: &Host, reader: &CanonicalClientConfig, cid: &str, person: String) {
+    let key = host.issue(&host.owner.identity_id, &["session.update"]);
+    connect_client::canonical::CanonicalHttpClient::open(host.http_config(&key.token))
+        .await
+        .unwrap()
+        .session_command(connect_client::session_control::Request {
+            operation_id: "only-listens".into(),
+            conversation_id: cid.to_owned(),
+            session_id: SESSION.into(),
+            by_participant: None,
+            expected_revision: Some(topology_revision(reader, cid).await),
+            action: connect_client::session_control::Action::Role {
+                participant_id: person,
+                role: "observer".into(),
+            },
+        })
+        .await
+        .unwrap();
 }
 
 /// The owner's first device, with the endpoint its own connection names.

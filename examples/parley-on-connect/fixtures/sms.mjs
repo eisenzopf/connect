@@ -9,9 +9,9 @@ export const fixtureBearer = "parley-synthetic-sms-only";
 export const fixturePublicKey = createPublicKey(key).export({ format: "der", type: "spki" }).subarray(-32).toString("base64");
 const number = /^\+1202555010[0-4]$/;
 export class SmsFixture {
-    constructor({ ledger, holdAcknowledgement = false }) {
+    constructor({ ledger, holdAcknowledgement = false, onChange = () => {} }) {
         if (typeof ledger !== "string" || !isAbsolute(ledger)) throw Error("absolute fixture ledger required");
-        this.ledger = ledger; this.hold = holdAcknowledgement;
+        this.ledger = ledger; this.hold = holdAcknowledgement; this.onChange = onChange;
         this.messages = []; this.attempts = 0; this.pending = new Set(); this.accepting = true;
         this.queue = Promise.resolve(); this.responses = new Set(); this.receivers = new Set(); this.responseClosures = new Set();
         this.server = http.createServer((req, res) => void this.receive(req, res));
@@ -46,7 +46,7 @@ export class SmsFixture {
                 const next = [...this.messages, entry];
                 await writeFile(this.ledger + ".tmp", JSON.stringify(next), { mode: 0o600 });
                 await rename(this.ledger + ".tmp", this.ledger);
-                this.messages = next; return entry;
+                this.messages = next; this.onChange(); return entry;
             });
             this.queue = transaction.catch(() => {});
             const entry = await transaction;
@@ -69,12 +69,12 @@ export class SmsFixture {
     }
     incoming(id, text, from = "+12025550102", to = "+12025550100") {
         if (!number.test(from) || !number.test(to) || from === to) throw Error("fixture SMS pair");
-        return this.callback({ data: { id, event_type: "message.received", payload: { id: `fixture-${id}`, from: { phone_number: from }, to: [{ phone_number: to }], text } } });
+        return this.callback({ data: { id, event_type: "message.received", occurred_at: new Date().toISOString(), payload: { id: `fixture-${id}`, from: { phone_number: from }, to: [{ phone_number: to }], text } } });
     }
     delivery(id, state) {
         if (!["delivered", "delivery_failed"].includes(state)) throw Error("explicit fixture delivery state");
         const message = this.messages.find((m) => m.id === id); if (!message) throw Error("original fixture message");
-        return this.callback({ data: { id: `${id}:${state}`, event_type: "message.finalized", payload: { id, from: { phone_number: message.from }, to: [{ phone_number: message.to, status: state }] } } });
+        return this.callback({ data: { id: `${id}:${state}`, event_type: "message.finalized", occurred_at: new Date().toISOString(), payload: { id, from: { phone_number: message.from }, to: [{ phone_number: message.to, status: state }] } } });
     }
     close() {
         if (this.closing) return this.closing;

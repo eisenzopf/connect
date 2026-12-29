@@ -22,6 +22,7 @@ use tokio::{sync::oneshot, time::Instant};
 mod catalog;
 #[path = "membership_journal/consultation.rs"]
 mod consultation;
+pub(crate) mod counted;
 #[path = "membership_journal/delivery.rs"]
 pub(crate) mod delivery;
 #[path = "membership_journal/end_attempt.rs"]
@@ -34,6 +35,8 @@ pub(crate) mod projection;
 mod replacement;
 #[path = "membership_journal/routed.rs"]
 mod routed;
+#[path = "membership_journal/routed_call.rs"]
+mod routed_call;
 #[path = "membership_journal/topology.rs"]
 mod topology;
 pub(crate) use catalog::Catalog;
@@ -101,7 +104,7 @@ pub(crate) struct Directory {
     // re-validates after the wait. A caller already inside a Durable
     // transaction (topology publication) may only try. Every wait is bounded by
     // the request deadline (`Refusal::Deadline`) and by server stop.
-    receipts: Arc<tokio::sync::RwLock<()>>,
+    receipts: counted::Receipts,
 }
 
 /// Wait for receipt admission until `expires` or server stop. The caller holds

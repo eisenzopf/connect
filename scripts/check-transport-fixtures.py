@@ -338,7 +338,9 @@ def main(actors=False, conversation=False, data_workload=False, signing_algorith
             if native_replacement_commit_trace:
                 # Original phase/error events and terminal audio counters. No per-frame observer,
                 # authority backtrace, SQL custody or helper timing trace.
+                # The stage and code of a refused target start are one line per move.
                 server_env["RUST_LOG"] += ",connect_service::canonical_replacement=debug,rvoip_core::replacement_commit=debug,rvoip_core::audio_summary=debug,connect_store::native_data_receipt=debug"
+                server_env["RUST_LOG"] += ",connect_service::session_runtime::replacement=debug"
             if native_authority_summary:
                 # Bounded slow-interval and failed projection metadata only; no stacks or per-packet trace.
                 server_env["RUST_LOG"] += ",connect_store::authority_summary=debug,connect_service::peer_authority_lifetime=debug"
@@ -783,6 +785,7 @@ def main(actors=False, conversation=False, data_workload=False, signing_algorith
                     "passed", "checks", "all_observed_helpers_joined", "workload_mode", "programme_profile", "programme_worker",
                     "maximum_active_members_observed", "concurrent_session_intents_observed",
                     "actual_connection_workload_observed", "actual_topology_verified", "retirement", "resource_cycles", "matrix_resource_cycles")}
+                report["calls_started"] = [c.get("calls_started") for c in (cycle_observations if resource_cycles == 3 else [observed])]
                 report["movement"] = observed.get("device_movement", {})
                 if resource_cycles == 3:
                     report["movement_cycles"] = [c.get("device_movement", {}) for c in cycle_observations]

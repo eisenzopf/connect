@@ -79,6 +79,8 @@ impl Start {
         command: &AuthorizedEnvelope,
         intent: &OfferIntent,
     ) -> Result<Arc<Self>> {
+        // The same rule as at allocation, before any plan is made.
+        connect_protocol::replacement_readiness::validate_target_streams(&intent.offer)?;
         let view = root.view(runtime, intent)?;
         let session = root.source.original_view.session.clone();
         let pending = root

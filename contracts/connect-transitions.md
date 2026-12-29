@@ -40,6 +40,15 @@ required; it retains the logical AI Participant identity and receives only the
 private projection. Never reuse a provider context that leaks consultation into
 the public leg.
 
+A consulted person joins from a device of their own while the consultation is
+being prepared. The accepted `session.consult` is their invitation. An application
+may pass its record ID on, but the ID is a name and never a grant. The server lets
+in only the named person, checks the credentials of both sides again at the claim
+and at the switch, and answers everybody else with the same `forbidden`. The switch
+follows the ready private leg without another `session.consult`. One consultation
+takes one answer: if that device fails before the switch, the consultation ends and
+the agent asks again.
+
 Cancel/return restores the earlier authorized speaking relationship. If the
 remote hangs up, end or explicitly settle the affected engagement and cancel
 pending media. Holding a connection does not fabricate a continuing remote call.
@@ -350,6 +359,10 @@ and commit. Current authorization is required again at commit. Missing selected
 camera mappings, stale resources or denied authority refuse the compound move;
 no separate post-completion video subscribe/unmute is needed for the mapped
 routes. Omitting video keeps auxiliary ports quarantined. Data is independent.
+Everybody else in the call who receives the moved device, or whom it receives,
+is carried along, sound and picture each by its own current selection and right.
+The retained Connection need not receive the moved device, but the moved device
+receives the retained one. A direction that somebody ended themselves is left out.
 Telephone replacement does not accept this native video intent.
 
 These fields describe routing intent, not a keyframe, decoded output, quality

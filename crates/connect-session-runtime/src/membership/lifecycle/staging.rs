@@ -382,6 +382,7 @@ impl Owner {
     }
 
     /// Stage consent from the one named invitee on the same private roster.
+    /// The invitation may be the Session's opening (a routed incoming call).
     /// Only the first ticket can reserve or complete this writer job. Neither
     /// decision can publish before both receipts and the binding commit.
     pub(crate) fn consultation_accept(
@@ -393,8 +394,16 @@ impl Owner {
         let prior = self.exact(invited)?;
         prior.check_base(session)?;
         let opening = prior.decision.intent.as_ref().ok_or(Refusal::WrongState)?;
-        let Fact::ParticipantsInvited { invited: targets } = &opening.fact else {
-            return Err(Refusal::WrongState);
+        // The invitation either joins a running Session or opens this one.
+        // An opening pairs only while its one invitee has yet to answer.
+        let targets = match &opening.fact {
+            Fact::ParticipantsInvited { invited } => invited,
+            Fact::SessionOpened {
+                invited,
+                phase: Phase::Invited,
+                ..
+            } => invited,
+            _ => return Err(Refusal::WrongState),
         };
         let [(id, epoch)] = targets.as_slice() else {
             return Err(Refusal::WrongScope);

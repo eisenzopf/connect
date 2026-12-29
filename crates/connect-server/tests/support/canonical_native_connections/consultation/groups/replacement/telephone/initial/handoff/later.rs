@@ -198,29 +198,11 @@ async fn hears_the_phone_anew(f: &Fixture, peer: &mut Peer, cid: &str, phone: &s
 /// The same person and device go on with a new credential, and the old one ends.
 async fn renews_the_login(f: &Fixture, peer: &mut Peer) -> bool {
     let config = peer.config.as_mut().unwrap();
-    let old = f.server.store.authenticate(&config.credential).unwrap();
-    let next = f
-        .server
-        .store
-        .issue(
-            &old.identity_id,
-            old.scope.clone(),
-            chrono::Utc::now().timestamp() + 600,
-        )
-        .unwrap();
-    crate::canonical_native_connections::dtmf::bind_fixture_successor(
-        f,
-        config,
-        &next.id,
-        "the-new-agent-renews",
-    );
-    let refreshed = peer.client.refresh_credential(next.token.clone()).await;
-    if let Err(error) = refreshed {
-        assert!(format!("{error:?}").contains("forbidden"), "{error:?}");
-        return false;
+    match renews_the_sign_in(f, &mut peer.client, config).await {
+        Ok(()) => true,
+        Err(refused) => {
+            assert!(refused.contains("forbidden"), "{refused}");
+            false
+        }
     }
-    let admin = f.server.store.authenticate(&f.admin).unwrap();
-    f.server.store.revoke(&admin, &old.credential_id).unwrap();
-    config.credential = next.token;
-    true
 }

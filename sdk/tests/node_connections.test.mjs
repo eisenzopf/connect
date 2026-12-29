@@ -80,3 +80,25 @@ test('coercible stream gate state cannot become a typed native binding receipt',
   assert.equal((await calls(dir)).length,2);
  });
 });
+test('an answered private consultation names its record, takes one duplex audio stream and reports what it is ready for',async()=>{
+ const audio=offer().streams.first,answer={connectionId:'connection',consultationRecordId:'asked',audio};
+ await fixture({preparedConsultation:'asked'},async(client,dir)=>{
+  const s=session(client),operation=await s.connections.answerConsultation(answer,mutation);
+  assert.equal(operation.reference.command,'connection.offer');
+  assert.equal((await operation.wait(opts)).value.preparedConsultation,'asked');
+  const [request]=await calls(dir);
+  assert.deepEqual(request.request.action.action,{type:'answer_consultation',consultation:'asked',audio:{id:'audio',kind:'audio',direction:'sendrecv',codecs:['g.711-mu']},mutation:request.request.action.action.mutation});
+  const before=(await calls(dir)).length;
+  for(const wrong of [{consultationRecordId:''},{audio:undefined},{audio:{...audio,kind:'video'}},{audio:{...audio,direction:'recvonly'}}])
+   await assert.rejects(async()=>s.connections.answerConsultation({...answer,...wrong},mutation),error('validation','not-submitted'));
+  assert.equal((await calls(dir)).length,before);
+ });
+ await fixture({},async client=>{
+  const operation=await session(client).connections.offer(offer(),mutation);
+  assert.equal((await operation.wait(opts)).value.preparedConsultation,undefined);
+ });
+ await fixture({preparedConsultation:7},async client=>{
+  const operation=await session(client).connections.answerConsultation(answer,mutation);
+  await assert.rejects(()=>operation.wait(opts),e=>e instanceof NodeSdkError&&e.kind==='protocol');
+ });
+});

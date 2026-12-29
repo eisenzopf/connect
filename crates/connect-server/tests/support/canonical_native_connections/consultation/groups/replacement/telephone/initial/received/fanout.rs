@@ -71,28 +71,25 @@ pub(in super::super) async fn exercise(
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
-    let a: (String, String) = db
-        .query_row(
-            "SELECT participant_id,identity_id FROM connections WHERE id='initial-native'",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
-    let b: (String, String) = db
-        .query_row(
-            "SELECT participant_id,identity_id FROM connections WHERE id='received-sibling'",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
+    // Both connections belong to one person in one membership, as the
+    // conversation's snapshot shows them.
+    let of = |connection: &str| {
+        let (shown, _) =
+            crate::canonical_native_connections::capabilities::try_readiness(f, cid, connection)
+                .unwrap();
+        (shown.participant_id, shown.membership_epoch)
+    };
+    let (a, b) = (of("initial-native"), of("received-sibling"));
     assert_eq!(a, b);
+    // The sibling was issued to the same identity as the first connection.
+    assert_eq!(primary.identity, f.client.identity_id);
     let handle = answer.original()["payload"]["substrate_setup"]["streams"][0]["stream_local_id"]
         .as_u64()
         .unwrap() as u16;
     let mut sibling = [Peer {
         client: sibling,
         config: None,
-        identity: b.1.clone(),
+        identity: f.client.identity_id.clone(),
         participant: b.0.clone(),
         id: "received-sibling".into(),
         handle,
@@ -174,25 +171,34 @@ pub(in super::super) async fn exercise(
     })
     .await
     .unwrap();
-    until(|| {
-        db.query_row(
-            "SELECT state FROM connections WHERE id='received-sibling'",
-            [],
-            |r| r.get::<_, String>(0),
+    // The state of each connection as the conversation's snapshot shows it;
+    // a retired connection is shown retired or no longer shown.
+    let shown = |connection: &str| {
+        let store = &f.server.store;
+        let reader = store
+            .authenticate(&f.client.credential)
+            .unwrap()
+            .credential_id;
+        let page = store
+            .conversation_snapshot(&reader, cid, Default::default())
+            .ok()?;
+        Some(
+            page.items
+                .into_iter()
+                .find_map(|item| match item {
+                    connect_protocol::events::SnapshotItem::Connection(c)
+                        if c.connection_id == connection =>
+                    {
+                        Some(c.state)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| "retired".into()),
         )
-        .unwrap()
-            == "retired"
-    })
-    .await;
-    assert_eq!(
-        db.query_row(
-            "SELECT state FROM connections WHERE id='initial-native'",
-            [],
-            |r| r.get::<_, String>(0)
-        )
-        .unwrap(),
-        "ready"
-    );
+    };
+    until(|| shown("received-sibling").as_deref() == Some("retired")).await;
+    until(|| shown("initial-native").is_some()).await;
+    assert_eq!(shown("initial-native").as_deref(), Some("ready"));
     let mut next = Box::pin(signal(&mut primary.client));
     peer.socket
         .send_to(packet.as_bytes(), address)

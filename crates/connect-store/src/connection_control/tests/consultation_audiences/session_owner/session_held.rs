@@ -7,6 +7,8 @@ use super::*;
 use crate::{ConsultationCommand, ConsultationRecord};
 use connect_protocol::transitions::{EffectState, OperationAction, OperationState};
 
+mod given_back;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ended {
     Agent,
@@ -32,6 +34,14 @@ struct Private {
 
 impl Private {
     async fn new() -> Self {
+        let (scene, receipt) = Self::switched().await;
+        let store = &scene.f.store;
+        store.record_native_consultation_decoded(&receipt).unwrap();
+        store.complete_native_consultation(&receipt).unwrap();
+        scene
+    }
+    /// The switch is recorded. The consultation has not completed yet.
+    async fn switched() -> (Self, crate::NativeConsultationApplied) {
         let mut f = Fixture::with_identity_kinds(
             vec!["audio".into(), "video".into()],
             [IdentityKind::Ai, IdentityKind::Human, IdentityKind::Human],
@@ -61,23 +71,20 @@ impl Private {
             &origin,
             |_, _, _, _, _| (),
         );
-        f.store
-            .record_native_consultation_decoded(&receipt)
-            .unwrap();
-        f.store.complete_native_consultation(&receipt).unwrap();
         // The consultant's public device leaves. The three others remain.
         offers.pop().unwrap().retire();
         f.engage_session();
         let caller = offers.pop().unwrap();
         let agent = offers.pop().unwrap();
-        Self {
+        let scene = Self {
             f,
             agent,
             caller,
             consultant,
             record: origin.record_id().to_owned(),
             controller,
-        }
+        };
+        (scene, receipt)
     }
     fn revoke(&self, credential: &str) {
         let admin = self.f.store.revalidate(&self.f.admin).unwrap();

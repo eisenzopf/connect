@@ -1,0 +1,6 @@
+# What the confirming run's record says about a test file that no command of the run names:
+# path<TAB>why it is not run<TAB>start of its entry in docs/engineering/gate-6-follow-ups.md.
+# scripts/check-named-evidence-ran.py prints each line as RUN NOTE and fails when the file is gone or the
+# follow-ups page has no such entry. Both validators read every change.
+crates/connect-server/tests/behaviour_assistant_written_text.rs	two tests ruled red for a later capability, moved out of behaviour_assistant; outside what G6-044 asks	Hosted assistant: text written in the conversation during a call
+crates/connect-server/tests/behaviour_telephone_moved_phone_handoff.rs	one test of a capability that is not built yet (handoff of a person whose call was moved to a phone), moved out of behaviour_telephone; no contract sentence promises it	Handing on a person whose call was moved to a phone

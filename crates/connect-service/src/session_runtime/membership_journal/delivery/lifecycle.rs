@@ -100,6 +100,11 @@ pub(super) struct Live {
     #[cfg(feature = "test-support")]
     receipt_changed: Arc<Notify>,
     flows: BTreeMap<String, Arc<Flow>>,
+    /// What each called phone may still do, by its runtime connection. The
+    /// start asks it from memory. Never saved and never restored.
+    telephone_rights: BTreeMap<String, Arc<dyn connect_store::RuntimeTelephoneRights>>,
+    /// The start waits for a called phone's rights to be published again.
+    rights_wait: Option<reconcile::RightsWait>,
     joined: BTreeMap<String, u64>,
     departures: BTreeMap<String, (u64, Departure)>,
     ending: BTreeMap<String, Arc<Flow>>,
@@ -252,6 +257,8 @@ impl Live {
         self.public_connections.clear();
         self.awaiting_flow.clear();
         self.flows.clear();
+        self.telephone_rights.clear();
+        self.rights_wait = None;
         self.joined.clear();
         self.departures.clear();
         self.ending.clear();
@@ -521,6 +528,7 @@ impl DeliveryIndex {
             .is_some_and(|f| f.generation == generation)
         {
             session.flows.remove(connection.as_str());
+            session.telephone_rights.remove(connection.as_str());
             session.generation += 1;
             #[cfg(feature = "test-support")]
             session.receipt_changed.notify_waiters();

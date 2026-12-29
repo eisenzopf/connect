@@ -78,7 +78,7 @@ mod invitations;
 mod lifetime;
 pub(crate) mod operation_delivery;
 mod replacement;
-mod unavailable;
+pub(crate) mod unavailable;
 pub(crate) use unavailable::observe as observe_unavailable;
 mod native_data;
 pub(crate) use native_data::{bind as bind_native_data, invocation as native_data_invocation};
@@ -540,6 +540,18 @@ impl StorePeerAuthority {
         let _cancel = wait.cancel_on_drop();
         let runtime = self.runtime.upgrade();
         let read_trace = lifetime::read_admission_trace(command);
+        // A read of a conversation that is being changed gives back what it
+        // took and is admitted again once the change has ended.
+        let read_of = match &request.command {
+            PeerCommand::Snapshot {
+                conversation_id, ..
+            } => Some(conversation_id.clone()),
+            PeerCommand::Subscription(subscription) => Some(subscription.conversation_id.clone()),
+            _ => None,
+        };
+        let read_refused = Arc::new(Mutex::new(None::<connect_protocol::Error>));
+        let refused_here = read_refused.clone();
+        let read_runtime = runtime.clone();
         let attempt = move || {
             let read_span = read_trace.map(|(observation, queued)| {
                 let span = tracing::debug_span!(target: "connect_store::peer_admission",
@@ -580,8 +592,40 @@ impl StorePeerAuthority {
                 replacement::admit(&store, runtime.as_deref(), &request, &credentials, &wait)
                     .map_err(|error| {
                         observe_unavailable("peer-policy", command, "store-admit", &error);
+                        // The wire shows most refusals of a data message as
+                        // plain "forbidden". The log keeps the server's own
+                        // code, so a refused send is never a silent one.
+                        if matches!(&request.command, PeerCommand::NativeStream(intent)
+                            if intent.command == connect_protocol::native_streams::Command::Data)
+                        {
+                            crate::canonical_native_data::failure("authority-admission", &error);
+                        }
+                        if connect_store::ReadRefusal::of(&error).is_some() {
+                            if let Ok(mut refused) = refused_here.lock() {
+                                *refused = Some(error.clone());
+                            }
+                        }
                         admission_error(&request.command, error)
                     })?;
+            // A snapshot is read by its handler under this admission, which
+            // cannot be given back there. Look before it is handed over.
+            if let (
+                PeerCommand::Snapshot {
+                    conversation_id, ..
+                },
+                Some(runtime),
+            ) = (&request.command, &runtime)
+            {
+                use crate::session_runtime::membership_journal::host::ReadState;
+                if runtime.read_state(conversation_id) == ReadState::Changing {
+                    drop((proof, replacement));
+                    let error = connect_store::ReadRefusal::session_change();
+                    if let Ok(mut refused) = refused_here.lock() {
+                        *refused = Some(error.clone());
+                    }
+                    return Err(admission_error(&request.command, error));
+                }
+            }
             let mut bindings = credentials
                 .iter()
                 .enumerate()
@@ -659,15 +703,37 @@ impl StorePeerAuthority {
                 move || current.proof.current() && !lifetime.is_cancelled(),
             ))
         };
-        let lease = through_storage(&self.store, deadline, &self.stop, || {
-            let attempt = attempt.clone();
-            async move {
-                tokio::task::spawn_blocking(attempt)
-                    .await
-                    .map_err(|_| DispatchError::Authority)?
+        let mut read_wait = crate::read_wait::ReadWait::until(deadline);
+        let lease = loop {
+            read_wait.before(&self.store);
+            let result = through_storage(&self.store, deadline, &self.stop, || {
+                let attempt = attempt.clone();
+                async move {
+                    tokio::task::spawn_blocking(attempt)
+                        .await
+                        .map_err(|_| DispatchError::Authority)?
+                }
+            })
+            .await;
+            let refused = read_refused.lock().ok().and_then(|mut error| error.take());
+            match (&result, refused, &read_of) {
+                (Err(_), Some(error), Some(conversation)) => {
+                    let again = tokio::select! { biased;
+                        _ = self.stop.cancelled() => false,
+                        again = read_wait.again(read_runtime.as_deref(), conversation, &error) => again,
+                    };
+                    if !again {
+                        break result;
+                    }
+                }
+                _ => {
+                    if result.is_ok() {
+                        read_wait.taken();
+                    }
+                    break result;
+                }
             }
-        })
-        .await?;
+        }?;
         if matches!(e.payload(), Payload::RecordingVconFetch(_)) {
             crate::canonical_records::native::authorize(
                 self.store.clone(),

@@ -9,7 +9,8 @@ from unittest.mock import Mock, patch
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "scripts/tests")]
+from calls_started_fixture import started
 from lib.transport_matrix import inventory, load_contract, native_three_cycle_quality, media_quality_bound
 from lib.transport_matrix_execution import configure_execution, merge_hosts
 from lib.transport_matrix_verdict import evaluate_cell, summarize
@@ -376,6 +377,7 @@ class FullMatrix(unittest.TestCase):
             network_profile="local", signing_algorithm=cell["signing"],
             source_inputs_unchanged=True, sdk_dist_inputs_unchanged=True, executables_unchanged=True,
             packet_capture=dict(observed=False, environment_failure=True, failure="PermissionError"),
+            calls_started=[started()],
             conversation_control=dict(actual_connection_workload_observed=True,
                 maximum_active_members_observed=4, concurrent_session_intents_observed=2))
         evaluate_cell(cell, report, "b" * 64, environment=environment, revision="a" * 40)

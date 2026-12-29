@@ -3,7 +3,7 @@
 use super::{
     owner_continuation::Invocation,
     owner_move::NativeMove,
-    owner_others::{is_audio, Stale},
+    owner_others::{is_moved, Stale},
     *,
 };
 use crate::{
@@ -48,6 +48,7 @@ impl From<Error> for Unprepared {
 impl NativeMove {
     pub(super) fn check_cut(&self, issued: &CutPlan) -> Result<Arc<Runtime>> {
         let runtime = self.current()?;
+        self.phone_moves_alone(&runtime)?;
         let owner = runtime.session_owner.get().ok_or_else(Error::forbidden)?;
         let old = self.source.origin.runtime_connection_id();
         let remote = self.retained.origin.runtime_connection_id();
@@ -56,9 +57,10 @@ impl NativeMove {
         // consultation, or an unrelated retiring attachment. Anybody besides
         // the retained person is matched with the captured set below.
         let others = self.moves_others();
+        let video = self.video.is_some();
         let further = |edge: &connect_session_runtime::Edge| {
             others
-                && is_audio(edge)
+                && is_moved(edge, video)
                 && edge.source.as_str() != remote
                 && edge.receiver.as_str() != remote
         };
@@ -77,16 +79,42 @@ impl NativeMove {
             .started
             .get()
             .is_some_and(|active| active.start.target.presence_role == "observer");
-        let switches = if observer {
+        // A called phone has no Session route. Its two directions are proved by
+        // `hears_kept` and `mover_heard`, and the Session names the others only.
+        let phone = self.retained.is_phone();
+        let switches = if phone {
+            !self.publishes_video()
+                && self.mover_heard()
+                && issued.switch_sources.iter().all(further)
+        } else if observer {
             !self.publishes_video() && issued.switch_sources.iter().all(further)
         } else {
-            self.edges.local_current()
-                && exact(&issued.switch_sources, old, remote, self.publishes_video())
+            // Somebody else hears this device and the retained person never
+            // did. That was so when the move began and must still be so.
+            self.heard()
+                && if self.edges.retained_hears() {
+                    exact(
+                        &issued.switch_sources,
+                        old,
+                        remote,
+                        self.publishes_video() && self.edges.retained_watches(),
+                    )
+                } else {
+                    issued.switch_sources.iter().all(further)
+                }
         };
-        let removed = if self.video_overlap().is_some() {
+        let heard_now = if phone {
+            !self.receives_video() && issued.add_receivers.iter().all(further)
+        } else {
+            exact(&issued.add_receivers, remote, new, self.receives_video())
+        };
+        let removed = if phone {
+            issued.remove.iter().all(further)
+        } else if self.video_overlap().is_some() {
             // This profile drains old audio only. Video stops at the cut.
+            let own: Vec<_> = issued.remove.iter().filter(|edge| !further(edge)).collect();
             self.receives_video()
-                && matches!(issued.remove.as_slice(), [edge]
+                && matches!(own.as_slice(), [edge]
                 if edge.source.as_str()==remote && edge.receiver.as_str()==old && edge.track.as_str()=="video")
         } else {
             exact(&issued.remove, remote, old, self.receives_video())
@@ -114,10 +142,10 @@ impl NativeMove {
                 .all(|edge| edge.source.as_str() == old || edge.receiver.as_str() == old)
             || !matches!(issued.fence_senders.as_slice(), [id] if id.as_str() == old)
             || !switches
-            || !exact(&issued.add_receivers, remote, new, self.receives_video())
+            || !heard_now
             || !removed
             || !self.video_selected()
-            || !self.edges.remote_current()
+            || !self.hears_kept()
             || owner.read(self.slot, |s| s.owns_cut(issued)).ok() != Some(true)
         {
             return Err(Error::forbidden());
@@ -167,15 +195,16 @@ impl NativeMove {
                             | connect_protocol::provisioning::EndpointTransport::Webtransport
                     ) =>
             {
-                established_native::private_rtp::PrivateMove::public_handoff(
-                    &runtime,
-                    &self.source,
-                    &self.retained,
-                )?;
-                let original =
-                    runtime.committed_handoff_handle(self.source.origin.session_id(), parent)?;
-                plan.with_public_handoff(&original)
-                    .map_err(|_| Error::forbidden())?
+                // For a called phone `current` has just checked that both
+                // directions name this pair and that nobody talks privately.
+                if let Ok(kept) = self.retained.device() {
+                    established_native::private_rtp::PrivateMove::public_handoff(
+                        &runtime,
+                        &self.source,
+                        kept,
+                    )?;
+                }
+                self.after_handoff(&runtime, plan.clone(), parent)?
             }
             (Some(pair), Some(parent))
                 if pair.grant.consultation() == parent
@@ -189,7 +218,8 @@ impl NativeMove {
         };
         // Everybody else in the call goes along, or is left out because they
         // lost their own part, in Core and in the Session alike.
-        let (plan, issued) = match self.settle_others(&runtime, plan, issued)? {
+        let pictures = self.pictures(&runtime, &cancel).await?;
+        let (plan, issued) = match self.settle_others(&runtime, plan, issued, &pictures)? {
             Ok(settled) => settled,
             Err(Stale::Behind(person)) => return Err(Unprepared::Behind(person)),
         };
@@ -231,6 +261,19 @@ impl NativeMove {
             token,
             issued,
         })
+    }
+
+    /// Move on from the exact public handoff that gave this pair the call.
+    pub(super) fn after_handoff(
+        &self,
+        runtime: &Runtime,
+        plan: ManagedAudioDeviceReplacementPlan,
+        handoff: &str,
+    ) -> Result<ManagedAudioDeviceReplacementPlan> {
+        let session = self.source.origin.session_id();
+        let original = runtime.committed_handoff_handle(session, handoff)?;
+        plan.with_public_handoff(&original)
+            .map_err(|_| Error::forbidden())
     }
 
     pub(super) async fn when_available<T>(

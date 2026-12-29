@@ -24,11 +24,23 @@ async fn invite(owner: &mut CanonicalClient, cid: &str, target: &str, sid: &str)
     batch.ack().unwrap();
     batch.request_id
 }
+/// The next frame for this client, after the notices that the record of an
+/// earlier cancelled Session is ready. Any other frame is returned as it is.
+async fn after_record_notices(peer: &mut CanonicalClient) -> connect_client::canonical::Envelope {
+    loop {
+        let frame = peer.receive().await.unwrap();
+        if frame.kind() != "recording.vcon-ready" {
+            return frame;
+        }
+    }
+}
+/// How many facts one caller-named mutation left in the journal.
 fn mutations(f: &Fixture, id: &str) -> u64 {
-    rusqlite::Connection::open(&f.config.database)
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+    rusqlite::Connection::open_with_flags(&f.config.database, flags)
         .unwrap()
         .query_row(
-            "SELECT COUNT(*) FROM operations WHERE operation_id=?1",
+            "SELECT count(*) FROM durable_journal_facts WHERE mutation_id=?1",
             [id],
             |r| r.get(0),
         )
@@ -118,7 +130,7 @@ async fn original_caller_cancellation_references_require_physical_scope_and_reco
             .unwrap();
         assert_eq!(original.state, "cancelled");
         assert_eq!(original.revision, 1);
-        let hint = peer.receive().await.unwrap();
+        let hint = after_record_notices(&mut peer).await;
         assert_eq!(hint.kind(), "session.cancel");
         assert_eq!(hint.scope(rvoip_uctp::v2::Scope::Reply), Some(ia.id()));
         assert_eq!(
@@ -164,7 +176,7 @@ async fn original_caller_cancellation_references_require_physical_scope_and_reco
             .await
             .unwrap();
         assert_eq!(cancelled.revision, 1);
-        let hint = peer.receive().await.unwrap();
+        let hint = after_record_notices(&mut peer).await;
         assert_eq!(hint.kind(), "session.cancel");
         assert_eq!(hint.scope(rvoip_uctp::v2::Scope::Reply), Some(ib.id()));
         assert_eq!(
@@ -184,7 +196,7 @@ async fn original_caller_cancellation_references_require_physical_scope_and_reco
         )
         .await
         .unwrap();
-        assert_eq!(owner.receive().await.unwrap().kind(), "session.accept");
+        assert_eq!(after_record_notices(&mut owner).await.kind(), "session.accept");
         let request = cancel(
             &room.id,
             "caller-cancel-accepted",
@@ -362,7 +374,7 @@ async fn correlated_cancellation_step_up_keeps_the_owned_reference_and_replays_o
             .await
             .unwrap();
         assert_eq!(replay.revision, 1);
-        let hint = peer.receive().await.unwrap();
+        let hint = after_record_notices(&mut peer).await;
         assert_eq!(hint.kind(), "session.cancel");
         assert_eq!(
             hint.scope(rvoip_uctp::v2::Scope::Reply),

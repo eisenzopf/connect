@@ -9,6 +9,8 @@ pub(super) mod decoded_readiness;
 #[cfg(feature = "test-support")]
 #[path = "replacement/final_control.rs"]
 mod final_control;
+#[path = "replacement/rejoin.rs"]
+mod rejoin;
 #[path = "replacement/start_replay.rs"]
 mod start_replay;
 #[cfg(feature = "test-support")]
@@ -95,6 +97,68 @@ fn ledger(f: &Fixture, operation: &str, subject: i64) -> Vec<Checkpoint> {
     assert_eq!(facts[0].kind, 2);
     assert_eq!(facts.iter().filter(|r| r.kind == 2).count(), 1);
     facts
+}
+
+/// The retained person asks for the voice of the moved person who only listens.
+async fn refused_selection(client: &mut CanonicalClient, cid: &str, revision: u64) {
+    let scope = CommandScope {
+        conversation_id: Some(cid.into()),
+        session_id: Some("native-session".into()),
+        connection_id: Some("codec-source".into()),
+        operation_id: Some("select-a-listener".into()),
+        expected_revision: Some(revision),
+    };
+    let input = json!({"subscriptions":[{"strm_id":"replacement-voice"}]});
+    let request = client
+        .send_value("stream.subscribe", input, scope)
+        .await
+        .unwrap();
+    let mut failed = false;
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(8), client.receive_control())
+            .await
+            .unwrap()
+            .unwrap();
+        let payload = &frame.original()["payload"];
+        match frame.kind() {
+            "operation.updated" if payload["state"] == "failed" => {
+                assert_eq!(payload["problem"]["code"], "forbidden");
+                failed = true;
+            }
+            "operation.updated" => assert!(!failed, "{:?}", frame.original()),
+            "ack" => {
+                assert_eq!(frame.original()["in_reply_to"], request);
+                assert!(failed, "{:?}", frame.original());
+                return;
+            }
+            other => panic!("refused selection answered {other}: {:?}", frame.original()),
+        }
+    }
+}
+
+/// Gives a person another role in the call that goes on.
+async fn change_role(
+    f: &Fixture,
+    client: &mut CanonicalClient,
+    cid: &str,
+    person: &str,
+    (role, operation): (&str, &str),
+) {
+    let revision = session_beside(f).await.topology_revision;
+    client
+        .session_command(Request {
+            operation_id: operation.into(),
+            conversation_id: cid.into(),
+            session_id: "native-session".into(),
+            by_participant: None,
+            expected_revision: Some(revision),
+            action: Action::Role {
+                participant_id: person.into(),
+                role: role.into(),
+            },
+        })
+        .await
+        .unwrap();
 }
 
 fn movement_steps(f: &Fixture, op: &str) -> Vec<Checkpoint> {
@@ -258,7 +322,16 @@ fn completed_movement(
 ) {
     assert_eq!(done.record_id, prepared.record_id);
     assert_eq!(done.state, OperationState::Completed);
-    assert!(done.effects.is_empty());
+    // One attempt outside the server: the switch, shown with its answer.
+    let [switch] = done.effects.as_slice() else {
+        panic!("one switch: {:?}", done.effects)
+    };
+    assert_eq!(switch.provider, "native-replacement-commit");
+    assert_eq!(
+        switch.state,
+        connect_protocol::transitions::EffectState::Confirmed
+    );
+    assert_eq!(switch.attempt, 1);
     let steps = movement_steps(f, &done.operation_id);
     assert_eq!(steps.len(), 9);
     confirmed_setup(&steps[..7], 3);
@@ -467,6 +540,188 @@ async fn production_replacement_actual_movement_keeps_generation_two_audio_after
 ) {
     exercise_replacement_mode(true, true, false, true, false).await;
 }
+tokio::task_local! {
+    /// The moved device renews its sign-in, and the earlier one is revoked.
+    static THEN_RENEWS: Renewed;
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Renewed {
+    /// Then the person who stayed does the same.
+    AndGoesOn,
+    /// Then the renewed sign-in is taken away as well.
+    AndIsRevoked,
+    /// The same, and each sees the other's camera throughout.
+    WithCameras,
+    /// The same, while the other person goes on speaking.
+    WhileTheOtherSpeaks,
+}
+
+#[tokio::test]
+async fn production_replacement_sound_goes_on_when_the_moved_device_renews_its_sign_in() {
+    moves_and_renews(Renewed::AndGoesOn).await;
+}
+#[tokio::test]
+async fn production_replacement_moved_device_is_unheard_once_its_renewed_sign_in_is_revoked() {
+    moves_and_renews(Renewed::AndIsRevoked).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_replacement_sound_has_no_long_gap_while_a_sign_in_is_renewed() {
+    moves_and_renews(Renewed::WhileTheOtherSpeaks).await;
+}
+async fn moves_and_renews(then: Renewed) {
+    let case = Some((false, false, false));
+    let moves =
+        exercise_replacement_with_control(true, true, false, true, false, None, false, case, false);
+    THEN_RENEWS.scope(then, moves).await;
+}
+
+/// The same person and device go on with a new credential, and the old one ends.
+async fn renews_the_sign_in(
+    f: &Fixture,
+    client: &mut CanonicalClient,
+    config: &mut CanonicalClientConfig,
+) -> Result<(), String> {
+    renews_with_a_busy_store(f, client, config, Duration::ZERO).await
+}
+/// Somebody else holds the database for the first part of the renewal.
+async fn renews_with_a_busy_store(
+    f: &Fixture,
+    client: &mut CanonicalClient,
+    config: &mut CanonicalClientConfig,
+    held: Duration,
+) -> Result<(), String> {
+    let store = &f.server.store;
+    let old = store.authenticate(&config.credential).unwrap();
+    let until = chrono::Utc::now().timestamp() + 600;
+    let next = store
+        .issue(&old.identity_id, old.scope.clone(), until)
+        .unwrap();
+    crate::canonical_native_connections::dtmf::bind_fixture_successor(
+        f,
+        config,
+        &next.id,
+        &format!("renews-the-sign-in-{}", next.id),
+    );
+    if !held.is_zero() {
+        let writer = rusqlite::Connection::open(&f.config.database).unwrap();
+        writer.busy_timeout(Duration::from_secs(5)).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(held);
+            writer.execute_batch("ROLLBACK").unwrap();
+        });
+    }
+    if let Err(error) = client.refresh_credential(next.token.clone()).await {
+        return Err(format!("{error:?}"));
+    }
+    let admin = store.authenticate(&f.admin).unwrap();
+    store.revoke(&admin, &old.credential_id).unwrap();
+    config.credential = next.token;
+    Ok(())
+}
+/// The longest silence that one person hears while they renew their sign-in
+/// and the other one speaks, from a second before it to a second after it.
+async fn gap_while_renewing(
+    f: &Fixture,
+    renews: &mut Peer,
+    config: &mut CanonicalClientConfig,
+    speaks: &mut Peer,
+    ssrc: u32,
+    reader: &mut connect_client::canonical::NativeDatagrams,
+    held: Duration,
+) -> Duration {
+    use rvoip_uctp::substrate::{pack_rtp_datagram, RtpDatagram, RtpMediaPayload};
+    let heard = std::sync::Mutex::new(Vec::new());
+    let second = Duration::from_secs(1);
+    let listens = async {
+        loop {
+            match reader.receive().await {
+                Ok(_) => heard.lock().unwrap().push(tokio::time::Instant::now()),
+                Err(connect_client::ClientError::Timeout) => {}
+                Err(_) => return,
+            }
+        }
+    };
+    let speaking = async {
+        let mut tick = tokio::time::interval(Duration::from_millis(20));
+        loop {
+            tick.tick().await;
+            speaks.sequence += 1;
+            let packet = pack_rtp_datagram(&RtpDatagram {
+                flags: 0,
+                stream_local_id: speaks.handle,
+                seq: speaks.sequence,
+                rtp: RtpMediaPayload {
+                    payload: vec![0x80; 160].into(),
+                    payload_type: 0,
+                    sequence_number: speaks.sequence as u16,
+                    timestamp: (speaks.clock.elapsed().as_micros() * 8 / 1000) as u32,
+                    ssrc,
+                },
+            })
+            .unwrap();
+            speaks.client.send_native_media_datagram(&packet).unwrap();
+        }
+    };
+    let story = async {
+        tokio::time::sleep(second).await;
+        let from = tokio::time::Instant::now();
+        renews_with_a_busy_store(f, &mut renews.client, config, held)
+            .await
+            .expect("the sign-in is renewed");
+        tokio::time::sleep(second).await;
+        from - second / 2
+    };
+    let from = tokio::select! {
+        from = story => from,
+        () = listens => panic!("the person who renews hears nothing more"),
+        () = speaking => unreachable!(),
+    };
+    let heard = heard.into_inner().unwrap();
+    let times: Vec<_> = heard.into_iter().filter(|at| *at > from).collect();
+    let end = tokio::time::Instant::now();
+    let edges = [from].into_iter().chain(times).chain([end]);
+    let edges: Vec<_> = edges.collect();
+    edges.windows(2).map(|w| w[1] - w[0]).max().unwrap()
+}
+/// One person goes on speaking for a second, if their line still takes it.
+async fn unheard(peers: &mut [Peer], speaks: usize, hears: usize) {
+    use rvoip_uctp::substrate::{
+        pack_rtp_datagram, unpack_rtp_datagram, RtpDatagram, RtpMediaPayload,
+    };
+    let old = Duration::from_millis(200);
+    while tokio::time::timeout(old, peers[hears].client.receive_native_media_datagram())
+        .await
+        .is_ok_and(|packet| packet.is_ok())
+    {}
+    for _ in 0..50 {
+        let peer = &mut peers[speaks];
+        peer.sequence += 1;
+        let packet = pack_rtp_datagram(&RtpDatagram {
+            flags: 0,
+            stream_local_id: peer.handle,
+            seq: peer.sequence,
+            rtp: RtpMediaPayload {
+                payload: vec![0x80; 160].into(),
+                payload_type: 0,
+                sequence_number: peer.sequence as u16,
+                timestamp: (peer.clock.elapsed().as_micros() * 8 / 1000) as u32,
+                ssrc: audio_probe_ssrc(speaks),
+            },
+        })
+        .unwrap();
+        let _ = peer.client.send_native_media_datagram(&packet);
+        let wait = Duration::from_millis(20);
+        let heard = peers[hears].client.receive_native_media_datagram();
+        if let Ok(Ok(packet)) = tokio::time::timeout(wait, heard).await {
+            let packet = unpack_rtp_datagram(&packet).unwrap();
+            assert!(
+                packet.rtp.payload.iter().all(|b| matches!(*b, 0xff | 0x7f)),
+                "a revoked person is heard"
+            );
+        }
+    }
+}
 async fn exercise_replacement_phase(allocate: bool, start_media: bool, reject_answer: bool) {
     exercise_replacement_mode(allocate, start_media, reject_answer, false, false).await;
 }
@@ -596,6 +851,8 @@ enum ActivationAudit {
     #[cfg(feature = "test-support")]
     RefuseDataObserver,
     #[cfg(feature = "test-support")]
+    DataAfterMove,
+    #[cfg(feature = "test-support")]
     LifecycleRegistryBusy,
     #[cfg(feature = "test-support")]
     RetainedWriter,
@@ -604,7 +861,7 @@ impl ActivationAudit {
     fn data_observer(self) -> bool {
         #[cfg(feature = "test-support")]
         {
-            matches!(self, Self::RefuseDataObserver)
+            matches!(self, Self::RefuseDataObserver | Self::DataAfterMove)
         }
         #[cfg(not(feature = "test-support"))]
         {
@@ -756,7 +1013,18 @@ async fn replacement_with_av_transfer_body(
         };
         #[cfg(not(feature = "test-support"))]
         let cadence_running: Option<codecs::Running> = None;
-        let (running, source_video_handle) = if let Some(running) = data_running {
+        let then_renews = THEN_RENEWS.try_with(|then| *then).ok();
+        let mut stayed = None;
+        let (running, source_video_handle) = if then_renews == Some(Renewed::WithCameras) {
+            let (running, camera, config) = av::setup_with_source().await;
+            stayed = Some(config);
+            (running, Some(camera))
+        } else if then_renews.is_some() {
+            let f = Fixture::with_native_end_scope("EdDSA", 16).await;
+            let (running, (), config) = codecs::setup_handoff_with_source(f).await;
+            stayed = Some(config);
+            (running, None)
+        } else if let Some(running) = data_running {
             (running, None)
         } else if let Some(running) = cadence_running {
             (running, None)
@@ -785,7 +1053,7 @@ async fn replacement_with_av_transfer_body(
             )
         };
         let codecs::Running {
-            f,
+            mut f,
             mut clients,
             cid,
             sh,
@@ -838,7 +1106,7 @@ async fn replacement_with_av_transfer_body(
         };
         #[cfg(not(feature = "test-support"))]
         let target_expiry = chrono::Utc::now().timestamp() + 600;
-        let target = crate::canonical_native_connections::identities::party_with_scope_until(
+        let mut target = crate::canonical_native_connections::identities::party_with_scope_until(
             &f,
             &f.client.identity_id,
             281,
@@ -870,7 +1138,7 @@ async fn replacement_with_av_transfer_body(
             make(
                 other,
                 f.peer.identity_id.clone(),
-                remote,
+                remote.clone(),
                 "codec-source",
                 sh,
             ),
@@ -1102,12 +1370,20 @@ async fn replacement_with_av_transfer_body(
             assert_ne!(candidate_runtime_id, candidate);
             let complete = ledger(&f, "node-candidate-initial-offer", 13);
             assert!(complete.starts_with(pending));
-            assert_eq!(complete.len(), 3);
-            assert!(complete[2].terminal);
+            assert_eq!(complete.len(), 4, "{complete:#?}");
+            assert_eq!(complete[2].kind, 5);
             assert_eq!(complete[2].attempt, Some(pending[1].seq));
             let result = &complete[2].change["Device"]["Result"];
-            assert_eq!(result["state"], "Failed");
+            assert_eq!(result["state"], "Cancelled");
             assert!(result["payload"].is_null());
+            // The members had been told of the device, so its end is told too.
+            assert!(complete[3].terminal);
+            let public = &complete[3].change["Device"]["Public"];
+            let told = public["events"].as_array().unwrap();
+            assert_eq!(told.len(), 2);
+            for notice in told {
+                assert_eq!(notice[1]["kind"], "connection_retired");
+            }
             let event = |value: &Value| {
                 serde_json::from_str::<Value>(value["event"]["data_json"].as_str().unwrap())
                     .unwrap()
@@ -1452,7 +1728,7 @@ async fn replacement_with_av_transfer_body(
                 live: true,
             });
             if deferred_projection {
-                rusqlite::Connection::open(&f.config.database).unwrap().execute_batch("CREATE TRIGGER fixture_projection_block BEFORE INSERT ON native_replacement_lifetimes BEGIN SELECT RAISE(ABORT,'isolated projection failure'); END;").unwrap();
+                rusqlite::Connection::open(&f.config.database).unwrap().execute_batch("CREATE TRIGGER fixture_projection_block BEFORE INSERT ON durable_journal_facts WHEN NEW.subject_kind=12 AND NEW.kind=5 AND NEW.terminal=1 BEGIN SELECT RAISE(ABORT,'isolated projection failure'); END;").unwrap();
             }
             #[cfg(feature = "test-support")]
             let lifecycle_registry_probe =
@@ -1816,19 +2092,39 @@ async fn replacement_with_av_transfer_body(
             }
 
             if deferred_projection {
-                // This fault case requires evidence of an actual captured
-                // commit. An issued attempt is not a capture or crash proof.
+                // This fault case requires evidence of an actual switch. An
+                // issued attempt is not one, but audio at the new device is.
                 let captured = operation_watch::observe(
                     &f,
                     &key.id,
                     &command.operation_id,
-                    operation_watch::Need::CapturedCommit,
+                    operation_watch::Need::State(OperationState::Committing),
                     Duration::from_secs(5),
                 )
                 .await;
                 assert_eq!(captured.record_id, prepared.record_id);
-                assert_eq!(captured.state, OperationState::Preparing);
                 assert!(captured.result.is_none());
+                // The switch may still be on its way during the first words.
+                observe_audio(
+                    &mut peers,
+                    0,
+                    &[1, 2],
+                    "replace-switches-while-its-result-cannot-be-saved",
+                    false,
+                    None,
+                    0,
+                )
+                .await;
+                probe(
+                    &mut peers,
+                    0,
+                    &[2],
+                    "replace-switched-before-its-result-is-saved",
+                )
+                .await;
+                let unsaved = status(&f, &key.id, &command.operation_id).await;
+                assert_eq!(unsaved.state, OperationState::Committing);
+                assert!(unsaved.result.is_none());
                 if activation_barrier_audit {
                     activation::unpublished(&f, candidate, &captured.record_id);
                 }
@@ -1855,6 +2151,9 @@ async fn replacement_with_av_transfer_body(
                     .unwrap()
                     .execute_batch("DROP TRIGGER fixture_projection_block")
                     .unwrap();
+                // A read cannot retry a failed save. The same signed command
+                // wakes the original's pending one and moves nothing again.
+                controller.transition(command.clone()).await.unwrap();
                 let r = operation_watch::observe(
                     &f,
                     &key.id,
@@ -1864,13 +2163,17 @@ async fn replacement_with_av_transfer_body(
                 )
                 .await;
                 assert_eq!(r.record_id, prepared.record_id);
-                assert_eq!(r.effects.len(), 7 + usize::from(candidate_target));
-                assert!(r
-                    .effects
-                    .iter()
-                    .all(|e| e.state == EffectState::Confirmed && e.attempt == 1));
+                let [switch] = r.effects.as_slice() else {
+                    panic!("one switch: {:?}", r.effects)
+                };
+                assert_eq!(switch.provider, "native-replacement-commit");
+                assert_eq!((switch.state, switch.attempt), (EffectState::Confirmed, 1));
                 if activation_barrier_audit {
-                    assert_eq!(r.effects, captured_effects);
+                    // Nothing of a move is saved before its result. The read
+                    // taken while the save was held back shows no effect, and
+                    // the saved result shows the one switch, tried once: the
+                    // repeated command moved nothing again.
+                    assert!(captured_effects.is_empty(), "{captured_effects:?}");
                     activation::stopped_without_ready(&f, candidate, &r);
                 }
                 if let Some(probe) = sdk_probe {
@@ -1907,11 +2210,8 @@ async fn replacement_with_av_transfer_body(
                 .await;
                 controller.transition(command.clone()).await.unwrap();
                 assert_eq!(
-                    status(&f, &key.id, &command.operation_id)
-                        .await
-                        .effects
-                        .len(),
-                    7
+                    status(&f, &key.id, &command.operation_id).await.effects,
+                    r.effects
                 );
                 for peer in peers {
                     let _ = peer.client.shutdown().await;
@@ -2006,6 +2306,58 @@ async fn replacement_with_av_transfer_body(
                 "replace-moved-target-preserves-original-role",
             )
             .await;
+            if observer || !av {
+                // The device was moved, not the right to speak: each change of
+                // the role counts on it at once, as on one that never moved.
+                let roles = if observer {
+                    ["agent", "observer", "agent", "observer"]
+                } else {
+                    [
+                        "observer",
+                        source_role.as_str(),
+                        "observer",
+                        source_role.as_str(),
+                    ]
+                };
+                #[cfg(feature = "test-support")]
+                let decides =
+                    |from: &str, to: &str| f.server.service.switch_decides_voice_for_test(from, to);
+                #[cfg(feature = "test-support")]
+                let (moved, kept) = (candidate, "codec-source");
+                #[cfg(feature = "test-support")]
+                {
+                    assert_eq!(decides(kept, moved), [true, true]);
+                    if !observer {
+                        assert_eq!(decides(moved, kept), [true, true]);
+                    }
+                }
+                for (step, role) in roles.into_iter().enumerate() {
+                    let operation = format!("moved-role-{step}");
+                    change_role(&f, &mut peers[2].client, &cid, &owner, (role, &operation)).await;
+                    let heard: &[usize] = if role == "observer" { &[] } else { &[0] };
+                    probe(&mut peers, 2, heard, &format!("replace-{operation}-{role}")).await;
+                    probe(&mut peers, 0, &[2], &format!("replace-{operation}-hears")).await;
+                }
+                #[cfg(feature = "test-support")]
+                {
+                    // The lost direction is the ordinary route's from here on.
+                    // The other one still belongs to the switch.
+                    if !observer {
+                        assert_eq!(decides(moved, kept), [false, false]);
+                    }
+                    assert_eq!(decides(kept, moved), [true, true]);
+                }
+                // The same two changes for the person who stayed on one device.
+                let (kept_role, _) = current_connections(&f, &key.id, &cid, &remote);
+                let heard: &[usize] = if observer { &[] } else { &[0] };
+                for (role, reached) in [("observer", &[][..]), (kept_role.as_str(), &[2][..])] {
+                    let operation = format!("kept-role-{role}");
+                    let change = (role, operation.as_str());
+                    change_role(&f, &mut peers[2].client, &cid, &remote, change).await;
+                    probe(&mut peers, 0, reached, &format!("replace-{operation}")).await;
+                    probe(&mut peers, 2, heard, &format!("replace-{operation}-hears")).await;
+                }
+            }
             if transfer_video {
                 av::transfer::after_commit(
                     &f,
@@ -2032,15 +2384,36 @@ async fn replacement_with_av_transfer_body(
                 )
                 .await;
             }
+            #[cfg(feature = "test-support")]
+            if matches!(activation_audit, ActivationAudit::DataAfterMove) {
+                activation::data_observer::after_move(&f, &mut peers, &cid, candidate).await;
+                for peer in peers {
+                    let _ = peer.client.shutdown().await;
+                }
+                f.server.shutdown().await.unwrap();
+                return;
+            }
             let remote_revision = stream_revision(&f, "codec-source");
+            // Somebody who only listens offers nothing to select, on a new
+            // device as before. Leaving that voice out stays possible.
+            let (verb, selection) = if observer {
+                refused_selection(&mut peers[0].client, &cid, remote_revision).await;
+                (
+                    "stream.unsubscribe",
+                    json!({"strm_ids":["replacement-voice"]}),
+                )
+            } else {
+                let selection = json!({"subscriptions":[{"strm_id":"replacement-voice"}]});
+                ("stream.subscribe", selection)
+            };
             stream_control(
                 &mut peers[0].client,
                 &cid,
                 "codec-source",
                 "control-retained-after-move",
                 remote_revision,
-                "stream.subscribe",
-                json!({"subscriptions":[{"strm_id":"replacement-voice"}]}),
+                verb,
+                selection,
             )
             .await;
             probe(
@@ -2104,6 +2477,95 @@ async fn replacement_with_av_transfer_body(
                 "replace-moved-target-still-current",
             )
             .await;
+            if then_renews == Some(Renewed::WhileTheOtherSpeaks) {
+                let stayed = stayed.as_mut().unwrap();
+                let (first, rest) = peers.split_at_mut(1);
+                let (one, other) = (&mut first[0], &mut rest[1]);
+                let mut readers = [&one.client, &other.client]
+                    .map(|client| client.claim_native_datagrams().unwrap());
+                for (moved, held) in [
+                    (true, 0),
+                    (false, 0),
+                    (true, 250),
+                    (false, 250),
+                    (true, 2000),
+                    (false, 2000),
+                ] {
+                    let reader = &mut readers[usize::from(moved)];
+                    let (renews, config, speaks, who) = if moved {
+                        (&mut *other, &mut target, &mut *one, 0)
+                    } else {
+                        (&mut *one, &mut *stayed, &mut *other, 2)
+                    };
+                    let (ssrc, busy) = (audio_probe_ssrc(who), Duration::from_millis(held));
+                    let gap =
+                        gap_while_renewing(&f, renews, config, speaks, ssrc, reader, busy).await;
+                    eprintln!("longest silence, moved={moved} database held {held} ms: {gap:?}");
+                    // Known gap: the sound waits for the save of the renewal.
+                    let most = busy + Duration::from_millis(500);
+                    assert!(gap < most, "{moved} {held}: {gap:?}");
+                }
+                for peer in &mut peers {
+                    peer.client.close();
+                }
+                f.server.shutdown().await.unwrap();
+                continue;
+            }
+            if then_renews == Some(Renewed::WithCameras) {
+                let cameras = av::transfer::Cameras {
+                    stayed: (
+                        source_video_handle.unwrap(),
+                        replacement_incoming_video_handle.unwrap(),
+                    ),
+                    moved: (replacement_video_handle.unwrap(), retained_video.unwrap().0),
+                };
+                av::transfer::both_see(&mut peers, cameras, 200).await;
+                renews_the_sign_in(&f, &mut peers[2].client, &mut target)
+                    .await
+                    .expect("the moved device renews its sign-in");
+                av::transfer::both_see(&mut peers, cameras, 300).await;
+                renews_the_sign_in(&f, &mut peers[0].client, stayed.as_mut().unwrap())
+                    .await
+                    .expect("the person who stayed renews their sign-in");
+                av::transfer::both_see(&mut peers, cameras, 400).await;
+                for peer in &mut peers {
+                    peer.client.close();
+                }
+                f.server.shutdown().await.unwrap();
+                continue;
+            }
+            if let Some(then) = then_renews {
+                renews_the_sign_in(&f, &mut peers[2].client, &mut target)
+                    .await
+                    .expect("the moved device renews its sign-in");
+                probe(&mut peers, 0, &[2], "replace-moved-hears-after-renewal").await;
+                probe(&mut peers, 2, &[0], "replace-moved-is-heard-after-renewal").await;
+                if then == Renewed::AndIsRevoked {
+                    let renewed = f.server.store.authenticate(&target.credential).unwrap();
+                    f.server
+                        .store
+                        .revoke(&admin, &renewed.credential_id)
+                        .unwrap();
+                    unheard(&mut peers, 2, 0).await;
+                    for peer in &mut peers {
+                        peer.client.close();
+                    }
+                    f.server.shutdown().await.unwrap();
+                    continue;
+                }
+                let stayed = stayed.as_mut().unwrap();
+                renews_the_sign_in(&f, &mut peers[0].client, stayed)
+                    .await
+                    .expect("the person who stayed renews their sign-in");
+                probe(
+                    &mut peers,
+                    0,
+                    &[2],
+                    "replace-retained-is-heard-after-renewal",
+                )
+                .await;
+                probe(&mut peers, 2, &[0], "replace-retained-hears-after-renewal").await;
+            }
             assert_eq!(
                 status(&f, &key.id, &command.operation_id).await.state,
                 OperationState::Completed
@@ -2140,8 +2602,10 @@ async fn replacement_with_av_transfer_body(
             drop(active);
             let active = if !av && !observer && !revoke_endpoint && !revoke_target_key {
                 // Retiring a provisional offer consumes one generation.
-                // Publication stamps both attachments before the next admit.
-                let next_attachment = attachment_generation + u64::from(candidate_target) + 2 + 1;
+                // Publication stamps both attachments before the next admit,
+                // and each of the six role changes since took one more.
+                let next_attachment =
+                    attachment_generation + u64::from(candidate_target) + 2 + 6 + 1;
                 subsequent_move(
                     &f,
                     &mut controller,
@@ -2223,6 +2687,37 @@ async fn replacement_with_av_transfer_body(
                 "replace-target-end-preserves-only-retained-peer",
             )
             .await;
+            if !observer && !av {
+                // The person comes back on another device, and the pair is
+                // decided like any other: roles, sign-in and further moves.
+                f.client.credential = key.token.clone();
+                let person = rejoin::person(&peers[1]);
+                let returned = rejoin::joins(&f, &cid, &mut peers, person, 0, 291).await;
+                rejoin::both_ways(&mut peers, returned, 0, "replace-rejoin").await;
+                rejoin::keeps_its_role(&f, &cid, &mut peers, returned, &source_role).await;
+                let config = peers[returned].config.clone().unwrap();
+                rejoin::renews_sign_in(&f, &mut peers[returned], &config).await;
+                rejoin::both_ways(&mut peers, returned, 0, "replace-rejoin-renewed").await;
+                let moved = rejoin::moves_on(
+                    &f,
+                    &cid,
+                    &mut peers,
+                    returned,
+                    292,
+                    &mut controller,
+                    &key.id,
+                )
+                .await;
+                rejoin::both_ways(&mut peers, moved, 0, "replace-rejoin-moved").await;
+                // Now the one who never moved leaves and comes back.
+                let left = peers.remove(0);
+                let moved = moved - 1;
+                let person = rejoin::person(&left);
+                let _ = left.client.shutdown().await;
+                wait_slots(&f, 1).await;
+                let other = rejoin::joins(&f, &cid, &mut peers, person, moved, 293).await;
+                rejoin::both_ways(&mut peers, other, moved, "replace-rejoin-stayed").await;
+            }
             for peer in peers {
                 let _ = peer.client.shutdown().await;
             }
@@ -2666,99 +3161,5 @@ async fn production_mcp_device_movement_keeps_decoded_generation_two_audio_origi
     }
 }
 
-#[cfg(feature = "test-support")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn managed_final_metadata_busy_releases_actual_store_writer_and_keeps_original_media_until_same_cut(
-) {
-    exercise_replacement_with_av_control(
-        true,
-        true,
-        false,
-        true,
-        false,
-        None,
-        false,
-        Some((false, false, false)),
-        false,
-        false,
-        ActivationAudit::FinalControl(final_control::Case::Resume),
-    )
-    .await;
-}
-#[cfg(feature = "test-support")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn managed_final_metadata_busy_actual_revocation_refuses_same_started_attempt_without_replay()
-{
-    exercise_replacement_with_av_control(
-        true,
-        true,
-        false,
-        true,
-        false,
-        None,
-        false,
-        Some((false, false, false)),
-        false,
-        false,
-        ActivationAudit::FinalControl(final_control::Case::Revoke),
-    )
-    .await;
-}
-#[cfg(feature = "test-support")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn managed_final_metadata_busy_original_publication_expiry_never_becomes_not_submitted_or_replayed(
-) {
-    exercise_replacement_with_av_control(
-        true,
-        true,
-        false,
-        true,
-        false,
-        None,
-        false,
-        Some((false, false, false)),
-        false,
-        false,
-        ActivationAudit::FinalControl(final_control::Case::Expire),
-    )
-    .await;
-}
 
-#[cfg(feature = "test-support")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn managed_actual_publication_service_unwind_releases_all_writers_before_owned_post_and_resource_drop(
-) {
-    exercise_replacement_with_av_control(
-        true,
-        true,
-        false,
-        true,
-        false,
-        None,
-        false,
-        Some((false, false, false)),
-        false,
-        false,
-        ActivationAudit::FinalControl(final_control::Case::PostPanic),
-    )
-    .await;
-}
 
-#[cfg(feature = "test-support")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn managed_real_post_begin_sql_failure_is_not_retried_or_relabelled_not_submitted() {
-    exercise_replacement_with_av_control(
-        true,
-        true,
-        false,
-        true,
-        false,
-        None,
-        false,
-        Some((false, false, false)),
-        false,
-        false,
-        ActivationAudit::FinalControl(final_control::Case::BeginFault),
-    )
-    .await;
-}

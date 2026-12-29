@@ -1131,7 +1131,8 @@
               "selector": "def test_an_existing_but_unrelated_family_cannot_own_send(",
               "assertion_id": "wrong semantic owner for message.send",
               "command": "python3 -m unittest discover -s scripts/tests -p test_orchestration_entries.py -k test_an_existing_but_unrelated_family_cannot_own_send",
-              "coverage": "Inject a second decision owner or undeclared alias; wiring validation must reject it."
+              "coverage": "Inject a second decision owner or undeclared alias; wiring validation must reject it.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -1176,7 +1177,8 @@
               "selector": "fn output_is_deterministic_and_review_views_share_the_compiled_digest(",
               "assertion_id": "stale review artifact {name}",
               "command": "cargo test --locked --offline -p connect-orchestration --features docs-validation --test compiler_validation output_is_deterministic_and_review_views_share_the_compiled_digest -- --test-threads=1",
-              "coverage": "Compiles and compares the chart registry and every generated transition."
+              "coverage": "Compiles and compares the chart registry and every generated transition.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           },
           {
@@ -1188,7 +1190,8 @@
               "selector": "fn overlapping_source_states_remain_ambiguous_with_different_guards(",
               "assertion_id": "ambiguous state match",
               "command": "cargo test --locked --offline -p connect-orchestration --features docs-validation --test compiler_validation overlapping_source_states_remain_ambiguous_with_different_guards -- --test-threads=1",
-              "coverage": "Unknown predicate, ambiguous guard, missing outcome or unreachable required state fails validation."
+              "coverage": "Unknown predicate, ambiguous guard, missing outcome or unreachable required state fails validation.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -1234,7 +1237,8 @@
               "selector": "fn canonical_http_sdk_uses_shared_commands_receipts_membership_and_cursor_facts(",
               "assertion_id": "assert_eq!(sent.receipt, replay.receipt)",
               "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_canonical_runtime canonical_http_sdk_uses_shared_commands_receipts_membership_and_cursor_facts -- --test-threads=1",
-              "coverage": "HTTP and Native SDK replay enter one shared Message command."
+              "coverage": "HTTP and Native SDK replay enter one shared Message command.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           },
           {
@@ -1246,7 +1250,8 @@
               "selector": "fn held_publication_cannot_block_a_second_handoff_in_same_conversation(",
               "assertion_id": "caller-supplied appliedWitness must never publish before A's worker returns",
               "command": "cargo test --locked --offline -p connect-service --features test-support,fault-injection --lib held_publication_cannot_block_a_second_handoff_in_same_conversation -- --test-threads=1",
-              "coverage": "A caller cannot claim an adapter result in place of the original physical effect."
+              "coverage": "A caller cannot claim an adapter result in place of the original physical effect.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -1291,7 +1296,8 @@
               "selector": "fn stalled_tenant_bulk_queues_cleanup_while_fencing_and_other_tenants_run(",
               "assertion_id": "other_upload.completion().await.outcome.kind()",
               "command": "cargo test --locked --offline -p connect-service --features test-support,fault-injection --lib stalled_tenant_bulk_queues_cleanup_while_fencing_and_other_tenants_run -- --test-threads=1",
-              "coverage": "Other tenant work and a fence complete before the held bulk effect is released."
+              "coverage": "Other tenant work and a fence complete before the held bulk effect is released.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           },
           {
@@ -1303,7 +1309,8 @@
               "selector": "fn bulk_and_ordinary_saturation_preserve_restrictive_work_and_its_receipts(",
               "assertion_id": "assert!(executor.try_reserve(BULK).is_err())",
               "command": "cargo test --locked --offline -p connect-service --features test-support,fault-injection --lib bulk_and_ordinary_saturation_preserve_restrictive_work_and_its_receipts -- --test-threads=1",
-              "coverage": "Full ordinary and bulk queues refuse further admission and reserve capacity for fencing."
+              "coverage": "Full ordinary and bulk queues refuse further admission and reserve capacity for fencing.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -1365,7 +1372,8 @@
               "selector": "fn rejoining_within_the_grace_window_keeps_the_same_session(",
               "assertion_id": "assert_eq!(again.created_at, before.created_at)",
               "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test behaviour_session_presence rejoining_within_the_grace_window_keeps_the_same_session -- --test-threads=1",
-              "coverage": "A grace-window reconnect retains the Session and its original creation time."
+              "coverage": "A grace-window reconnect retains the Session and its original creation time.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -1409,7 +1417,8 @@
               "selector": "fn addressed_binary_message_has_identical_receipt_and_private_history_across_current_facades(",
               "assertion_id": "matches!(decoded.result.unwrap(),Outcome::History{messages,..} if messages==history.messages)",
               "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_messages addressed_binary_message_has_identical_receipt_and_private_history_across_current_facades -- --test-threads=1",
-              "coverage": "Addressed binary send and receipt agree across SDKs and private history."
+              "coverage": "Addressed binary send and receipt agree across SDKs and private history.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           },
           {
@@ -1465,7 +1474,8 @@
               "selector": "fn co_r025_sibling_session_handoff_progresses_while_candidate_lacks_duplex(",
               "assertion_id": "assert_ne!(owner_a.incarnation(), owner_b.incarnation())",
               "command": "cargo test --locked --offline -p connect-installation-conformance --test orchestration_qualification co_r025_sibling_session_handoff_progresses_while_candidate_lacks_duplex -- --test-threads=1",
-              "coverage": "Two independently activated Sessions in one Conversation retain separate owners."
+              "coverage": "Two independently activated Sessions in one Conversation retain separate owners.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           },
           {
@@ -1523,7 +1533,8 @@
               "selector": "fn all_membership_actions_share_receipts_across_mcp_native_http_and_public_sdks(",
               "assertion_id": "assert_eq!(added[\"participant\"][\"membership_epoch\"], 2)",
               "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_membership_control all_membership_actions_share_receipts_across_mcp_native_http_and_public_sdks -- --test-threads=1",
-              "coverage": "Identity appearances retain Conversation scope and membership epochs."
+              "coverage": "Identity appearances retain Conversation scope and membership epochs.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           },
           {
@@ -1535,7 +1546,8 @@
               "selector": "fn all_membership_actions_share_receipts_across_mcp_native_http_and_public_sdks(",
               "assertion_id": "A still-live history grant for epoch 1 must never transfer to epoch 2",
               "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_membership_control all_membership_actions_share_receipts_across_mcp_native_http_and_public_sdks -- --test-threads=1",
-              "coverage": "Removed/rejoined membership or another Conversation cannot reuse the old grant."
+              "coverage": "Removed/rejoined membership or another Conversation cannot reuse the old grant.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -1637,7 +1649,8 @@
               "selector": "fn public_sdk_native_rtp_publisher_routes_independently_decoded_audio_video_and_keeps_control_live(",
               "assertion_id": "SDK-produced AV must reach the independent subscribed peer",
               "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_canonical_runtime public_sdk_native_rtp_publisher_routes_independently_decoded_audio_video_and_keeps_control_live -- --test-threads=1",
-              "coverage": "Negotiate explicit media/data kinds, directions and eligible subscriptions."
+              "coverage": "Negotiate explicit media/data kinds, directions and eligible subscriptions.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           },
           {
@@ -1649,7 +1662,8 @@
               "selector": "fn stale_participant_revision_cannot_extend_an_audio_selection_to_a_new_camera(",
               "assertion_id": "assert!(!negotiation.streams.iter().any(|s| s.id.as_str() == CAMERA))",
               "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test behaviour_session_future stale_participant_revision_cannot_extend_an_audio_selection_to_a_new_camera -- --test-threads=1",
-              "coverage": "Stale revision cannot expand an audio-only subscription."
+              "coverage": "Stale revision cannot expand an audio-only subscription.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -1706,7 +1720,8 @@
               "selector": "def test_new_product_registration_requires_classification(",
               "assertion_id": "unreviewed .*'message.purge'",
               "command": "python3 -m unittest discover -s scripts/tests -p test_orchestration_entries.py -k test_new_product_registration_requires_classification",
-              "coverage": "Unregistered HTTP/UCTP/SDK/task/admin/timer/provider mutation fails the wiring check."
+              "coverage": "Unregistered HTTP/UCTP/SDK/task/admin/timer/provider mutation fails the wiring check.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -1895,7 +1910,8 @@
               "selector": "fn production_paused_private_replacement_refusal_never_falls_back_to_public_media(",
               "assertion_id": "actual private ancestry must definitively refuse public continuation",
               "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_canonical_runtime canonical_native_connections::consultation::groups::replacement::activation::private_continuation::production_paused_private_replacement_refusal_never_falls_back_to_public_media -- --exact --test-threads=1",
-              "coverage": "Private source ownership stays isolated during a paused replacement."
+              "coverage": "Private source ownership stays isolated during a paused replacement.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -1940,7 +1956,8 @@
               "selector": "fn addressed_binary_message_has_identical_receipt_and_private_history_across_current_facades(",
               "assertion_id": "assert_eq!(history.messages[0].body, \"AP9hAA==\")",
               "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_messages addressed_binary_message_has_identical_receipt_and_private_history_across_current_facades -- --test-threads=1",
-              "coverage": "Explicit application/octet-stream and base64 bytes survive authorized history."
+              "coverage": "Explicit application/octet-stream and base64 bytes survive authorized history.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           },
           {
@@ -1952,7 +1969,8 @@
               "selector": "fn malformed_sets_metadata_and_claimed_authority_are_rejected(",
               "assertion_id": "assert!(draft.normalize().is_err())",
               "command": "cargo test --locked --offline -p connect-protocol --lib malformed_sets_metadata_and_claimed_authority_are_rejected -- --test-threads=1",
-              "coverage": "Malformed MIME values, forged authority and duplicate attachment IDs are refused at normalization."
+              "coverage": "Malformed MIME values, forged authority and duplicate attachment IDs are refused at normalization.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -2179,7 +2197,8 @@
               "selector": "fn issued_links_upload_once_and_download_only_for_current_message_and_file_recipient(",
               "assertion_id": "assert_eq!(response.bytes().await.unwrap().as_ref(), b\"secret\")",
               "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_attachment_links issued_links_upload_once_and_download_only_for_current_message_and_file_recipient -- --test-threads=1",
-              "coverage": "Authenticated message and file recipient retrieves exactly the attached bytes."
+              "coverage": "Authenticated message and file recipient retrieves exactly the attached bytes.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           },
           {
@@ -2191,7 +2210,8 @@
               "selector": "fn link_redemption_rechecks_revoked_file_share_even_while_message_remains_visible(",
               "assertion_id": "assert!(messages[0].attachments.is_empty())",
               "command": "cargo test --locked --offline -p connect-store --features test-support --test gate6_attachments link_redemption_rechecks_revoked_file_share_even_while_message_remains_visible -- --test-threads=1",
-              "coverage": "Revoking file access hides its reference even though the message remains visible."
+              "coverage": "Revoking file access hides its reference even though the message remains visible.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -2238,7 +2258,8 @@
               "selector": "fn signed_conversation_and_named_task_retain_the_original_file_and_bytes(",
               "assertion_id": "assert_eq!(STANDARD.decode(window.data).unwrap(), bytes)",
               "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_signed_artifact_task signed_conversation_and_named_task_retain_the_original_file_and_bytes -- --test-threads=1",
-              "coverage": "Named task and signed conversation share a file ID and retrieve its original bytes."
+              "coverage": "Named task and signed conversation share a file ID and retrieve its original bytes.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           },
           {
@@ -2250,7 +2271,8 @@
               "selector": "def test_foreign_url_cannot_replace_a_protected_download_reference(",
               "assertion_id": "self.assertEqual(rejected.exception.code, \"protocol\")",
               "command": "python3 -m unittest discover -s scripts/tests -p test_orchestration_profiles.py -k test_foreign_url_cannot_replace_a_protected_download_reference",
-              "coverage": "Python SDK decoder accepts signed relative references but refuses absolute URLs and foreign file scope."
+              "coverage": "Python SDK decoder accepts signed relative references but refuses absolute URLs and foreign file scope.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -2366,7 +2388,8 @@
               "assertion_id": "held file verification blocked fresh A/V and PLI repair",
               "command": "cargo test --locked --offline -p connect-server --features test-support --test gate6_video_feedback co_r022_file_work_on_the_media_owner_blocks_decoded_progress -- --ignored --test-threads=1",
               "coverage": "The file client deliberately retains the media owner. The same media operation must recover on release before the causal assertion fails.",
-              "prerequisites": "FFmpeg with libvpx. This intentional negative must fail only at the named assertion."
+              "prerequisites": "FFmpeg with libvpx. This intentional negative must fail only at the named assertion.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -2417,7 +2440,8 @@
               "selector": "fn wrong_attempt_receipt_preserves_original_uncertainty_and_exact_id_reconciliation(",
               "assertion_id": "assert_eq!(uncertain.observation.mutation_id, second)",
               "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test connector_template wrong_attempt_receipt_preserves_original_uncertainty_and_exact_id_reconciliation -- --test-threads=1",
-              "coverage": "Durable acceptance and provider reconciliation preserve the original mutation identity."
+              "coverage": "Durable acceptance and provider reconciliation preserve the original mutation identity.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           },
           {
@@ -2429,7 +2453,8 @@
               "selector": "fn wrong_attempt_receipt_preserves_original_uncertainty_and_exact_id_reconciliation(",
               "assertion_id": "assert_eq!(provider.effects(&second), 1)",
               "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test connector_template wrong_attempt_receipt_preserves_original_uncertainty_and_exact_id_reconciliation -- --test-threads=1",
-              "coverage": "A mismatched receipt keeps delivery uncertain and exact-ID reconciliation sends once."
+              "coverage": "A mismatched receipt keeps delivery uncertain and exact-ID reconciliation sends once.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -2475,7 +2500,8 @@
               "selector": "fn held_publication_cannot_block_a_handoff_in_another_conversation(",
               "assertion_id": "B did not finish with A's publication held",
               "command": "cargo test --locked --offline -p connect-service --features test-support,fault-injection --lib held_publication_cannot_block_a_handoff_in_another_conversation -- --test-threads=1",
-              "coverage": "At the real asynchronous effect boundary another Conversation completes before release."
+              "coverage": "At the real asynchronous effect boundary another Conversation completes before release.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           },
           {
@@ -2487,7 +2513,8 @@
               "selector": "fn held_publication_cannot_block_a_second_handoff_in_same_conversation(",
               "assertion_id": "B did not finish with A's publication held",
               "command": "cargo test --locked --offline -p connect-service --features test-support,fault-injection --lib held_publication_cannot_block_a_second_handoff_in_same_conversation -- --test-threads=1",
-              "coverage": "Same-Conversation sibling handoff has to finish with the first publication deliberately held."
+              "coverage": "Same-Conversation sibling handoff has to finish with the first publication deliberately held.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -2533,7 +2560,8 @@
               "selector": "fn established_route_keeps_its_epoch_under_sql_and_matching_metadata_writer(",
               "assertion_id": "assert_eq!(route.admit().unwrap(), origin.connection_id())",
               "command": "cargo test --locked --offline -p connect-store --features test-support --lib established_route_keeps_its_epoch_under_sql_and_matching_metadata_writer -- --test-threads=1",
-              "coverage": "The installed epoch and packet admissions make progress within a real SQLite writer lock. This probe does not measure decoded audio or video."
+              "coverage": "The installed epoch and packet admissions make progress within a real SQLite writer lock. This probe does not measure decoded audio or video.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           },
           {
@@ -2546,7 +2574,8 @@
               "assertion_id": "clocked audio not decoded",
               "command": "node --test --test-name-pattern '^admitted\\ audio\\ RTP\\ and\\ clock\\ reports\\ continue\\ while\\ control\\ status\\ is\\ held' sdk/tests/browser_media.test.mjs",
               "coverage": "The BrowserMediaPeer decoder callback must run while operation status is withheld. The encoder and transport are local doubles.",
-              "prerequisites": "Build the current TypeScript SDK in sdk/typescript before running the Node test."
+              "prerequisites": "Build the current TypeScript SDK in sdk/typescript before running the Node test.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -2603,7 +2632,8 @@
               "selector": "fn established_route_keeps_its_epoch_under_sql_and_matching_metadata_writer(",
               "assertion_id": "local direction/owner retirement fences queued packets",
               "command": "cargo test --locked --offline -p connect-store --features test-support --lib established_route_keeps_its_epoch_under_sql_and_matching_metadata_writer -- --test-threads=1",
-              "coverage": "Checks independent scope expansion and exact owner retirement after SQL exclusion."
+              "coverage": "Checks independent scope expansion and exact owner retirement after SQL exclusion.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -2648,7 +2678,8 @@
               "assertion_id": "assert.equal(ready,false)",
               "command": "node --test --test-name-pattern '^WSS\\ typed\\ media\\ offer\\ requests\\ no\\ devices\\ and\\ separates\\ signed\\ answer\\ acceptance\\ from\\ connected\\ local\\ readiness' sdk/tests/browser_sdk_webrtc.test.mjs",
               "coverage": "Public browser SDK separates WSS signaling from actual RTC readiness. This uses a controlled local peer.",
-              "prerequisites": "Build the current TypeScript SDK in sdk/typescript before running the Node test."
+              "prerequisites": "Build the current TypeScript SDK in sdk/typescript before running the Node test.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           },
           {
@@ -2705,7 +2736,8 @@
               "selector": "fn atomic_native_datagram_wait_does_not_retire_signed_control_peer(",
               "assertion_id": "assert!(client.connection.close_reason().is_none())",
               "command": "cargo test --locked --offline -p connect-client --features test-support --lib atomic_native_datagram_wait_does_not_retire_signed_control_peer -- --test-threads=1",
-              "coverage": "A native QUIC datagram timeout leaves the signed control response usable."
+              "coverage": "A native QUIC datagram timeout leaves the signed control response usable.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           },
           {
@@ -2718,7 +2750,8 @@
               "assertion_id": "the original audio crossed both directions while the control result was held",
               "command": "node --test --test-name-pattern '^admitted\\ audio\\ RTP\\ and\\ clock\\ reports\\ continue\\ while\\ control\\ status\\ is\\ held' sdk/tests/browser_media.test.mjs",
               "coverage": "The browser cannot queue datagrams behind an unfinished control result. Uses an instrumented channel.",
-              "prerequisites": "Build the current TypeScript SDK in sdk/typescript before running the Node test."
+              "prerequisites": "Build the current TypeScript SDK in sdk/typescript before running the Node test.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -2822,7 +2855,8 @@
               "assertion_id": "assert.ok(Math.abs(a.timestampUs-v.timestampUs)<=1)",
               "command": "node --test --test-name-pattern '^receive\\ reports\\ share\\ one\\ clock\\ across\\ audio/video\\ and\\ later\\ per\\-track\\ arrival\\ variation' sdk/tests/browser_source_clock.test.mjs",
               "coverage": "The browser receiver maps RTCP sender reports across rates and arrival offsets.",
-              "prerequisites": "Build the current TypeScript SDK in sdk/typescript before running the Node test."
+              "prerequisites": "Build the current TypeScript SDK in sdk/typescript before running the Node test.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           },
           {
@@ -2834,7 +2868,8 @@
               "selector": "fn native_wire_validator_refuses_malformed_clocks_without_rtp_fallback(",
               "assertion_id": "assert!(matches!(datagram(&invalid), Err(ClientError::Protocol)))",
               "command": "cargo test --locked --offline -p connect-client --features test-support --lib native_wire_validator_refuses_malformed_clocks_without_rtp_fallback -- --test-threads=1",
-              "coverage": "Rejects invalid native clock metadata before RTP fallback."
+              "coverage": "Rejects invalid native clock metadata before RTP fallback.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -2878,7 +2913,8 @@
               "selector": "fn production_owned_invitation_decisions_require_configured_human_consent_and_new_waiter(",
               "assertion_id": "assert_ne!(invitation.id(), previous.id())",
               "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_canonical_runtime production_owned_invitation_decisions_require_configured_human_consent_and_new_waiter -- --test-threads=1",
-              "coverage": "An owned invitation requires fresh human consent and a distinct waiter."
+              "coverage": "An owned invitation requires fresh human consent and a distinct waiter.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           },
           {
@@ -2948,7 +2984,8 @@
               "selector": "fn legacy_application_profile_cannot_dispatch_new_invitation_decisions(",
               "assertion_id": "\"unsupported-command\"",
               "command": "cargo test --locked --offline -p connect-service --features test-support,fault-injection --lib legacy_application_profile_cannot_dispatch_new_invitation_decisions -- --test-threads=1",
-              "coverage": "Legacy application dispatch cannot decide a pending invitation."
+              "coverage": "Legacy application dispatch cannot decide a pending invitation.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -3185,7 +3222,8 @@
               "selector": "fn full_and_oversized_queue_events_do_not_block_and_preserve_retained_lines(",
               "assertion_id": "Media diagnostics dropped_events=2",
               "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --lib full_and_oversized_queue_events_do_not_block_and_preserve_retained_lines -- --test-threads=1",
-              "coverage": "A blocked diagnostic sink and oversized events cannot block the next event producer."
+              "coverage": "A blocked diagnostic sink and oversized events cannot block the next event producer.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -3231,7 +3269,8 @@
               "selector": "fn fresh_admission_and_release_require_original_journal_state(",
               "assertion_id": "assert_eq!(record.state().await.unwrap_err(), OwnerError::Stale)",
               "command": "cargo test --locked --offline -p connect-service --features test-support,fault-injection --lib fresh_admission_and_release_require_original_journal_state -- --test-threads=1",
-              "coverage": "Admits the original journal owner and stops it only after matching settlement."
+              "coverage": "Admits the original journal owner and stops it only after matching settlement.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           },
           {
@@ -3243,7 +3282,8 @@
               "selector": "fn fresh_admission_and_release_require_original_journal_state(",
               "assertion_id": "assert!(matches!(result,Err(observed) if observed==error))",
               "command": "cargo test --locked --offline -p connect-service --features test-support,fault-injection --lib fresh_admission_and_release_require_original_journal_state -- --test-threads=1",
-              "coverage": "Rejects unknown or mismatched original commands at owner admission."
+              "coverage": "Rejects unknown or mismatched original commands at owner admission.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -3305,7 +3345,8 @@
               "assertion_id": "the initial Message stage was skipped",
               "command": "cargo test --locked --offline -p connect-installation-conformance --test orchestration_qualification co_r038_skipped_message_cannot_qualify_the_public_journey -- --ignored --test-threads=1",
               "coverage": "The same signed journey omits the initial send. The follow-up must be visible after Session End before the missing-stage assertion fails.",
-              "prerequisites": "Build this package alone. This intentional negative must fail only at the named assertion."
+              "prerequisites": "Build this package alone. This intentional negative must fail only at the named assertion.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -3351,7 +3392,8 @@
               "selector": "fn signed_selection_adds_receive_only_video_and_data_keeps_publication_and_receipt_binding_identity(",
               "assertion_id": "assert_eq!(data.parameters.direction, Direction::Recvonly)",
               "command": "cargo test --locked --offline -p connect-client --features test-support --lib signed_selection_adds_receive_only_video_and_data_keeps_publication_and_receipt_binding_identity -- --test-threads=1",
-              "coverage": "A signed SDK selection adds a receive-only data edge and receives camera RTP without losing local publication."
+              "coverage": "A signed SDK selection adds a receive-only data edge and receives camera RTP without losing local publication.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           },
           {
@@ -3409,7 +3451,8 @@
               "assertion_id": "actual Native OLD camera and retained native decoder advance through F/warm",
               "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_replacement_video co_r041_handoff_waits_for_candidate_video_keyframe -- --ignored --test-threads=1",
               "coverage": "A delayed candidate keyframe preserves old camera output.",
-              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE."
+              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE.",
+              "last_run": "Not run since the migration. The test is marked #[ignore], needs Firefox on Mac ARM64, and is in no confirming run; the Mac's one-thread run of the program on b8814ca5a left it ignored. This row is a binding, not a passed proof."
             }
           },
           {
@@ -3422,7 +3465,8 @@
               "assertion_id": "old Native retired while candidate decoder was held",
               "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_replacement_video co_r041_handoff_waits_for_candidate_audio -- --ignored --test-threads=1",
               "coverage": "Withheld candidate audio must leave the incumbent live.",
-              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE."
+              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE.",
+              "last_run": "Not run since the migration. The test is marked #[ignore], needs Firefox on Mac ARM64, and is in no confirming run; the Mac's one-thread run of the program on b8814ca5a left it ignored. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -3470,7 +3514,8 @@
               "assertion_id": "assert!(proof[\"readiness\"][\"audio\"][\"decoded_samples\"].as_u64().unwrap() >= 960)",
               "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_replacement_video co_r041_handoff_waits_for_candidate_audio -- --ignored --test-threads=1",
               "coverage": "Requires fresh receiver audio at the original candidate before selection.",
-              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE."
+              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE.",
+              "last_run": "Not run since the migration. The test is marked #[ignore], needs Firefox on Mac ARM64, and is in no confirming run; the Mac's one-thread run of the program on b8814ca5a left it ignored. This row is a binding, not a passed proof."
             }
           },
           {
@@ -3600,7 +3645,8 @@
               "assertion_id": "takeover ends the drain before the deadline",
               "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_replacement_video co_r043_signed_takeover_ends_old_receive_drain -- --ignored --test-threads=1",
               "coverage": "Original signed takeover with a live candidate ends the drain before the deadline.",
-              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE."
+              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE.",
+              "last_run": "Not run since the migration. The test is marked #[ignore], needs Firefox on Mac ARM64, and is in no confirming run; the Mac's one-thread run of the program on b8814ca5a left it ignored. This row is a binding, not a passed proof."
             }
           },
           {
@@ -3612,7 +3658,8 @@
               "selector": "async fn co_r043_old_receiver_drains_until_takeover_then_retires",
               "assertion_id": "no takeover before publication",
               "command": "cargo test --locked --offline --manifest-path .deps/rvoip/crates/foundation/rvoip-core/Cargo.toml --features test-support --lib co_r043_old_receiver_drains_until_takeover_then_retires -- --test-threads=1",
-              "coverage": "Lost release, repeated status or replay cannot renew drain or retire old receiver before publication."
+              "coverage": "Lost release, repeated status or replay cannot renew drain or retire old receiver before publication.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -3671,7 +3718,8 @@
               "assertion_id": "assert_eq!(before_ready[\"private_preview\"][\"public_draws\"], 0)",
               "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_replacement_video co_r041_handoff_waits_for_candidate_video_keyframe -- --ignored --test-threads=1",
               "coverage": "No candidate frames at the public output while still private.",
-              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE."
+              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE.",
+              "last_run": "Not run since the migration. The test is marked #[ignore], needs Firefox on Mac ARM64, and is in no confirming run; the Mac's one-thread run of the program on b8814ca5a left it ignored. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -3719,7 +3767,8 @@
               "assertion_id": "assert_eq!(rendered[\"same_warmed_element\"],true)",
               "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_replacement_video actual_native_old_to_firefox_webrtc_uses_original_signed_root_and_warmed_decoder -- --ignored --test-threads=1",
               "coverage": "The successor adopts its prepared decoder after the cut.",
-              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE."
+              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE.",
+              "last_run": "Not run since the migration. The test is marked #[ignore], needs Firefox on Mac ARM64, and is in no confirming run; the Mac's one-thread run of the program on b8814ca5a left it ignored. This row is a binding, not a passed proof."
             }
           },
           {
@@ -3779,7 +3828,8 @@
               "assertion_id": "retransmission has a fresh signed envelope identity",
               "command": "cargo test --locked --offline -p connect-server --features test-support --test gate6_replacement_video co_r046_lost_first_release_recovers_public_av_before_terminal_sql -- --ignored --test-threads=1",
               "coverage": "The original publication reaches the Firefox renderer after the first signed release is dropped under terminal write exclusion.",
-              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE."
+              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE.",
+              "last_run": "Not run since the migration. The test is marked #[ignore], needs Firefox on Mac ARM64, and is in no confirming run; the Mac's one-thread run of the program on b8814ca5a left it ignored. This row is a binding, not a passed proof."
             }
           },
           {
@@ -3792,7 +3842,8 @@
               "assertion_id": "assert_eq!(quiet[\"before\"], revoked[\"output_at_close\"])",
               "command": "cargo test --locked --offline -p connect-server --features test-support --test gate6_replacement_video co_r046_revoke_target_while_receiver_ack_is_in_flight -- --ignored --test-threads=1",
               "coverage": "Revocation in flight must stop playback for that generation while unrelated peers retain their bindings.",
-              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE."
+              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE.",
+              "last_run": "Not run since the migration. The test is marked #[ignore], needs Firefox on Mac ARM64, and is in no confirming run; the Mac's one-thread run of the program on b8814ca5a left it ignored. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -3839,7 +3890,8 @@
               "assertion_id": "a lost successor never restores the retired source",
               "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_replacement_video co_r047_target_lost_permanently_after_publication -- --ignored --test-threads=1",
               "coverage": "Original target-loss assertion. Port the retired connection query before qualifying this Firefox path.",
-              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE."
+              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE.",
+              "last_run": "Not run since the migration. The test is marked #[ignore], needs Firefox on Mac ARM64, and is in no confirming run; the Mac's one-thread run of the program on b8814ca5a left it ignored. This row is a binding, not a passed proof."
             }
           },
           {
@@ -3896,7 +3948,8 @@
               "selector": "fn python_and_typescript_sdks_use_verified_native_quic_and_share_http_receipts(",
               "assertion_id": "js.status.success()",
               "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test language_sdks python_and_typescript_sdks_use_verified_native_quic_and_share_http_receipts -- --test-threads=1",
-              "coverage": "Installed Python and Node clients exchange signed Native and HTTP receipts. Browser and Rust require their own integrated receipts."
+              "coverage": "Installed Python and Node clients exchange signed Native and HTTP receipts. Browser and Rust require their own integrated receipts.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           },
           {
@@ -3908,7 +3961,8 @@
               "selector": "fn legacy_application_profile_cannot_dispatch_new_invitation_decisions(",
               "assertion_id": "unsupported-command",
               "command": "cargo test --locked --offline -p connect-service --features test-support,fault-injection --lib legacy_application_profile_cannot_dispatch_new_invitation_decisions -- --test-threads=1",
-              "coverage": "The application profile cannot tunnel a canonical invitation decision."
+              "coverage": "The application profile cannot tunnel a canonical invitation decision.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -3954,7 +4008,8 @@
               "assertion_id": "assert!(proof[\"readiness\"][\"video\"][\"decoded_frames\"].as_u64().unwrap() > 0)",
               "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_replacement_video co_r041_handoff_waits_for_candidate_video_keyframe -- --ignored --test-threads=1",
               "coverage": "The prepared candidate reports decoded video before completion.",
-              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE."
+              "prerequisites": "Mac ARM64, rebuilt browser SDK, CONNECT_GATE6_NODE, CONNECT_GATE6_FIREFOX and CONNECT_PUPPETEER_MODULE.",
+              "last_run": "Not run since the migration. The test is marked #[ignore], needs Firefox on Mac ARM64, and is in no confirming run; the Mac's one-thread run of the program on b8814ca5a left it ignored. This row is a binding, not a passed proof."
             }
           },
           {
@@ -3967,7 +4022,8 @@
               "assertion_id": "assert.equal(finished,false)",
               "command": "node --test --test-name-pattern '^native\\ replacement\\ exposes\\ prepared\\ IO,\\ then\\ actual\\ decoder\\ output\\ drives\\ one\\ original\\ ready\\ continuation' sdk/tests/browser_replacement.test.mjs",
               "coverage": "The SDK must return a usable prepared handle before terminal completion. This unit fixture does not hold server SQL.",
-              "prerequisites": "Build the current TypeScript SDK in sdk/typescript before running the Node test."
+              "prerequisites": "Build the current TypeScript SDK in sdk/typescript before running the Node test.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -4012,7 +4068,8 @@
               "selector": "fn issued_links_upload_once_and_download_only_for_current_message_and_file_recipient(",
               "assertion_id": "assert_eq!(response.headers()[\"cache-control\"], \"no-store\")",
               "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test gate6_attachment_links issued_links_upload_once_and_download_only_for_current_message_and_file_recipient -- --test-threads=1",
-              "coverage": "Named attachment operations and authenticated retrieval on current interfaces."
+              "coverage": "Named attachment operations and authenticated retrieval on current interfaces.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           },
           {
@@ -4024,7 +4081,8 @@
               "selector": "fn malformed_audience_actor_payload_and_unsupported_delivery_modes_refuse_before_admission(",
               "assertion_id": "assert!(bad.validate().is_err(), \"{field}\")",
               "command": "cargo test --locked --offline -p connect-protocol --lib malformed_audience_actor_payload_and_unsupported_delivery_modes_refuse_before_admission -- --test-threads=1",
-              "coverage": "Native DataMessage rejects attachments, replies and unsupported delivery types at admission."
+              "coverage": "Native DataMessage rejects attachments, replies and unsupported delivery types at admission.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -4071,7 +4129,8 @@
               "selector": "fn public_sdk_current_signed_profile_connects_and_joins_through_both_configuration_entry_points(",
               "assertion_id": "client.close(options).await.unwrap()",
               "command": "cargo test --locked --offline -p connect-client --features test-support --lib public_sdk_current_signed_profile_connects_and_joins_through_both_configuration_entry_points -- --test-threads=1",
-              "coverage": "Current ALPN and signed envelope profile from both public SDK configurations."
+              "coverage": "Current ALPN and signed envelope profile from both public SDK configurations.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           },
           {
@@ -4083,7 +4142,8 @@
               "selector": "fn public_sdk_refuses_incompatible_server_alpn_envelopes_profiles_and_bindings_without_fallback(",
               "assertion_id": "incompatible server admitted",
               "command": "cargo test --locked --offline -p connect-client --features test-support --lib public_sdk_refuses_incompatible_server_alpn_envelopes_profiles_and_bindings_without_fallback -- --test-threads=1",
-              "coverage": "Unsupported profile is refused before effects; illustrative v1 slides cannot override current contract."
+              "coverage": "Unsupported profile is refused before effects; illustrative v1 slides cannot override current contract.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -4141,7 +4201,8 @@
               "selector": "def test_missing_model_route_is_detected_even_if_family_exists(",
               "assertion_id": "wrong semantic owner for message.send",
               "command": "python3 -m unittest discover -s scripts/tests -p test_orchestration_entries.py -k test_missing_model_route_is_detected_even_if_family_exists",
-              "coverage": "Schema recognition alone or one unregistered family cannot count as conformance."
+              "coverage": "Schema recognition alone or one unregistered family cannot count as conformance.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -4248,7 +4309,8 @@
               "selector": "def test_missing_clause(",
               "assertion_id": "Missing source clause",
               "command": "python3 -m unittest discover -s scripts/tests -p test_orchestration_contract_audit.py -k test_missing_clause",
-              "coverage": "Missing leaf obligation, silent renumbering or unsupported-as-pass classification fails coverage review."
+              "coverage": "Missing leaf obligation, silent renumbering or unsupported-as-pass classification fails coverage review.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -4298,7 +4360,8 @@
               "selector": "def test_codified_inputs_reject_unknown_event_without_state_change(",
               "assertion_id": "Unregistered event",
               "command": "python3 -m unittest discover -s scripts/tests -p test_orchestration_model.py -k test_codified_inputs_reject_unknown_event_without_state_change",
-              "coverage": "Rejects native RTP packet dispatch as a chart event."
+              "coverage": "Rejects native RTP packet dispatch as a chart event.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -4336,7 +4399,8 @@
               "selector": "def test_render_is_deterministic_and_keeps_all_requirements(",
               "assertion_id": "self.assertEqual(result, checker.render(copy.deepcopy(self.data)))",
               "command": "python3 -m unittest discover -s scripts/tests -p test_orchestration_verification.py -k test_render_is_deterministic_and_keeps_all_requirements",
-              "coverage": "Track exact contract, model and source versions; generated view derives from one ledger."
+              "coverage": "Track exact contract, model and source versions; generated view derives from one ledger.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           },
           {
@@ -4348,7 +4412,8 @@
               "selector": "def test_stale_input_rejected(",
               "assertion_id": "Stale relevant evidence inputs",
               "command": "python3 -m unittest discover -s scripts/tests -p test_orchestration_verification.py -k test_stale_input_rejected",
-              "coverage": "Changed relevant input invalidates old evidence; a matching function name alone cannot mark verified."
+              "coverage": "Changed relevant input invalidates old evidence; a matching function name alone cannot mark verified.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -4406,7 +4471,8 @@
               "selector": "fn held_publication_cannot_block_a_second_handoff_in_same_conversation(",
               "assertion_id": "B's applied witness cannot publish A's route",
               "command": "cargo test --locked --offline -p connect-service --features test-support,fault-injection --lib held_publication_cannot_block_a_second_handoff_in_same_conversation -- --test-threads=1",
-              "coverage": "Crossed physical effect credentials cannot publish a different Session."
+              "coverage": "Crossed physical effect credentials cannot publish a different Session.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -4456,7 +4522,8 @@
               "selector": "def test_orphan_plan_entry_requires_an_installed_registration(",
               "assertion_id": "missing .*'message.send'",
               "command": "python3 -m unittest discover -s scripts/tests -p test_orchestration_entries.py -k test_orphan_plan_entry_requires_an_installed_registration",
-              "coverage": "Add an orphan ingress or remove its requirement; validation fails in either direction."
+              "coverage": "Add an orphan ingress or remove its requirement; validation fails in either direction.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -4506,7 +4573,8 @@
               "selector": "def test_unrelated_failure_cannot_satisfy_counterexample(",
               "assertion_id": "Wrong causal assertion",
               "command": "python3 -m unittest discover -s scripts/tests -p test_orchestration_verification.py -k test_unrelated_failure_cannot_satisfy_counterexample",
-              "coverage": "Startup failure, skipped check or generated self-oracle cannot close a behavioral requirement."
+              "coverage": "Startup failure, skipped check or generated self-oracle cannot close a behavioral requirement.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -4551,7 +4619,8 @@
               "selector": "fn ephemeral_bootstrap_shares_one_journal_and_restarts_without_any_prior_state(",
               "assertion_id": "assert_ne!(journal.installation_id(), installation)",
               "command": "cargo test --locked --offline -p connect-service --features test-support,fault-injection --lib ephemeral_bootstrap_shares_one_journal_and_restarts_without_any_prior_state -- --test-threads=1",
-              "coverage": "Ephemeral mode restarts with a new installation and no prior session authority."
+              "coverage": "Ephemeral mode restarts with a new installation and no prior session authority.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           },
           {
@@ -4563,7 +4632,8 @@
               "selector": "fn canonical_ephemeral_state_is_lost_after_abrupt_process_exit(",
               "assertion_id": "assert!(next.store.authenticate(&first.credential).is_err())",
               "command": "cargo test --locked --offline -p connect-server --features test-support,fault-injection --test ephemeral_canonical canonical_ephemeral_state_is_lost_after_abrupt_process_exit -- --test-threads=1",
-              "coverage": "An abruptly terminated ephemeral server cannot resume credentials or durable history."
+              "coverage": "An abruptly terminated ephemeral server cannot resume credentials or durable history.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -4610,7 +4680,8 @@
               "assertion_id": "assert.deepEqual([...snapshot.features],expected)",
               "command": "node --test --test-name-pattern '^browser\\ capability\\ support' sdk/tests/browser_sdk_capabilities.test.mjs",
               "coverage": "The two physical browser paths declare only their supported local features.",
-              "prerequisites": "Build the current TypeScript SDK in sdk/typescript before running the Node test."
+              "prerequisites": "Build the current TypeScript SDK in sdk/typescript before running the Node test.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           },
           {
@@ -4623,7 +4694,8 @@
               "assertion_id": "assert.equal(f.sent.length,before);assert.deepEqual(counts(),count)",
               "command": "node --test --test-name-pattern '^browser\\ capability\\ support' sdk/tests/browser_sdk_capabilities.test.mjs",
               "coverage": "Unsupported delivery and media claims are refused without sending any control frame.",
-              "prerequisites": "Build the current TypeScript SDK in sdk/typescript before running the Node test."
+              "prerequisites": "Build the current TypeScript SDK in sdk/typescript before running the Node test.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -4671,7 +4743,8 @@
               "selector": "def test_failure_pair_needs_both_outcomes_on_the_same_profile(",
               "assertion_id": "self.assertIn(missing, checker.failure_coverage(self.data))",
               "command": "python3 -m unittest discover -s scripts/tests -p test_orchestration_verification.py -k test_failure_pair_needs_both_outcomes_on_the_same_profile",
-              "coverage": "An unmatched profile or a component-only result cannot supply the counterexample leg."
+              "coverage": "An unmatched profile or a component-only result cannot supply the counterexample leg.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -4719,7 +4792,8 @@
               "selector": "def test_false_gate_completion_rejected(",
               "assertion_id": "Gate impact needs exact acceptance IDs and review",
               "command": "python3 -m unittest discover -s scripts/tests -p test_orchestration_verification.py -k test_false_gate_completion_rejected",
-              "coverage": "Historical passes or a green local matrix cannot imply carrier scale, HA or unauthorized provider qualification."
+              "coverage": "Historical passes or a green local matrix cannot imply carrier scale, HA or unauthorized provider qualification.",
+              "last_run": "Not run since the migration. No confirming run executed this test; the last one (7cec7255b) did not name it. This row is a binding, not a passed proof."
             }
           }
         ],
@@ -11864,7 +11938,7 @@
     "alignment_status": "53 tracked findings. 53 corrected at source. 0 remain open, including 0 P1s. No gate change.",
     "validation_plan": "connect-journal-validation-plan.md",
     "validation_requirements": "connect-action-expectations.json",
-    "validation_requirements_sha256": "88957bed1b0ca37c3fa485b563723f227f77f317b92aaa988561cc08090389b9",
+    "validation_requirements_sha256": "178634da3f12f20ecf41fb2d08abc16b6c806be13a934d6908fbb5f0fb16334a",
     "checkpoint_view": "connect-contract-master.html#checkpoints",
     "checkpoint_source": "connect-journal-checkpoints.json",
     "checkpoint_export": "connect-journal-checkpoints.csv",

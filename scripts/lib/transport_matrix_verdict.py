@@ -96,7 +96,7 @@ def native_late_controls_verified(report):
         and "revoked-primary-device-refuses-while-independent-replacement-and-other-devices-remain-usable" in report.get("checks", []))
 
 
-def evaluate_cell(cell, report, report_sha256, *, environment, revision):
+def evaluate_cell(cell, report, report_sha256, *, environment, revision, server_logs=()):
     """Evaluate all 12 native / 14 browser requirements, without short circuit."""
     from .transport_matrix_execution import browser_selection_verified, browser_resource_plateau_verified, browser_renderer_drain
     from .matrix_idle import idle_verdict
@@ -104,6 +104,7 @@ def evaluate_cell(cell, report, report_sha256, *, environment, revision):
     from .matrix_plateau import plateau_verdict
     from .native_programme_profile import PROFILE
     from .native_matrix_authority import authority_verdict
+    from .calls_started import calls_started, reads_refused
 
     if not re.fullmatch(r"[0-9a-f]{64}", report_sha256):
         raise ValueError("An original report digest is required")
@@ -194,6 +195,12 @@ def evaluate_cell(cell, report, report_sha256, *, environment, revision):
             and abs(c["original_cycle_budget"].get("deadline_ms", -1) - c["original_cycle_budget"].get("started_ms", -1) - 210000) <= .001
             and c["original_cycle_budget"].get("started_ms", -1) < c["original_cycle_budget"].get("finished_ms", -1) < c["original_cycle_budget"].get("deadline_ms", -1)
             for c in cycles)
+    # Media alone does not show a call: each of the two must have started for
+    # everybody in it, in every cycle, before a device was asked to move.
+    starts = ([c.get("programme", {}).get("calls_started") for c in cycles] if browser
+              else report.get("calls_started") or [])
+    workload = (workload and len(starts) == (3 if plateau else 1) and all(map(calls_started, starts))
+                and not reads_refused(report))
     record("declared-concurrent-workload", bool(observation), workload, "browser_observation" if browser else "conversation_control")
     capture = report.get("packet_capture", {})
     record("actual-private-packet-capture", bool(capture), capture.get("observed") is True
@@ -270,6 +277,12 @@ def evaluate_cell(cell, report, report_sha256, *, environment, revision):
     cell["verifier"] = dict(format="connect/g6-058-cell-verdict/1", required=len(required),
         evaluated=len(outcomes), report_sha256=report_sha256, integrity=integrity,
         producer_outcome=producer)
+    # Read by people, judged by nothing: what each move cost in picture, and every read the server refused.
+    from .calls_started import moves_made, picture_holes, refused_read_records, silences
+    from .server_log_records import records as server_log_records
+    cell["move_records"] = dict(picture_holes=picture_holes(report), refused_reads=reads_refused(report),
+        refused_read_records=refused_read_records(report), silences=silences(report), moves=moves_made(report),
+        server=server_log_records(server_logs))
     failures = [observation.get("failure", {}), *programme.get("failures", [])]
     cell["library_gaps"] = [dict(kind=f.get("kind"), problem=f.get("problem"),
         stage=f.get("stage", "device-replacement"), report_sha256=report_sha256)

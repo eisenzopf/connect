@@ -1152,15 +1152,24 @@ async fn production_native_admissions_keep_equal_owner_scoped_operation_ids_dist
         sh,
         th,
     } = setup_operations("same-native-operation", "same-native-operation").await;
-    let c = rusqlite::Connection::open(&f.config.database).unwrap();
-    let rows = c.prepare("SELECT record_id,state FROM operations WHERE operation_id='same-native-operation' ORDER BY record_id").unwrap()
-        .query_map([], |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?))).unwrap()
-        .collect::<std::result::Result<Vec<_>, _>>().unwrap();
-    assert_eq!(rows.len(), 2);
-    assert_ne!(rows[0].0, rows[1].0);
-    assert!(rows.iter().all(|r| r.1 == "completed"));
-    assert_eq!(c.query_row("SELECT COUNT(*) FROM operation_effects e JOIN operations o ON e.operation_record_id=o.record_id WHERE o.operation_id='same-native-operation' AND e.state='confirmed'", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
-    drop(c);
+    // Each owner reads its own completed operation under the shared name,
+    // and the two are different records.
+    let status_scope = CommandScope {
+        conversation_id: Some(cid.clone()),
+        session_id: Some("native-session".into()),
+        ..Default::default()
+    };
+    let mut records = Vec::new();
+    for client in &mut clients {
+        let record = client
+            .operation_get("same-native-operation", status_scope.clone())
+            .await
+            .unwrap();
+        assert_eq!(serde_json::to_value(record.state).unwrap(), "completed");
+        records.push(record.record_id.unwrap());
+    }
+    assert_eq!(records.len(), 2);
+    assert_ne!(records[0], records[1]);
     assert_audio_reaches_other_participant(&mut clients, sh, &[th], 801).await;
     clients.swap(0, 1);
     assert_audio_reaches_other_participant(&mut clients, th, &[sh], 802).await;

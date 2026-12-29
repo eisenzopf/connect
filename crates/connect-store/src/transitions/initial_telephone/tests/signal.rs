@@ -1,6 +1,5 @@
 //! Controlled Store boundaries only; no SIP/native delivery is inferred.
 use super::*;
-use crate::changed_rows::Changed as _;
 use InitialTelephoneSignalDirection::{FromTelephone, ToTelephone};
 mod audience_origin;
 
@@ -137,37 +136,56 @@ fn initial_signal_retains_current_authority_only_for_its_bounded_read() {
         .is_err());
 }
 
+/// Each loss is made the way the product makes it. The tables that once
+/// held these facts are gone, so SQL has no row to change.
 #[test]
 fn initial_signal_rechecks_physical_endpoint_route_and_participant_lifetime() {
     for fault in [
         "device",
         "endpoint",
-        "generation",
-        "runtime",
-        "connection",
         "route",
         "member",
         "presence",
-        "session",
-        "audience",
+        "connection",
     ] {
         let f = Fixture::new();
-        let origin = connected(&f);
-        let c = change_connection(&f, if fault == "route" { &[0] } else { &[1] }, true);
+        let signal = Arc::new(f.signal());
+        let origin = connect(&f, &signal);
+        for direction in [FromTelephone, ToTelephone] {
+            assert!(
+                f.store
+                    .try_initial_telephone_signal_read(origin.clone(), direction)
+                    .is_ok(),
+                "{fault} {direction:?} before"
+            );
+        }
         match fault {
-            "device" => c.execute("UPDATE devices SET revoked=1 WHERE id='initial-phone-device'", []),
-            "endpoint" => c.execute("UPDATE endpoints SET revision=revision+1 WHERE id='initial-phone'", []),
-            "generation" => c.execute("UPDATE connections SET generation=generation+1 WHERE id=?1", [origin.connection_id()]),
-            "runtime" => c.execute("UPDATE connections SET observed_runtime_id='another-runtime' WHERE id=?1", [origin.connection_id()]),
-            "connection" => c.execute("UPDATE connections SET state='preparing' WHERE id=?1", [origin.connection_id()]),
-            "route" => c.execute("UPDATE credentials SET operations='[]' WHERE id=?1", [&f.policy.route_credential_id]),
-            "member" => c.execute("UPDATE participants SET active=0 WHERE participant_id=?1", [&f.parts[1]]),
-            "presence" => c.execute("UPDATE session_participants SET state='left' WHERE session_id=?1 AND participant_id=?2", params![f.request.session_id, f.parts[1]]),
-            "session" => c.execute("UPDATE sessions SET state='ended' WHERE id=?1", [&f.request.session_id]),
-            "audience" => c.execute("UPDATE credentials SET recipients='[]' WHERE id=?1", [&f.keys[1]]),
+            "device" => {
+                f.store
+                    .execute_provisioning(
+                        &f.keys[0],
+                        connect_protocol::provisioning::ProvisioningCommand::RevokeDevice {
+                            operation_id: "revoke-phone-device".into(),
+                            device_id: "device-initial-phone".into(),
+                            expected_revision: 0,
+                        },
+                    )
+                    .unwrap();
+            }
+            "endpoint" => crate::provisioning::endpoint_fixture::withdraw(
+                &f.store,
+                &f.keys[0],
+                &f.policy.endpoint_id,
+            ),
+            "route" => narrow(&f, &f.policy.route_credential_id, &[]),
+            "member" => f.remove_phone(),
+            "presence" => f.publish_phone(|member| member.state = "left".into()),
+            "connection" => f
+                .store
+                .settle_initial_telephone_cleanup(&signal, &AbsentFixture(true))
+                .unwrap(),
             _ => unreachable!(),
-        }.unwrap();
-        drop(c);
+        }
         for direction in [FromTelephone, ToTelephone] {
             assert!(
                 f.store
@@ -314,7 +332,7 @@ fn initial_sip_audience_captured_revision_never_revives_retired_or_overwrites_ne
     let capture = |binding: &serde_json::Value, runtime: &str, previous, next| {
         crate::runtime_membership::topology::attempts::media::capture(
             &f.store.connection().unwrap(),
-            "session",
+            &f.request.session_id,
             binding,
             runtime,
             previous,

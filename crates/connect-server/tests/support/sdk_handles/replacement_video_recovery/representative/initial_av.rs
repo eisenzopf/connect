@@ -1,6 +1,7 @@
 //! Initial ordinary AV selection under the exact prepared-subscription SQL boundaries.
 //! Six signed ordinary connections/four identities/two Sessions; no handoff or matrix qualification.
 use super::*;
+use super::super::super::journal_attempts;
 use connect_store::{AuthorityMode, AuthorityScope, AuthorityWait};
 use futures_util::FutureExt;
 use std::panic::AssertUnwindSafe;
@@ -24,25 +25,6 @@ fn av_selection(index: usize) -> NonEmpty<StreamSelector> {
         rest: vec![StreamSelector::Stream(
             format!("representative-video-{source}").parse().unwrap(),
         )],
-    }
-}
-async fn reached(
-    probe: &connect_service::RegistryProbe,
-    expected: usize,
-    until: Instant,
-) -> TestResult<()> {
-    loop {
-        let n = probe.load(Ordering::Acquire);
-        if n == expected {
-            return Ok(());
-        }
-        if n > expected || Instant::now() >= until {
-            return Err(format!("original AV boundary expected={expected} actual={n}").into());
-        }
-        tokio::select! {
-            _ = tokio::time::sleep_until(until) => {}
-            _ = probe.changed_from(n) => {}
-        }
     }
 }
 async fn decoded(
@@ -69,61 +51,33 @@ async fn decoded(
     .await
     .expect("same original current Opus PCM and genuine fragmented VP8 decode must advance");
 }
-fn offers(f: &Fixture) -> TestResult<Vec<(String, String, String, u64, u64, String)>> {
+/// The six offers as the durable journal holds them: each accepted once,
+/// issued once and answered once by that issue's success.
+fn offers(f: &Fixture) -> TestResult<Vec<journal_attempts::Attempt>> {
     f.server.store.with_committed_sql_reader_for_test(|sql| {
-    let mut q=sql.prepare("SELECT o.operation_id,o.record_id,e.id,e.attempt,e.submission_generation,e.state FROM operations o JOIN operation_effects e ON e.operation_record_id=o.record_id WHERE o.command_type='connection.offer' AND o.operation_id LIKE 'representative-offer-%' ORDER BY o.operation_id")?;
-    let rows: Vec<(String, String, String, u64, u64, String)> = q
-        .query_map([], |r| {
-            Ok((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    assert_eq!(rows.len(), 6);
-    for r in &rows {
-        assert_eq!((r.3, r.4, r.5.as_str()), (1, 1, "confirmed"));
-    }
+        let rows = journal_attempts::attempts(sql, "representative-offer-%")?;
+        assert_eq!(rows.len(), 6);
+        for r in &rows {
+            assert_eq!(r.command, "ConnectionOffer");
+            assert!(r.succeeded_once(), "{r:?}");
+        }
         Ok(rows)
     })?
 }
-fn original_attempt(f: &Fixture) -> TestResult<(String, String, String, i64, u64, u64)> {
-    f.server.store.with_committed_sql_reader_for_test(|sql| {
-    let row:(String,String,String,i64,u64,u64)=sql.query_row("SELECT o.record_id,n.attempt_id,n.effect_id,o.expires_at,e.attempt,e.submission_generation FROM operations o JOIN native_stream_operations n ON n.operation_record_id=o.record_id JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id WHERE o.operation_id=?1 AND o.command_type='stream.subscribe' AND n.effect_started=1 AND e.provider='native-stream' AND e.state='submitting' AND e.observation_json IS NULL AND o.state='preparing' AND o.result_json IS NULL",[OPERATION],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)))?;
-    assert_eq!((row.4, row.5), (1, 1));
-        Ok(row)
-    })?
+/// A real hold owned by a blocking worker. Dropping it releases the worker.
+struct Hold {
+    entered: Instant,
+    release: Option<oneshot::Sender<()>>,
+    worker: Option<tokio::task::JoinHandle<connect_protocol::Result<()>>>,
 }
-
-/// The two real blockers always release and join. The future awaiting the SAME
-/// SDK mutation is never dropped to cancel or recreate its prepared handle.
-async fn faults(
-    f: &Fixture,
-    cid: &str,
-    unrelated: Option<&str>,
-    admission: Arc<connect_service::RegistryProbe>,
-    scene: Arc<connect_service::RegistryProbe>,
-    progress: &[SharedProgress],
-    masters: &[programme::Source],
-    require_established_continuity: bool,
-    until: Instant,
-) -> TestResult<()> {
-    let mut release = None;
-    let mut worker = None;
-    let result = AssertUnwindSafe(async {
-        reached(&admission, 1, until).await?;
-        let original = original_attempt(f)?;
-        let before_offers = offers(f)?;
+impl Hold {
+    /// The matching conversation's Writer.
+    async fn writer(f: &Fixture, cid: &str, until: Instant) -> TestResult<Self> {
         let store = f.server.store.clone();
         let cid = cid.to_owned();
         let (entered_tx, entered_rx) = oneshot::channel();
-        let (release_tx, release_rx) = oneshot::channel();
-        release = Some(release_tx);
-        worker = Some(tokio::task::spawn_blocking(move || {
+        let (release, release_rx) = oneshot::channel();
+        let worker = tokio::task::spawn_blocking(move || {
             let guard = store.acquire_authority(
                 &[AuthorityScope::conversation(&cid, AuthorityMode::Write)?],
                 &AuthorityWait::new(until.saturating_duration_since(Instant::now())),
@@ -132,42 +86,29 @@ async fn faults(
             let _ = release_rx.blocking_recv();
             drop(guard);
             connect_protocol::Result::Ok(())
-        }));
-        let writer_entered = timeout_at(until, entered_rx).await??;
-        admission.store(2, Ordering::Release);
-        reached(&admission, 3, until).await?;
-        if require_established_continuity {
-            established::verify_held_matching_writer(progress, masters, writer_entered, until).await;
-        }
-        release
-            .take()
-            .unwrap()
-            .send(())
-            .map_err(|_| "original scoped AV Writer ended early")?;
-        worker.take().unwrap().await??;
-        // A real Writer may invalidate old packet epochs. Prove the SAME old
-        // owners resume current real media, rather than reviving an old grant.
-        let after_writer = clone_progress(progress);
-        for &i in &OLD {
-            masters[SOURCE_FOR_RECEIVER[i]]
-                .force_key
-                .store(true, Ordering::Release);
-        }
-        decoded(progress, &OLD, Some(&after_writer), until).await;
-        reached(&scene, 1, until).await?;
+        });
+        let entered = timeout_at(until, entered_rx).await??;
+        Ok(Self { entered, release: Some(release), worker: Some(worker) })
+    }
+    /// The Store's SQL: its primary connection in a durable installation,
+    /// an exclusive transaction in an ephemeral one. An ephemeral
+    /// installation also holds an unrelated conversation's Writer.
+    async fn sql(f: &Fixture, unrelated: Option<&str>, until: Instant) -> TestResult<Self> {
         let store = f.server.store.clone();
-        let (entered_tx, entered_rx) = oneshot::channel();
-        let (release_tx, release_rx) = oneshot::channel();
-        release = Some(release_tx);
         let ephemeral = store.is_ephemeral();
-        let unrelated_writer = unrelated.map(str::to_owned);
-        worker = Some(tokio::task::spawn_blocking(move || {
-            // The existing same-conversation Writer above invalidates its own
-            // affected epoch. This independent Writer must stay disjoint while
-            // SQLite is also actively excluded.
-            let _writer = unrelated_writer.as_deref().map(|cid| {
-                store.try_acquire_authority(&[AuthorityScope::conversation(cid, AuthorityMode::Write)?])
-            }).transpose()?;
+        let unrelated = unrelated.map(str::to_owned);
+        let (entered_tx, entered_rx) = oneshot::channel();
+        let (release, release_rx) = oneshot::channel();
+        let worker = tokio::task::spawn_blocking(move || {
+            let _writer = unrelated
+                .as_deref()
+                .map(|cid| {
+                    store.try_acquire_authority(&[AuthorityScope::conversation(
+                        cid,
+                        AuthorityMode::Write,
+                    )?])
+                })
+                .transpose()?;
             let hold = || {
                 let _ = entered_tx.send(Instant::now());
                 let _ = release_rx.blocking_recv();
@@ -177,96 +118,212 @@ async fn faults(
             } else {
                 store.with_primary_sql_held_for_test(hold)
             }
-        }));
-        let sql_entered=timeout_at(until, entered_rx).await??;
-        if let Some(cid) = unrelated {
-            let read = AuthorityScope::conversation(cid, AuthorityMode::Read)?;
-            assert!(f.server.store.try_acquire_authority(&[read]).is_err(),
-                "unrelated signalling Writer was no longer held");
-        }
-        let before_sql = clone_progress(progress);
-        // These are temporary metadata-only subscriptions to the SAME already
-        // running codec masters. No source, encoder or packet owner is recreated.
-        let mut samples=OLD.iter().map(|&i|(i,masters[SOURCE_FOR_RECEIVER[i]].subscribe())).collect::<Vec<_>>();
-        let mut watermarks=Vec::new();
-        for (index,reader) in &mut samples {
-            loop {
-                let sample=timeout_at(until,reader.recv()).await??;
-                if sample.video && sample.captured>=sql_entered {
-                    // The actual original publisher uses this exact formula;
-                    // no handoff/RTP wrap occurs in this bounded initial case.
-                    watermarks.push((*index,sample.index.checked_mul(3000).unwrap()));
-                    break;
-                }
-            }
-        }
-        drop(samples);
-        scene.store(2, Ordering::Release);
-        reached(&scene, 3, until).await?;
-        // The actual failed factory has returned and exact fresh Weak custody
-        // is gone. Independent already-owned media must still decode while SQL
-        // remains excluded; it supplies no replacement/current command grant.
-        timeout_at(until,async {
-            loop {
-                let advanced=watermarks.iter().all(|&(i,timestamp)| {
-                    let p=progress[i].lock().unwrap();
-                    fresh(&p) && p.frames>before_sql[i].frames && p.audio_samples>before_sql[i].audio_samples
-                        && p.timestamp.is_some_and(|observed|observed>=timestamp)
-                });
-                if advanced {break;}tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        }).await.expect("original video captured AFTER actual SQL exclusion must decode while that SQL owner remains held");
-        eprintln!(
-            "initial AV held-SQL decoded video capture watermarks={watermarks:?} disjoint_conversation_writer={}; audio proof is PCM advance only, not source-quantum attribution",
-            unrelated.is_some()
-        );
-        if !ephemeral {
-            assert_eq!(original_attempt(f)?, original);
-            assert_eq!(offers(f)?, before_offers);
-        }
-        release
+        });
+        let entered = timeout_at(until, entered_rx).await??;
+        Ok(Self { entered, release: Some(release), worker: Some(worker) })
+    }
+    async fn release(mut self) -> TestResult<()> {
+        self.release
             .take()
             .unwrap()
             .send(())
-            .map_err(|_| "original AV SQL owner ended early")?;
-        worker.take().unwrap().await??;
-        reached(&scene, 4, until).await?;
-        assert_eq!(admission.load(Ordering::Acquire), 4);
-        assert_eq!(offers(f)?, before_offers);
-        assert!(Instant::now() < until);
-        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
-    })
-    .catch_unwind()
-    .await;
-    drop(release.take());
-    let joined: TestResult<()> = if let Some(worker) = worker.take() {
-        match worker.await {
-            Ok(r) => r.map_err(Into::into),
-            Err(e) => Err(e.into()),
-        }
-    } else {
+            .map_err(|_| "a held owner ended early")?;
+        self.worker.take().unwrap().await??;
         Ok(())
-    };
-    match result {
-        Err(p) => {
-            if let Err(e) = joined {
-                eprintln!("secondary original AV blocker join failure: {e}");
-            }
-            std::panic::resume_unwind(p)
-        }
-        Ok(Err(e)) => {
-            if let Err(j) = joined {
-                eprintln!("secondary original AV blocker join failure: {j}");
-            }
-            Err(e)
-        }
-        Ok(Ok(())) => {
-            joined?;
-            Ok(())
-        }
     }
 }
 
+/// The selection named OPERATION as the durable journal holds it now.
+fn selection(f: &Fixture) -> TestResult<Vec<journal_attempts::Attempt>> {
+    Ok(f.server
+        .store
+        .with_committed_sql_reader_for_test(|sql| journal_attempts::attempts(sql, OPERATION))??)
+}
+
+/// Video captured after `since` decodes on the established routes.
+async fn decodes_video_captured_after(
+    progress: &[SharedProgress],
+    masters: &[programme::Source],
+    since: Instant,
+    until: Instant,
+) -> TestResult<Vec<(usize, u32)>> {
+    let before = clone_progress(progress);
+    // Metadata-only subscriptions to the already running codec masters.
+    let mut samples = OLD
+        .iter()
+        .map(|&i| (i, masters[SOURCE_FOR_RECEIVER[i]].subscribe()))
+        .collect::<Vec<_>>();
+    let mut watermarks = Vec::new();
+    for (index, reader) in &mut samples {
+        loop {
+            let sample = timeout_at(until, reader.recv()).await??;
+            if sample.video && sample.captured >= since {
+                watermarks.push((*index, sample.index.checked_mul(3000).unwrap()));
+                break;
+            }
+        }
+    }
+    drop(samples);
+    timeout_at(until, async {
+        loop {
+            let advanced = watermarks.iter().all(|&(i, timestamp)| {
+                let p = progress[i].lock().unwrap();
+                fresh(&p)
+                    && p.frames > before[i].frames
+                    && p.audio_samples > before[i].audio_samples
+                    && p.timestamp.is_some_and(|observed| observed >= timestamp)
+            });
+            if advanced {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .map_err(|_| "video captured after the hold began must decode while the hold remains")?;
+    Ok(watermarks)
+}
+
+fn is_authority_refusal(error: &sdk::Error) -> bool {
+    error.problem.as_ref().is_some_and(|p| {
+        p.code == 503 && p.category == "authorization" && p.reason == "authority_unavailable"
+    })
+}
+
+/// One selection meets a held matching Writer and held SQL.
+///
+/// Waiting side (`refuse` false): the selection is sent while the Writer is
+/// held and stays unanswered with nothing accepted; the Writer is released
+/// inside the selection's bounded wait and the selection completes once.
+///
+/// Refused side (`refuse` true): the Writer is held past the bounded wait;
+/// the selection is refused with nothing accepted; after the release the
+/// same operation name is sent again and completes once.
+///
+/// In both, the selection that completes is in flight while SQL is held. A
+/// durable installation saves its facts through the journal's own writer
+/// and completes under the hold. An ephemeral installation keeps its
+/// journal in the memory database the exclusive transaction holds, so the
+/// selection completes after the release.
+#[allow(clippy::too_many_arguments)]
+async fn faults<S, D, T>(
+    f: &Fixture,
+    cid: &str,
+    unrelated: Option<&str>,
+    progress: &[SharedProgress],
+    masters: &[programme::Source],
+    require_established_continuity: bool,
+    refuse: bool,
+    until: Instant,
+    select: S,
+) -> TestResult<T>
+where
+    S: Fn() -> D,
+    D: std::future::Future<Output = Result<T, sdk::Error>>,
+{
+    let ephemeral = f.server.store.is_ephemeral();
+    let before_offers = offers(f)?;
+    assert!(selection(f)?.is_empty());
+    let writer = Hold::writer(f, cid, until).await?;
+    let mut pending = Box::pin(select());
+    let under_writer = clone_progress(progress);
+    if refuse {
+        let sent = Instant::now();
+        let refused = match timeout_at(until, &mut pending).await? {
+            Ok(_) => return Err("the selection completed while the matching Writer was held".into()),
+            Err(error) => error,
+        };
+        assert!(is_authority_refusal(&refused), "{refused:?}");
+        assert!(
+            writer.entered.elapsed() >= sent.elapsed() && sent.elapsed() >= Duration::from_secs(1),
+            "the refusal must follow the bounded wait under the held Writer"
+        );
+        assert!(selection(f)?.is_empty(), "a refused selection left a fact");
+        assert_eq!(offers(f)?, before_offers);
+        for &i in &OLD {
+            masters[SOURCE_FOR_RECEIVER[i]].force_key.store(true, Ordering::Release);
+        }
+        decoded(progress, &OLD, Some(&under_writer), until).await;
+    } else {
+        let observe = async {
+            if require_established_continuity {
+                established::verify_held_matching_writer(progress, masters, writer.entered, until)
+                    .await;
+            } else {
+                for &i in &OLD {
+                    masters[SOURCE_FOR_RECEIVER[i]].force_key.store(true, Ordering::Release);
+                }
+                decoded(progress, &OLD, Some(&under_writer), until).await;
+            }
+        };
+        tokio::select! { biased;
+            early = &mut pending => return Err(match early {
+                Ok(_) => "the selection completed while the matching Writer was held".into(),
+                Err(error) => format!("the selection's bounded wait ran out before the Writer was released: {error:?}"),
+            }.into()),
+            _ = observe => {}
+        }
+        assert!(selection(f)?.is_empty(), "the waiting selection was accepted under the held Writer");
+    }
+    let sql = Hold::sql(f, unrelated, until).await?;
+    if let Some(cid) = unrelated {
+        let read = AuthorityScope::conversation(cid, AuthorityMode::Read)?;
+        assert!(
+            f.server.store.try_acquire_authority(&[read]).is_err(),
+            "unrelated signalling Writer was no longer held"
+        );
+    }
+    if !refuse {
+        // Still unanswered and still nothing accepted at the release.
+        if let std::task::Poll::Ready(early) = futures_util::poll!(&mut pending) {
+            return Err(match early {
+                Ok(_) => "the selection completed while the matching Writer was held".to_owned(),
+                Err(error) => format!("the selection's bounded wait ran out before the Writer was released: {error:?}"),
+            }.into());
+        }
+    }
+    writer.release().await?;
+    if refuse {
+        // The same operation name again, now that the Writer is free.
+        pending = Box::pin(select());
+    }
+    let mut done = None;
+    // The journal worker opens each group with `BEGIN IMMEDIATE`
+    // (connect-durable worker_commit.rs, `begin`). The durable journal is its
+    // own file, so that statement does not meet the Store's held connection.
+    // The ephemeral journal shares the Store's memory database, so the same
+    // statement waits for the exclusive hold to end.
+    if !ephemeral {
+        done = Some(timeout_at(until, &mut pending).await??);
+        // Saved while the Store's primary SQL is still held.
+        let saved = selection(f)?;
+        assert_eq!(saved.len(), 1, "{saved:?}");
+        assert!(saved[0].succeeded_once(), "{saved:?}");
+        assert_eq!(offers(f)?, before_offers);
+    }
+    let watermarks = tokio::select! { biased;
+        early = &mut pending, if done.is_none() => return Err(match early {
+            Ok(_) => "an ephemeral selection completed while its SQL was held".to_owned(),
+            Err(error) => format!("the selection failed while SQL was held: {error:?}"),
+        }.into()),
+        marks = decodes_video_captured_after(progress, masters, sql.entered, until) => marks?,
+    };
+    eprintln!(
+        "initial AV held-SQL decoded video capture watermarks={watermarks:?} disjoint_conversation_writer={} refused_first={refuse}; audio proof is PCM advance only, not source-quantum attribution",
+        unrelated.is_some()
+    );
+    sql.release().await?;
+    let done = match done {
+        Some(done) => done,
+        None => timeout_at(until, &mut pending).await??,
+    };
+    let saved = selection(f)?;
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    assert!(saved[0].succeeded_once(), "{saved:?}");
+    assert_eq!(offers(f)?, before_offers);
+    assert!(Instant::now() < until);
+    Ok(done)
+}
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn signed_initial_six_source_av_subscription_releases_both_busy_boundaries_without_replaying_original(
 ) {
@@ -559,27 +616,25 @@ async fn initial_six_source_av(scenario: Scenario) {
         }
         decoded(&progress,&OLD,None,until).await;
         let before=clone_progress(&progress);let original_offers=offers(&f).unwrap();
-        let admission=f.server.service.arm_canonical_preparation_registry_probe_for_test(&format!("subscription-admission:{OPERATION}")).unwrap();
-        let scene=f.server.service.arm_canonical_preparation_registry_probe_for_test(&format!("subscription-scene:{OPERATION}")).unwrap();
         let revision=connections[TARGET].refresh(programme::request(until)).await.unwrap().stream_revision.unwrap();
-        let original=async {
+        let target=&connections[TARGET];
+        let select=move || async move {
             let mut options=mutation(OPERATION);options.request=programme::request(until);
-            let operation=connections[TARGET].subscribe(av_selection(TARGET),revision,options).await.unwrap();
+            let operation=target.subscribe(av_selection(TARGET),revision,options).await?;
             let reference=operation.reference_json();
-            let done=operation.wait(programme::request(until)).await.unwrap();
+            let done=operation.wait(programme::request(until)).await?;
             assert_eq!(done.snapshot.state,sdk::OperationState::Completed);
-            assert_eq!(done.value.connection.id(),connections[TARGET].id());
+            assert_eq!(done.value.connection.id(),target.id());
             assert_eq!(done.value.connection_generation,1);assert!(done.value.resources_changed);
             assert_eq!(done.value.stream_revision.get(),revision.get()+1);
             assert_eq!(operation.reference_json(),reference);
-            done
+            Ok::<_,sdk::Error>(done)
         };
-        let(control,held)=tokio::join!(AssertUnwindSafe(original).catch_unwind(),AssertUnwindSafe(faults(
+        let done=faults(
             &f, room.id().as_str(), unrelated.as_ref().map(|other| other.id().as_str()),
-            admission.clone(), scene.clone(), &progress, &masters, established, until,
-        )).catch_unwind());
-        let done=match control {Ok(done)=>done,Err(p)=>std::panic::resume_unwind(p)};
-        let held=match held {Ok(r)=>r,Err(p)=>std::panic::resume_unwind(p)};held.unwrap();
+            &progress, &masters, established, !established && !revoke, until, select,
+        ).await.unwrap();
+        let _=done;
         assert_eq!(offers(&f).unwrap(),original_offers);
         // This receiver follows the affected publisher. Its original decoder
         // still has to prove the prepared subscription before retirement.
@@ -592,17 +647,16 @@ async fn initial_six_source_av(scenario: Scenario) {
         masters[SOURCE_FOR_RECEIVER[TARGET]].force_key.store(true,Ordering::Release);
         decoded(&progress,&[0,2,TARGET],Some(&before),until).await;
         f.server.store.with_committed_sql_reader_for_test(|sql| {
-        // Native-stream records the captured outcome in operations.result_json
-        // and confirms its linked effect state; generic effect.observation_json
-        // is not this provider's outcome store. Require one actual CONFIRMED
-        // effect, exact native effect linkage, and the original closed attempt.
-        let row:(String,u64,String,u64,u64,u64,u64,u64,u64)=sql.query_row("SELECT o.record_id,COUNT(e.id),o.state,MAX(e.attempt),MAX(e.submission_generation),SUM(CASE WHEN e.provider='native-stream' AND e.state='confirmed' AND n.effect_id=e.id THEN 1 ELSE 0 END),c.generation,n.closed,n.effect_started FROM operations o JOIN operation_effects e ON e.operation_record_id=o.record_id JOIN native_stream_operations n ON n.operation_record_id=o.record_id JOIN connections c ON c.id=o.connection_id WHERE o.operation_id=?1 AND o.command_type='stream.subscribe'",[OPERATION],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?))).unwrap();
-        assert_eq!(done.snapshot.record_id.as_ref().unwrap().as_str(),row.0);
-        assert_eq!((row.1,row.2.as_str(),row.3,row.4,row.5,row.6,row.7,row.8),(1,"completed",1,1,1,1,1,1));
-        let replacements:u64=sql.query_row("SELECT COUNT(*) FROM native_replacements",[],|r|r.get(0)).unwrap();assert_eq!(replacements,0,"initial ordinary selection cannot be a replacement fixture");
+        // The journal holds the one accepted selection, its one issue and the
+        // one success that answers that issue. No device move was accepted.
+        let rows=journal_attempts::attempts(sql,OPERATION).unwrap();
+        assert_eq!(rows.len(),1,"{rows:?}");
+        assert_eq!(rows[0].command,"StreamSubscribe");
+        assert!(rows[0].succeeded_once(),"{rows:?}");
+        assert_eq!(journal_attempts::accepted_commands(sql,"ConnectionReplace").unwrap(),0,"initial ordinary selection cannot be a replacement fixture");
         }).unwrap();
         assert!(Instant::now()<until,"all actual initial AV fault/SDK/decode/receipt proofs must finish before the ONE original eight-second cutoff");
-        eprintln!("initial AV original subscription: actual_sources=6 sessions=2 identities=4 original_mutation_submissions=1 effect_attempts=1 admission_probe={} scene_probe={} decoded_old_routes=0,2 decoded_target=3; no full62/matrix claim",admission.load(Ordering::Acquire),scene.load(Ordering::Acquire));
+        eprintln!("initial AV original subscription: actual_sources=6 sessions=2 identities=4 original_mutation_submissions=1 effect_attempts=1 refused_first={} decoded_old_routes=0,2 decoded_target=3; no full62/matrix claim",!established && !revoke);
         if revoke {
             // The initial phase's receive deadline stays unchanged. Join its
             // observers there and keep the original independent senders live.

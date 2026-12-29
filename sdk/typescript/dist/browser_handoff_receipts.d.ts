@@ -24,6 +24,7 @@ export declare class BrowserHandoffReceipt {
     private identity?;
     private identityObject?;
     private presentedSent;
+    private presentedEarly?;
     private readonly aliases;
     private retired;
     constructor(scope: Readonly<ReceiptScope>, until: number, current: () => boolean);
@@ -32,8 +33,12 @@ export declare class BrowserHandoffReceipt {
     active(): boolean;
     accept(frame: Envelope): Envelope | undefined;
     /** Signed takeover naming the accepted publication and every frozen track.
-     * Sent at most once. It only ends the server's bounded old receive drain. */
+     * Sent at most once. It only ends the server's bounded old receive drain.
+     * The operation status can start the picture before the notice arrives.
+     * The tracks are then kept for presentEarlier. */
     present(trackIds: string[]): Envelope | undefined;
+    /** The takeover of a picture that was presented before its notice. */
+    presentEarlier(): Envelope | undefined;
 }
 export declare function reserveReceipt(peer: object, scope: ReceiptScope, until: number, current: () => boolean): () => void;
 export declare function receiptFor(peer: object, operation: unknown): BrowserHandoffReceipt | undefined;

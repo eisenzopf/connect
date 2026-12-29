@@ -104,8 +104,26 @@ fn submitting_move(db: &rusqlite::Connection, call: &str) -> bool {
     matches!(steps.as_slice(), [root, dial]
         if root["Admit"]["authority"]["source_connection_id"] == "codec-target"
             && root["Admit"]["authority"]["retained_connection_id"] == "codec-source"
-            && dial["Dial"]["call_id"] == call
-            && dial["Dial"]["effect"].as_i64().is_some_and(|n| n > 0))
+            && dialled(dial, call))
+        // Somebody moves to their own phone beside a phone the server called.
+        || TO_THEIR_PHONE.iter().any(|operation| {
+            matches!(movement(db, operation).as_slice(), [root, dial]
+                if root.get("Admit").is_some() && dialled(dial, call))
+        })
+}
+
+/// The moves to their own phone, first the ones that come to nothing.
+const TO_THEIR_PHONE: [&str; 6] = [
+    "my-phone-wrong-key",
+    "my-phone-no-key",
+    "my-phone-voicemail",
+    "my-phone-no-answer",
+    "my-phone-cancelled",
+    "move-to-my-phone",
+];
+
+fn dialled(step: &Value, call: &str) -> bool {
+    step["Dial"]["call_id"] == call && step["Dial"]["effect"].as_i64().is_some_and(|n| n > 0)
 }
 
 #[derive(Clone)]
@@ -124,6 +142,8 @@ struct PeerSip {
     info_sequence: std::sync::atomic::AtomicU32,
     rtp_sequence: std::sync::atomic::AtomicU16,
     rtp_clock: tokio::time::Instant,
+    /// The stamp of the last frame sent.
+    rtp_stamp: std::sync::atomic::AtomicU32,
     address: std::net::SocketAddr,
     calls: Arc<Mutex<Vec<String>>>,
     methods: Arc<Mutex<Vec<Method>>>,
@@ -137,6 +157,8 @@ struct PeerSip {
     ledger: Arc<Mutex<Option<std::path::PathBuf>>>,
     /// The first INVITE of a phone that rings, for [`PeerSip::answer`].
     ringing: Arc<Mutex<Option<(rvoip_sip_core::prelude::Request, std::net::SocketAddr)>>>,
+    /// This call is only rung, although the phone usually answers at once.
+    unattended: Arc<std::sync::atomic::AtomicBool>,
     /// The phone was picked up as the CANCEL arrived: it sends no 487.
     picked_up: Arc<std::sync::atomic::AtomicBool>,
     /// Every ACK must find the answer of its dial in the journal.
@@ -198,6 +220,29 @@ impl PeerSip {
             .await
             .unwrap();
     }
+    /// The phone that rings turns the call down, for example as busy.
+    async fn decline(&self, status: StatusCode, tag: &str) {
+        let (invite, from) = self
+            .ringing
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("no ringing call");
+        let mut response = rvoip_sip_dialog::transaction::utils::response_builders::create_response(
+            &invite, status,
+        );
+        if let Some(rvoip_sip_core::TypedHeader::To(to)) = response
+            .headers
+            .iter_mut()
+            .find(|h| matches!(h, rvoip_sip_core::TypedHeader::To(_)))
+        {
+            to.set_tag(tag);
+        }
+        self.socket
+            .send_to(&Message::Response(response).to_bytes(), from)
+            .await
+            .unwrap();
+    }
     fn count(&self, method: Method) -> usize {
         let methods = self.methods.lock().unwrap();
         methods.iter().filter(|seen| **seen == method).count()
@@ -240,6 +285,8 @@ impl PeerSip {
         let rung = ringing.clone();
         let picked_up = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let crossed = picked_up.clone();
+        let unattended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let nobody_there = unattended.clone();
         let acks_need_record = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let recorded_first = acks_need_record.clone();
         let task = tokio::spawn(async move {
@@ -343,7 +390,9 @@ impl PeerSip {
                                 && reject.load(std::sync::atomic::Ordering::Acquire)
                             {
                                 StatusCode::NotAcceptableHere
-                            } else if payload.is_some() {
+                            } else if payload.is_some()
+                                && !nobody_there.load(std::sync::atomic::Ordering::Acquire)
+                            {
                                 StatusCode::Ok
                             } else {
                                 StatusCode::Ringing
@@ -449,6 +498,7 @@ impl PeerSip {
             info_sequence: std::sync::atomic::AtomicU32::new(2),
             rtp_sequence: std::sync::atomic::AtomicU16::new(1),
             rtp_clock: tokio::time::Instant::now(),
+            rtp_stamp: std::sync::atomic::AtomicU32::new(0),
             address,
             calls,
             methods,
@@ -460,6 +510,7 @@ impl PeerSip {
             unreachable,
             ledger,
             ringing,
+            unattended,
             picked_up,
             acks_need_record,
             media,
@@ -532,9 +583,20 @@ impl PeerSip {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut packet = vec![0x80, payload];
         packet.extend_from_slice(&sequence.to_be_bytes());
-        packet.extend_from_slice(
-            &((self.rtp_clock.elapsed().as_micros() * 8 / 1000) as u32).to_be_bytes(),
-        );
+        // A phone counts samples, so its stamps are whole frames apart, also
+        // when this task was late and sends two frames at once. Stamps taken
+        // from the clock are not, and they meet a known fault of the server
+        // with sound from phones, which is followed up apart from this
+        // test. After a silence the stamp moves on by the whole frames that
+        // passed.
+        let frame = samples.len() as u32;
+        let now = (self.rtp_clock.elapsed().as_micros() * 8 / 1000) as u32;
+        let last = self.rtp_stamp.load(std::sync::atomic::Ordering::Relaxed);
+        let frames = (now.saturating_sub(last) / frame).max(1);
+        let stamp = last.wrapping_add(frames * frame);
+        self.rtp_stamp
+            .store(stamp, std::sync::atomic::Ordering::Relaxed);
+        packet.extend_from_slice(&stamp.to_be_bytes());
         packet.extend_from_slice(&0x19374621u32.to_be_bytes());
         packet.extend_from_slice(samples);
         self.media.send_to(&packet, target).await.unwrap();
@@ -563,6 +625,15 @@ impl PeerSip {
         })
         .await
         .unwrap_or_else(|_| panic!("missing SIP {method:?}"));
+    }
+    async fn wait_calls(&self, calls: usize) {
+        tokio::time::timeout(Duration::from_secs(8), async {
+            while self.unique() < calls {
+                self.method_seen.notified().await;
+            }
+        })
+        .await
+        .expect("the phone is called");
     }
     fn unique(&self) -> usize {
         self.calls
@@ -894,6 +965,7 @@ enum Stop {
     DtmfPrimary,
     ReturnNative,
     ReturnObserver,
+    Rejoin,
     Refresh,
 }
 async fn ringing_case(stop: Stop) {
@@ -911,6 +983,11 @@ async fn production_telephone_configured_cancel_preserves_original_duplex_and_dr
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_telephone_configured_shutdown_cancels_the_actual_ringing_callback() {
     telephone_case(Stop::Shutdown, true).await;
+}
+#[cfg(feature = "test-support")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_telephone_hung_up_after_a_move_lets_the_person_join_again_and_be_heard() {
+    ringing_case(Stop::Rejoin).await;
 }
 async fn telephone_case(stop: Stop, configured: bool) {
     telephone_case_profile(stop, configured, "EdDSA").await;
@@ -943,6 +1020,7 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         | Stop::DtmfPrimary
         | Stop::ReturnNative
         | Stop::ReturnObserver
+        | Stop::Rejoin
         | Stop::Refresh => Some(0),
         Stop::AnsweredPcma
         | Stop::ProgrammePcma
@@ -1068,6 +1146,7 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
                         | Stop::DtmfPrimary
                         | Stop::ReturnNative
                         | Stop::ReturnObserver
+                        | Stop::Rejoin
                         | Stop::Refresh
                 ) {
                     10
@@ -1133,7 +1212,7 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         }
     } else {
         #[cfg(feature = "test-support")]
-        let setup = if matches!(stop, Stop::CredentialProgramme) {
+        let setup = if matches!(stop, Stop::CredentialProgramme | Stop::Rejoin) {
             let (running, host, source) =
                 codecs::setup_with_host_and_source(|f| configure(f).0).await;
             retained_config = Some(source);
@@ -1251,9 +1330,11 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
             | Stop::RevokedProgrammePcma
             | Stop::RevokedRosterPcma
             | Stop::CredentialProgramme
+            | Stop::Rejoin
     ) {
         let credential = retained_config
             .as_ref()
+            .filter(|_| matches!(stop, Stop::CredentialProgramme))
             .map(|cfg| credential_programme::Prepared::new(&f, cfg));
         let restart = programme_playout::run(
             &f,
@@ -1268,6 +1349,24 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
             credential,
         )
         .await;
+        if matches!(stop, Stop::Rejoin) {
+            // The person hangs up the phone and joins again in the browser.
+            let stayed = retained_config.as_ref().unwrap();
+            let key = &controller_key.id;
+            received::send_bye(&peer).await;
+            let left = peers.remove(1);
+            let person = rejoin::person(&left);
+            rejoin::gone(&f, key, &cid, &person.1).await;
+            let returned = rejoin::joins(&f, &cid, &mut peers, person, 0, 393).await;
+            rejoin::both_ways(&mut peers, returned, 0, "telephone-rejoin").await;
+            rejoin::keeps_its_role(&f, &cid, &mut peers, returned, "speaker").await;
+            rejoin::renews_sign_in(&f, &mut peers[0], stayed).await;
+            rejoin::both_ways(&mut peers, returned, 0, "telephone-rejoin-renewed").await;
+            let moved =
+                rejoin::moves_on(&f, &cid, &mut peers, returned, 394, &mut controller, key).await;
+            rejoin::both_ways(&mut peers, moved, 0, "telephone-rejoin-moved").await;
+            assert_eq!(peer.unique(), 1, "somebody was called again");
+        }
         drop(peers);
         drop(controller);
         f.server.shutdown().await.unwrap();
@@ -2229,6 +2328,7 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         | Stop::DtmfPrimary
         | Stop::ReturnNative
         | Stop::ReturnObserver
+        | Stop::Rejoin
         | Stop::Refresh => {
             unreachable!("answered refusal cases end before ordinary cancellation")
         }

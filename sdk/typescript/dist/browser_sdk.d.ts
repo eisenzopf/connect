@@ -7,6 +7,7 @@ import { type BrowserRenderRetirement } from "./browser_render_retirement.js";
 export type { BrowserRenderRetirement } from "./browser_render_retirement.js";
 export type { BrowserRawCanonical, BrowserValidatedEnvelope, } from "./browser_sdk_raw.js";
 import { type BrowserHandoffInput, type BrowserHandoffResult, type BrowserMoveInput, type BrowserMoveResult } from "./browser_sdk_movements.js";
+import type { BrowserOperationRecordId } from "./browser_sdk_consultations.js";
 export type { EndpointId, DeviceId, BrowserHandoffRole, BrowserHandoffInput, BrowserHandoffResult, BrowserHandoffRoleChange, BrowserMoveTarget, BrowserMoveInput, BrowserMoveResult, BrowserMoveBindingObservation, } from "./browser_sdk_movements.js";
 import { type TransitionReference, type BrowserTransitionContinuation, type BrowserConsultInput, type BrowserConsultationResult, type BrowserConsultationReturnReceipt } from "./browser_sdk_consultations.js";
 export type { BrowserOperationRecordId, BrowserConsultInput, BrowserConsultationResult, BrowserConsultationReturnReceipt, BrowserTopologyChange, } from "./browser_sdk_consultations.js";
@@ -343,7 +344,18 @@ export declare class BrowserSession {
             streams: BrowserNonEmpty<BrowserOfferedStream>;
             purpose?: "handoff-preparation";
         }, options: BrowserSdkMutationOptions) => Promise<BrowserOperation<BrowserConnection>>;
+        /** Join the private consultation that names you, with a device of your
+         * own. The record of the agent's `session.consult` is a name, not a
+         * permission. The device stays muted until the server switches the
+         * call; the completed operation proves only that it is ready. A failed
+         * answer ends the consultation, and the agent asks again. */
+        answerConsultation: (input: {
+            connectionId: ConnectionId;
+            consultationRecordId: BrowserOperationRecordId;
+            audio: BrowserOfferedStream;
+        }, options: BrowserSdkMutationOptions) => Promise<BrowserOperation<BrowserConnection>>;
     };
+    private beginOffer;
     constructor(client: BrowserSdkClient, conversationId: ConversationId, id: SessionId, receiptSnapshot?: BrowserSessionSnapshot | undefined, receiptConsultationReturn?: BrowserConsultationReturnReceipt | undefined, codecWork?: BrowserOperation<SdkCodecReconciliationOutcome> | undefined);
     codecReconciliation(): BrowserOperation<SdkCodecReconciliationOutcome> | undefined;
     refresh(options: BrowserSdkRequestOptions): Promise<BrowserSessionSnapshot>;

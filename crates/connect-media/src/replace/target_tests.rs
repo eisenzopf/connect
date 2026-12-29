@@ -1133,6 +1133,17 @@ impl Preroll for Current {
 }
 
 #[test]
+fn the_challenge_names_the_one_revision_the_gate_accepts() {
+    let challenge = gate(false, false).challenge();
+    assert_eq!(challenge["stream_revision"], ReadyGate::STREAM_REVISION);
+    let mut echoed = observation(None);
+    echoed["stream_revision"] = challenge["stream_revision"].clone();
+    assert!(!gate(false, false).existing(&echoed).expect("accepted"));
+    echoed["stream_revision"] = (ReadyGate::STREAM_REVISION + 1).into();
+    assert!(gate(false, false).existing(&echoed).is_err());
+}
+
+#[test]
 fn the_gate_selects_one_audio_and_at_most_one_mapped_video() {
     let owner = LiveGenerations::default();
     let snapshot = live(&owner);
@@ -1173,6 +1184,17 @@ fn the_gate_selects_one_audio_and_at_most_one_mapped_video() {
         None
     );
     assert!(ok(&[stream(Medium::Audio, Direction::Send, "a1")], None).is_err());
+    for second in [Direction::Both, Direction::Send, Direction::Receive] {
+        let other = stream(Medium::Audio, second, "a2");
+        assert!(
+            ok(&[a.clone(), other.clone()], None).is_err(),
+            "a second audio stream after the first, {second:?}"
+        );
+        assert!(
+            ok(&[other, a.clone(), v("v1")], None).is_err(),
+            "a second audio stream before the first, {second:?}"
+        );
+    }
     assert_eq!(
         ok(std::slice::from_ref(&a), None)
             .expect("accepted")

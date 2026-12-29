@@ -230,7 +230,7 @@ impl NativeMove {
                     .receiver_revisions
                     .get(sip)
                     .ok_or_else(Error::forbidden)?;
-                if sip == id
+                if (sip == id) != self.retained.is_phone()
                     || sip == &outcome.replaced
                     || sip == &outcome.admitted
                     || commit.captured_gates(sip).is_none()
@@ -254,8 +254,11 @@ impl NativeMove {
             {
                 return Err(Error::forbidden());
             }
-            result["retained_receiver_revision"] =
-                crate::session_runtime::publications::retained_receipt(retained, before, after);
+            // Whoever is on a phone has no public stream counter to confirm.
+            if self.retained.device().is_ok() {
+                result["retained_receiver_revision"] =
+                    crate::session_runtime::publications::retained_receipt(retained, before, after);
+            }
         }
         if let Some(video) = self.video.as_ref().filter(|v| v.requires_public()) {
             result["webrtc_public_video_phase"] =

@@ -49,7 +49,7 @@ pub(super) fn capacity() -> Error {
 }
 
 impl Session {
-    fn blocks_idle(&self) -> bool {
+    pub(super) fn blocks_idle(&self) -> bool {
         !matches!(
             self.view.session.state.as_str(),
             "ended" | "rejected" | "cancelled" | "failed"
@@ -180,7 +180,8 @@ impl Store {
             moving = ticket.movement.get().is_some();
         }
         if next.original.len() > index.limits.participants
-            || (entries.sessions.len() as u64 >= index.limits.sessions
+            || (!ended
+                && entries.open >= index.limits.sessions
                 && !entries.sessions.contains_key(id.as_ref()))
         {
             return Err(capacity());

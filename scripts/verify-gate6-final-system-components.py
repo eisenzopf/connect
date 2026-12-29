@@ -16,9 +16,11 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 
+from lib.judging_run import refuse_recording
 from lib.native_matrix_process import NativeOwner, publish
 
 
@@ -47,6 +49,27 @@ def source_identity(root):
     if changes:
         raise ValueError('The verification checkout must be the clean, sealed source')
     return source, digest(root / 'dependencies/source-lock.json')
+
+
+CASES_LOG = '.local/gate-6/system-components/cases.log'
+
+
+def write_cases_log(root, source, summary):
+    """One file that names the commit and its tree and holds this run's verdict on each case, in the
+    words of a test run: a line for a case appears only once the case has run, "ok" only if it passed.
+    The check of the named evidence reads it for the cases that the source marks as ignored."""
+    tree = subprocess.check_output(['git', 'rev-parse', 'HEAD^{tree}'], cwd=root, text=True).strip()
+    lines = [f'# system components commit {source} tree {tree} summary {summary["scratch"]}']
+    for target, record in summary['targets'].items():
+        for case in record['cases']:
+            lines.append(f'test {case["test"]} ... {"ok" if case["passed"] else "FAILED"}')
+            lines.append(f'# {target} log sha256 {case["archive_log_sha256"]}')
+    path = root / CASES_LOG
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix('.tmp')
+    temporary.write_text('\n'.join(lines) + '\n')
+    temporary.replace(path)
+    return path
 
 
 def scheduled_cases(inventory):
@@ -125,6 +148,19 @@ def seal_binary(entry, target, directory):
         sealed.unlink(missing_ok=True)
         raise
     return sealed
+
+
+# Gate 6 is decided on Linux alone, in the ARM64 guest. The Mac stays accepted
+# for the builder's own trials.
+HOSTS = (('Linux', 'aarch64'), ('Darwin', 'arm64'))
+
+
+def accepted_host(system, machine):
+    return (system, machine) in HOSTS
+
+
+def scratch_parent(system):
+    return '/private/tmp' if system == 'Darwin' else tempfile.gettempdir()
 
 
 def check_fixture_inputs(directory, receipt, ffmpeg):
@@ -248,6 +284,9 @@ def fully_joined(custody, drained):
 def run_case(binary, identity, exact, ignored, output, scratch, timeout, env, root, *, nested_owner=False):
     scratch.mkdir(mode=0o700)
     output.mkdir(mode=0o700)
+    # The program that runs this case is the one the receipt names.
+    if digest(binary) != identity['binary_sha256']:
+        raise ValueError(f'{identity.get("target", "The program")} changed before {exact}')
     environment = {key: value for key, value in env.items() if key not in FORBIDDEN_ENV}
     environment.update(TMPDIR=str(scratch), RUST_MIN_STACK='8388608')
     environment.pop('CONNECT_G6_CRASH_CAPTURE', None)
@@ -326,6 +365,7 @@ def interrupt(*_):
 
 
 def main():
+    refuse_recording(stream=sys.stderr)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--workspace', type=Path, default=ROOT, help='Clean checkout used for the sealed build')
     parser.add_argument('--sealed', type=Path, required=True, help='Exact system binary archive receipt JSON')
@@ -336,8 +376,8 @@ def main():
                         help='Outer seconds of process custody only, minimum 120')
     parser.add_argument('--resolve-only', action='store_true', help='Check unique exact names without running tests')
     options = parser.parse_args()
-    if platform.system() != 'Darwin' or platform.machine() != 'arm64':
-        parser.error('This qualification runner uses the local Mac arm64 host')
+    if not accepted_host(platform.system(), platform.machine()):
+        parser.error('This qualification runner uses the Linux ARM64 guest of the gate, or the local Mac arm64 host')
     if options.case_timeout < 120:
         parser.error('The outer owner must leave time for the original test to join its child groups')
     os.umask(0o077)
@@ -356,8 +396,9 @@ def main():
     private = root / '.local/gate-6'
     private.mkdir(parents=True, exist_ok=True)
     output = Path(tempfile.mkdtemp(prefix='final-system-components-', dir=private))
-    scratch = Path(tempfile.mkdtemp(prefix='g6058-final-system-components-', dir='/private/tmp'))
+    scratch = Path(tempfile.mkdtemp(prefix='g6058-final-system-components-', dir=scratch_parent(platform.system())))
     summary = {'source': sources, 'source_lock_sha256': lock, 'inventory_sha256': digest(inventory),
+               'host': [platform.system(), platform.machine()],
                'runner_sha256': digest(Path(__file__).resolve()),
                'owner_sha256': digest(Path(__file__).resolve().parent / 'lib/native_matrix_process.py'),
                'fixture_digests': inputs, 'resolve_only': options.resolve_only, 'excluded': excluded,
@@ -410,6 +451,8 @@ def main():
                          and all(len(target['cases']) == len(selected[name])
                                  and all(case['passed'] for case in target['cases'])
                                  for name, target in summary['targets'].items()))
+    if not options.resolve_only:
+        summary['cases_log'] = str(write_cases_log(root, sources, summary))
     publish(output / 'summary.json', summary)
     return 0 if options.resolve_only or summary['passed'] else 1
 

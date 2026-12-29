@@ -10,6 +10,8 @@ pub use ending::RuntimeEndRecord;
 mod offer;
 pub use offer::{RuntimeConnectionCommand, RuntimeOffer};
 mod replay;
+mod retained;
+pub use retained::RetainedOrigin;
 mod target;
 pub(super) use controller::Subject;
 pub use controller::{RuntimeController, RuntimeControllerMembership};

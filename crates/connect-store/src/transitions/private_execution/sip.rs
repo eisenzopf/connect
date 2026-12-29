@@ -265,6 +265,10 @@ pub(super) struct Directory {
     decisions: HashMap<String, (String, native_control::Decision, i64, String)>,
 }
 impl Directory {
+    /// This consultation called a phone.
+    pub(super) fn calls(&self, parent: &str) -> bool {
+        self.children.contains_key(parent)
+    }
     /// The Core port of the private call of this consultation.
     pub(super) fn port(&self, parent: &str) -> Option<String> {
         self.children.get(parent)?.core.clone()
@@ -1050,7 +1054,7 @@ impl State {
         if p != d.progress || notice != d.notice {
             return Err(Error::storage());
         }
-        if let Some(projection) = receive_update(&d, child.as_ref(), media)? {
+        if let Some(projection) = receive_update(&d, child.as_ref(), media, true)? {
             media.insert(projection.connection.clone(), projection);
         }
         self.sip.publish(d, child, env.seal);
@@ -1437,7 +1441,7 @@ pub(crate) fn commit_if(
         None
     };
     let update = if let Some(m) = streams.as_ref() {
-        receive_update(&env.sip, child.as_ref(), m)?
+        receive_update(&env.sip, child.as_ref(), m, false)?
     } else {
         None
     };
@@ -2309,6 +2313,7 @@ fn receive_update(
     d: &Data,
     child: Option<&Child>,
     media: &media::Index,
+    replay: bool,
 ) -> Result<Option<Arc<media::Projection>>> {
     let Action::Receive(details) = &d.action else {
         return Ok(None);
@@ -2325,6 +2330,7 @@ fn receive_update(
         base,
         change["before"].as_u64().ok_or_else(Error::storage)?,
         change["after"].as_u64().ok_or_else(Error::storage)?,
+        replay,
     )
     .map(Some)
 }

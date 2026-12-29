@@ -500,6 +500,46 @@ fn replacement_history_during_close_requires_the_exact_join_and_a_live_owner() {
     }
 }
 
+/// The Session limit is on rosters that have not ended. An ended roster
+/// stays in the list and holds no place, also after the list is loaded again.
+#[test]
+fn an_ended_roster_holds_no_place_under_the_session_limit() {
+    let (mut f, original) = unloaded();
+    let other = original_for(&f, "other");
+    let third = original_for(&f, "third");
+    let limits = f.store.limits().clone();
+    let path = f.store.path().to_owned();
+    drop(f.store);
+    let mut limited = Store::open(&path, limits).unwrap();
+    limited.limits.sessions = 1;
+    f.store = Arc::new(limited.owned_for_test().unwrap());
+    f.store.load_runtime_memberships().unwrap();
+    let full = |f: &Fixture, call: &RuntimeReplacement| {
+        f.store
+            .publish_runtime_roster(roster(f, call, 1))
+            .map_err(|e| e.code)
+    };
+    full(&f, &other).unwrap();
+    assert_eq!(full(&f, &original).unwrap_err(), "capacity-exceeded");
+    let mut ended = roster(&f, &other, 2);
+    ended.session.state = "ended".into();
+    ended.session.ended_reason = Some("finished".into());
+    ended.terminal_reason_code = Some(200);
+    for member in &mut ended.members {
+        member.state = "left".into();
+        member.accepted = None;
+    }
+    f.store.publish_runtime_roster(ended.clone()).unwrap();
+    // The ended roster is still listed, and its place is free.
+    full(&f, &original).unwrap();
+    assert!(allowed(&f, &original));
+    // Publishing the same end again gives no second place back.
+    f.store.publish_runtime_roster(ended).unwrap();
+    assert_eq!(full(&f, &third).unwrap_err(), "capacity-exceeded");
+    f.store.load_runtime_memberships().unwrap();
+    assert_eq!(full(&f, &third).unwrap_err(), "capacity-exceeded");
+}
+
 #[test]
 fn roster_capacity_refusal_preserves_siblings_and_a_later_valid_load_recovers() {
     let (mut f, original) = unloaded();

@@ -118,6 +118,8 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                     record.session_id.as_deref(),
                 ) {
                     let id = &record.accepted.record_id;
+                    #[cfg(feature = "test-support")]
+                    owner.publications.held_for_test();
                     if record.state == DurableState::Completed {
                         if let Some(confirmed) = publication {
                             owner.publications.activate(sid, id, confirmed);
@@ -174,6 +176,11 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                     entry.finishing = false;
                     entry.owed = None;
                     entry.finish_hint = None;
+                    if record.accepted == accepted && record.state == DurableState::Completed {
+                        entry
+                            .saved
+                            .store(true, std::sync::atomic::Ordering::Release);
+                    }
                     entry.finished = Some(record);
                     // Release the original settlement ticket only after commit.
                     entry.telephone = None;

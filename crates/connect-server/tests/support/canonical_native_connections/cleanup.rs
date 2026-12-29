@@ -1,6 +1,104 @@
 //! Blocking authority custody cannot stall the async transport executor.
 use super::*;
-use connect_store::{AuthorityMode, AuthorityScope, AuthorityWait};
+
+/// What a participant is told about one connection of the conversation: the
+/// state in the conversation's own answer over HTTP. `None` when the answer
+/// does not list the connection.
+async fn told_state(
+    endpoint: std::net::SocketAddr,
+    credential: &str,
+    cid: &str,
+    connection: &str,
+) -> std::result::Result<Option<String>, String> {
+    let config = connect_client::application::ApplicationClientConfig {
+        endpoint,
+        credential: credential.into(),
+        expires_at: chrono::Utc::now() + chrono::Duration::minutes(10),
+        timeout_ms: 10_000,
+    };
+    let mut http = CanonicalHttpClient::open(config)
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    let page = http
+        .conversation_snapshot(cid, serde_json::from_value(json!({})).unwrap())
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    let page = serde_json::to_value(page).unwrap();
+    assert_eq!(page["has_more"], false, "the answer has a further page");
+    Ok(page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["kind"] == "connection" && item["data"]["connection_id"] == connection)
+        .map(|item| item["data"]["state"].as_str().unwrap().to_owned()))
+}
+
+/// Another writer holds the database, so nothing is saved until the release.
+/// It lets go by itself after half a minute, so a failed test cannot hang.
+struct HeldDatabase {
+    release: std::sync::mpsc::Sender<()>,
+    writer: std::thread::JoinHandle<bool>,
+}
+
+impl HeldDatabase {
+    async fn hold(database: std::path::PathBuf) -> Self {
+        let (entered, held) = tokio::sync::oneshot::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            let mut connection = rusqlite::Connection::open(database).unwrap();
+            let transaction = connection
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .unwrap();
+            entered.send(()).unwrap();
+            let released_by_test = released.recv_timeout(Duration::from_secs(30)).is_ok();
+            transaction.rollback().unwrap();
+            released_by_test
+        });
+        held.await.unwrap();
+        Self { release, writer }
+    }
+
+    /// True when the test let go before the watchdog did.
+    fn release(self) -> bool {
+        let sent = self.release.send(()).is_ok();
+        self.writer.join().unwrap() && sent
+    }
+}
+
+/// The journal's own entries that say this connection retired, read from the
+/// file while no server runs. Only for the question of who saved them: what
+/// people are told is read with `told_state`.
+fn saved_retirements(database: &std::path::Path, connection: &str) -> usize {
+    use rusqlite::types::ValueRef;
+    let db = rusqlite::Connection::open(database).unwrap();
+    let mut facts = db.prepare("SELECT * FROM durable_journal_facts").unwrap();
+    let columns = facts.column_count();
+    let named = format!(r#"\"connection_id\":\"{connection}\""#);
+    let mut rows = facts.query([]).unwrap();
+    let mut found = 0;
+    while let Some(row) = rows.next().unwrap() {
+        let retired = (0..columns).any(|column| match row.get_ref(column).unwrap() {
+            ValueRef::Text(bytes) | ValueRef::Blob(bytes) => {
+                let text = String::from_utf8_lossy(bytes);
+                text.contains(r#""kind":"connection_retired""#) && text.contains(&named)
+            }
+            _ => false,
+        });
+        found += usize::from(retired);
+    }
+    found
+}
+
+fn in_use(state: &std::result::Result<Option<String>, String>) -> bool {
+    matches!(
+        state.as_ref().map(|s| s.as_deref()),
+        Ok(Some("ready" | "active"))
+    )
+}
+
+fn retired(state: &std::result::Result<Option<String>, String>) -> bool {
+    matches!(state.as_ref().map(|s| s.as_deref()), Ok(Some("retired")))
+}
 
 #[tokio::test]
 async fn production_native_cleanup_wait_keeps_unrelated_signed_commands_running_and_retains_unsettled_custody(
@@ -9,17 +107,15 @@ async fn production_native_cleanup_wait_keeps_unrelated_signed_commands_running_
     let identity = scene.f.server.durable_identity("cleanup-probe").await.id;
     let config = party_with_capabilities(&scene.f, &identity, 108, false, vec!["audio".into()]);
     let mut probe = CanonicalClient::open(config).await.unwrap();
-    let scopes = [AuthorityScope::conversation(&scene.cid, AuthorityMode::Write).unwrap()];
-    let hold = scene
-        .f
-        .server
-        .store
-        .acquire_authority(&scopes, &AuthorityWait::new(Duration::from_secs(1)))
-        .unwrap();
+    let http = scene.f.server.http_address.unwrap();
+    let state = || told_state(http, &scene.f.client.credential, &scene.cid, "codec-target");
+    let before = state().await;
+    assert!(in_use(&before), "{before:?}");
+    let hold = HeldDatabase::hold(scene.f.config.database.clone()).await;
     let started = tokio::time::Instant::now();
     scene.clients[1].close();
-    // Native cleanup needs a Conversation read fence for its exact metadata
-    // commit. This independent writer deliberately keeps that read waiting.
+    // Native cleanup has to save that the connection retired. This
+    // independent writer deliberately keeps that save waiting.
     // Repeated real commands span the native worker's100ms retirement probe.
     for _ in 0..4 {
         let id = probe.keepalive().await.unwrap();
@@ -30,22 +126,21 @@ async fn production_native_cleanup_wait_keeps_unrelated_signed_commands_running_
         started.elapsed() < Duration::from_secs(1),
         "blocking cleanup starved unrelated reliable commands"
     );
-    let state = || {
-        rusqlite::Connection::open(&scene.f.config.database).unwrap().query_row(
-            "SELECT c.state,l.retired FROM connections c JOIN native_connection_lifetimes l ON l.connection_id=c.id WHERE c.id='codec-target'",
-            [],|r| Ok((r.get::<_,String>(0)?,r.get::<_,bool>(1)?)),
-        ).unwrap()
-    };
-    let (pending, retired) = state();
-    assert!(matches!(pending.as_str(), "ready" | "active"));
+    // The device is gone and the save waits: the answer may leave the
+    // connection out, but it cannot say that the connection retired.
+    let pending = state().await;
+    eprintln!("told while the save waits: {pending:?}");
     assert!(
-        !retired,
-        "authority-blocked metadata cleanup claimed completion"
+        pending.is_ok() && !retired(&pending),
+        "blocked metadata cleanup claimed completion: {pending:?}"
     );
-    drop(hold);
+    assert!(
+        hold.release(),
+        "database watchdog elapsed before the reading"
+    );
     let until = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
-        if state() == ("retired".into(), true) {
+        if retired(&state().await) {
             break;
         }
         assert!(
@@ -103,23 +198,20 @@ async fn pending_native_retirement_persistence_preserves_neighboring_decoded_aud
         released_by_test
     });
     held.await.unwrap();
-    let db = rusqlite::Connection::open(&scene.f.config.database).unwrap();
-    let durable = || {
-        db.query_row(
-            "SELECT c.state, l.retired FROM connections c JOIN native_connection_lifetimes l
-             ON c.id=l.connection_id WHERE c.id=?1",
-            ["side-connection"],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
-        )
-        .unwrap()
-    };
+    let http = scene.f.server.http_address.unwrap();
+    let credential = scene.f.client.credential.clone();
+    let cid = scene.cid.clone();
+    let told = |connection: &'static str| told_state(http, &credential, &cid, connection);
+    let admitted = told("side-connection").await;
+    assert!(in_use(&admitted), "{admitted:?}");
     let observed = std::panic::AssertUnwindSafe(async {
         retiring.close();
         // Observe the actual physical disconnect before submitting any marked
         // audio. The independent SQLite writer still excludes terminal persistence.
         wait_native_owners(&scene.f, 2).await;
-        let before = durable();
-        assert!(matches!(before.0.as_str(), "ready" | "active") && !before.1);
+        let before = told("side-connection").await;
+        eprintln!("told while the database is held: {before:?}");
+        assert!(before.is_ok() && !retired(&before), "{before:?}");
         let (source, target) = scene.clients.split_at_mut(1);
         // Each marker is generated only after physical retirement. Distinct frequencies
         // cannot be satisfied by a delayed copy of the preceding marker or by silence.
@@ -140,7 +232,7 @@ async fn pending_native_retirement_persistence_preserves_neighboring_decoded_aud
             eprintln!("retirement marker decoded period={period} rtp_timestamp={timestamp}");
             last = Some(timestamp);
             assert_eq!(
-                durable(),
+                told("side-connection").await,
                 before,
                 "terminal writes escaped SQLite exclusion"
             );
@@ -152,7 +244,7 @@ async fn pending_native_retirement_persistence_preserves_neighboring_decoded_aud
     let writer_joined = writer.join().unwrap();
     retiring.shutdown().await.unwrap();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while durable() != ("retired".into(), true) {
+    while !retired(&told("side-connection").await) {
         assert!(
             tokio::time::Instant::now() < deadline,
             "retirement did not settle"
@@ -166,18 +258,16 @@ async fn pending_native_retirement_persistence_preserves_neighboring_decoded_aud
     wait_native_owners(&scene.f, 0).await;
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let retired: usize = db.query_row(
-                "SELECT count(*) FROM connections c JOIN native_connection_lifetimes l ON c.id=l.connection_id
-                 WHERE c.id IN ('codec-source','codec-target','side-connection') AND c.state='retired' AND l.retired",
-                [], |r| r.get(0),
-            ).unwrap();
-            if retired == 3 {
+            let mut settled = 0;
+            for connection in ["codec-source", "codec-target", "side-connection"] {
+                settled += usize::from(retired(&told(connection).await));
+            }
+            if settled == 3 {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }).await.expect("the three original native lifetimes did not persist retirement");
-    drop(db);
     scene.f.server.shutdown().await.unwrap();
     assert!(
         released_by_test && writer_joined,
@@ -258,60 +348,72 @@ async fn production_native_shutdown_reports_unsettled_custody_instead_of_success
 
 async fn shutdown_with_cleanup_contention(release_after_first_attempt: bool) {
     let scene = codecs::setup().await;
-    let database = scene.f.config.database.clone();
-    let state = || {
-        let c = rusqlite::Connection::open(&database).unwrap();
-        c.query_row(
-            "SELECT COUNT(*),SUM(CASE WHEN l.retired=1 AND c.state='retired' THEN 1 ELSE 0 END) FROM native_connection_lifetimes l JOIN connections c ON c.id=l.connection_id WHERE c.id IN ('codec-source','codec-target')",
-            [], |r| Ok((r.get::<_,u64>(0)?,r.get::<_,u64>(1)?)),
-        ).unwrap()
-    };
-    assert_eq!(state(), (2, 0));
-    let hold = scene
-        .f
-        .server
-        .store
-        .acquire_authority(
-            &[AuthorityScope::conversation(&scene.cid, AuthorityMode::Write).unwrap()],
-            &AuthorityWait::new(Duration::from_secs(1)),
-        )
-        .unwrap();
+    let config = scene.f.config.clone();
+    let credential = scene.f.client.credential.clone();
+    let cid = scene.cid.clone();
+    let http = scene.f.server.http_address.unwrap();
+    for connection in ["codec-source", "codec-target"] {
+        let told = told_state(http, &credential, &cid, connection).await;
+        assert!(in_use(&told), "{connection}: {told:?}");
+        assert_eq!(saved_retirements(&config.database, connection), 0);
+    }
+    let hold = HeldDatabase::hold(config.database.clone()).await;
     let started = tokio::time::Instant::now();
     let shutdown = scene.f.server.shutdown();
     let result = if release_after_first_attempt {
         let release = async {
-            // Store's existing two-second authority attempt must first refuse.
-            // The release then leaves time inside the original runtime drain.
+            // The first attempts to save must first be refused. The release
+            // then leaves time inside the original runtime drain.
             tokio::time::sleep(Duration::from_millis(2400)).await;
-            drop(hold);
+            hold.release()
         };
-        tokio::join!(
+        let (result, released) = tokio::join!(
             tokio::time::timeout(Duration::from_secs(5), shutdown),
             release
-        )
-        .0
-        .unwrap()
+        );
+        assert!(released, "database watchdog elapsed before the release");
+        result.unwrap()
     } else {
         let result = tokio::time::timeout(Duration::from_secs(5), shutdown)
             .await
             .unwrap();
-        drop(hold);
+        assert!(
+            hold.release(),
+            "database watchdog elapsed before shutdown returned"
+        );
         result
     };
     for client in scene.clients {
         client.shutdown().await.unwrap();
     }
-    let observed = state();
     eprintln!(
-        "original native shutdown result={result:?} lifetimes={observed:?} elapsed_ms={}",
+        "original native shutdown result={result:?} elapsed_ms={}",
         started.elapsed().as_millis()
     );
     if release_after_first_attempt {
         result.unwrap();
+        // No server runs now, so these entries are the shutdown's own.
+        let saved = ["codec-source", "codec-target"]
+            .map(|connection| saved_retirements(&config.database, connection));
         assert_eq!(
-            observed,
-            (2, 2),
+            saved,
+            [1, 1],
             "successful shutdown abandoned the original native retirement records"
+        );
+        // The server that shut down answers nobody, so the next one is asked.
+        let successor = connect_server::canonical::RunningCanonicalServer::start(config)
+            .await
+            .unwrap();
+        let http = successor.http_address.unwrap();
+        let mut observed = Vec::new();
+        for connection in ["codec-source", "codec-target"] {
+            observed.push(told_state(http, &credential, &cid, connection).await);
+        }
+        successor.shutdown().await.unwrap();
+        eprintln!("told after the shutdown: {observed:?}");
+        assert!(
+            observed.iter().all(retired),
+            "successful shutdown abandoned the original native retirement records: {observed:?}"
         );
     } else {
         assert!(
@@ -326,7 +428,8 @@ async fn production_native_server_drop_releases_custodians_before_successor_meta
     let scene = codecs::setup().await;
     let original_store = std::sync::Arc::downgrade(&scene.f.server.store);
     let config = scene.f.config.clone();
-    let database = config.database.clone();
+    let credential = scene.f.client.credential.clone();
+    let cid = scene.cid.clone();
     let started = tokio::time::Instant::now();
     // Drop retires installation ownership before any explicit Service drain.
     // A native metadata retry must not retain the retired runtime indefinitely.
@@ -353,13 +456,16 @@ async fn production_native_server_drop_releases_custodians_before_successor_meta
     let snapshot = successor.service.canonical_runtime_snapshot().unwrap();
     assert_eq!(snapshot.connections, 0);
     assert_eq!(snapshot.physical_peers, 0);
-    let retired = rusqlite::Connection::open(&database).unwrap().query_row(
-        "SELECT COUNT(*) FROM native_connection_lifetimes l JOIN connections c ON c.id=l.connection_id WHERE c.id IN ('codec-source','codec-target') AND l.retired=1 AND c.state='retired'",[],|r|r.get::<_,u64>(0),
-    ).unwrap();
+    let http = successor.http_address.unwrap();
+    let mut observed = Vec::new();
+    for connection in ["codec-source", "codec-target"] {
+        observed.push(told_state(http, &credential, &cid, connection).await);
+    }
     successor.shutdown().await.unwrap();
-    assert_eq!(
-        retired, 2,
-        "exclusive successor did not settle the original absent native lifetimes"
+    eprintln!("told by the successor: {observed:?}");
+    assert!(
+        observed.iter().all(retired),
+        "exclusive successor did not settle the original absent native lifetimes: {observed:?}"
     );
 }
 

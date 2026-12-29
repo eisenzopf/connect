@@ -1,6 +1,6 @@
 import { BrowserOpusCodec, BrowserVp8Codec, RtpSender, Vp8Assembler,
     decodeRtpDatagram, browserCodecSupport } from "/sdk/browser.js";
-import { MediaTimeline, CaptureClock, playoutTime } from "./media-clock.mjs";
+import { MediaTimeline, CaptureClock, PlayoutDelay, PlayoutLine, playoutTime } from "./media-clock.mjs";
 import { VideoPlayout } from "./media-playout.mjs";
 import { takeMediaSendBatch } from "./media-send.mjs";
 const fail = code => { throw Object.assign(Error(code), { code }); };
@@ -13,7 +13,7 @@ export class BrowserAppMedia {
     #stopped = false; #started = false; #abort = new AbortController(); #closing;
     #calls = new Set(); #loops = new Set(); #routes = new Map(); #sources = new Set();
     #startupAt = 0; #context; #input; #worklet; #silent; #stream; #lease; #binding; #video; #videoCallback;
-    #preview; #remote; #timer; #audioOrigin; #timeline = new MediaTimeline();
+    #preview; #remote; #timer; #audioOrigin; #timeline = new MediaTimeline(); #delay = new PlayoutDelay();
     #phase = "idle"; #stoppedAt = null; #stopReason = null;
     #cname = "parley-" + crypto.randomUUID(); #onState;
     #counts = { capturedAudioFrames: 0, capturedVideoFrames: 0, encodedFrames: 0,
@@ -23,7 +23,7 @@ export class BrowserAppMedia {
         droppedFrames: 0, synchronizedPackets: 0, unsynchronizedPackets: 0,
         audioLateDrops: 0, audioHorizonDrops: 0, audioCapacityDrops: 0,
         videoLateDrops: 0, videoHorizonDrops: 0, videoTimerDrops: 0, videoCapacityDrops: 0, droppedClockReports: 0,
-        lastAudioOffsetMs: null, lastVideoOffsetMs: null, receiveClockCorrections: 0,
+        lastAudioOffsetMs: null, lastVideoOffsetMs: null, receiveClockCorrections: 0, addedDelayMs: 0,
         lastAudioCaptureOffsetMs: null, lastVideoCaptureOffsetMs: null,
         receiveStartedMs: null, deviceSetupMs: null, captureGraphMs: null, cameraSetupMs: null };
     constructor({ onState = () => {} } = {}) { this.#onState = onState; }
@@ -197,7 +197,7 @@ export class BrowserAppMedia {
                 sessionId: this.#binding.sessionId, generation: lease.generation, kind: stream.medium, codec,
                 payloadType: stream.codec.params?.payload_type, direction: stream.direction };
             const route = { binding, rate, queue: [], queuedBytes: 0, pendingFrames: 0, sending: false, lastReport: -Infinity, captureClock: new CaptureClock(),
-                lastAudio: -Infinity, sources: new Set(), assembler: new Vp8Assembler() };
+                lastAudio: -Infinity, line: new PlayoutLine(), sources: new Set(), assembler: new Vp8Assembler() };
             this.#routes.set(binding.streamId, route);
             if (["sendonly", "sendrecv"].includes(binding.direction)) {
                 route.sender = new RtpSender(binding);
@@ -329,7 +329,7 @@ export class BrowserAppMedia {
             // Pending decoder output belongs to the old clock epoch too.
             this.#decoder(route); route.assembler.clear();
             if (timing.clockChanged) this.#counts.receiveClockCorrections++;
-            route.lastAudio = -Infinity;
+            route.lastAudio = -Infinity; route.line.clear();
             for (const source of route.sources) { try { source.stop(); } catch {} source.disconnect(); this.#sources.delete(source); }
             route.sources.clear(); route.videoPlayout?.clear();
         }
@@ -343,12 +343,13 @@ export class BrowserAppMedia {
         }
     }
     #desired(timestampUs) {
-        return playoutTime(timestampUs, Math.round(performance.now() * 1000), this.#context.currentTime);
+        return playoutTime(timestampUs, Math.round(performance.now() * 1000), this.#context.currentTime) + this.#delay.seconds;
     }
     #playAudio(route, frame) {
         this.#counts.decodedAudioFrames++;
         const now = this.#context.currentTime, desired = this.#desired(frame.timestamp);
         this.#counts.lastAudioOffsetMs = Math.round((desired - now) * 1000000) / 1000;
+        this.#delay.observe(route, desired - now); this.#counts.addedDelayMs = Math.round(this.#delay.seconds * 1000);
         if (this.#context.state !== "running" || this.#sources.size >= 10 || desired < now - 1 / 48000 || desired + 0.02 > now + 0.2) {
             if (this.#sources.size >= 10) this.#counts.audioCapacityDrops++;
             if (desired < now - 1 / 48000) this.#counts.audioLateDrops++;
@@ -362,7 +363,7 @@ export class BrowserAppMedia {
         const source = this.#context.createBufferSource(); source.buffer = buffer; source.connect(this.#context.destination);
         this.#sources.add(source); route.sources.add(source);
         source.onended = () => { source.onended = null; source.disconnect(); this.#sources.delete(source); route.sources.delete(source); };
-        try { source.start(Math.max(now, desired)); this.#counts.playedAudioFrames++; }
+        try { source.start(Math.max(now, route.line.at(frame.timestamp, 20000, desired))); this.#counts.playedAudioFrames++; }
         catch (error) { source.onended = null; source.disconnect(); this.#sources.delete(source); route.sources.delete(source); throw error; }
     }
     #paintVideo(route, frame) {
@@ -421,7 +422,7 @@ export class BrowserAppMedia {
             route.queue.length = 0; route.queuedBytes = 0; route.pendingFrames = 0; route.videoPlayout?.close();
             if (route.canvas) { route.canvas.canvas.width = 0; route.canvas.canvas.height = 0; }
         }
-        this.#routes.clear(); this.#timeline.clear(); this.#remote?.replaceChildren();
+        this.#routes.clear(); this.#timeline.clear(); this.#delay.clear(); this.#remote?.replaceChildren();
         this.#closing = (async () => {
             const retired = this.#lease ? this.#call("close", { leaseId: this.#lease.leaseId }, true) : Promise.resolve();
             await Promise.allSettled([...this.#calls, ...this.#loops, retired,

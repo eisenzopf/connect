@@ -440,6 +440,9 @@ impl RunningCanonicalServer {
                     if let Some(messages) = messages {
                         runtime = messages.runtime(runtime)?;
                     }
+                    // No worker of this server dials a task's older kinds of
+                    // call, so they are neither offered nor accepted here.
+                    runtime.queued_calls_unperformed = true;
                     Ok((runtime, prepared))
                 },
             )
@@ -917,7 +920,16 @@ impl RunningCanonicalServer {
     ) -> Option<&Arc<crate::assistant_vapi::PublicVapiCoordinator>> {
         self.public_assistants.as_ref().map(|h| &h.0)
     }
+    /// SIP sessions and media ports held by the telephone listener, if one
+    /// is configured.
+    #[cfg(feature = "test-support")]
+    pub async fn telephone_held_for_test(&self) -> Option<(usize, usize)> {
+        self.telephone.as_ref()?.held_for_test().await
+    }
     pub async fn shutdown(mut self) -> Result<()> {
+        // End old receivers of finished device moves before their transports
+        // close, so that they record a shutdown and not a lost permission.
+        self.service.end_receiver_drains();
         self.stop.cancel();
         if let Some(http) = &self.http {
             http.begin_shutdown()
@@ -1079,6 +1091,7 @@ impl Drop for RunningCanonicalServer {
         self.service.cancel_session_initialization();
         self.service.cancel_consultation_initialization();
         self.installation.retire();
+        self.service.end_receiver_drains();
         self.stop.cancel();
         if let Some(ws) = &self.websocket {
             ws.begin_shutdown();

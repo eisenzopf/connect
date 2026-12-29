@@ -90,6 +90,19 @@ impl Line {
             }
     }
 
+    pub(in crate::canonical_media) fn names(
+        &self,
+        binding: &crate::canonical_media::ConnectionBinding,
+    ) -> bool {
+        binding.connection() == &self.connection && binding.generation() == self.generation
+    }
+
+    /// One direction with a person on a phone, who has no Session route. The
+    /// membership proves the speaker's role and that both are still present.
+    pub(in crate::canonical_media) fn permits_sound(&self, speaks: bool) -> bool {
+        self.route_current() && self.membership.telephone_sender_current(speaks)
+    }
+
     pub(super) fn adopt(
         &self,
         s: &connect_session_runtime::Session,
@@ -163,6 +176,10 @@ impl Line {
     }
     pub(crate) fn route_reference(&self) -> Option<&str> {
         self.endpoint.secret_ref.as_deref()
+    }
+    /// Cancelled when this line ended, whatever the reason. It never returns.
+    pub(in crate::canonical_media) fn ended(&self) -> CancellationToken {
+        self.stop.clone()
     }
     pub(crate) fn retire(&self) {
         self.stop.cancel();

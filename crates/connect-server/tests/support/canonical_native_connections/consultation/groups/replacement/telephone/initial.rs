@@ -2,6 +2,8 @@
 use super::*;
 #[path = "initial/activation.rs"]
 mod activation;
+#[path = "initial/after_end.rs"]
+mod after_end;
 #[path = "initial/answer.rs"]
 mod answer;
 #[path = "initial/dtmf.rs"]
@@ -19,6 +21,9 @@ mod membership;
 mod native_cut;
 #[path = "initial/original_receiver.rs"]
 mod original_receiver;
+#[cfg(feature = "test-support")]
+#[path = "initial/own_phone.rs"]
+mod own_phone;
 #[path = "initial/private_candidate.rs"]
 mod private_candidate;
 #[path = "initial/received.rs"]
@@ -26,6 +31,9 @@ mod received;
 #[cfg(unix)]
 #[path = "initial/remote.rs"]
 mod remote;
+#[cfg(feature = "test-support")]
+#[path = "initial/session_start.rs"]
+mod session_start;
 #[cfg(feature = "test-support")]
 #[path = "initial/subscriptions.rs"]
 mod subscriptions;
@@ -405,13 +413,7 @@ async fn initial_selected_signal_case(
     http_first: bool,
     signal: Option<&str>,
 ) {
-    let ConfiguredInitial {
-        f,
-        peer,
-        phone_credential,
-        target_reference,
-        ..
-    } = configured_initial_profile(
+    let configured = configured_initial_profile(
         algorithm,
         Some(0),
         30,
@@ -420,6 +422,15 @@ async fn initial_selected_signal_case(
         signal != Some("missing-receive"),
     )
     .await;
+    #[cfg(feature = "test-support")]
+    let (configured, own_phone) = own_phone::provide(configured, signal).await;
+    let ConfiguredInitial {
+        f,
+        peer,
+        phone_credential,
+        target_reference,
+        ..
+    } = configured;
     let mut client = CanonicalClient::open(f.client.clone()).await.unwrap();
     let mut room_input =
         connect_client::conversations::CreateRequest::persistent(vec![f.peer.identity_id.clone()]);
@@ -449,9 +460,10 @@ async fn initial_selected_signal_case(
     }];
     // Everyone who may hear the phone is named by the invitation that dials it.
     let handoff = handoff::case(signal);
+    let with_cameras = signal == Some(handoff::WATCHES_SOMEBODY);
     let named = match handoff {
         Some((_, handoff::Way::ToALaterGuest)) => vec![],
-        Some((_, handoff::Way::BesideOthers)) => vec![
+        Some((_, way)) if way.beside_others() => vec![
             ("phone-handoff-listener", IdentityKind::Human),
             ("phone-handoff-person", IdentityKind::Human),
         ],
@@ -484,12 +496,27 @@ async fn initial_selected_signal_case(
                 } else {
                     received::privacy::signal_scope()
                 };
-                party_with_scope(&f, identity, 152 + index, vec!["audio".into()], scope)
+                let capabilities = if with_cameras {
+                    vec!["audio".into(), "video".into()]
+                } else {
+                    vec!["audio".into()]
+                };
+                party_with_scope(&f, identity, 152 + index, capabilities, scope)
             },
         )
         .await;
         participants.push(receiver.participant.clone());
         receivers.push(receiver);
+    }
+    // A phone with another codec can only join a call that offered it.
+    let codecs = if signal == Some(own_phone::PCMA) {
+        vec!["g.711-mu", "g.711-a"]
+    } else {
+        vec!["g.711-mu"]
+    };
+    let mut capabilities = json!({"audio": codecs});
+    if with_cameras {
+        capabilities["video"] = json!(["vp8"]);
     }
     let request = connect_protocol::session_control::Request {
         operation_id: "public-initial-invite".into(),
@@ -499,9 +526,9 @@ async fn initial_selected_signal_case(
         expected_revision: None,
         action: connect_protocol::session_control::Action::Invite {
             participants,
-            medium: "voice".into(),
+            medium: if with_cameras { "voice+video" } else { "voice" }.into(),
             intent: "call".into(),
-            capabilities: json!({"audio":["g.711-mu"]}),
+            capabilities,
         },
     };
     let mut http = if reference_kind != "participant" {
@@ -603,7 +630,10 @@ async fn initial_selected_signal_case(
         }
     }
     assert_eq!(peer.unique(), 1);
-    assert!(peer.methods.lock().unwrap().contains(&Method::Ack));
+    // The phone's answer is acknowledged by the call's own worker. Nothing
+    // above waits for that, so wait for it here, with a limit.
+    until(|| peer.methods.lock().unwrap().contains(&Method::Ack)).await;
+    assert_eq!(peer.unique(), 1);
     if signal == Some("received-outcome-restart") {
         received::restart::before_native_offer(&peer, &db).await;
     }
@@ -618,14 +648,28 @@ async fn initial_selected_signal_case(
     } else {
         None
     };
-    let answer = negotiate_named(
-        &mut client,
-        &room.id,
-        "initial-native-offer",
-        "initial-native",
-        "initial-native-audio",
-    )
-    .await;
+    let answer = if with_cameras {
+        let voice = json!([{"id":"initial-native-audio","kind":"audio","direction":"sendrecv",
+            "codec_preferences":["g.711-mu"]}]);
+        let (operation, line) = ("initial-native-offer", "initial-native");
+        crate::canonical_native_connections::negotiate_av(
+            &mut client,
+            &room.id,
+            operation,
+            line,
+            voice,
+        )
+        .await
+    } else {
+        negotiate_named(
+            &mut client,
+            &room.id,
+            "initial-native-offer",
+            "initial-native",
+            "initial-native-audio",
+        )
+        .await
+    };
     wait_native_operation(&f, &f.client.credential, &room.id, "initial-native-offer").await;
     assert!(!admission.read(&db).unwrap().retired);
     let selected = {
@@ -693,6 +737,34 @@ async fn initial_selected_signal_case(
         None
     };
     sip_native_duplex(&peer, &mut native, 0, "initial-public-native-duplex").await;
+    #[cfg(feature = "test-support")]
+    if own_phone.is_some() && handoff.is_none() {
+        let [person] = native;
+        own_phone::exercise(f, peer, own_phone.unwrap(), person, &room.id, &target).await;
+        return;
+    }
+    #[cfg(feature = "test-support")]
+    if let Some(then) = native_cut::Then::case(signal) {
+        use futures_util::FutureExt;
+        use std::panic::AssertUnwindSafe;
+        let [mut person] = native;
+        let outcome = AssertUnwindSafe(native_cut::beside_a_phone(
+            &f,
+            &peer,
+            &mut person,
+            &room.id,
+            then,
+        ))
+        .catch_unwind()
+        .await;
+        person.client.close();
+        let drain = tokio::time::timeout(Duration::from_secs(30), f.server.shutdown()).await;
+        if let Err(failure) = outcome {
+            std::panic::resume_unwind(failure);
+        }
+        drain.expect("the server drains").unwrap();
+        return;
+    }
     #[cfg(feature = "test-support")]
     if let Some(retained) = retained {
         use futures_util::FutureExt;
@@ -816,7 +888,10 @@ async fn initial_selected_signal_case(
     }
     if let Some(case) = handoff {
         let [agent] = native;
-        handoff::exercise(f, peer, agent, receivers, &target, &room.id, case).await;
+        handoff::exercise(
+            f, peer, agent, receivers, &target, &room.id, case, own_phone,
+        )
+        .await;
         return;
     }
     if signal == Some("received-primary") {
@@ -942,6 +1017,9 @@ async fn initial_selected_signal_case(
         .await;
     }
     if public_end {
+        if signal.is_some() {
+            after_end::key_from_the_phone_arrives(&peer, &mut native[0].client, &db).await;
+        }
         let actor = f.server.store.authenticate(&f.client.credential).unwrap();
         let session = f
             .server
@@ -964,10 +1042,18 @@ async fn initial_selected_signal_case(
             .await
             .unwrap();
         admission.wait(&db, true).await;
+        // The end fenced generation one; its cleanup made no third.
+        after_end::retired_once_at_generation_two(&db, &connected);
+        if signal.is_some() {
+            after_end::keys_are_refused(&peer, &mut native[0].client, &room.id, &db).await;
+        }
     }
     native[0].client.close();
 
     f.server.shutdown().await.unwrap();
+    if public_end {
+        after_end::retired_once_at_generation_two(&db, &connected);
+    }
     #[cfg(feature = "test-support")]
     if let Err(failure) = held_writer_observation {
         std::panic::resume_unwind(failure);
@@ -983,6 +1069,8 @@ enum Refusal {
     RingingRevoke,
     Deadline,
     Codec,
+    /// The phone rings and answers that it is busy.
+    Busy,
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_initial_telephone_refusal_before_allocation_does_not_poison_drain() {
@@ -1000,6 +1088,12 @@ async fn production_initial_telephone_revocation_while_ringing_preserves_uncerta
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_initial_telephone_no_answer_deadline_replay_never_redials() {
     refusal_case(Refusal::Deadline).await;
+}
+/// Stands, with the cancel and the deadline cases beside it, for the old
+/// `sdk_sip_busy_cancel_and_no_answer_have_stable_terminal_states`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_initial_telephone_busy_phone_fails_once_without_cancel_bye_or_redial() {
+    refusal_case(Refusal::Busy).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_initial_telephone_codec_refusal_preserves_answer_without_acceptance() {
@@ -1102,6 +1196,9 @@ async fn refusal_case(mode: Refusal) {
             .unwrap();
     } else if mode == Refusal::RingingRevoke {
         f.server.store.revoke(&admin, &phone_credential).unwrap();
+    } else if mode == Refusal::Busy {
+        until(|| peer.ringing.lock().unwrap().is_some()).await;
+        peer.decline(StatusCode::BusyHere, "busy").await;
     }
     until(|| journal::attempt(&db).unwrap().retired.is_some()).await;
     let settled = journal::attempt(&db).unwrap();
@@ -1121,6 +1218,13 @@ async fn refusal_case(mode: Refusal) {
         assert_eq!(settled.codec.as_deref(), Some("g.711-a"));
         assert!(settled.rejected);
         assert!(peer.methods.lock().unwrap().contains(&Method::Bye));
+    } else if mode == Refusal::Busy {
+        // The phone ended the dial itself: there is nothing to take back.
+        assert_eq!(settled.codec, None);
+        assert_eq!(proof["refused"], 486, "{proof}");
+        assert!(peer.methods.lock().unwrap().contains(&Method::Ack));
+        assert!(!peer.methods.lock().unwrap().contains(&Method::Cancel));
+        assert!(!peer.methods.lock().unwrap().contains(&Method::Bye));
     } else {
         assert_eq!(settled.codec, None);
         assert!(peer.methods.lock().unwrap().contains(&Method::Cancel));

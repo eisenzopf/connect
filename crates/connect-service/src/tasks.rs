@@ -61,6 +61,11 @@ impl Service {
             .await
             .map_err(|_| Error::storage())?
     }
+    /// Whether a worker of this process performs a task's `call_start` and
+    /// `sip_dial`. Where none does, they are neither offered nor accepted.
+    pub fn performs_queued_calls(&self) -> bool {
+        !self.runtime.queued_calls_unperformed
+    }
     /// Current non-secret authority for tool discovery; not a cached grant.
     pub async fn task_invocation_grant(
         &self,

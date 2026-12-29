@@ -19,9 +19,16 @@ pub(crate) fn observe(
     } else {
         "authority-unavailable"
     };
+    let leaf = leaf(error.message.as_str());
+    tracing::debug!(target: "connect_service::canonical_replacement::control_unavailable_origin", boundary, command, stage, code, leaf,
+        "Original control unavailable origin");
+}
+
+/// The closed label of an internal busy message.
+pub(crate) fn leaf(message: &str) -> &'static str {
     // Match only known internal literals. Unrecognized messages remain private;
     // they must never silently acquire a retry classification or change output.
-    let leaf = match error.message.as_str() {
+    match message {
         "Current state is busy" => "primary-sql-mutex",
         "Current authority is busy; retry the same logical operation" => "authority-wait-cutoff",
         "Current authority is busy" => "authority-immediate-busy",
@@ -41,10 +48,16 @@ pub(crate) fn observe(
         "Native subscription catalog is busy" => "subscription-catalog",
         "Subscription source metadata is busy" => "subscription-source-metadata",
         "Original lifetime snapshot is refreshing" => "lifetime-snapshot-refresh",
+        "A Session change is being published; retry the same cursor under fresh authority" => {
+            "session-change"
+        }
+        "Snapshot metadata readers are already in use" => "snapshot-readers",
+        "Read sources changed; retry the same cursor under fresh authority" => {
+            "read-sources-changed"
+        }
+        "Control writer is busy" => "control-group-returned",
         _ => "unclassified-private-message",
-    };
-    tracing::debug!(target: "connect_service::canonical_replacement::control_unavailable_origin", boundary, command, stage, code, leaf,
-        "Original control unavailable origin");
+    }
 }
 
 #[cfg(test)]

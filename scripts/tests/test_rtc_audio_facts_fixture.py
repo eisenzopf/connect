@@ -79,16 +79,20 @@ class RtcAudioFactsFixture(unittest.TestCase):
         declaration = next(n for n in coordinator.body if isinstance(n, ast.Assign)
                            and any(isinstance(t, ast.Name) and t.id == 'worker' for t in n.targets))
         enabled = next(n for n in coordinator.body if flag_test(n))
-        worker = next(n for n in ast.walk(tree('scripts/run-gate6-transport-matrix.py'))
-                      if flag_test(n) and 'cell' in ast.unparse(n.test))
+        build = next(n for n in tree('scripts/run-gate6-transport-matrix.py').body
+                     if isinstance(n, ast.FunctionDef) and n.name == 'browser_fixture_arguments')
+        arguments = execute([build], dict(browser_runtime_arguments=lambda cell, args: []))['browser_fixture_arguments']
         for value in (False, True):
             state = execute([declaration, enabled], dict(args=SimpleNamespace(rtc_audio_facts=value), revision='original-source'))
             self.assertEqual(state['worker'].count('--rtc-audio-facts'), int(value))
             self.assertEqual(state['worker'][:6], ['--phase', 'worker', '--stage', 'full', '--expected-revision', 'original-source'])
             for transport in ('chrome-webtransport', 'native-quic', 'chrome-wss-webrtc', 'firefox-wss-webrtc'):
-                argv = ['original-programme']
-                execute([worker], dict(args=SimpleNamespace(rtc_audio_facts=value), cell=dict(transport=transport), sys=SimpleNamespace(argv=argv)))
-                self.assertEqual(argv, ['original-programme'] + (['--rtc-audio-facts'] if value and transport.endswith('wss-webrtc') else []))
+                cell = dict(id='original', transport=transport, signing='EdDSA', network='local', execution=dict(stage='programme'))
+                argv = arguments(cell, SimpleNamespace(rtc_audio_facts=value, stage='programme', browser_image=None),
+                                 Path('/original'), None)
+                self.assertEqual(argv, ['--stage', 'programme', '--transport', transport, '--signing', 'EdDSA',
+                                        '--network', 'local', '--output', '/original'] +
+                                 (['--rtc-audio-facts'] if value and transport.endswith('wss-webrtc') else []))
 
     def test_actual_rehearsal_binds_same_boolean_to_private_input_and_original_server_targets(self):
         main = next(n for n in tree('scripts/rehearse-gate6-browser-matrix.py').body if isinstance(n, ast.FunctionDef) and n.name == 'main')
@@ -104,9 +108,10 @@ class RtcAudioFactsFixture(unittest.TestCase):
         keyword = next(n for n in ast.walk(main) if isinstance(n, ast.keyword) and n.arg == 'rtcAudioFacts')
         self.assertIsInstance(keyword.value, ast.Name)
         self.assertEqual(keyword.value.id, 'rtc_browser_audio_facts')
-        base_log = ('warn,connect_service::canonical_replacement=debug,rvoip_core::replacement_commit=debug,'
+        base_log = ('warn,connect_service::read_wait=info,connect_store::read_refusal=info,connect_service::canonical_replacement=debug,rvoip_core::replacement_commit=debug,'
                     'rvoip_core::audio_summary=debug,connect_service::packet_refusal=debug,'
-                    'connect_service::runtime_retention=debug,quinn_proto::datagram_queue=debug')
+                    'connect_service::runtime_retention=debug,connect_service::session_runtime::replacement=debug,'
+                    'quinn_proto::datagram_queue=debug')
         private_targets = ('rvoip_webrtc_stack::audio_facts=debug', 'rvoip_webrtc::audio_facts=debug',
                            'rvoip_webrtc::canonical::media=debug')
         for requested in (False, True):

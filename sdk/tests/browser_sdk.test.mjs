@@ -321,6 +321,14 @@ for(const path of ['webtransport','wss-webrtc'])test(`typed ${path} handoff prep
  assert.equal(f.sent.length,before);
 },{path}));
 
+for(const path of ['webtransport','wss-webrtc'])test(`typed ${path} consultation answer rejects other streams before IO`,()=>scenario(async({client,f})=>{
+ const session=client.conversations.byId(id('room')).sessions.byId(id('session')),audio={id:id('audio'),kind:'audio',direction:'sendrecv',codecs:one('opus')},before=f.sent.length;
+ const answer=(patch={})=>session.connections.answerConsultation({connectionId:id('private'),consultationRecordId:id('asked'),audio,...patch},{...opts,operationId:id('answer-original')});
+ for(const patch of [{consultationRecordId:''},{audio:undefined},{audio:{...audio,kind:'video'}},{audio:{...audio,direction:'recvonly'}},{streams:one(audio)}])await assert.rejects(()=>answer(patch),{kind:'validation',certainty:'not-submitted'});
+ if(path==='wss-webrtc')await assert.rejects(()=>answer(),{kind:'unsupported',certainty:'not-submitted'});
+ assert.equal(f.sent.length,before);
+},{path}));
+
 for(const path of ['webtransport','wss-webrtc'])test(`typed ${path} Connection exposes server control revision without granting foreign capture`,()=>scenario(async({client,f})=>{
  const connection=client.conversations.byId(id('room')).sessions.byId(id('session')).connections.byId(id('connection')),snapshot=await connection.refresh(opts);
  assert.equal(snapshot.streamRevision,9);assert.equal(snapshot.resourceRevision,3);assert.equal(snapshot.generation,1);const before=f.sent.length;await assert.rejects(()=>connection.capture({audio:true},opts),{kind:'receipt-unavailable'});assert.equal(f.sent.length,before);
@@ -563,3 +571,14 @@ test('every Session snapshot field has a type counterexample in the browser and 
   });
  }
 });
+for(const refusals of [2,9])test(`a snapshot refused ${refusals} times while a change is being saved is asked again at most three times`,()=>scenario(async({client,f,setSnapshotHook})=>{
+ let left=refusals;
+ setSnapshotHook(async frame=>{if(left===0)return false;left--;await f.socket().emit('error',{code:503,category:'state',reason:'session_unavailable'},frame.id,frame);return true;});
+ const read=()=>client.conversations.byId(id('room')).refresh(opts),asked=()=>f.sent.filter(v=>v.type==='conversation.get').length;
+ if(refusals===2){await read();assert.equal(asked(),3);}
+ else{await assert.rejects(read,e=>e instanceof BrowserSdkError&&e.certainty==='read-only');assert.equal(asked(),4);}
+}));
+test('a snapshot refused for another reason is not asked again',()=>scenario(async({client,f,setSnapshotHook})=>{
+ setSnapshotHook(async frame=>{await f.socket().emit('error',{code:503,category:'storage',reason:'storage_unavailable'},frame.id,frame);return true;});
+ await assert.rejects(()=>client.conversations.byId(id('room')).refresh(opts));assert.equal(f.sent.filter(v=>v.type==='conversation.get').length,1);
+}));

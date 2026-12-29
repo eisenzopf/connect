@@ -4,7 +4,6 @@ use super::*;
 use connect_client::{canonical::NativeDatagrams, NativeVideoFrame, VideoFrameAssembler};
 use connect_store::{AuthorityMode, AuthorityScope};
 use futures_util::FutureExt;
-use rusqlite::{Connection, OpenFlags};
 use rvoip_uctp::substrate::{self, MediaDatagram};
 use std::panic::{self, AssertUnwindSafe};
 use tokio::time::{self, Instant};
@@ -324,46 +323,40 @@ async fn scene(
     (cid, first, second)
 }
 
-type LogicalPort = (u64, String, String, u64, u64, String);
+/// What the server holds in memory for its native devices: connections and
+/// physical peers. A read that needs neither the database nor a writer, so it
+/// can be asked while both are held.
+type LogicalPort = (usize, usize);
 
-#[derive(Debug, PartialEq, Eq)]
-struct Rotation {
-    id: String,
-    refresh: String,
-    parent: String,
-    state: String,
-    started: bool,
-    epoch: u64,
-    previous_credential: String,
-    credential: String,
-    revision: u64,
-    core_revision: Option<u64>,
+fn port(f: &Fixture) -> LogicalPort {
+    let runtime = f.server.service.canonical_runtime_snapshot().unwrap();
+    (runtime.connections, runtime.physical_peers)
 }
-
-fn open_receipt_reader(f: &Fixture) -> Connection {
-    Connection::open_with_flags(&f.config.database, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
-}
-fn port(c: &Connection) -> LogicalPort {
-    c.query_row(
-        "SELECT c.generation,c.endpoint_id,c.participant_id,c.membership_epoch,json_extract(c.readiness_json,'$.stream_revision'),offer.runtime_connection_id
-         FROM connections c JOIN connection_offers offer ON offer.connection_id=c.id WHERE c.id=?1",
-        [CHANGING],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
-    )
-    .unwrap()
-}
-fn rotation(c: &Connection) -> Rotation {
-    c.query_row(
-        "SELECT b.id,b.refresh_id,b.parent_record_id,b.state,b.started,b.epoch,b.previous_credential_id,b.credential_id,b.stream_revision,b.core_credential_revision
-         FROM native_media_credential_bindings b JOIN operations o ON o.record_id=b.parent_record_id
-         WHERE o.connection_id=?1",
-        [CHANGING],
-        |r| {
-            Ok(Rotation { id: r.get(0)?, refresh: r.get(1)?, parent: r.get(2)?,
-                state: r.get(3)?, started: r.get(4)?, epoch: r.get(5)?, previous_credential: r.get(6)?,
-                credential: r.get(7)?, revision: r.get(8)?, core_revision: r.get(9)? })
-        },
-    ).unwrap()
+/// The changing connection as its conversation lists it on the wire.
+async fn listed(f: &Fixture, credential: &str, conversation: &str) -> Value {
+    let mut config = canonical_http_config(f);
+    config.credential = credential.into();
+    let mut http = connect_client::canonical::CanonicalHttpClient::open(config)
+        .await
+        .unwrap();
+    let page = http
+        .conversation_snapshot(
+            conversation,
+            rvoip_uctp::v2::payloads::ConversationGet {
+                page: None,
+                limit: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!page.has_more);
+    let item = page
+        .items
+        .iter()
+        .find(|item| item["kind"] == "connection" && item["data"]["connection_id"] == CHANGING)
+        .unwrap_or_else(|| panic!("the changing connection is not listed: {:?}", page.items))
+        .clone();
+    item
 }
 async fn fresh(
     local: &mut Route,
@@ -472,22 +465,17 @@ async fn exercise(f: &Fixture, remove_subscription: bool) {
         false,
     )
     .await;
-    let reader = open_receipt_reader(f);
-    let original = port(&reader);
+    let original = port(f);
+    let listed_before = listed(f, &config.credential, &conversation).await;
     let writer_scope = AuthorityScope::conversation(&conversation, AuthorityMode::Write).unwrap();
     let pause = f
         .server
         .service
         .pause_canonical_native_credential_refresh_projection_for_test(CHANGING)
         .unwrap();
-    let recorder_busy = f
-        .server
-        .service
-        .pause_canonical_native_credential_refresh_applied_busy_for_test(CHANGING)
-        .unwrap();
     let mut signing = local.client;
     let credential = next.token.clone();
-    let refresh = tokio::spawn(async move {
+    let mut refresh = tokio::spawn(async move {
         let result = signing.refresh_credential(credential).await;
         (signing, result)
     });
@@ -530,35 +518,19 @@ async fn exercise(f: &Fixture, remove_subscription: bool) {
                 "actual Store SQL is held"
             );
             pause.release();
-            time::timeout(Duration::from_secs(1), recorder_busy.entered())
+            // Today the server finishes a rotation in memory: the result of
+            // a Session's connection is published by the Session and needs no
+            // SQL. So the original signed refresh settles while the database
+            // is still held, and nothing waits for it.
+            let settled = time::timeout(Duration::from_secs(1), &mut refresh)
                 .await
-                .expect("held SQLite actually refused the original Applied writer");
-            let publisher = || {
-                f.server.service.canonical_native_publisher_credential_epochs_for_test(CHANGING)
-                    .unwrap()
-            };
-            assert_eq!(publisher(), (false, true),
-                "actual Core media selection retired the old publisher and admitted the prepared successor");
-            let pending = rotation(&reader);
-            assert_eq!(
-                (
-                    &*pending.state,
-                    pending.started,
-                    pending.epoch,
-                    pending.core_revision
-                ),
-                ("prepared", true, 1, None)
+                .expect("the signed refresh settled while the database was held")
+                .unwrap();
+            assert!(
+                store.try_primary_sql_read_for_test().is_err(),
+                "SQL was held when the refresh settled"
             );
-            assert_eq!(
-                (
-                    &pending.previous_credential,
-                    &pending.credential,
-                    pending.revision
-                ),
-                (&old.credential_id, &next.id, original.4)
-            );
-            assert!(!pending.refresh.is_empty());
-            assert_eq!(port(&reader), original);
+            assert_eq!(port(f), original);
             fresh(
                 &mut local.route,
                 &mut remote.route,
@@ -575,71 +547,42 @@ async fn exercise(f: &Fixture, remove_subscription: bool) {
                 store.try_primary_sql_read_for_test().is_err(),
                 "SQL remained held through actual decoding"
             );
-            assert!(
-                !refresh.is_finished(),
-                "media decoded before the original signed refresh result"
-            );
-            assert_eq!(
-                store
-                    .try_acquire_authority(std::slice::from_ref(&writer_scope))
-                    .unwrap_err()
-                    .code,
-                "authority-busy",
-                "the original conversation Writer remained held throughout both decoders"
-            );
-            assert_eq!(publisher(), (false, true), "fresh decoded media requires the exact successor epoch");
-            assert_eq!(
-                rotation(&reader),
-                pending,
-                "original recorder remained unapplied"
-            );
-            pending
+            settled
         })
         .catch_unwind()
         .await;
         let _ = release.send(());
         if observation.is_err() {
             pause.release();
-            recorder_busy.release();
         }
         let joined = holder.await;
-        let recorded = observation.unwrap_or_else(|failure| panic::resume_unwind(failure));
+        let settled = observation.unwrap_or_else(|failure| panic::resume_unwind(failure));
         joined.unwrap();
-        recorded
+        settled
     })
     .catch_unwind()
     .await;
     pause.release();
-    recorder_busy.release();
-    let (signing, authentication) = refresh.await.unwrap();
-    let mut pending = pending.unwrap_or_else(|failure| panic::resume_unwind(failure));
-    time::timeout(Duration::from_secs(1), async {
-        tokio::join!(pause.left(), recorder_busy.left())
-    })
-    .await
-    .unwrap();
+    let (signing, authentication) = pending.unwrap_or_else(|failure| panic::resume_unwind(failure));
+    assert!(
+        store
+            .try_acquire_authority(std::slice::from_ref(&writer_scope))
+            .is_ok(),
+        "the settled refresh gave the conversation Writer back"
+    );
+    time::timeout(Duration::from_secs(1), pause.left())
+        .await
+        .unwrap();
     assert_eq!(authentication.unwrap().identity_id, old.identity_id);
-    pending.state = "applied".into();
-    pending.core_revision = Some(2);
     assert_eq!(
-        rotation(&reader),
-        pending,
-        "same original wire refresh and operation record once"
-    );
-    assert_eq!(
-        reader
-            .query_row(
-                "SELECT count(*) FROM native_media_credential_bindings",
-                [],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
-        1
-    );
-    assert_eq!(
-        port(&reader),
+        port(f),
         original,
         "same signed physical connection and selected A/V handles"
+    );
+    assert_eq!(
+        listed(f, &config.credential, &conversation).await,
+        listed_before,
+        "the conversation lists the same connection as before the rotation"
     );
 
     // A targeted real credential revoke denies this exact successor. Another
@@ -651,6 +594,34 @@ async fn exercise(f: &Fixture, remove_subscription: bool) {
     assert!(
         store.authenticate(&config.credential).is_ok(),
         "only exact successor credential was revoked"
+    );
+    // The rights half on the wire: the device's connection rested on the
+    // successor alone. The old credential was never withdrawn and still reads
+    // the conversation over HTTP, yet the connection it once carried is gone
+    // with the successor.
+    let mut old_config = canonical_http_config(f);
+    old_config.credential = config.credential.clone();
+    let mut old_http = connect_client::canonical::CanonicalHttpClient::open(old_config)
+        .await
+        .expect("the old credential still opens a wire session");
+    let page = old_http
+        .conversation_snapshot(
+            &conversation,
+            rvoip_uctp::v2::payloads::ConversationGet {
+                page: None,
+                limit: None,
+            },
+        )
+        .await
+        .expect("the old credential still reads the conversation");
+    let after = page
+        .items
+        .iter()
+        .find(|item| item["kind"] == "connection" && item["data"]["connection_id"] == CHANGING);
+    eprintln!("the changing connection after its successor was revoked: {after:?}");
+    assert!(
+        after.is_none_or(|item| item["data"]["state"] != "ready"),
+        "the connection outlived its successor credential: {after:?}"
     );
     let marker = Marker {
         audio: 0xa8,

@@ -49,7 +49,7 @@ impl Command {
 
 struct Empty {
     proposal: EmptyProposal,
-    _cut: tokio::sync::OwnedRwLockWriteGuard<()>,
+    _cut: crate::session_runtime::membership_journal::counted::ReceiptsWrite,
 }
 
 // Count the original and each retained dependency against the same
@@ -129,7 +129,7 @@ impl Recovered {
         writer: &Writer,
         command: &Command,
         guard: &Guard,
-        _cut: tokio::sync::OwnedRwLockWriteGuard<()>,
+        _cut: crate::session_runtime::membership_journal::counted::ReceiptsWrite,
     ) -> Result<Children, Refusal> {
         let dir = &command.directory;
         let original = Reservation::verified(&writer.journal, &self.first.fact)?;
@@ -270,7 +270,7 @@ impl Writer {
         authority: Option<Arc<connect_store::AuthorityGuardSet>>,
     ) -> Result<
         (
-            tokio::sync::OwnedRwLockWriteGuard<()>,
+            crate::session_runtime::membership_journal::counted::ReceiptsWrite,
             Option<Arc<connect_store::AuthorityGuardSet>>,
         ),
         Refusal,
@@ -295,7 +295,7 @@ impl Writer {
         &self,
         command: &Command,
         guard: &Guard,
-        cut: tokio::sync::OwnedRwLockWriteGuard<()>,
+        cut: crate::session_runtime::membership_journal::counted::ReceiptsWrite,
     ) -> Result<Result<Work, Next>, Refusal> {
         let dir = &command.directory;
         if !guard() {

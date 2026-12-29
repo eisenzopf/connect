@@ -111,7 +111,11 @@ impl Prepared {
         } else if root.video.is_none()
             && root.sip.is_none()
             && matches!(
-                root.retained.original_view.endpoint_transport,
+                root.retained
+                    .device()
+                    .map_err(|_| Error::forbidden())?
+                    .original_view
+                    .endpoint_transport,
                 connect_protocol::provisioning::EndpointTransport::Quic
                     | connect_protocol::provisioning::EndpointTransport::Webtransport
             )
@@ -147,14 +151,14 @@ impl Prepared {
             preparation: Default::default(),
             owner_view: Default::default(),
             owner_attachment: Default::default(),
+            renewed: Default::default(),
         });
         entry.physical_retirement.bind(&physical.lifetime);
         let view = root.source.owner_view.get().ok_or_else(Error::forbidden)?;
-        if !root
+        if root
             .retained
-            .owner_view
-            .get()
-            .is_some_and(|v| Arc::ptr_eq(view, v))
+            .device()
+            .is_ok_and(|kept| !kept.owner_view.get().is_some_and(|v| Arc::ptr_eq(view, v)))
         {
             return Err(Error::forbidden());
         }
@@ -290,7 +294,7 @@ impl Successor {
             || entry.origin.runtime_successor_current() != Some(true)
             || entry.physical_retirement.peer_ended()
             || !runtime.native_connection_live(&root.candidate)
-            || !runtime.native_connection_live(&publication.observed.retained)
+            || !root.retained.live(runtime)
         {
             return Err(Error::forbidden());
         }
@@ -312,6 +316,7 @@ impl Successor {
                 {
                     return Err(Error::forbidden());
                 }
+                sip.follow(&runtime.media.store, (before, after));
                 continue;
             }
             if publication.others_before.contains_key(id) {
@@ -344,7 +349,7 @@ impl Successor {
                     self.retained
                         .set(
                             crate::session_runtime::publications::RetainedReceiver::stage(
-                                &root.retained,
+                                root.retained.device().map_err(|_| Error::forbidden())?,
                                 &controller,
                                 before,
                                 after,
@@ -355,7 +360,8 @@ impl Successor {
                 }
             }
         }
-        if root.private.is_none() != self.retained.get().is_some() {
+        let expected = root.private.is_none() && !root.retained.is_phone();
+        if expected != self.retained.get().is_some() {
             return Err(Error::forbidden());
         }
         let started = root.started.get().ok_or_else(Error::forbidden)?;
@@ -379,9 +385,10 @@ impl Successor {
             if !entries
                 .get(source)
                 .is_some_and(|e| Arc::ptr_eq(e, &root.source))
-                || !entries
-                    .get(retained)
-                    .is_some_and(|e| Arc::ptr_eq(e, &root.retained))
+                || (!root.retained.is_phone()
+                    && !entries
+                        .get(retained)
+                        .is_some_and(|e| root.retained.is_device(e)))
                 || entries.contains_key(&root.candidate)
                 || entries.len().saturating_sub(1) >= runtime.media.capacity
             {
@@ -494,7 +501,7 @@ impl Successor {
                     // Compare only captured negative fences. No new grant is
                     // acquired in the writer or while holding a resource pin.
                     if target.physical_retirement.peer_ended()
-                        || root.retained.physical_retirement.peer_ended()
+                        || root.retained.peer_ended()
                         || target.origin.runtime_successor_current() != Some(true)
                         || root
                             .private
@@ -545,7 +552,7 @@ impl Successor {
             .is_none_or(|pair| pair.grant.custody_current())
             && self.entry.origin.runtime_successor_current() == Some(true)
             && !self.entry.physical_retirement.peer_ended()
-            && !root.retained.physical_retirement.peer_ended()
+            && !root.retained.peer_ended()
             && root.started.get().is_some_and(|s| !s.lifecycle.closing())
     }
 
@@ -574,7 +581,7 @@ impl Successor {
                 .get()
                 .is_some_and(|a| a.confirmed_generation() == Some(self.entry.origin.generation()))
             && runtime.native_connection_live(target)
-            && runtime.native_connection_live(&publication.observed.retained)
+            && root.retained.live(runtime)
         {
             return false;
         }

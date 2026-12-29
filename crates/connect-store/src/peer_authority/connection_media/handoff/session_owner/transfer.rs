@@ -280,7 +280,7 @@ impl Store {
             if foreign_floor {
                 return Err(Error::forbidden());
             }
-            let held_elsewhere:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_consultations n JOIN issued_consultation_effects e ON e.id=n.effect_id AND e.state IN ('prepared','submitting','confirmed','unknown') LEFT JOIN confirmed_private_lifetimes l ON l.operation_record_id=n.operation_record_id WHERE json_extract(n.selection_json,'$.remote.connection_id')=?1 AND n.operation_record_id!=?2 AND n.operation_record_id NOT IN (SELECT value FROM json_each(?3)) AND l.restored_at IS NULL AND NOT EXISTS(SELECT 1 FROM issued_native_returns r JOIN issued_consultation_effects re ON re.id=r.effect_id AND re.state='confirmed' WHERE r.consultation_record_id=n.operation_record_id AND r.applied_json IS NOT NULL))",params![id,consultation_record_id,released],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let held_elsewhere:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_consultations n JOIN issued_consultation_effects e ON e.id=n.effect_id AND e.state IN ('prepared','submitting','confirmed','unknown') WHERE json_extract(n.selection_json,'$.remote.connection_id')=?1 AND n.operation_record_id!=?2 AND n.operation_record_id NOT IN (SELECT value FROM json_each(?3)) AND NOT EXISTS(SELECT 1 FROM restored_consultations r WHERE r.operation_record_id=n.operation_record_id))",params![id,consultation_record_id,released],|r|r.get(0)).map_err(|_|Error::storage())?;
             if held_elsewhere {
                 return Err(Error::forbidden());
             }

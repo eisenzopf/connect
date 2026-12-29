@@ -857,6 +857,13 @@ pub(in crate::transitions) fn joined_endpoint(
     })
 }
 
+/// Whether this original has its one candidate, or is just getting it.
+pub(crate) fn candidate_registered(owner: &InstallationOwnership, id: &str) -> Result<bool> {
+    let writer = owner.session_writer.get().ok_or_else(Error::forbidden)?;
+    let state = writer.private_executions.0.read().map_err(err)?;
+    Ok(state.links.candidate(id).is_some() || state.links.pending.contains_key(id))
+}
+
 pub(crate) fn stage(store: &Store, c: &Connection, id: &str, link: Link) -> Result<Pending> {
     let parent = native_control::parent(c, id)?.ok_or_else(Error::storage)?;
     stage_mounted(store, &parent, link)

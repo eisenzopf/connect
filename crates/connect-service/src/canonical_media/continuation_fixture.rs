@@ -159,15 +159,18 @@ impl MutedActivation {
             plan: plan.clone(),
         }
     }
-    fn entry(&self, connection: &str) -> Arc<Connection> {
+    fn known(&self, connection: &str) -> Option<Arc<Connection>> {
         self.policy
             .entries
             .snapshot()
             .expect("media registry")
             .values()
             .find(|entry| entry.origin.connection_id() == connection)
+            .cloned()
+    }
+    fn entry(&self, connection: &str) -> Arc<Connection> {
+        self.known(connection)
             .unwrap_or_else(|| panic!("{connection} has no media entry"))
-            .clone()
     }
     fn ask(
         &self,
@@ -326,7 +329,13 @@ impl ReplacementProjectionPause {
     /// held the credential of `credential`?
     pub fn answers(&self, connection: &str, credential: &str) -> bool {
         let held = self.muted();
-        held.ask(&held.entry(connection), &held.entry(credential))
+        // A connection that has already gone, as a revoked member's may
+        // have, is answered for by nobody.
+        let (Some(member), Some(credential)) = (held.known(connection), held.known(credential))
+        else {
+            return false;
+        };
+        held.ask(&member, &credential)
             .and_then(|lease| lease.control_owner().map(drop))
             .is_ok()
     }
@@ -466,6 +475,17 @@ impl Policy {
         pauses.insert(record.into(), pause.clone());
         Ok(ReplacementProjectionPause { pause })
     }
+    /// True once for a transfer whose test armed "Core hangs up first".
+    pub(crate) fn core_ends_phone_first_for_test(&self, operation: &str) -> bool {
+        self.replacement_projection_pauses
+            .lock()
+            .map(|mut pauses| {
+                pauses
+                    .remove(&format!("telephone-core-ends-first:{operation}"))
+                    .is_some()
+            })
+            .unwrap_or(false)
+    }
     pub(super) async fn await_cut_successor_for_test(
         &self,
         record: &str,
@@ -501,6 +521,7 @@ impl Policy {
         pauses
             .contains_key(&key)
             .then(|| pair.sip_readers(root, record))
+            .flatten()
     }
 
     pub(super) async fn await_sip_cut_for_test(
@@ -514,6 +535,14 @@ impl Policy {
             let pause = pauses.get(&key).expect("armed SIP cut");
             assert!(pause.sip.set(readers).is_ok());
         }
+        let _ = self
+            .await_replacement_projection_for_test(&key, false, root.deadline, &root.cancel)
+            .await;
+    }
+
+    /// The same stop beside a called phone, which has no such readers.
+    pub(super) async fn await_cut_beside_phone_for_test(&self, root: &owner_move::NativeMove) {
+        let key = format!("sip-cut:{}", root.operation);
         let _ = self
             .await_replacement_projection_for_test(&key, false, root.deadline, &root.cancel)
             .await;

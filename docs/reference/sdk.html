@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect SDK reference</title><link rel="stylesheet" href="../developer-docs.css"></head><body>
+<a class="dev-skip" href="#main">Skip to content</a>
+<!-- CONNECT:NAV:START -->
+<nav class="dev-nav" aria-label="Developer documentation"><div class="dev-shell"><ul>
+<li><a href="../start/index.html#install">Install</a></li>
+<li><a href="../start/index.html#first-message">First message</a></li>
+<li><a href="index.html#voice">Voice and video</a></li>
+<li><a href="index.html#handoff">Handoff</a></li>
+<li><a href="../tutorials/parley.html">Parley tutorial</a></li>
+<li><a href="../concepts/index.html">Concepts</a></li>
+<li><a href="../hosting/index.html">Hosting</a></li>
+<li><a href="index.html">SDK and HTTP reference</a></li>
+<li><a href="../../CONTRIBUTING.md">Contribute</a></li>
+<li><a href="../engineering/index.html">Engineering</a></li>
+</ul></div></nav>
+<!-- CONNECT:NAV:END -->
+<header class="dev-shell dev-hero"><p class="dev-eyebrow"><a href="../index.html">Build with Connect</a> / <a href="index.html">Reference</a> / SDKs</p><h1>SDK reference</h1><p class="dev-lead">One set of methods for Rust, Node, the browser and Python, with the same IDs, states and errors.</p></header>
+<main id="main" tabindex="-1" class="dev-shell">
+<p class="dev-status">This is a Gate 6 draft for the current source, which is not released. The method names come from the shared contract and are compared with the four implementations. Whether the installed packages behave the same is a separate check that is still open (G6-070).</p>
+<nav aria-label="On this page"><ul><li><a href="#choose">Choose an SDK</a></li><li><a href="#methods">Methods</a></li><li><a href="#states">Operation states</a></li><li><a href="#events">Events</a></li><li><a href="#errors">Errors</a></li><li><a href="#media">Audio, video and data</a></li></ul></nav>
+<section id="choose" class="dev-section"><h2>Choose an SDK</h2><div class="dev-table" role="region" tabindex="0" aria-label="SDK packages"><table><caption>SDK packages</caption><thead><tr><th scope="col">Language</th><th scope="col">Package</th><th scope="col">How it connects</th><th scope="col">Guide</th></tr></thead><tbody>
+<tr><th scope="row">Rust 1.97.1</th><td><code>connect-client</code></td><td>Signed native QUIC, or HTTP that you choose explicitly</td><td><a href="../developer/rust-sdk.md">Rust SDK</a></td></tr>
+<tr><th scope="row">Node 22 or newer</th><td><code>@rudeless/connect</code></td><td>A helper process, <code>connect sdk-stdio</code>, or explicit HTTP</td><td><a href="../developer/node-typed-sdk.md">Node SDK</a></td></tr>
+<tr><th scope="row">Browser</th><td><code>@rudeless/connect</code></td><td>WebTransport, or secure WebSocket with WebRTC</td><td><a href="../developer/browser-sdk.md">Browser SDK</a></td></tr>
+<tr><th scope="row">Python 3.12 or newer</th><td><code>rudeless-connect</code> (import <code>connect_sdk</code>)</td><td>A helper process, <code>connect sdk-stdio</code>, or explicit HTTP</td><td><a href="../developer/python-sdk.md">Python SDK</a></td></tr>
+</tbody></table></div><p>These packages are not published. Use the SDK and the <code>connect</code> program from the same build. No SDK changes to another transport by itself.</p></section>
+<section id="methods" class="dev-section"><h2>Methods</h2><p>You get a Conversation, Participant, Session, Connection or Stream from a result or from a saved ID. A saved ID gives no access. The server checks your current rights on every call.</p>
+<!-- CONNECT:METHODS:START -->
+<div class="dev-table" role="region" tabindex="0" aria-label="Shared SDK methods"><table><caption>Shared SDK methods</caption><thead><tr><th scope="col">TypeScript (Node and browser)</th><th scope="col">Rust</th><th scope="col">Python</th><th scope="col">Command</th><th scope="col">Awaiting returns</th><th scope="col">Needs a saved operation ID</th></tr></thead><tbody>
+<tr><th scope="row"><code>Client.conversations.create</code></th><td><code>create_conversation</code></td><td><code>create</code></td><td><code>conversation.create</code></td><td><code>Operation&lt;Conversation&gt;</code></td><td>Yes</td></tr>
+<tr><th scope="row"><code>Conversation.send</code></th><td><code>send</code></td><td><code>send</code></td><td><code>message.send</code></td><td><code>Operation&lt;MessageAcceptance&gt;</code></td><td>Yes</td></tr>
+<tr><th scope="row"><code>Conversation.refresh</code></th><td><code>refresh</code></td><td><code>refresh</code></td><td><code>conversation.get</code></td><td><code>ConversationSnapshot</code></td><td>No</td></tr>
+<tr><th scope="row"><code>Conversation.participants.add</code></th><td><code>add_participant</code></td><td><code>add</code></td><td><code>conversation.participant.add</code></td><td><code>Operation&lt;Participant&gt;</code></td><td>Yes</td></tr>
+<tr><th scope="row"><code>Participant.update</code></th><td><code>update</code></td><td><code>update</code></td><td><code>conversation.participant.update</code></td><td><code>Operation&lt;Participant&gt;</code></td><td>Yes</td></tr>
+<tr><th scope="row"><code>Participant.remove</code></th><td><code>remove</code></td><td><code>remove</code></td><td><code>conversation.participant.remove</code></td><td><code>Operation&lt;Participant&gt;</code></td><td>Yes</td></tr>
+<tr><th scope="row"><code>Conversation.sessions.invite</code></th><td><code>invite</code></td><td><code>invite</code></td><td><code>session.invite</code></td><td><code>Operation&lt;Session&gt;</code></td><td>Yes</td></tr>
+<tr><th scope="row"><code>Session.accept</code></th><td><code>accept</code></td><td><code>accept</code></td><td><code>session.accept</code></td><td><code>Operation&lt;Session&gt;</code></td><td>Yes</td></tr>
+<tr><th scope="row"><code>Session.reject</code></th><td><code>reject</code></td><td><code>reject</code></td><td><code>session.reject</code></td><td><code>Operation&lt;SessionDecision&gt;</code></td><td>Yes</td></tr>
+<tr><th scope="row"><code>Session.cancelInvitation</code></th><td><code>cancel_invitation</code></td><td><code>cancel_invitation</code></td><td><code>session.cancel</code></td><td><code>Operation&lt;SessionDecision&gt;</code></td><td>Yes</td></tr>
+<tr><th scope="row"><code>Session.consult</code></th><td><code>consult</code></td><td><code>consult</code></td><td><code>session.consult</code></td><td><code>Operation&lt;ConsultationResult&gt;</code></td><td>Yes</td></tr>
+<tr><th scope="row"><code>ConsultationOperation.returnToRetained</code></th><td><code>return_to_retained</code></td><td><code>return_to_retained</code></td><td><code>session.consult.return</code></td><td><code>Operation&lt;Session&gt;</code></td><td>Yes</td></tr>
+<tr><th scope="row"><code>Session.handoff</code></th><td><code>handoff</code></td><td><code>handoff</code></td><td><code>session.handoff</code></td><td><code>Operation&lt;HandoffResult&gt;</code></td><td>Yes</td></tr>
+<tr><th scope="row"><code>Session.update</code></th><td><code>update</code></td><td><code>update</code></td><td><code>session.update</code></td><td><code>Operation&lt;Session&gt;</code></td><td>Yes</td></tr>
+<tr><th scope="row"><code>Session.end</code></th><td><code>end</code></td><td><code>end</code></td><td><code>session.end</code></td><td><code>Operation&lt;Session&gt;</code></td><td>Yes</td></tr>
+<tr><th scope="row"><code>Session.connections.offer</code></th><td><code>offer_connection</code></td><td><code>offer</code></td><td><code>connection.offer</code></td><td><code>Operation&lt;Connection&gt;</code></td><td>Yes</td></tr>
+<tr><th scope="row"><code>Connection.update</code></th><td><code>update</code></td><td><code>update</code></td><td><code>connection.update</code></td><td><code>Operation&lt;ConnectionUpdateReceipt&gt;</code></td><td>Yes</td></tr>
+<tr><th scope="row"><code>Connection.replaceDevice</code></th><td><code>replace_device</code></td><td><code>replace_device</code></td><td><code>connection.replace</code></td><td><code>Operation&lt;MoveResult&gt;</code></td><td>Yes</td></tr>
+<tr><th scope="row"><code>Connection.end</code></th><td><code>end</code></td><td><code>end</code></td><td><code>connection.end</code></td><td><code>Operation&lt;Connection&gt;</code></td><td>Yes</td></tr>
+<tr><th scope="row"><code>Connection.streams.subscribe</code></th><td><code>subscribe</code></td><td><code>subscribe</code></td><td><code>stream.subscribe</code></td><td><code>Operation&lt;StreamSelectionReceipt&gt;</code></td><td>Yes</td></tr>
+<tr><th scope="row"><code>Connection.streams.unsubscribe</code></th><td><code>unsubscribe</code></td><td><code>unsubscribe</code></td><td><code>stream.unsubscribe</code></td><td><code>Operation&lt;StreamSelectionReceipt&gt;</code></td><td>Yes</td></tr>
+<tr><th scope="row"><code>Operation.status</code></th><td><code>status</code></td><td><code>status</code></td><td><code>operation.get</code></td><td><code>OperationSnapshot</code></td><td>No</td></tr>
+<tr><th scope="row"><code>Operation.cancel</code></th><td><code>cancel</code></td><td><code>cancel</code></td><td><code>operation.cancel</code></td><td><code>Operation&lt;DecisionReceipt&gt;</code></td><td>Yes</td></tr>
+<tr><th scope="row"><code>Operation.reconcile</code></th><td><code>reconcile</code></td><td><code>reconcile</code></td><td><code>operation.reconcile</code></td><td><code>Operation&lt;DecisionReceipt&gt;</code></td><td>Yes</td></tr>
+<tr><th scope="row"><code>Conversation.events</code></th><td><code>events</code></td><td><code>events</code></td><td><code>conversation.subscribe</code></td><td><code>EventStream</code></td><td>No</td></tr>
+<tr><th scope="row"><code>Conversation.close</code></th><td><code>close</code></td><td><code>close</code></td><td><code>conversation.close</code></td><td><code>Operation&lt;Conversation&gt;</code></td><td>Yes</td></tr>
+<tr><th scope="row"><code>Conversation.history</code></th><td><code>history</code></td><td><code>history</code></td><td><code>message.history</code></td><td><code>CanonicalHistoryPage</code></td><td>No</td></tr>
+<tr><th scope="row"><code>Conversation.reportRead</code></th><td><code>report_read</code></td><td><code>report_read</code></td><td><code>message.read</code></td><td><code>Operation&lt;ReceiptAcknowledgement&gt;</code></td><td>Yes</td></tr>
+</tbody></table></div>
+<!-- CONNECT:METHODS:END -->
+<p>A change returns an <code>Operation</code> as soon as the server has accepted it. Call <code>wait</code> to get the finished result. Save <code>referenceJson()</code> (<code>reference_json()</code> in Python and Rust) before you wait. After a restart, restore it and read its status. Restoring sends nothing.</p>
+<p>Stopping a local wait doesn't cancel the operation. <code>Client.close</code> disconnects you. <code>Conversation.close</code> ends the Conversation for everybody.</p></section>
+<section id="states" class="dev-section"><h2>Operation states</h2><!-- CONNECT:STATES:START -->
+<div class="dev-table" role="region" tabindex="0" aria-label="Operation states"><table><caption>Operation states</caption><thead><tr><th scope="col">State</th><th scope="col">Final</th><th scope="col">Can become</th></tr></thead><tbody>
+<tr><th scope="row"><code>accepted</code></th><td>No</td><td><code>preparing</code>, <code>cancelled</code>, <code>failed</code>, <code>interrupted</code></td></tr>
+<tr><th scope="row"><code>preparing</code></th><td>No</td><td><code>ready</code>, <code>committing</code>, <code>cancelled</code>, <code>failed</code>, <code>interrupted</code>, <code>unknown</code></td></tr>
+<tr><th scope="row"><code>ready</code></th><td>No</td><td><code>committing</code>, <code>cancelled</code>, <code>failed</code>, <code>interrupted</code></td></tr>
+<tr><th scope="row"><code>committing</code></th><td>No</td><td><code>completed</code>, <code>failed</code>, <code>interrupted</code>, <code>unknown</code></td></tr>
+<tr><th scope="row"><code>completed</code></th><td>Yes</td><td>None</td></tr>
+<tr><th scope="row"><code>cancelled</code></th><td>Yes</td><td>None</td></tr>
+<tr><th scope="row"><code>failed</code></th><td>Yes</td><td>None</td></tr>
+<tr><th scope="row"><code>interrupted</code></th><td>No</td><td><code>preparing</code>, <code>completed</code>, <code>cancelled</code>, <code>failed</code>, <code>unknown</code></td></tr>
+<tr><th scope="row"><code>unknown</code></th><td>No</td><td><code>completed</code>, <code>cancelled</code>, <code>failed</code></td></tr>
+</tbody></table></div>
+<!-- CONNECT:STATES:END -->
+<p><code>unknown</code> is neither success nor failure. It becomes final only with checked evidence. <code>interrupted</code> goes back to <code>preparing</code> only when the evidence shows that a new attempt is safe.</p></section>
+<section id="events" class="dev-section"><h2>Events</h2><p>Read a snapshot, then call <code>events</code> with its cursor. Events arrive in the order the server saved them. Save the cursor after you have handled an event, and drop an event whose ID you have already seen. You get only events that you may see, so gaps are normal.</p>
+<!-- CONNECT:EVENTS:START -->
+<div class="dev-table" role="region" tabindex="0" aria-label="Event kinds"><table><caption>Event kinds</caption><thead><tr><th scope="col">Kind</th><th scope="col">Data schema in openapi-events</th></tr></thead><tbody>
+<tr><th scope="row"><code>session_participant_joined</code></th><td>SessionParticipantJoined</td></tr>
+<tr><th scope="row"><code>session_participant_left</code></th><td>SessionParticipantLeft</td></tr>
+<tr><th scope="row"><code>session_started</code></th><td>SessionStartedFact</td></tr>
+<tr><th scope="row"><code>session_ended</code></th><td>SessionEndedFact</td></tr>
+<tr><th scope="row"><code>conversation_closed</code></th><td>ConversationClosedFact</td></tr>
+<tr><th scope="row"><code>record</code></th><td>RecordAvailability</td></tr>
+<tr><th scope="row"><code>provider_call</code></th><td>ProviderCall</td></tr>
+<tr><th scope="row"><code>connection_prepared</code></th><td>ConnectionPrepared</td></tr>
+<tr><th scope="row"><code>connection_ready</code></th><td>ConnectionReady</td></tr>
+<tr><th scope="row"><code>connection_retired</code></th><td>ConnectionRetired</td></tr>
+<tr><th scope="row"><code>session_control</code></th><td>SessionSnapshot</td></tr>
+<tr><th scope="row"><code>message</code></th><td>Message</td></tr>
+<tr><th scope="row"><code>session</code></th><td>Session</td></tr>
+<tr><th scope="row"><code>artifact</code></th><td>Artifact</td></tr>
+<tr><th scope="row"><code>call</code></th><td>Call</td></tr>
+<tr><th scope="row"><code>receipt</code></th><td>Receipt</td></tr>
+<tr><th scope="row"><code>native_data_write</code></th><td>NativeDataWrite</td></tr>
+<tr><th scope="row"><code>membership</code></th><td>Inline object</td></tr>
+<tr><th scope="row"><code>operation</code></th><td>Inline object</td></tr>
+<tr><th scope="row"><code>changed</code></th><td>Inline object</td></tr>
+</tbody></table></div>
+<!-- CONNECT:EVENTS:END -->
+<p>The <a href="../../contracts/connect-events.md">event contract</a> explains how to use snapshots and cursors, and which observations are short-lived. A ready event says what the server measured. It does not say that a person heard anything.</p></section>
+<section id="errors" class="dev-section"><h2>Errors</h2><p>Every SDK picks the error kind in the same way: first by reason, then by status.</p>
+<!-- CONNECT:KINDS:START -->
+<div class="dev-table" role="region" tabindex="0" aria-label="SDK error kinds that come from a server problem"><table><caption>SDK error kinds that come from a server problem</caption><thead><tr><th scope="col">Kind</th><th scope="col">Problems</th></tr></thead><tbody>
+<tr><th scope="row"><code>application</code></th><td>404 state/resource_not_found<br>429 capacity/capacity_exceeded<br>500 internal/internal_error<br>502 provider/upstream_failed<br>503 authorization/authority_unavailable<br>503 state/operation_pending<br>503 state/session_unavailable<br>503 state/temporarily_unavailable<br>503 storage/record_delivery_unavailable<br>503 storage/storage_unavailable</td></tr>
+<tr><th scope="row"><code>authentication</code></th><td>401 auth/authentication_failed<br>403 auth/forbidden</td></tr>
+<tr><th scope="row"><code>conflict</code></th><td>409 conflict/operation_conflict<br>409 conflict/revision_conflict<br>409 state/conversation_closed<br>409 state/operation_cancelled<br>409 state/reconciliation_required<br>409 state/record_view_changed<br>409 state/resource_closed<br>409 state/resource_expired</td></tr>
+<tr><th scope="row"><code>deadline</code></th><td>504 timeout/deadline_exceeded</td></tr>
+<tr><th scope="row"><code>receipt-unavailable</code></th><td>410 state/operation_gone</td></tr>
+<tr><th scope="row"><code>resync-required</code></th><td>409 state/resync_required</td></tr>
+<tr><th scope="row"><code>unsupported</code></th><td>488 media/incompatible_capabilities<br>501 unsupported/unsupported_feature</td></tr>
+<tr><th scope="row"><code>validation</code></th><td>400 validation/invalid_request<br>413 validation/request_too_large</td></tr>
+</tbody></table></div>
+<!-- CONNECT:KINDS:END -->
+<p>An SDK also reports local errors, such as a lost connection, a passed deadline or a cancelled wait. Look at the certainty on the error. If it is uncertain, read the original operation before you do anything else. The <a href="server-http.html#problems">problem table</a> shows which server answers are uncertain.</p></section>
+<section id="media" class="dev-section"><h2>Audio, video and data</h2><ul>
+<li>Browser: <a href="../developer/browser-canonical-client.md">capture, permission and playback</a></li>
+<li>Rust: <a href="../developer/canonical-media.md">native audio and video</a></li>
+<li>Node: <a href="../developer/node-media.md">frames and encoded packets</a></li>
+<li>Python: <a href="../developer/python-media.md">frames and encoded packets</a>, <a href="../developer/python-data.md">typed data</a></li></ul>
+<p>A successful <code>accept</code> or <code>offer</code> is not proof of sound or picture. Wait until the media is ready and frames are decoded.</p></section>
+</main><footer class="dev-shell"><a href="index.html">All references</a> · <a href="../engineering/index.html#gate-6">What has been proven so far</a></footer></body></html>

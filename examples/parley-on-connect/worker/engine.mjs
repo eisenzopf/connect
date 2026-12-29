@@ -1,5 +1,6 @@
 import { contextVersion, proposal, intentFor, approve, digest } from "./policy.mjs";
 import { stateJson } from "./state.mjs";
+import { steady } from "../app/steady.mjs";
 
 const fail = code => { const error = Error(code); error.code = code; throw error; };
 const copy = value => structuredClone(value);
@@ -65,6 +66,17 @@ export class DecisionWorker {
             fail("invalid-event-budget");
         let count = 0;
         let source = stream;
+        // Connect refuses a reader for good, also when it is only busy. Its
+        // successor goes on behind the saved cursor. Before the first one is
+        // saved, only the caller knows where the reader began.
+        const read = async step => this.snapshot().cursor === null ? step(source) : steady(async () => {
+            source ??= this.#sdk.events(this.snapshot().cursor, signal);
+            try { return await step(source); }
+            catch (error) {
+                if (error?.problem?.code === 503) { const refused = source; source = null; await refused.close(); }
+                throw error;
+            }
+        }, signal);
         try {
             // Recover before opening a consumer reader on this Conversation.
             // Each fact is later re-authorized with its own bounded reader.
@@ -76,13 +88,13 @@ export class DecisionWorker {
             }
             await this.#serial(async () => {
                 const plan = this.snapshot();
-                const cursor = await source.ready();
+                const cursor = await read(reader => reader.ready());
                 if (plan.cursor === null) { plan.cursor = cursor; this.#save(plan); }
             });
             await this.wake();
             if (this.snapshot().trigger || this.snapshot().attention) return;
             while (!signal?.aborted && count++ < maximumEvents) {
-                const next = await source.next();
+                const next = await read(reader => reader.next());
                 if (next.done) break;
                 // The native SDK owns a signed Conversation reader. Close the
                 // consumer before its fresh replay/status path acquires one.
@@ -91,8 +103,7 @@ export class DecisionWorker {
                 const current = this.snapshot();
                 if (current.trigger || current.attention) break;
                 if (count < maximumEvents && !signal?.aborted) {
-                    source = this.#sdk.events(current.cursor, signal);
-                    await source.ready();
+                    await read(reader => reader.ready());
                 }
             }
         } finally { await source?.close(); }

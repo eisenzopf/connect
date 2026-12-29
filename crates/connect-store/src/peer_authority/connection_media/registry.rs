@@ -211,6 +211,14 @@ impl Registry {
     ) -> Result<Option<Arc<NativeMediaOrigin>>> {
         self.lookup(sid, id)
     }
+    /// A signed device of this Session has this name now.
+    pub(crate) fn registered(&self, sid: &str, id: &str) -> Result<bool> {
+        let lane = self.lane(sid).lock().map_err(|_| Error::storage())?;
+        Ok(lane
+            .get(sid)
+            .and_then(|s| s.members.get(id))
+            .is_some_and(|member| member.origin.strong_count() > 0))
+    }
     pub(in crate::peer_authority) fn lookup(
         &self,
         sid: &str,
@@ -542,6 +550,27 @@ impl Registry {
 }
 
 impl Store {
+    /// Who in this Session has a published, live connection now, with the
+    /// event of the next publication or end there. A reader of this learns
+    /// participant IDs of a Session it already takes part in and nothing of
+    /// their connections. No SQL, no network, and no lock is kept.
+    pub fn session_sources(&self, cid: &str, sid: &str) -> Result<crate::SessionSources> {
+        let owner = self.require_runtime_owner()?;
+        let (origins, stamp) = owner
+            .session_offers
+            .snapshot(cid, sid)?
+            .ok_or_else(Error::forbidden)?;
+        let participants = origins
+            .iter()
+            .filter(|origin| {
+                origin.session_offer_live() == Some(true)
+                    && check_original_runtime(origin, &owner).is_ok()
+            })
+            .map(|origin| origin.participant_id().to_owned())
+            .collect();
+        Ok(crate::SessionSources::new(participants, stamp))
+    }
+
     pub(crate) fn session_roster(
         &self,
         cid: &str,

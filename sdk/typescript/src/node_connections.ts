@@ -19,6 +19,8 @@ import type { CanonicalRequestOptions } from "./canonical_validation.js";
 
 export type ConnectionId = SdkId<"connection">;
 export type StreamId = SdkId<"stream">;
+/** Name of a recorded operation, such as an accepted `session.consult`. */
+export type OperationRecordId = SdkId<"operation-record">;
 export type SdkDirection = "sendonly" | "recvonly" | "sendrecv" | "inactive";
 export interface SdkOfferedStream {
     readonly id: StreamId;
@@ -142,6 +144,19 @@ export interface SdkConnections {
         },
         options: SdkMutationOptions,
     ): Promise<SdkOperation<SdkConnection>>;
+    /** Join the private consultation that names you, with a device of your own.
+     * The record of the agent's `session.consult` is a name, not a permission.
+     * The device stays muted until the server switches the call; the completed
+     * operation names the consultation in `preparedConsultation`. A failed
+     * answer ends the consultation, and the agent asks again. */
+    answerConsultation(
+        input: {
+            readonly connectionId: ConnectionId;
+            readonly consultationRecordId: OperationRecordId;
+            readonly audio: SdkOfferedStream;
+        },
+        options: SdkMutationOptions,
+    ): Promise<SdkOperation<SdkConnection>>;
 }
 interface Kinds {
     readonly connection_offer: SdkOperationKind<SdkConnection>;
@@ -207,6 +222,16 @@ function frozen<T>(v: T): T {
     }
     return v;
 }
+function offeredStream(s: SdkOfferedStream) {
+    if (!identifier(s.id) || !medium(s.kind) || !direction(s.direction))
+        invalid();
+    return {
+        id: s.id,
+        kind: s.kind,
+        direction: s.direction,
+        codecs: nonempty(s.codecs, (v) => typeof v === "string" && !!v),
+    };
+}
 export function createConnections(ctx: ConnectionContext): SdkConnections {
     const owned = Object.freeze({ ...ctx });
     return Object.freeze({
@@ -225,26 +250,40 @@ export function createConnections(ctx: ConnectionContext): SdkConnections {
             const streams = nonempty(
                 input.streams,
                 (v) => !!v && typeof v === "object",
-            ).map((s) => {
-                if (
-                    !identifier(s.id) ||
-                    !medium(s.kind) ||
-                    !direction(s.direction)
-                )
-                    invalid();
-                return {
-                    id: s.id,
-                    kind: s.kind,
-                    direction: s.direction,
-                    codecs: nonempty(
-                        s.codecs,
-                        (v) => typeof v === "string" && !!v,
-                    ),
-                };
-            });
+            ).map(offeredStream);
             return owned.mutate(
                 input.connectionId,
                 { type: "offer", streams },
+                owned.kinds.connection_offer,
+                options,
+            );
+        },
+        answerConsultation: (
+            input: {
+                readonly connectionId: ConnectionId;
+                readonly consultationRecordId: OperationRecordId;
+                readonly audio: SdkOfferedStream;
+            },
+            options: SdkMutationOptions,
+        ) => {
+            if (
+                !input ||
+                !identifier(input.connectionId) ||
+                !identifier(input.consultationRecordId) ||
+                !input.audio ||
+                typeof input.audio !== "object"
+            )
+                invalid();
+            const audio = offeredStream(input.audio);
+            if (audio.kind !== "audio" || audio.direction !== "sendrecv")
+                invalid();
+            return owned.mutate(
+                input.connectionId,
+                {
+                    type: "answer_consultation",
+                    consultation: input.consultationRecordId,
+                    audio,
+                },
                 owned.kinds.connection_offer,
                 options,
             );
@@ -263,6 +302,8 @@ export class SdkConnection {
         private readonly ctx: ConnectionContext,
         readonly id: ConnectionId,
         readonly receiptStreamRevision?: SdkRevision<"stream">,
+        /** The private consultation this muted device is ready for. */
+        readonly preparedConsultation?: OperationRecordId,
     ) {
         this.conversationId = ctx.cid;
         this.sessionId = ctx.sid;
@@ -616,11 +657,15 @@ export function connectionHandle(
             "conversationId",
             "sessionId",
             "receiptStreamRevision",
+            "preparedConsultation",
         ]) ||
         v.id !== expected ||
         v.conversationId !== ctx.cid ||
         v.sessionId !== ctx.sid ||
-        (v.receiptStreamRevision !== null && !positive(v.receiptStreamRevision))
+        (v.receiptStreamRevision !== null &&
+            !positive(v.receiptStreamRevision)) ||
+        (v.preparedConsultation !== undefined &&
+            !identifier(v.preparedConsultation))
     )
         return protocol();
     return new SdkConnection(
@@ -629,6 +674,7 @@ export function connectionHandle(
         v.receiptStreamRevision === null
             ? undefined
             : (v.receiptStreamRevision as SdkRevision<"stream">),
+        v.preparedConsultation as OperationRecordId | undefined,
     );
 }
 function codec(

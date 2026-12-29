@@ -7,6 +7,7 @@ mod evidence;
 mod fixture;
 pub(crate) mod host;
 mod preflight;
+mod rounds;
 
 #[test]
 fn conflicting_scan_rolls_back_then_private_rejection_and_paging_survive_restart() {

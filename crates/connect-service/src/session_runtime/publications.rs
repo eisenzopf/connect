@@ -43,15 +43,19 @@ struct Observation {
     target: ConnectionState,
     runtime: ConnectionId,
     generation: u64,
+    /// The device's stay in the call when it was published.
+    stay: u64,
     identity: Arc<str>,
     origin: Origin,
     claimed_candidate: bool,
 }
 
 impl Observation {
+    /// The same physical device of the same member still serves. A changed
+    /// right to speak advances its generation, never its stay.
     fn attached(&self, s: &Session) -> bool {
         s.attachment(&self.runtime).is_some_and(|a| {
-            a.generation == self.generation
+            a.stay == self.stay
                 && a.membership_epoch == self.target.membership_epoch
                 && a.participant.as_str() == self.target.participant_id
                 && matches!(a.state, connect_session_runtime::AttachmentState::Active)
@@ -82,10 +86,60 @@ struct Published {
     slots: HashMap<SlotRef, String>,
 }
 
+/// The answer to a read that meets a cut whose outcome is not saved yet.
+pub(crate) const UNCOMMITTED: &str = "Session publication has not committed";
+/// The answer to a read whose two looks at the publications differ.
+pub(crate) const CHANGED: &str = "Session publication changed";
+
+/// The second field is raised each time a staged cut is settled, so that a
+/// read which met it can wait for that instead of being refused.
 #[derive(Default)]
-pub(super) struct Publications(Mutex<Published>);
+pub(super) struct Publications(
+    Mutex<Published>,
+    tokio::sync::Notify,
+    /// Test support: the next settlement of a cut waits here.
+    #[cfg(feature = "test-support")] Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+);
 
 impl Publications {
+    /// Test support: the next move's outcome is saved, and its owner told,
+    /// but its cut stays unsettled until the returned sender is used or
+    /// dropped.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn hold_next_settlement(&self) -> std::sync::mpsc::Sender<()> {
+        let (release, held) = std::sync::mpsc::channel();
+        *self.2.lock().unwrap_or_else(|p| p.into_inner()) = Some(held);
+        release
+    }
+    #[cfg(feature = "test-support")]
+    pub(crate) fn held_for_test(&self) {
+        let held = self.2.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(held) = held {
+            let _ = held.recv();
+        }
+    }
+
+    /// Whether a cut of this conversation still waits for its outcome.
+    fn unsettled(&self, cid: &str) -> bool {
+        let published = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let mut series = published.sessions.values();
+        series.any(|series| series.conversation == cid && !series.pending.is_empty())
+    }
+
+    /// Returns once no cut of this conversation waits for its outcome: at
+    /// once when none does. A settlement during the look is not missed.
+    pub(super) async fn settles(&self, cid: &str) {
+        loop {
+            let settled = self.1.notified();
+            tokio::pin!(settled);
+            settled.as_mut().enable();
+            if !self.unsettled(cid) {
+                return;
+            }
+            settled.await;
+        }
+    }
+
     fn stage(
         &self,
         slot: SlotRef,
@@ -177,6 +231,23 @@ impl Publications {
             if series.pending.is_empty() && series.closed {
                 published.sessions.remove(sid);
             }
+            self.1.notify_waiters();
+        }
+    }
+
+    /// One device goes on with a new sign-in. Its row now follows the origin of
+    /// that sign-in, so a list still shows a moved device as present.
+    fn signed_in_anew(&self, old: &Arc<NativeMediaOrigin>, next: &Arc<NativeMediaOrigin>) {
+        let mut published = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(series) = published.sessions.get_mut(old.session_id()) else {
+            return;
+        };
+        for cut in &mut series.cuts {
+            if let Origin::Native(origin, _) = &mut cut.origin {
+                if std::ptr::eq(origin.as_ptr(), Arc::as_ptr(old)) {
+                    *origin = Arc::downgrade(next);
+                }
+            }
         }
     }
 
@@ -224,6 +295,7 @@ impl Publications {
         let Some(index) = series.pending.remove(record) else {
             return;
         };
+        self.1.notify_waiters();
         if !series.closed {
             series.cuts.remove(index);
             for later in series.pending.values_mut() {
@@ -320,7 +392,7 @@ impl Publications {
                 // pending/committed state win over the earlier absence.
                 let published = self.0.lock().map_err(|_| Error::storage())?;
                 if published.sessions.contains_key(sid) {
-                    return Err(Error::new("unavailable", "Session publication changed"));
+                    return Err(Error::new("unavailable", CHANGED));
                 }
                 return Ok(Some(Vec::new()));
             };
@@ -328,10 +400,7 @@ impl Publications {
                 return Err(Error::forbidden());
             }
             if !series.pending.is_empty() || series.closed {
-                return Err(Error::new(
-                    "unavailable",
-                    "Session publication has not committed",
-                ));
+                return Err(Error::new("unavailable", UNCOMMITTED));
             }
             (series.slot, series.cuts.clone())
         };
@@ -357,7 +426,7 @@ impl Publications {
                 self.close(slot);
                 let published = self.0.lock().map_err(|_| Error::storage())?;
                 if published.sessions.contains_key(sid) {
-                    return Err(Error::new("unavailable", "Session publication changed"));
+                    return Err(Error::new("unavailable", CHANGED));
                 }
                 Ok(None)
             }
@@ -367,8 +436,25 @@ impl Publications {
 }
 
 impl SessionRuntime {
+    /// See `Publications::hold_next_settlement`.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn hold_next_move_settlement(&self) -> std::sync::mpsc::Sender<()> {
+        self.publications.hold_next_settlement()
+    }
+    /// See `Publications::settles`.
+    pub(crate) async fn publications_settle(&self, cid: &str) {
+        self.publications.settles(cid).await
+    }
     pub(crate) fn published_telephones(&self, sid: &str) -> Result<Vec<PublishedTelephone>> {
         self.publications.telephones(self, sid)
+    }
+
+    pub(crate) fn signed_in_anew(
+        &self,
+        old: &Arc<NativeMediaOrigin>,
+        next: &Arc<NativeMediaOrigin>,
+    ) {
+        self.publications.signed_in_anew(old, next);
     }
 
     /// Record a historical admission and retirement without publishing a
@@ -438,6 +524,7 @@ impl SessionRuntime {
                 },
                 runtime: runtime.clone(),
                 generation: a.generation,
+                stay: a.stay,
                 identity: v.actor.identity_id.as_str().into(),
                 origin: Origin::Retired,
                 claimed_candidate: origin.runtime_claimed_candidate(),
@@ -527,6 +614,7 @@ impl SessionRuntime {
                 target,
                 runtime: bound.runtime,
                 generation: a.generation,
+                stay: a.stay,
                 identity: bound.identity,
                 origin: Origin::Native(Arc::downgrade(&origin), retained),
                 claimed_candidate: origin.runtime_claimed_candidate(),

@@ -19,8 +19,10 @@ snapshot rechecks closure before entering the owned work set. One cleanup
 failure does not prevent joining another host. Host registrations and their owned
 job handles remain available for a later drain after uncertainty.
 
-A completed `session.accept` from the configured AI's own current credential
-queues hosting metadata. The same hook serves signed QUIC and HTTP commands.
+A completed `session.accept` from any current credential of the configured AI
+queues hosting metadata. An application that accepts for the assistant uses a
+credential of its own; it needs none of the host's. The server's job reads with
+the credential of the host's own native peer, never with the one that accepted. The same hook serves signed QUIC and HTTP commands.
 Invitation alone never auto-accepts. The host selects the exact current active
 AI Participant and membership epoch; it does not choose the first invitee,
 borrow the Session owner's credentials or treat a provider reference as identity.
@@ -31,9 +33,21 @@ and selects audio only from its authorized current public audience. Other
 Participants retain their independent subscriptions. The host rechecks its
 configured provider Endpoint through ordinary Participant routing, including
 current verified ownership, route/configuration, capabilities, secret references,
-availability and reachability. `AllowUnknown` is an explicit host policy permitting
-an attempt; it never reports the provider reachable. Missing profiles and strict
-unknown reachability refuse before provider I/O.
+availability and reachability. Nothing outside this server can observe an Endpoint
+that this server hosts, so for the one Endpoint bound to a configured host the
+binding stands for the missing observation: a hosted assistant needs no
+reachability setting. The binding names that Endpoint only. It replaces no route,
+no known offline or busy state and no other prerequisite, and it makes no other
+Endpoint eligible (the rule is stated in [routing](routing.md)). `AllowUnknown` remains an explicit host policy for an Endpoint
+without such a binding; it never reports the provider reachable. Missing profiles
+and strict unknown reachability refuse before provider I/O.
+
+A refused selection names its cause with a closed word, in the log and in the
+job's status: `assistant-not-assigned` when no route gives the Conversation this
+assistant, `reachability-refused` when Connect's own reachability policy refuses the
+Endpoint before the provider is asked (it is no failure of the provider),
+and `endpoint-unavailable` for every other prerequisite. No word names a right
+that somebody lacks.
 
 Initial routing policy stays with the captured provider context. The Store
 rechecks it when preparing the durable context and before the first possible
@@ -65,6 +79,31 @@ If the new call cannot start, the assistant stays present and silent and the job
 reports `Paused` with the problem code. The host does not retry by itself; the
 next change of the group starts a new attempt. A first call that cannot start
 still stops the job.
+
+The assistant may accept before anybody can be heard, as in a call placed to
+it. A member has no sound before a connection of theirs is published, so the
+host listens only to members who have one. With nobody to hear it stays
+`Preparing`, writes `Hosted assistant waits for the first sound` once and
+creates no provider call. The publication of the first connection is the event
+it goes on at; nothing is asked again on a timer, and the wait ends when the
+assistant leaves or its Session ends. When a member of the call's group gets
+their first connection during a call, that call ends as for somebody who
+joined and the next one hears them too, so two people who connect one after
+the other cost two provider calls. Somebody the call already hears who drops
+and comes back on a new connection stays in the same call. People who are still connecting hold
+the Conversation for moments; a call that finds it held is tried again after
+that step has finished, at most eight times and five seconds each; the
+job's stop ends that wait at once.
+
+When a hosted assistant's work stops, the server writes one line with target
+`connect_server::assistant_vapi`: `Hosted assistant stopped` with a closed
+`reason` word (at info level `finished` for an assistant that left and
+`session-ended` for a Session that ended for everybody), and before it
+`Hosted assistant step failed` with the `step` (`native-peer`, `selection`,
+`preparation`, `provider-context`, `provider-call` or `cleanup`). A line never
+carries the provider's text, an address, a provider reference or a key. An AI
+that accepts in a Conversation without a route for it stops at `selection`
+with reason `endpoint-unavailable`.
 
 A job reports `Preparing`, `ContextReady`, `Paused` or `Stopped` with a bounded
 problem code. Known initialization refusal is separate from unconfirmed physical cleanup.
@@ -150,6 +189,17 @@ reference for actual jobs; changing target or reference configuration requires
 restart. A native peer's local socket address is rebound to this exact listener,
 while its pinned server key, algorithm, validity window and certificate must
 match. Its private key must match its current enrolled credential/Device key.
+
+The credential of a host's native peer needs these operations, and no others
+for hosting: `availability_get`, `connection.offer`, `context_view`,
+`operation.get`, `resolve`, `session.accept`, `session_accept` and
+`stream.subscribe` (and `session.observation.publish` when `observations` is
+set). When one is missing the server does not start; the refusal names the
+credential by its id and every missing operation. A credential of the assistant
+that an application uses to answer invitations needs `inbox`,
+`conversation.get`, `session.accept`, `session_accept`, `session.reject` and
+`health`; the server cannot know that credential at start and checks each of its
+commands as usual.
 
 Startup checks the current AI Identity, credential scopes, native Device/key,
 exactly one verified native QUIC Endpoint supporting audio and the exact verified Vapi voice Endpoint/secret binding

@@ -19,7 +19,7 @@ pub(crate) struct State {
 }
 
 /// Another thread owns the controller's metadata lock until this drops.
-pub(super) struct MetadataHolder {
+pub(crate) struct MetadataHolder {
     release: Option<mpsc::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -29,6 +29,21 @@ impl Drop for MetadataHolder {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+}
+
+pub(crate) fn hold_metadata(controller: Arc<StreamController>) -> MetadataHolder {
+    let (held, holding) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let thread = std::thread::spawn(move || {
+        let _metadata = controller.hold_control_metadata_for_test();
+        let _ = held.send(());
+        let _ = released.recv();
+    });
+    let _ = holding.recv();
+    MetadataHolder {
+        release: Some(release),
+        thread: Some(thread),
     }
 }
 
@@ -42,22 +57,11 @@ pub(super) fn watch(
 
 impl State {
     pub(super) fn hold_metadata(&self, controller: Arc<StreamController>) -> MetadataHolder {
-        let (held, holding) = mpsc::channel();
-        let (release, released) = mpsc::channel::<()>();
-        let owner = controller.clone();
-        let thread = std::thread::spawn(move || {
-            let _metadata = owner.hold_control_metadata_for_test();
-            let _ = held.send(());
-            let _ = released.recv();
-        });
-        let _ = holding.recv();
+        let holder = hold_metadata(controller.clone());
         let _ = self
             .metadata_held
             .set(controller.try_subscription_metadata().is_err());
-        MetadataHolder {
-            release: Some(release),
-            thread: Some(thread),
-        }
+        holder
     }
 
     pub(super) async fn pause(&self, row: &OperationRecord) {
