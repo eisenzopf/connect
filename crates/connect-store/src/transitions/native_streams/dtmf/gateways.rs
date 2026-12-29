@@ -220,6 +220,13 @@ impl Store {
         };
         // The blocking caller retains the actual reader through commit.
         // A withdrawn job must never keep either authority interval alive.
+        #[cfg(feature = "test-support")]
+        self.probe_gateway_reservation_for_test(
+            &target.intent().operation_id,
+            read,
+            attempt,
+            &reservation,
+        )?;
         let held = Arc::downgrade(read);
         target.source.receipt.start(
             self,
