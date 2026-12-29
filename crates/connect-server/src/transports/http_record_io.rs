@@ -298,6 +298,93 @@ impl AsyncWrite for GuardedStream {
         }
     }
 }
+// A connection over the limit is told so: it gets one fixed 503 and is closed.
+// It never reaches a route, holds no connection permit and is bounded in time.
+const REFUSAL_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+const REFUSAL_DRAIN_BYTES: usize = 64 * 1024;
+
+impl GuardedListener {
+    /// Answer `503 capacity-exceeded` to a connection that found every
+    /// connection permit taken. Each answer holds a handshake permit, so the
+    /// answers in flight are bounded too; with none free the socket closes.
+    fn refuse(&self, stream: TcpStream) {
+        let Ok(slot) = self.handshakes.clone().try_acquire_owned() else {
+            return;
+        };
+        let Ok(body) = serde_json::to_vec(&connect_protocol::Response {
+            profile: connect_protocol::PROFILE.into(),
+            result: Err(Error::new(
+                "capacity-exceeded",
+                "HTTP connection limit reached",
+            )),
+        }) else {
+            return;
+        };
+        let (tls, stop) = (self.tls.clone(), self.cancellation.clone());
+        tokio::spawn(async move {
+            let _slot = slot;
+            let answer = async {
+                match tls {
+                    None => refusal(stream, &body).await,
+                    Some(config) => {
+                        let stream = tokio_rustls::TlsAcceptor::from(config)
+                            .accept(stream)
+                            .await?;
+                        refusal(stream, &body).await
+                    }
+                }
+            };
+            tokio::select! {
+                _ = stop.cancelled() => {}
+                _ = tokio::time::timeout(REFUSAL_GRACE, answer) => {}
+            }
+        });
+    }
+}
+
+/// Read the request head, write the answer, end our side, then read what
+/// the client still sends: closing over unread bytes would reset the
+/// connection and could take the answer with it.
+async fn refusal<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, body: &[u8]) -> io::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let head = format!(
+        "HTTP/1.1 503 Service Unavailable\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        body.len()
+    );
+    // An HTTP/1 client treats bytes that arrive before its request as a
+    // protocol fault, so answer only after the request head has been read.
+    let mut sink = [0u8; 1024];
+    let mut left = REFUSAL_DRAIN_BYTES;
+    let mut tail = [0u8; 4];
+    loop {
+        let read = stream.read(&mut sink).await?;
+        if read == 0 || read > left {
+            return Ok(());
+        }
+        left -= read;
+        let mut ended = false;
+        for byte in &sink[..read] {
+            tail = [tail[1], tail[2], tail[3], *byte];
+            ended |= tail == *b"\r\n\r\n";
+        }
+        if ended {
+            break;
+        }
+    }
+    stream.write_all(head.as_bytes()).await?;
+    stream.write_all(body).await?;
+    stream.shutdown().await?;
+    // Let the client finish sending what it had started, within the budget,
+    // so that closing does not reset the connection under the answer.
+    while left > 0 {
+        match stream.read(&mut sink).await? {
+            0 => break,
+            read => left = left.saturating_sub(read),
+        }
+    }
+    Ok(())
+}
+
 impl Listener for GuardedListener {
     type Io = GuardedStream;
     type Addr = SocketAddr;
@@ -311,6 +398,7 @@ impl Listener for GuardedListener {
                 }
             };
             let Ok(connection) = self.connections.clone().try_acquire_owned() else {
+                self.refuse(stream);
                 continue;
             };
             // Bound kernel output buffering per HTTP connection as well as the
