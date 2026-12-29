@@ -87,6 +87,33 @@ def legacy_signals(cases):
     require(found == set(SIGNALS), 'Incomplete migration review for gateway tests')
 
 
+# This is the single reviewed drift in passing case sources. The reservation
+# test hook changes Pending::commit, outside the entire unchanged test module.
+# Preserve the old SHA in the manifest and require both digests in raw audits.
+CONTROL = 'crates/connect-store/src/runtime_membership/topology/attempts/control.rs'
+CANCEL = ('runtime_membership::topology::attempts::control::tests::'
+          'private_cancel_requires_latest_revision_and_preserves_possible_submission')
+CONTROL_BEFORE = '38c247dd0c50a81a214bff8c9c9a075de5297cfe09b1bea4a7471f0b31110148'
+CONTROL_AFTER = 'c9f291b346d9176275e2d8572c7019b956b1ee9660de73c8eb49701d0460e9de'
+
+
+def cancel_test(source):
+    before, marker, tests = source.partition(b'#[cfg(test)]\nmod tests {')
+    require(marker and before and sha(tests) == '507f3844cd99c604b6e13f485b6d775282c76c6ffdb68af916a4e2f40a28249c',
+            'Changed cancellation test module')
+    start = tests.index(b'    #[test]\n    fn ' + CANCEL.split('::')[-1].encode() + b'() {')
+    end = tests.index(b'\n    }\n', start) + len(b'\n    }\n')
+    return tests[start:end]
+
+
+def control_review(item, source):
+    require((item['transaction'], item['program'], item['selector'], item['run'], item['sha256']) ==
+            ('TX-018', 'connect_store', CANCEL, 'S', CONTROL_BEFORE)
+            and sha(source) == CONTROL_AFTER, 'Review changed control source or binding')
+    return dict(current_source_sha256=CONTROL_AFTER, test_sha256=sha(cancel_test(source)),
+                change='750ccafc7', qualification='Historical only')
+
+
 def ledger(rows):
     """Never infer current behavior from a reviewed historical test."""
     require(sha(REPORTS.read_bytes()) == REPORT_SHA, 'Unreviewed Linux reports')
@@ -113,7 +140,8 @@ def ledger(rows):
             seen.add((tx, key))
             source = path.read_bytes()
             failed = name in runs.get(run, {}).get('failed', [])
-            if not failed:
+            drift = control_review(item, source) if item['path'] == CONTROL else None
+            if not failed and not drift:
                 require(sha(source) == item['sha256'], 'Check changed selector source ' + item['path'])
             symbol = name.split('::')[-1]
             require(re.search(rb'\bfn ' + re.escape(symbol.encode()) + rb'\s*\(', source),
@@ -122,6 +150,8 @@ def ledger(rows):
                         result='Failed' if failed else 'Unrun' if run == '-' else 'Passed',
                         source_sha256=item['sha256'], run=None if run == '-' else run,
                         command=command(Path(item['path']).parts[1], program, name))
+            if drift:
+                case['source_drift'] = drift
             if run == 'W':
                 case['wire_case'] = wire_cases[key]
             rows[tx]['linux_cases'].append(case)
@@ -243,6 +273,9 @@ def verify_raw(register, raw):
                     continue
                 blob = subprocess.check_output(['git', 'show', commit + ':' + case['path']], cwd=ROOT)
                 require(sha(blob) == case['source_sha256'], 'Test changed since ' + commit)
+                if 'source_drift' in case:
+                    require(cancel_test(blob) == cancel_test((ROOT / case['path']).read_bytes()),
+                            'Historical cancellation selector changed')
                 program = case['program']
                 if program not in blocks:
                     blocks[program] = extract(output, program, report)
@@ -315,3 +348,15 @@ def self_test():
             continue
         raise AssertionError('Accepted conflicting or incomplete test result')
     print('Rejected 9 binary, selector and result mutations.')
+    source = (ROOT / CONTROL).read_bytes()
+    item = dict(transaction='TX-018', program='connect_store', selector=CANCEL, run='S', sha256=CONTROL_BEFORE)
+    control_review(item, source)
+    for edits, body in [({'run': 'R'}, source), ({'sha256': CONTROL_AFTER}, source),
+                        ({'selector': 'other'}, source), ({}, b'// changed hook\n' + source),
+                        ({}, source.replace(b'private submission cannot', b'private submission may'))]:
+        try:
+            control_review({**item, **edits}, body)
+        except ValueError:
+            continue
+        raise AssertionError('Accepted an unreviewed selector or revision')
+    print('Rejected 5 changes to the historical cancellation binding or reviewed source.')

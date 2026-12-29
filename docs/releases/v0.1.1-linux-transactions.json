@@ -4053,7 +4053,13 @@
           "result": "Passed",
           "source_sha256": "38c247dd0c50a81a214bff8c9c9a075de5297cfe09b1bea4a7471f0b31110148",
           "run": "S",
-          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact runtime_membership::topology::attempts::control::tests::private_cancel_requires_latest_revision_and_preserves_possible_submission --include-ignored --test-threads=1 --show-output --color=never"
+          "command": "cargo test --locked --offline -p connect-store --features test-support --lib -- --exact runtime_membership::topology::attempts::control::tests::private_cancel_requires_latest_revision_and_preserves_possible_submission --include-ignored --test-threads=1 --show-output --color=never",
+          "source_drift": {
+            "current_source_sha256": "c9f291b346d9176275e2d8572c7019b956b1ee9660de73c8eb49701d0460e9de",
+            "test_sha256": "727bdfc24f6a4e56b2b823d520cb468a279325dd91966b40ce5fd81abd67e1c8",
+            "change": "750ccafc7",
+            "qualification": "Historical only"
+          }
         },
         {
           "role": "supplemental",

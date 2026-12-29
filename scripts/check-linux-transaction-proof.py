@@ -261,6 +261,16 @@ writes per append including trigger work. Exact replay and transient operations 
                    f'</small><h2>{tx} · {escape(row["title"])}</h2><p>{escape(row["owner"])}</p>'
                    f'<h3>Audit challenge</h3><p>{escape(row["audit_challenge"])}</p>'
                    f'<h3>Linux scope</h3><p>{escape(row["linux_scope"])}</p>')
+        for case in row['linux_cases']:
+            drift = case.get('source_drift')
+            if drift:
+                out.append(f'<p><strong>Historical result only.</strong> '
+                           f'<a href="../../{case["path"]}">control.rs</a> changed at '
+                           f'<code>{drift["change"]}</code> to add the reservation rollback hook. '
+                           f'The cancellation test and its test module are unchanged. The pass at '
+                           f'<code>{reports[case["run"]]["commit"][:9]}</code> does not verify the hook. '
+                           f'File SHA-256 prefixes · <code>{case["source_sha256"][:12]}</code> to '
+                           f'<code>{drift["current_source_sha256"][:12]}</code>.</p>')
         if tx == 'TX-019':
             out.append('<p class="failure">Six <a href="../engineering/gate-6-tests-not-ported.md">legacy '
                        'gateway tests</a> stopped during setup at 74db6a925 and 3d52dad97. The writer '
