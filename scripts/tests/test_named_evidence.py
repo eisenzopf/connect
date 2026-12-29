@@ -39,6 +39,7 @@ class NamedEvidence(unittest.TestCase):
         (root / "scripts" / "check-sample.py").write_text(checker)
         (root / "scripts" / "fixtures").mkdir()
         (root / named_evidence.MUST_RUN).write_text("# none in this sample\n")
+        (root / named_evidence.REQUIRED_BY_NAME).write_text("# none in this sample\n")
         (root / "docs" / "evidence" / "gate-6").mkdir(parents=True)
         (root / "docs" / "evidence" / "gate-6" / "inventory.json").write_text(inventory)
         out = root / "results"
@@ -101,6 +102,14 @@ class NamedEvidence(unittest.TestCase):
         whole = {PROGRAM + ("*",): ("not-evidence", "why", "owner", "where", "independent validator; adversarial validator")}
         _, failures = self.required(both, line, whole)
         self.assertTrue(any("its program is taken out" in l for l in failures))
+
+    def test_a_missing_required_list_fails_the_check(self):
+        root, read = self.tree(NAMED, f"{LONG}\tpass\nother_case\tpass\n")
+        self.assertEqual(named_evidence.judge(str(root), read, {}, exact=self.exact, final=True)[1], [])
+        (root / named_evidence.REQUIRED_BY_NAME).unlink()
+        for final in (False, True):
+            failures = named_evidence.judge(str(root), read, {}, exact=self.exact, final=final)[1]
+            self.assertTrue(any(line.startswith("REQUIRED LIST MISSING") for line in failures))
 
     def test_a_malformed_or_repeated_line_of_the_required_list_stops_the_check(self):
         for listed in ("connect-server\tgate9_sample_program\tname_only\n",

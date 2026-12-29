@@ -95,7 +95,7 @@ REQUIRED_BY_NAME = "scripts/fixtures/required-tests-by-name.tsv"
 def required_by_name(repo):
     path = os.path.join(repo, REQUIRED_BY_NAME)
     if not os.path.isfile(path):
-        return []
+        return None
     out, seen = [], set()
     for number, line in enumerate(_read(path).splitlines(), 1):
         if not line.strip() or line.startswith("#"):
@@ -477,7 +477,10 @@ def judge(repo, results, exceptions, exact=None, problems=(), final=False, log_r
             lines.append(f"NAME MISSING\t{program}\t{selector}\t{what}\t{where}")
             failures.append(lines[-1])
 
-    for crate, program, selector, _reason in required_by_name(repo):
+    if required_by_name(repo) is None:
+        lines.append(f"REQUIRED LIST MISSING\t{REQUIRED_BY_NAME}\twithout it nothing holds the tests that replace older ones")
+        failures.append(lines[-1])
+    for crate, program, selector, _reason in required_by_name(repo) or ():
         key, head = (crate, program), f"REQUIRED TEST\t{crate}\t{program}\t{selector}\t"
         if key not in programs(repo):
             wrong = "no such program in crates/"
