@@ -501,6 +501,9 @@ impl Owner {
         if result == MembershipWrite::RolledBack
             || (result == MembershipWrite::Unknown && !pending.submitted)
         {
+            if result == MembershipWrite::RolledBack {
+                pending.refuse_update(stamp, result)?;
+            }
             // A skipped group check cannot grant an already released proposal.
             let _ = stamp.gate().set(Err(Refusal::Forbidden));
             if stamp.end_issue().is_some() && !pending.end_confirmed {

@@ -437,3 +437,50 @@ impl Proposal {
         Ok(*self.decision)
     }
 }
+
+impl Proposal {
+    /// A definite rollback drops the private update. An uncertain write
+    /// keeps its ticket until the original writer answers.
+    pub(super) fn refuse_update(
+        &self,
+        stamp: &MembershipStamp,
+        result: MembershipWrite,
+    ) -> Result<(), Refusal> {
+        use connect_orchestration::typed::connection_selection::{
+            step, Event, GuardValues, SessionUpdate, State,
+        };
+        let intent = self.decision.intent.as_ref().ok_or(Refusal::Unavailable)?;
+        if !matches!(
+            intent.fact,
+            Fact::SessionPolicyChanged { .. }
+                | Fact::SessionRoleChanged { .. }
+                | Fact::ParticipantLeft { ending: None, .. }
+        ) {
+            return Ok(());
+        }
+        let (next, row) = step(
+            State {
+                session_update: SessionUpdate::Preparing,
+                ..Default::default()
+            },
+            Event::SessionUpdateRefused,
+            &GuardValues {
+                event_custody_matches_fact_custody: Arc::ptr_eq(&self.stamp.0, &stamp.0)
+                    && intent.original == stamp.original().id
+                    && intent.session.as_ref() == Some(&self.roster.session)
+                    && intent.conversation == self.roster.conversation
+                    && intent.revision == self.roster.revision,
+                event_definitely_not_applied: result == MembershipWrite::RolledBack,
+                ..Default::default()
+            },
+        )
+        .map_err(|_| Refusal::WrongState)?;
+        if next.session_update != SessionUpdate::Idle
+            || !row.effects.is_empty()
+            || row.id != "ORCH-SESSION-UPDATE/failed"
+        {
+            return Err(Refusal::WrongState);
+        }
+        Ok(())
+    }
+}

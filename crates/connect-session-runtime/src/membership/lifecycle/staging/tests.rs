@@ -1148,3 +1148,38 @@ fn interrupt_after_the_first_acceptance_write_never_reopens_routes() {
         .unwrap();
     }
 }
+
+#[test]
+fn only_a_definite_rollback_can_retire_a_pending_policy_update() {
+    let (r, slot) = setup();
+    commit(&r, slot, open(&[]));
+    let request = command(
+        "host",
+        "policy",
+        0,
+        MembershipAction::Parameters { codec: true },
+    );
+    let first = write(&r, slot, request.clone());
+    r.precommit_membership(&first, 2, true).unwrap();
+    assert!(r
+        .finish_membership(&first, 3, MembershipWrite::Unknown)
+        .unwrap()
+        .is_none());
+    assert!(r.stage_membership(slot, 4, request.clone()).is_err());
+    assert!(r
+        .finish_membership(&first, 5, MembershipWrite::RolledBack)
+        .unwrap()
+        .is_none());
+    let next = write(&r, slot, request);
+    assert!(r
+        .finish_membership(&first, 6, MembershipWrite::RolledBack)
+        .is_err());
+    r.precommit_membership(&next, 7, true).unwrap();
+    assert_eq!(
+        r.finish_membership(&next, 8, MembershipWrite::Committed)
+            .unwrap()
+            .unwrap()
+            .revision,
+        1
+    );
+}
