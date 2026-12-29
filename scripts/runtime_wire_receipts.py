@@ -47,12 +47,55 @@ def assignments(checks, media, manifest, refs):
     return cases
 
 
-def verdict(text, name):
+# Each crash supervisor launches the same named test as a child and kills it.
+# The child writes directly into the parent's libtest line. It must never
+# contribute a pass of its own or replace the supervisor's signed-off result.
+RECORDED = 'applied-recorded-pending-completion'
+CRASHES = {
+    'RTEST-1009': ('before-effect', 'successive-interruption-receipt'),
+    'RTEST-1010': ('physical-cut-before-ledger', 'successive-interruption-receipt'),
+    'RTEST-1011': (RECORDED, 'successive-interruption-receipt'),
+    'RTEST-1012': (RECORDED, 'native-reconnect-receipt'),
+    'RTEST-1013': (RECORDED, 'native-sendrecv-reconnect-receipt'),
+    'RTEST-1014': (RECORDED, 'native-committed-observer-receipt'),
+}
+
+
+def supervisor(lines, prefix, key):
+    point, label = CRASHES[key]
+    require(len(lines) >= 12 and lines[1:3] == [prefix, 'running 1 test']
+            and lines[3].startswith(prefix + 'Initialized local installation: '),
+            'Wrong interruption child ' + key)
+    end = lines.index('successes:')
+    require(lines[end - 1] == 'ok'
+            and not any(re.match(r'\s*(?:ok$|FAILED|ignored|running |test |---- |failures:|'
+                                 r'Initialized local installation:|skip)', line, re.I)
+                        for line in lines[4:end - 1]), 'Conflicting child output ' + key)
+    [before] = [line for line in lines[4:end - 1] if line.startswith('interruption-before-kill ')]
+    marker = 'interruption-before-kill ' + point + ' '
+    require(before.startswith(marker), 'Different interruption point ' + key)
+    media = json.loads(before[len(marker):], object_pairs_hook=unique)
+    [after] = [line for line in lines[end + 1:-3] if line.startswith(label + ' ')]
+    receipt = json.loads(after[len(label) + 1:], object_pairs_hook=unique)
+    model = receipt['model_recovery']
+    require(receipt['interruption'] == point and receipt['exit_signal'] == 9
+            and receipt['fresh_runtime'] is True and receipt['same_listener_address'] is True
+            and receipt['prior_owner_reinstalled'] is False
+            and receipt['prekill_routes'] == media and media
+            and model['expected'] == 'same-build' and model['writer'] == model['reader'],
+            'Different interruption receipt ' + key)
+    lines[1:end] = [prefix + 'ok']
+
+
+def verdict(text, name, key=None):
     """A diagnostic can split one exact test line. It cannot replace the verdict."""
     lines = [line for line in text.splitlines() if line]
     prefix = f'test {name} ... '
     split = len(lines) > 2 and lines[1].startswith(prefix + 'G6_PAUSED_AUDIO_DIAGNOSTIC ')
-    if split:
+    if key in CRASHES:
+        supervisor(lines, prefix, key)
+        split = True
+    elif split:
         diagnostic = json.loads(lines[1].split(prefix + 'G6_PAUSED_AUDIO_DIAGNOSTIC ', 1)[1],
                                 object_pairs_hook=unique)
         require(isinstance(diagnostic, dict) and set(diagnostic) == {'armed', 'observation'}
@@ -96,6 +139,8 @@ def verify(receipt, cases, raw=None):
     # this proof without implying that its own binaries were run.
     original = subprocess.run(['git', 'rev-parse', '--verify', receipt['source'] + '^{tree}'],
                               cwd=ROOT, text=True, capture_output=True)
+    if raw:
+        require(original.returncode == 0, 'Cannot review logs without the tested Git revision')
     if original.returncode == 0:
         require(original.stdout.strip() == receipt['tree'], 'Wrong wire source tree')
     installed = receipt['mode'] == 'installed'
@@ -116,6 +161,10 @@ def verify(receipt, cases, raw=None):
         require(len(group['checks']) == len(expected), 'Incomplete wire checks for ' + binary)
         require(group['sources'] == {p: sha((ROOT / p).read_bytes()) for _, _, p in expected.values()},
                 'Changed wire test source for ' + binary)
+        if raw:
+            for path, digest in group['sources'].items():
+                tested = subprocess.check_output(['git', 'show', receipt['source'] + ':' + path], cwd=ROOT)
+                require(sha(tested) == digest, 'Changed source in tested wire revision ' + path)
         package = Path(next(iter(expected.values()))[2]).parts[1]
         require(group['build'] == build(binary, package, receipt['source'] if installed else None), 'Wrong wire build for ' + binary)
         if installed and binary == SDK_BINARY:
@@ -153,8 +202,9 @@ def verify(receipt, cases, raw=None):
                 require((type(row['code']) is int and row['code'] == 0) == passed,
                         'Conflicting wire verdict ' + key)
                 if passed:
-                    split = verdict(data.decode(), entry['symbol'])
-                    require((not split or key == 'RTEST-973') and split == entry.get('split_diagnostic', False)
+                    split = verdict(data.decode(), entry['symbol'], key)
+                    require((not split or key == 'RTEST-973' or key in CRASHES)
+                            and split == entry.get('split_diagnostic', False)
                             and (row['passed'] is True or split and row['passed'] is False),
                             'Unexpected discrepancy with wrapper for ' + key)
     if raw:
@@ -184,7 +234,7 @@ def project(raw, cases, sdk):
             if entry['result'] == 'Passed':
                 log = (raw / entry['log'])
                 require(log.parent == raw, 'Unexpected log path')
-                if verdict(log.read_text(), name):
+                if verdict(log.read_text(), name, key):
                     entry['split_diagnostic'] = True
             checks.append(entry)
         groups[binary] = dict(build=job['build'], executable_sha256=job['sha256'], sha256=sha(report),

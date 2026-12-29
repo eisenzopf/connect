@@ -70,6 +70,10 @@ def main():
     args = parser.parse_args()
     sdk = args.sdk.resolve() if args.sdk else None
     require(platform.system() == 'Linux' and platform.machine() == 'aarch64', 'Require Linux ARM64')
+    require(not any(name in os.environ for name in (
+        'CONNECT_COS05_WRITER_EXECUTABLE', 'CONNECT_COS05_MODEL_RECOVERY',
+        'CONNECT_COS05_CRASH_WORKER_DIRECTORY', 'CONNECT_COS05_CRASH_POINT')),
+        'Require same-build handoff supervision without worker overrides')
     require(not git('status', '--porcelain'), 'Require clean checkout')
     source = git('rev-parse', 'HEAD')
     os.environ.setdefault('RUST_MIN_STACK', '67108864')
