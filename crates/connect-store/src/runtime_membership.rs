@@ -17,6 +17,7 @@ pub(crate) use ending::EndScope;
 mod load;
 pub use load::{RuntimeCodecPolicy, RuntimeRoster, RuntimeRosterMember};
 mod bindings;
+pub(crate) use bindings::RouteClaim;
 mod invitation_source;
 pub(crate) mod journal_audience;
 mod offer;

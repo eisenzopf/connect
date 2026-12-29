@@ -285,7 +285,8 @@ pub use identity::{Actor, IssuedCredential, RuntimeHttpCredential, Scope};
 pub use recovery::schema_fixture::SchemaStep;
 pub use recovery::{Snapshot, SnapshotBlob};
 pub use sessions::{
-    MediaBindingLifetime, MediaProjectionLifetime, RoutedInboundSession, VapiSessionRoute,
+    IncomingCallName, MediaBindingLifetime, MediaProjectionLifetime, RoutedInboundSession,
+    RuntimeRoutedAdmission, VapiSessionRoute,
 };
 pub use sip_legs::{SipConnectionEnd, SipLegAction, SipLegJob};
 pub use tasks::{
