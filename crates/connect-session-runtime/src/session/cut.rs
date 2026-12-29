@@ -286,18 +286,6 @@ impl Session {
         let plan = m.plan.as_ref().ok_or(MoveError::NotPreparing)?;
         let route_generation = attempt.route_generation;
         let correlated = plan.attempt == *attempt && m.request.original == *original;
-        // Target withdrawal has already moved this exact cut to Uncertain.
-        // Join its outstanding physical answer. Only a genuinely unknown
-        // answer may now tell the durable carrier to reconcile the original.
-        if outcome == CutOutcome::Uncertain && m.target_report_due {
-            if !correlated {
-                return Err(MoveError::StaleAttempt);
-            }
-            m.target_report_due = false;
-            return Ok(vec![Effect::Reconcile {
-                attempt: attempt.clone(),
-            }]);
-        }
         let event = match outcome {
             CutOutcome::Uncertain => Event::MovePublishUnknown,
             CutOutcome::Unpublished

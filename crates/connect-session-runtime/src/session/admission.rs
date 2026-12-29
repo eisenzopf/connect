@@ -311,7 +311,6 @@ impl Session {
                 plan: None,
                 issued_sender: false,
                 target_stay,
-                target_report_due: false,
                 projected_cut: false,
                 public_claim: None,
                 deferred: Vec::new(),

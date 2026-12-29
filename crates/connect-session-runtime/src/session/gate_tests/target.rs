@@ -60,12 +60,16 @@ fn target_withdrawal_waits_for_the_exact_reservation_answer() {
         assert!(s.is_fenced(&target));
         assert_eq!(
             s.move_transition(&id),
-            Some("ORCH-REPLACE/cancel-reserving-move.target-withdrawn")
+            Some("ORCH-REPLACE/reservation-withdrawn")
         );
         assert!(!effects.iter().any(|e| matches!(
             e,
-            Effect::Prepare { .. } | Effect::ReleaseReservation { .. } | Effect::Settle { .. }
+            Effect::Prepare { .. } | Effect::ReleaseReservation { .. }
         )));
+        assert!(effects.contains(&Effect::Settle {
+            original: id.clone(),
+            state: ReceiptState::Revoked,
+        }));
         if committed {
             assert_eq!(
                 s.reserved(&id),
@@ -97,7 +101,7 @@ fn target_withdrawal_requires_exact_original_and_stay_before_discard() {
     let effects = s.withdraw_move_target(&id, &target);
     assert_eq!(
         s.move_transition(&id),
-        Some("ORCH-REPLACE/withdraw-pre-cut")
+        Some("ORCH-REPLACE/preparation-withdrawn")
     );
     assert!(effects.contains(&Effect::Discard {
         original: id.clone(),
@@ -129,14 +133,21 @@ fn target_withdrawal_preserves_the_incumbent_until_the_issued_cut_answers() {
             assert!(s.is_fenced(&target));
             assert_eq!(
                 s.move_transition(&id),
-                Some("ORCH-REPLACE/withdraw-during-cut")
+                Some("ORCH-REPLACE/withdraw-during-cut-deferred")
             );
             assert_eq!(s.issued_cut(&id), Some(&attempt));
             assert!(!effects.iter().any(|e| matches!(
                 e,
                 Effect::Discard { .. } | Effect::Settle { .. } | Effect::Reconcile { .. }
             )));
-            assert_eq!(s.receipt(&id).unwrap().state, ReceiptState::Uncertain);
+            assert_eq!(
+                s.receipt(&id).unwrap().state,
+                if already_unknown {
+                    ReceiptState::Uncertain
+                } else {
+                    ReceiptState::Publishing
+                }
+            );
             let mut stale = attempt.clone();
             stale.sequence += 1;
             assert_eq!(

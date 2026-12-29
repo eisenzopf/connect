@@ -332,11 +332,6 @@ impl Session {
             match command {
                 // The candidate was withdrawn above in this same turn.
                 Command::AuthorityFenceCandidate => {}
-                // The ordered writer still owns this exact reservation.
-                // Its reserved/reserve_refused callback is the inspection.
-                Command::ExecutorInspectOriginalReservation => {
-                    assert_eq!(m.flow.selection(), Selection::CancellingReservation);
-                }
                 Command::AdapterDiscardCandidate => effects.push(Effect::Discard {
                     original: original.clone(),
                     candidate: successor.clone(),

@@ -358,7 +358,7 @@ async fn endpoint_withdrawal_while_reserving_settles_only_the_exact_late_accepta
             let effects = crate::session_runtime::replace::withdraw_target(s, &id, &request.new);
             assert_eq!(
                 s.move_transition(&id),
-                Some("ORCH-REPLACE/cancel-reserving-move.target-withdrawn")
+                Some("ORCH-REPLACE/reservation-withdrawn")
             );
             assert!(s.is_fenced(&request.new));
             assert!(!s.is_fenced(&request.old));

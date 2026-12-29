@@ -64,21 +64,23 @@ impl Session {
                 && matches!(&m.request.variant, MoveVariant::ReplaceAttachment { new, .. } if new == target),
             ..GuardValues::default()
         };
-        let pending = matches!(m.flow.phase(), MovePhase::CutInFlight { .. });
-        let Ok(step) = m.flow.advance(Event::MoveTargetWithdrawn, guards, data) else {
+        // D11, D3 and D12 replace the first three historical target
+        // withdrawal rows. Only a published target still uses the original
+        // event. The issued cut keeps its phase until the physical answer.
+        let event = match m.flow.selection() {
+            Selection::Reserving => Event::MoveReservationWithdrawn,
+            Selection::Preparing => Event::MovePreparationWithdrawn,
+            Selection::PublishPending | Selection::Uncertain => Event::MoveCutWithdrawalDeferred,
+            Selection::Draining | Selection::Successor => Event::MoveTargetWithdrawn,
+            _ => return Vec::new(),
+        };
+        let Ok(step) = m.flow.advance(event, guards, data) else {
             return Vec::new();
         };
         let mut effects = match step.effects {
-            [Command::AuthorityFenceCandidate, Command::ExecutorInspectOriginalReservation]
-            | [Command::AuthorityFenceCandidate, Command::AdapterDiscardCandidate, Command::ExecutorReleaseOriginalReservation] => {
+            [Command::JournalSettleOriginal]
+            | [Command::AuthorityFenceCandidate, Command::AdapterDiscardCandidate, Command::ExecutorReleaseOriginalReservation, Command::JournalSettleOriginal] => {
                 self.cleanup_move(original, step)
-            }
-            [Command::AuthorityFenceCandidate, Command::ExecutorReconcileOriginalCut] => {
-                // The issued attempt is the only reconciliation source.
-                // If it already reported unknown, its worker owns that work.
-                m.target_report_due = pending;
-                self.receipts.set(original, ReceiptState::Uncertain);
-                Vec::new()
             }
             [Command::AuthorityFenceCandidate] => Vec::new(),
             _ => unreachable!("unbound target withdrawal"),

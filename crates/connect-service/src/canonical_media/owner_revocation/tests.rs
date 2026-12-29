@@ -198,7 +198,7 @@ fn only_the_exact_target_credential_finishes_the_reserved_move_once() {
     let effects = Loss::TargetWithdrawn.effects(&mut session, &original, &new);
     assert_eq!(
         session.move_transition(&original),
-        Some("ORCH-REPLACE/withdraw-pre-cut")
+        Some("ORCH-REPLACE/preparation-withdrawn")
     );
     assert!(session.is_fenced(&new));
     assert!(effects.contains(&Effect::Discard {
@@ -244,7 +244,7 @@ fn target_credential_loss_joins_the_issued_cut_before_any_durable_answer() {
     )));
     assert_eq!(
         session.move_transition(&original),
-        Some("ORCH-REPLACE/withdraw-during-cut")
+        Some("ORCH-REPLACE/withdraw-during-cut-deferred")
     );
     assert!(session.is_fenced(&new));
     assert_eq!(

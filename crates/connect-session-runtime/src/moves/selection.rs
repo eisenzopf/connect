@@ -119,8 +119,7 @@ impl Flow {
                 Event::MoveReserveRefused | Event::MovePreparationRefused => MovePhase::Refused,
                 Event::MoveCancel | Event::MoveSessionEnded => MovePhase::Cancelled,
                 Event::MoveReservationExpired | Event::MovePreparationExpired => MovePhase::Expired,
-                Event::MoveTargetWithdrawn
-                | Event::MoveReservationWithdrawn
+                Event::MoveReservationWithdrawn
                 | Event::MovePreparationWithdrawn
                 | Event::MoveCutUnpublishedWithdrawn => MovePhase::Revoked,
                 _ => return Err(Refusal::OutOfState),

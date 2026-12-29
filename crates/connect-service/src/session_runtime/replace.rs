@@ -67,27 +67,20 @@ use connect_media::replace::{
     OwnerConnection, OwnerScope, OwnerSnapshot, ReplaceContext, TargetEndpoint,
 };
 
-/// The carrier releases a reservation with a single terminal finish.
-/// While the original writer is outstanding, its existing AwaitingIntent
-/// gate holds the ticket until the exact commit or refusal. No second
-/// reservation or separate release write is submitted.
+/// The carrier releases an accepted reservation through the chart's
+/// terminal finish. AwaitingIntent keeps that ticket until the exact
+/// reservation reply. A separate release command does no work here.
 pub(crate) fn withdraw_target(
     session: &mut connect_session_runtime::Session,
     original: &OriginalId,
     target: &ConnectionId,
 ) -> Vec<Effect> {
-    use connect_session_runtime::MovePhase;
-    let before_cut = matches!(
-        session.phase(original),
-        Some(MovePhase::Reserving | MovePhase::Preparing)
-    );
     let mut effects = session.withdraw_move_target(original, target);
-    if before_cut && matches!(session.phase(original), Some(MovePhase::Revoked)) {
+    if effects
+        .iter()
+        .any(|e| matches!(e, Effect::Settle {original: settled,..} if settled == original))
+    {
         effects.retain(|e| !matches!(e, Effect::ReleaseReservation {original: released} if released == original));
-        effects.push(Effect::Settle {
-            original: original.clone(),
-            state: ReceiptState::Revoked,
-        });
     }
     effects
 }
