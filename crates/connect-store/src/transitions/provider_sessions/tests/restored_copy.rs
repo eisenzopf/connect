@@ -285,6 +285,12 @@ fn the_first_search_starts_at_the_takeover() {
         .unwrap();
     let path = copy.store.path().to_owned();
     drop(copy);
+    // The later start replays. A round that found nothing saved no cursor,
+    // and the cursor stays a lag behind the present, so the next read
+    // starts at the takeover again.
     let again = scan(&Copy::open(&path)).query().unwrap();
-    assert_eq!((again.since, again.scanned_until), (query.since, until));
+    assert_eq!(
+        (again.since, again.scanned_until),
+        (query.since, query.since * 1000)
+    );
 }
