@@ -291,6 +291,7 @@ impl NativeMediaOrigin {
             phase_changed: old.phase_changed.clone(),
             credential_epoch: self.credential_epoch,
             credential_phase: AtomicU8::new(PENDING),
+            renewed_physical: old.renewed_physical.clone(),
             admission: old.admission.clone(),
             pending_controller: old.pending_controller.clone(),
             stream_revision: revision.into(),
@@ -342,8 +343,15 @@ impl NativeMediaOrigin {
             new.stream_revision
                 .store(revision + others, Ordering::Release);
             after.moved = before.moved;
-            old.credential_phase.store(RETIRED, Ordering::Release);
-            new.credential_phase.store(READY, Ordering::Release);
+            {
+                let mut physical = old
+                    .renewed_physical
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                old.credential_phase.store(RETIRED, Ordering::Release);
+                new.credential_phase.store(READY, Ordering::Release);
+                *physical = Some(new.custody_credential(READY).clone());
+            }
             for step in std::mem::take(&mut before.parked) {
                 if new.step(&mut after, step).is_err() {
                     tracing::error!(

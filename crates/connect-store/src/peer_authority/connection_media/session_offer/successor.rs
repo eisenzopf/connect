@@ -135,6 +135,7 @@ impl SignedRole {
             phase_changed: Arc::new(event_listener::Event::new()),
             credential_epoch: 0,
             credential_phase: AtomicU8::new(READY),
+            renewed_physical: Default::default(),
             admission: member.generation,
             pending_controller: None,
             stream_revision: Default::default(),

@@ -954,20 +954,24 @@ impl Runtime {
                             && (t.outgoing_role.is_some()
                                 || t.retired.iter().any(|id| id.as_str() == followed_pair.0))
                     }) {
-                        shadow.settle_handoff([
-                            (
-                                transfer.outgoing.as_str(),
-                                transfer.outgoing_epoch,
-                                transfer.outgoing_role.as_ref().map(role),
-                            ),
-                            (
-                                transfer.incoming.as_str(),
-                                transfer.incoming_epoch,
-                                Some(role(&transfer.incoming_role)),
-                            ),
-                        ]);
+                        shadow.settle_observed(
+                            true,
+                            Some([
+                                (
+                                    transfer.outgoing.as_str(),
+                                    transfer.outgoing_epoch,
+                                    transfer.outgoing_role.as_ref().map(role),
+                                ),
+                                (
+                                    transfer.incoming.as_str(),
+                                    transfer.incoming_epoch,
+                                    Some(role(&transfer.incoming_role)),
+                                ),
+                            ]),
+                            parties.candidate(&followed_pair.1),
+                        );
                     } else {
-                        shadow.settle(true);
+                        shadow.settle_observed(true, None, parties.candidate(&followed_pair.1));
                     }
                     held_record = Some(shadow.hold_for_record(&command.operation_id));
                 }

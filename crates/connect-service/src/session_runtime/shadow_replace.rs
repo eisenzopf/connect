@@ -395,14 +395,20 @@ impl ShadowReplace {
 
     /// The Store's terminal outcome. `committed` is the Store's own record.
     pub(crate) fn settle(&self, committed: bool) {
-        self.settle_observed(committed, None);
+        self.settle_observed(committed, None, None);
     }
 
+    #[cfg(test)]
     pub(crate) fn settle_handoff(&self, roles: [(&str, u64, Option<String>); 2]) {
-        self.settle_observed(true, Some(roles));
+        self.settle_observed(true, Some(roles), None);
     }
 
-    fn settle_observed(&self, committed: bool, roles: Option<[(&str, u64, Option<String>); 2]>) {
+    pub(crate) fn settle_observed(
+        &self,
+        committed: bool,
+        roles: Option<[(&str, u64, Option<String>); 2]>,
+        candidate: Option<&crate::canonical_media::Connection>,
+    ) {
         if self.settled.swap(true, Ordering::AcqRel) {
             return;
         }
@@ -441,10 +447,14 @@ impl ShadowReplace {
             } else {
                 CutOutcome::Unpublished
             };
-            let completed = match (&self.outgoing, roles) {
-                (Some(outgoing), Some(roles)) => {
-                    owner.complete_transfer(self.slot, attempt, [outgoing, &self.successor], roles)
-                }
+            let completed = match &self.outgoing {
+                Some(outgoing) if committed => owner.complete_transfer(
+                    self.slot,
+                    attempt,
+                    [outgoing, &self.successor],
+                    roles,
+                    candidate,
+                ),
                 _ => owner.complete_cut(self.slot, attempt, outcome),
             };
             if !committed && matches!(completed, Ok(Ok(()))) {

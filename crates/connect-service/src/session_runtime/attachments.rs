@@ -285,14 +285,48 @@ impl SessionRuntime {
         slot: SlotRef,
         attempt: &CutAttempt,
         endpoints: [&ConnectionId; 2],
-        roles: [(&str, u64, Option<String>); 2],
+        roles: Option<[(&str, u64, Option<String>); 2]>,
+        candidate: Option<&crate::canonical_media::Connection>,
     ) -> Result<Result<(), MoveError>, RuntimeError> {
         let now = self.now();
         self.turn(slot, |s| {
             let prior = endpoints.map(|id| s.attachment(id).cloned());
-            let effects = match s.complete_cut(attempt, CutOutcome::Published, now) {
-                Ok(effects) => effects,
-                Err(error) => return (Err(error), Vec::new()),
+            let target = endpoints[1];
+            // A disconnected registration can already be unlinked. The
+            // issued cut still owns its exact slot and attachment generation.
+            let revoked = candidate.and_then(|entry| {
+                let bound = entry.registered_attachment()?;
+                let old = prior[1].as_ref()?;
+                if s.issued_cut(&attempt.original) != Some(attempt)
+                    || entry.origin.runtime_connection_id() != target.as_str()
+                    || bound.snapshot() != (slot, old.generation)
+                    || !entry.origin.handoff_credential_fenced()
+                    || self
+                        .owners
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .native(slot, target)
+                        .is_some_and(|live| !Arc::ptr_eq(live, bound))
+                {
+                    return None;
+                }
+                Some(bound)
+            });
+            let mut effects = if revoked.is_some() {
+                s.fence_connection(target)
+            } else {
+                Vec::new()
+            };
+            let result = s.complete_cut(attempt, CutOutcome::Published, now);
+            if let Some((bound, new)) = revoked.zip(s.attachment(target)) {
+                bound.current.store(new.generation, Ordering::Release);
+            }
+            match result {
+                Ok(more) => effects.extend(more),
+                Err(error) => return (Err(error), effects),
+            }
+            let Some(roles) = roles.filter(|_| revoked.is_none()) else {
+                return (Ok(()), effects);
             };
             if matches!(
                 s.phase(&attempt.original),
