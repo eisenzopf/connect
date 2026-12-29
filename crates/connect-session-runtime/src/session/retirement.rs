@@ -308,6 +308,9 @@ impl Session {
             MovePhase::Expired => ReceiptState::Expired,
             MovePhase::Cancelled => ReceiptState::Cancelled,
             MovePhase::Refused if step.effects.is_empty() => ReceiptState::Refused("reservation"),
+            MovePhase::Refused if self.outdated.as_ref() == Some(original) => {
+                ReceiptState::Refused("conflict")
+            }
             MovePhase::Refused => ReceiptState::Refused("preparation"),
             _ => unreachable!("not an abandoned move"),
         };

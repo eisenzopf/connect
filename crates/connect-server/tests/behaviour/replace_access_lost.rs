@@ -809,3 +809,6 @@ async fn a_new_device_naming_a_move_that_does_not_exist_is_given_no_place() {
     let clients = vec![new.client, call.old.client, call.remote.client];
     close(host, clients).await;
 }
+
+#[path = "replace_changes_while_preparing.rs"]
+mod changes_while_preparing;
