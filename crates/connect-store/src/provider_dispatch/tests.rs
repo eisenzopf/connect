@@ -458,6 +458,66 @@ fn dispatch_deadline_is_bounded_by_the_original_credential_expiry() {
     assert_eq!(f.state(&job.id), "uncertain");
 }
 
+/// The provider's answer reaches settlement after the sender's key ended. What
+/// is known is recorded with its reason, and the answer is not delivered.
+#[test]
+fn an_answer_settled_after_the_sender_s_key_ended_is_recorded_and_not_delivered() {
+    use connect_connector_api::lifecycle::{
+        Apply, MessageReceipt, MessageState, Observation, State, Verification,
+    };
+    let mut f = Fixture::new();
+    f.expire_sender_after(2);
+    let job = f.claim();
+    let role = f.store.acquire_provider_worker().unwrap();
+    let permit = f.admit(&role, &job).unwrap();
+    std::thread::sleep(
+        permit.deadline().saturating_duration_since(Instant::now()) + Duration::from_millis(1100),
+    );
+    drop(permit);
+    let receipt = MessageReceipt {
+        observation: Observation {
+            mutation_id: job.id.clone(),
+            external_id: Some("remote-late".into()),
+            event_id: format!("reply:{}", job.id),
+            state: State::Message(MessageState::Delivered),
+            verification: Verification::AuthenticatedResponse,
+        },
+        reply: Some("Late answer".into()),
+        reply_sources: vec![],
+    };
+    assert_eq!(
+        f.store.apply_connector_receipt("vapi", &receipt).unwrap(),
+        Apply::Applied
+    );
+    let saved = stored(&f.store, &job.id);
+    assert!(saved.observation.is_some());
+    assert!(!saved.replied, "no answer is delivered for an ended key");
+    let c = f.store.connection().unwrap();
+    let reader = actor_from_connection(&c, &f.admin).unwrap();
+    let deliveries = crate::providers::status(&c, &reader, &f.cid, 10).unwrap();
+    let [delivery] = deliveries.try_into().ok().unwrap();
+    assert_eq!(delivery.job_id, job.id);
+    assert_eq!(delivery.refusal_code.as_deref(), Some("sender-authority-ended"));
+    drop(c);
+    let Outcome::History { messages, .. } = f
+        .store
+        .execute(
+            &f.admin,
+            &Operation::History {
+                conversation_id: f.cid.clone(),
+                after: None,
+                limit: 50,
+            },
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(messages
+        .iter()
+        .all(|message| !format!("{message:?}").contains("Late answer")));
+}
+
 /// A message queued by a key that then really runs out is cancelled before
 /// any provider request, and the refusal writes nothing. The same wait with
 /// a key that is still current is admitted, so it is the key's end that

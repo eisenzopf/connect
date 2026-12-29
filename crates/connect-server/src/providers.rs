@@ -305,13 +305,22 @@ impl Worker {
                         continue;
                     }
                     let _ = queue.notified().now_or_never();
-                    let store = service.store.clone();
-                    let routes = selected_routes.clone();
-                    let job = tokio::task::spawn_blocking(move || match routes {
-                        Some(ids) => store.claim_provider_job_for_routes(&ids),
-                        None => store.claim_provider_job(),
-                    })
-                    .await;
+                    // A claim that finds a conversation's authority held is
+                    // asked again, like the admission below.
+                    let job = loop {
+                        let store = service.store.clone();
+                        let routes = selected_routes.clone();
+                        let job = tokio::task::spawn_blocking(move || match routes {
+                            Some(ids) => store.claim_provider_job_for_routes(&ids),
+                            None => store.claim_provider_job(),
+                        })
+                        .await;
+                        match job {
+                            Ok(Err(error))
+                                if error.code == "authority-busy" && !cancelled.is_cancelled() => {}
+                            other => break other,
+                        }
+                    };
                     match job {
                         Ok(Ok(Some(job))) => {
                             let configuration = drivers
