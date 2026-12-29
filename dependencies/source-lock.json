@@ -4574,6 +4574,12 @@
       "path": "patches/rvoip/connect-rtc-driver-loss.patch",
       "sha256": "7de836619bbbd364ac348feb4fdb571111de3da1830eee180c82c2926e625889",
       "source": "Expose terminal transport loss only for the current original RTC peer, excluding local close intent and owner cancellation."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-presented-sent-alias.patch",
+      "sha256": "925d2a1d90eee80b468aa07ed3a0851693664261fa18fd09b03cc23d1dd23fc9",
+      "source": "Select only a sent publication for handoff.presented verification. A suppressed retry must not hide the original notice or extend the receive-only drain."
     }
   ]
 }

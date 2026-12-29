@@ -1,0 +1,59 @@
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release/publication_receipt.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release/publication_receipt.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release/publication_receipt.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release/publication_receipt.rs
+@@ -282,5 +282,9 @@
+     /// is to end the bounded old receive-only drain; it cannot publish.
+     pub(in crate::v2) fn matches_presented(&self, frame: &Envelope) -> bool {
++        // All retries share one publication ID. An ACK can suppress a
++        // queued retry after alias registration. Never let that unsent
++        // alias hide a sent attempt when the peer presents the notice.
+         frame.kind() == "handoff.presented"
++            && self.sent.load(Ordering::Acquire)
+             && self.custody.identity.get().is_some_and(|identity| {
+                 frame.original()["payload"]["publication_id"] == identity["publication_id"]
+@@ -432,3 +436,45 @@
+     #[tokio::test(start_paused = true)]
++    async fn suppressed_retry_cannot_hide_the_sent_publication_at_takeover() {
++        let (origin, binding, release) =
++            crate::v2::auth_dispatch::receiver_video_release_fixture();
++        let custody = receipt();
++        assert!(origin.receipt.set(custody.clone()).is_ok());
++        origin.bind_presented_tracks(vec!["public-b".into()]).unwrap();
++        origin.record_publication_effect("effect").unwrap();
++        let delivery = Arc::new(origin)
++            .delivery(&binding, release, AuthorityLease::holding(()))
++            .unwrap()
++            .retaining_publication_slot(Arc::new(()));
++        let first = delivery.publication_attempt().unwrap().unwrap();
++        let mut frame = first.frame().original().clone();
++        frame["type"] = json!("handoff.presented");
++        frame["id"] = json!("takeover");
++        frame["payload"].as_object_mut().unwrap().remove("remaining_ms");
++        frame["payload"]["presented_track_ids"] = json!(["public-b"]);
++        let presented = Envelope::from_value(frame).unwrap();
++        first.mark_sent();
++        let retry = delivery.publication_attempt().unwrap().unwrap();
++        assert_ne!(first.frame().id(), retry.frame().id());
++        assert!(retry.can_write());
++        custody
++            .record_verified(first.frame().id(), "receipt", first.deadline())
++            .unwrap();
++        assert!(!retry.can_write());
++
++        // Mirror the exchange's first-match lookup in both map orders.
++        // Only a candidate for verification is selected here.
++        for aliases in [[&retry, &first], [&first, &retry]] {
++            let selected = aliases
++                .into_iter()
++                .find(|alias| alias.matches_presented(&presented))
++                .unwrap();
++            assert!(Arc::ptr_eq(selected, &first));
++        }
++        assert!(!retry.matches_presented(&presented));
++        assert!(!custody.presented());
++        assert!(!custody.presented_signal().is_cancelled());
++    }
++
++    #[tokio::test(start_paused = true)]
+     async fn verification_completion_uses_one_exclusive_deadline() {
+         let accepted = receipt();
