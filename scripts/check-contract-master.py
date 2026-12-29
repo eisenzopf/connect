@@ -385,7 +385,7 @@ def graph():
             seen=served.get(row['id'])
             said='Applied on a running server by '+', '.join(seen)+'. · ' if seen else 'Not proven on a server: no test on a running server has applied this rule. · '
             if row['id'] in linux_rows:
-                said='Linux aarch64 at 21d610dc1. Execution only. '+said
+                said=f"Linux aarch64 at {linux_rows[row['id']][:9]}. Execution only. "+said
             reason=not seen
         add(row['id'],'YAML v3',row['on'],'orchestration/connect.yaml:'+str(number),match or related(flows),flows,
             'Open' if reason else 'Scope',said+row['proof']+' · '+', '.join(row['guards'])+' → '+', '.join(row['emit'])+

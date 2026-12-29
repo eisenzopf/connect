@@ -95,6 +95,7 @@ class ConsultationProof(unittest.TestCase):
 class ReviewedConsultationProof(unittest.TestCase):
     def setUp(self):
         checker = runpy.run_path(str(ROOT / "scripts/check-consultation-proof.py"))
+        self.checker = checker
         self.verify = checker["verify"]
         self.proof = json.loads(checker["PROOF"].read_text())
         self.live = set(self.proof["rows"]) | {"ORCH-CONSULT/withdrawn-preparing"}
@@ -129,6 +130,39 @@ class ReviewedConsultationProof(unittest.TestCase):
         with patch.object(Path, "read_bytes", return_value=b"changed"):
             with self.assertRaisesRegex(ValueError, "Stale consultation binding"):
                 self.verify(self.proof, self.live)
+
+    def test_unreviewed_supplement_is_never_accepted(self):
+        self.proof["supplement"] = {"rows": {}, "linux": self.proof["linux"]}
+        with self.assertRaisesRegex(ValueError, "unreviewed supplement"):
+            self.verify(self.proof, self.live)
+
+    def test_review_checks_every_nested_selector_and_source(self):
+        suite = "behaviour_private_consultation"
+        selector = next(s for s in collector["CASES"][suite] if "::" in s)
+        source = collector["binding"](suite, selector)
+        linux = self.proof["linux"]
+        linux["runs"] = [{"suite": name, "selector": case,
+                          "source": collector["binding"](name, case),
+                          "decision_lines": {ROW: [14]} if case == selector else {}}
+                         for name, cases in collector["CASES"].items() for case in cases]
+        path = source.split("#")[0]
+        for name in {path} | self.checker["CALLERS"]:
+            linux["sources"][name] = self.checker["digest"]((ROOT / name).read_bytes())
+        resolve = self.checker["supplemental_rows"]
+        self.assertEqual(resolve(linux, {ROW}), {ROW: [source]})
+        run = next(r for r in linux["runs"] if r["selector"] == selector)
+        with patch.dict(run, source=linux["runs"][0]["source"]):
+            with self.assertRaisesRegex(ValueError, "Wrong nested source"):
+                resolve(linux, {ROW})
+        with patch.dict(run, selector=selector.split("::")[-1]):
+            with self.assertRaisesRegex(ValueError, "Incomplete or duplicate"):
+                resolve(linux, {ROW})
+        with patch.dict(linux["sources"], {path: "bad hash"}):
+            with self.assertRaisesRegex(ValueError, "Stale consultation"):
+                resolve(linux, {ROW})
+        linux["runs"].pop()
+        with self.assertRaisesRegex(ValueError, "Incomplete or duplicate"):
+            resolve(linux, {ROW})
 
     def test_raw_replay_cannot_succeed_from_a_summary(self):
         with TemporaryDirectory() as tmp:
