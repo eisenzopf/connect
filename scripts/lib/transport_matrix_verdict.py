@@ -278,10 +278,10 @@ def evaluate_cell(cell, report, report_sha256, *, environment, revision, server_
         evaluated=len(outcomes), report_sha256=report_sha256, integrity=integrity,
         producer_outcome=producer)
     # Read by people, judged by nothing: what each move cost in picture, and every read the server refused.
-    from .calls_started import picture_holes, refused_read_records, silences
+    from .calls_started import moves_made, picture_holes, refused_read_records, silences
     from .server_log_records import records as server_log_records
     cell["move_records"] = dict(picture_holes=picture_holes(report), refused_reads=reads_refused(report),
-        refused_read_records=refused_read_records(report), silences=silences(report),
+        refused_read_records=refused_read_records(report), silences=silences(report), moves=moves_made(report),
         server=server_log_records(server_logs))
     failures = [observation.get("failure", {}), *programme.get("failures", [])]
     cell["library_gaps"] = [dict(kind=f.get("kind"), problem=f.get("problem"),

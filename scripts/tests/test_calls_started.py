@@ -137,6 +137,33 @@ class CallsStarted(unittest.TestCase):
         self.assertEqual(records([])["logs_read"], 0)  # no log read is told apart from a quiet log
         self.assertIsNone(records([""])["mixer"]["wake_lateness_max_us"])
 
+    def test_a_browser_report_gives_the_same_records_as_a_native_one(self):
+        # The first rehearsal of a browser cell came back with empty records: its report names a route
+        # `route`, keeps sound and picture under `audio` and `video`, and lists refused reads itself.
+        from lib.calls_started import moves_made, picture_holes, refused_read_records, silences
+        cuts = [{"id": "move-0", "atMs": 15148.5}]
+        media = {"routes": [{"route": 4, "audio": {"transition_coverage": {"original_public_cuts": cuts, "maximum_clean_gap_ms": 48},
+                                                   "legacy_method_diagnostics": {"original_public_cuts": cuts}},
+                             "video": {"decoded_frames": 1700, "transition_coverage": {"original_public_cuts": cuts,
+                                 "transitions": [{"id": "move-0", "interruption_ms": 101.2}], "maximum_clean_gap_ms": 104}}}]}
+        refused = {"read": "participant-2 opens events", "times": 1, "waited_ms": 27.3, "reason": "session_unavailable"}
+        report = {"decoded_media": media, "programme": {"decoded_media": media,  # the report repeats its parts
+            "calls_started": {"refused_reads": [refused]},
+            "moves": [{"operation_id": "op-a", "source_index": 4, "ordinal": 0, "scheduled_start_ms": 15000,
+                       "actual_start_ms": 15008, "completed_ms": 15143, "target": "t"}],
+            "failures": [{"operation_id": "op-b", "source_index": 0, "ordinal": 1, "phase": "retired-source-refresh",
+                          "problem": {"code": 503, "reason": "authority_unavailable"}}]}}
+        self.assertEqual(picture_holes(report), [{"route": 4, "longest_other_gap_ms": 104,
+            "moves": [{"cut": "move-0", "cut_ms": 15148.5, "picture_hole_ms": 101.2}]}])
+        self.assertEqual(silences(report), [{"route": 4, "moves": 1, "longest_silence_ms": 48, "over_limit": False}])
+        self.assertEqual(refused_read_records(report), [refused])
+        self.assertEqual(reads_refused(report), 1)
+        self.assertEqual(moves_made(report), [
+            {"operation_id": "op-a", "source_index": 4, "ordinal": 0, "scheduled_start_ms": 15000, "actual_start_ms": 15008,
+             "completed_ms": 15143, "took_ms": 135},
+            {"operation_id": "op-b", "source_index": 0, "ordinal": 1, "phase": "retired-source-refresh",
+             "problem": {"code": 503, "reason": "authority_unavailable"}}])
+
     def test_a_browser_cell_needs_the_record_of_every_cycle(self):
         for transport in ("chrome-webtransport", "chrome-wss-webrtc", "firefox-wss-webrtc"):
             cell = self.cell(transport)
