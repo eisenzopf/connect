@@ -1,6 +1,5 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
-use crate::changed_rows::Changed as _;
 use crate::Scope;
 use connect_protocol::{provisioning::ProvisioningCommand, Limits};
 use std::sync::{mpsc, Barrier};
@@ -252,25 +251,34 @@ fn admission_refuses_escalation_tenant_expiry_and_unknown_authority_fields_atomi
             "{field}"
         );
     }
-    let writer = f
+    // An identity of another tenant is neither a target nor a recipient
+    // for this tenant's administrator, even under a wildcard recipient scope.
+    let foreign = f
         .store
-        .write_identity_authority(&f.request.identity_id)
-        .unwrap();
-    let c = f.store.connection_with_authority(&writer).unwrap();
-    c.execute("INSERT INTO tenants(id) VALUES('other')", [])
-        .unwrap();
-    c.execute(
-        "UPDATE identities SET tenant_id='other' WHERE id=?1",
-        [&f.request.identity_id],
-    )
-    .changed();
-    drop(c);
-    drop(writer);
-    assert!(f
-        .store
-        .issue_scoped_credential(&f.admin.credential_id, f.request.clone())
-        .is_err());
+        .create_identity_in_tenant_for_test("foreign", "tnt_other")
+        .unwrap()
+        .id;
     assert_eq!(f.counts(), before);
+    for place in ["target", "recipient"] {
+        let mut request = f.request.clone();
+        request.operation_id = format!("across-{place}");
+        if place == "target" {
+            request.identity_id = foreign.clone();
+        } else {
+            request.recipients = vec![foreign.clone()];
+        }
+        assert_eq!(
+            f.store
+                .issue_scoped_credential(&f.admin.credential_id, request)
+                .unwrap_err()
+                .code,
+            "forbidden",
+            "{place}"
+        );
+        assert_eq!(f.counts(), before);
+    }
+    // The same request inside the tenant is still accepted.
+    f.issue();
 }
 
 #[test]

@@ -927,3 +927,106 @@ async fn credential_self_revocation_returns_completion_then_requires_current_rep
     );
     f.server.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn provisioning_for_another_tenant_is_refused_and_changes_nothing() {
+    use connect_server::{cli::init, config::ServerConfig, runtime::RunningServer};
+    let dir = tempfile::tempdir().unwrap();
+    let directory = dir.path().join("state");
+    init::initialize(&directory, true, "127.0.0.1:0".parse().unwrap()).unwrap();
+    let server = RunningServer::start_local(
+        ServerConfig::load(&directory.join("server.toml")).unwrap(),
+        Some("127.0.0.1:0".parse().unwrap()),
+        false,
+    )
+    .await
+    .unwrap();
+    let address = server.http_address.unwrap();
+    let admin = connect_client::ClientConfig::load(&directory.join("operator.toml")).unwrap();
+    let alice = connect_client::ClientConfig::load(&directory.join("agent.toml"))
+        .unwrap()
+        .identity_id;
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let post = |path: String, command: ProvisioningCommand| {
+        http.post(format!("http://{address}{path}"))
+            .bearer_auth(&admin.credential)
+            .json(&command)
+            .send()
+    };
+    // No command creates a second tenant, so the fixture registers its person
+    // and that person opens its own Conversation.
+    let foreign = server
+        .store
+        .create_identity_in_tenant_for_test("foreigner", "tnt_other")
+        .unwrap()
+        .id;
+    let foreign_key = server
+        .store
+        .issue(
+            &foreign,
+            Scope::collaboration(vec!["*".into()]),
+            chrono::Utc::now().timestamp() + 600,
+        )
+        .unwrap();
+    let connect_protocol::Outcome::Conversation(foreign_room) = server
+        .store
+        .execute(
+            &foreign_key.id,
+            &connect_protocol::Operation::Create {
+                request_id: "foreign".into(),
+                request: connect_protocol::conversations::CreateRequest::persistent(vec![]),
+            },
+        )
+        .unwrap()
+    else {
+        panic!("conversation")
+    };
+    let before = Store::inspect_snapshot(server.store.path()).unwrap();
+    // The operator names every recipient; the tenant still bounds it.
+    let refused = [
+        (
+            format!("/v2/identities/{foreign}/endpoints"),
+            phone(&foreign),
+        ),
+        (
+            format!("/v2/identities/{foreign}/revoke"),
+            ProvisioningCommand::RevokeIdentity {
+                operation_id: "revoke-foreign".into(),
+                identity_id: foreign.clone(),
+                expected_revision: 0,
+            },
+        ),
+        (
+            format!("/v2/conversations/{}/participants", foreign_room.id),
+            ProvisioningCommand::Participant {
+                operation_id: "join-foreign".into(),
+                conversation_id: foreign_room.id.clone(),
+                identity_id: alice.clone(),
+                role: "agent".into(),
+            },
+        ),
+    ];
+    for (path, command) in refused {
+        let response = post(path.clone(), command).await.unwrap();
+        let status = response.status().as_u16();
+        let body: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(
+            (status, &body["result"]["Err"]["code"]),
+            (403, &serde_json::json!("forbidden")),
+            "{path}: {body}"
+        );
+    }
+    assert_eq!(
+        Store::inspect_snapshot(server.store.path()).unwrap(),
+        before
+    );
+    // The same command for a person of the administrator's tenant is accepted.
+    assert_eq!(
+        post(format!("/v2/identities/{alice}/endpoints"), phone(&alice))
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    server.shutdown().await.unwrap();
+}
