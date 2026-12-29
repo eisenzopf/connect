@@ -92,16 +92,6 @@ const operationStates = new Set([
     "interrupted",
     "unknown",
 ]);
-// Invitation admission owns its finite physical read. A waiter's shorter
-// deadline never reaches this layer. Preserve the physical owner's normal
-// timeout policy here, including protection for committed media.
-const invitationPages = new WeakSet<RequestOptions>();
-/** @internal Mark only the next recovery page for an incoming invitation. */
-export function invitationPageOptions(options: RequestOptions): RequestOptions {
-    invitationPages.add(options);
-    return options;
-}
-
 function duration(value: number | undefined, fallback: number): number {
     const result = value ?? fallback;
     if (!Number.isFinite(result) || result < 1 || result > 60000)
@@ -704,9 +694,8 @@ export class BrowserTransportClient {
         point: BrowserConversationRecoveryPoint,
         options: RequestOptions = {},
     ): Promise<BrowserConversationRecoveryPage> {
-        const { conversationId, cursor, page } = point,
-            limit = point.limit ?? 32,
-            invitation = invitationPages.delete(options) && cursor === undefined;
+        const { conversationId, cursor, page } = point, limit = point.limit ?? 32;
+        const invitation = invitationPages.delete(options) && cursor === undefined;
         if (
             !identifier(conversationId) ||
             !Number.isInteger(limit) ||
@@ -726,9 +715,7 @@ export class BrowserTransportClient {
             epoch = this.epoch;
         const request = async (type: string, payload: JsonObject) => {
             const frames = await client.request(
-                type,
-                payload,
-                { cid: conversationId },
+                type, payload, { cid: conversationId },
                 invitation && type === "conversation.get"
                     ? { timeoutMs: budget.remaining(), signal }
                     : conversationReadOptions(budget.remaining(), signal),
@@ -840,4 +827,14 @@ export class BrowserTransportClient {
             frames: Object.freeze([snapshot]),
         });
     }
+}
+
+// Invitation admission owns its finite physical read. A waiter's shorter
+// deadline never reaches this layer. Preserve the physical owner's normal
+// timeout policy here, including protection for committed media.
+const invitationPages = new WeakSet<RequestOptions>();
+/** @internal Mark only the next recovery page for an incoming invitation. */
+export function invitationPageOptions(options: RequestOptions): RequestOptions {
+    invitationPages.add(options);
+    return options;
 }

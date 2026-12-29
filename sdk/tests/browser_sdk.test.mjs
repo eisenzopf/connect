@@ -303,38 +303,7 @@ for(const mode of ['count','bytes'])test(`invitation ${mode} bound retires the p
  const count=mode==='count'?65:18;for(let i=0;i<count;i++)await deliverInvitation(peer(),'source-'+i,{...invitationBody(),...(mode==='bytes'?{bounded_extension:'x'.repeat(60000)}:{})});await waitForIncoming(()=>client.transport.state==='disconnected');const reader=client.incomingInvitations(opts);await assert.rejects(()=>reader.next(),{kind:'resync-required'});await reader.close();
 }));
 test('permanently stalled invitation read remains one finite physical request across local deadlines',async t=>{
- for(const path of ['wss-webrtc','webtransport'])await scenario(async({client,peer,f,setSnapshotHook})=>{
-  const original=Object.getOwnPropertyDescriptor(globalThis,'performance');
-  let now=Math.ceil(performance.now()),submitted;
-  const observed=new Promise(resolve=>submitted=resolve);
-  setSnapshotHook(()=>{submitted();return true;});
-  const reader=client.incomingInvitations({timeoutMs:25});
-  try{
-   Object.defineProperty(globalThis,'performance',{configurable:true,value:{now:()=>now}});
-   t.mock.timers.enable({apis:['setTimeout']});
-   const advance=async ms=>{now+=ms;t.mock.timers.tick(ms);await new Promise(setImmediate);};
-   await deliverInvitation(peer());
-   for(let i=0;i<3;i++){
-    const wait=assert.rejects(reader.next(),{kind:'deadline',certainty:'read-only'});
-    // The signed request must reach the fixture before any local deadline.
-    if(i===0)await observed;
-    await advance(25);
-    await wait;
-    assert.equal(client.transport.state,'connected');
-    assert.equal(f.sent.filter(v=>v.type==='conversation.get').length,1);
-   }
-   await advance(1999-3*25);
-   assert.equal(client.transport.state,'connected');
-   await advance(1);
-   assert.equal(client.transport.state,'disconnected');
-   assert.equal(f.sent.filter(v=>v.type==='conversation.get').length,1);
-   await assert.rejects(()=>reader.next(),{kind:'transport-uncertain',certainty:'read-only'});
-  }finally{
-   t.mock.timers.reset();
-   Object.defineProperty(globalThis,'performance',original);
-   await reader.close();
-  }
- },{path});
+ for(const path of ['wss-webrtc','webtransport'])await stalledInvitation(t,path);
 });
 
 for(const path of ['webtransport','wss-webrtc']) {
@@ -613,3 +582,38 @@ test('a snapshot refused for another reason is not asked again',()=>scenario(asy
  setSnapshotHook(async frame=>{await f.socket().emit('error',{code:503,category:'storage',reason:'storage_unavailable'},frame.id,frame);return true;});
  await assert.rejects(()=>client.conversations.byId(id('room')).refresh(opts));assert.equal(f.sent.filter(v=>v.type==='conversation.get').length,1);
 }));
+
+async function stalledInvitation(t,path){
+ return scenario(async({client,peer,f,setSnapshotHook})=>{
+  const original=Object.getOwnPropertyDescriptor(globalThis,'performance');
+  let now=Math.ceil(performance.now()),submitted;
+  const observed=new Promise(resolve=>submitted=resolve);
+  setSnapshotHook(()=>{submitted();return true;});
+  const reader=client.incomingInvitations({timeoutMs:25});
+  try{
+   Object.defineProperty(globalThis,'performance',{configurable:true,value:{now:()=>now}});
+   t.mock.timers.enable({apis:['setTimeout']});
+   const advance=async ms=>{now+=ms;t.mock.timers.tick(ms);await new Promise(setImmediate);};
+   await deliverInvitation(peer());
+   for(let i=0;i<3;i++){
+    const wait=assert.rejects(reader.next(),{kind:'deadline',certainty:'read-only'});
+    // The signed request must reach the fixture before any local deadline.
+    if(i===0)await observed;
+    await advance(25);
+    await wait;
+    assert.equal(client.transport.state,'connected');
+    assert.equal(f.sent.filter(v=>v.type==='conversation.get').length,1);
+   }
+   await advance(1999-3*25);
+   assert.equal(client.transport.state,'connected');
+   await advance(1);
+   assert.equal(client.transport.state,'disconnected');
+   assert.equal(f.sent.filter(v=>v.type==='conversation.get').length,1);
+   await assert.rejects(()=>reader.next(),{kind:'transport-uncertain',certainty:'read-only'});
+  }finally{
+   t.mock.timers.reset();
+   Object.defineProperty(globalThis,'performance',original);
+   await reader.close();
+  }
+ },{path});
+}

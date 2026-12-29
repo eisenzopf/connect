@@ -164,8 +164,7 @@ import {
 } from "./browser_sdk_webrtc.js";
 import { browserIceConfiguration } from "./browser_ice.js";
 import {
-    BrowserTransportClient,
-    invitationPageOptions,
+    BrowserTransportClient, invitationPageOptions,
     type BrowserTransportState,
     type BrowserTransportClientOptions,
     type BrowserOperationReference,
@@ -1266,8 +1265,7 @@ class State {
         }
     }
     async snapshot(
-        cid: ConversationId,
-        options: BrowserSdkRequestOptions,
+        cid: ConversationId, options: BrowserSdkRequestOptions,
         purpose: "shared" | "invitation" = "shared",
     ): Promise<Snapshot> {
         const budget = new Budget(options),
@@ -1289,9 +1287,7 @@ class State {
                 try {
                     batch = await this.owner.recoverConversation(
                         { conversationId: cid, page, limit: 63 },
-                        purpose === "invitation"
-                            ? invitationPageOptions(budget.options())
-                            : budget.options(),
+                        purpose === "invitation" ? invitationPageOptions(budget.options()) : budget.options(),
                     );
                     break;
                 } catch (e) {
@@ -3732,9 +3728,7 @@ function incoming(
                         if (s.inbox.peek() !== queued) continue;
                     }
                     const work = s.snapshot(
-                        f.cid as ConversationId,
-                        { timeoutMs: 2000 },
-                        "invitation",
+                        f.cid as ConversationId, { timeoutMs: 2000 }, "invitation",
                     );
                     s.invitationRead = work;
                     const release = () => {
