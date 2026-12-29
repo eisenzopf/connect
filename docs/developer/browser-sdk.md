@@ -758,8 +758,14 @@ typed; `data` retains the canonical tagged JSON fact. The returned fact and its
 nested JSON are immutable. Notifications do not replace this durable journal.
 
 Each physical client permits eight event readers. Each reader owns at most one
-finite two-second transport read, asks for one fact with `live: false`, and polls
-an idle journal at 25 ms intervals within the caller's finite wait budget. Local
+finite two-second transport read and asks for one fact with `live: false`.
+An idle reader waits on a shared signed subscription. A pushed hint wakes a
+fresh authorized read. A complete signed `503 authorization/authority_unavailable`
+on a snapshot, finite read, subscription or renewal allows one fresh request for
+the same page or cursor. The original deadline applies, including the current
+lease expiry on renewal. A partial answer, denial or timeout never triggers
+this retry. A further refusal reaches the reader without advancing its cursor.
+Local
 timeout, abort or close settles that wait without consuming a fact or closing
 the shared physical connection. Any abandoned read is drained before a fresh
 current-authorized read from the last unconsumed position; its old result is

@@ -10,7 +10,7 @@ import {
     type JsonObject,
 } from "./uctp_json.js";
 import { identifier, type Envelope } from "./uctp_wire.js";
-import type { BrowserClient } from "./browser_client.js";
+import { type BrowserClient, takeBusyRead } from "./browser_client.js";
 import { ConnectError } from "./errors.js";
 import type { BrowserConversationRecoveryPage } from "./browser_transport_client.js";
 import type {
@@ -49,7 +49,7 @@ export interface BrowserEventStream extends AsyncIterableIterator<BrowserJournal
 }
 interface Context {
     check(): void;
-    read(after?: BrowserCursor): Promise<BrowserConversationRecoveryPage>;
+    read(after: BrowserCursor | undefined, timeoutMs: number): Promise<BrowserConversationRecoveryPage>;
     reserve(retire: () => void): () => void;
     arm(): (cursor: BrowserCursor, signal: AbortSignal) => Promise<void>;
     error(
@@ -257,6 +257,7 @@ interface LiveSource {
     readers: Set<Subscriber>;
     event: boolean;
     timer?: ReturnType<typeof setTimeout>;
+    leaseUntil?: number;
 }
 const companion = new Set([
     "session.started",
@@ -317,7 +318,7 @@ export class BrowserEventLeases {
 
     // Renewal replaces the physical registration with a fresh signed request
     // from the same authorized position. Never advance from pushed summaries.
-    private subscribe(source: LiveSource) {
+    private subscribe(source: LiveSource, retryUntil?: number) {
         if (this.live.get(source.cid) !== source) return;
         source.timer = undefined;
         try {
@@ -327,19 +328,37 @@ export class BrowserEventLeases {
                     "authentication",
                     "Journal credentials expired",
                 );
+            const until = retryUntil ?? Math.min(
+                performance.now() + 2000,
+                source.leaseUntil ?? Infinity,
+            );
+            const timeoutMs = until - performance.now();
+            if (timeoutMs < 1)
+                throw new ConnectError("resync-required", "Journal lease expired");
             const request = peer.begin(
                 "conversation.subscribe",
                 { after, live: true, limit: 1, lease_seconds: leaseSeconds },
                 { cid },
-                { timeoutMs: 2000 },
+                { timeoutMs },
             );
             source.id = request.id;
             source.event = false;
             void request.response.then(
                 (frames) => {
+                    if (performance.now() >= until) {
+                        this.finish(source, new ConnectError("resync-required", "Journal lease expired"));
+                        return;
+                    }
                     for (const frame of frames) this.receive(source, frame);
                 },
-                (error) => this.finish(source, error),
+                (error) => {
+                    if (this.live.get(cid) !== source || source.id !== request.id) return;
+                    if (retryUntil === undefined && takeBusyRead(error)) {
+                        this.subscribe(source, until);
+                        return;
+                    }
+                    this.finish(source, error);
+                },
             );
         } catch (error) {
             this.finish(source, error);
@@ -443,10 +462,10 @@ export class BrowserEventLeases {
                         authority - Date.now(),
                     );
                 } else {
-                    const renew = remaining > 1000 ? expiry - 500 : expiry;
+                    source.leaseUntil = performance.now() + remaining;
                     source.timer = setTimeout(
                         () => this.subscribe(source),
-                        renew - Date.now(),
+                        remaining > 1000 ? remaining - 500 : remaining,
                     );
                 }
             }
@@ -530,7 +549,11 @@ export function createBrowserEvents(
         budget: BrowserDeadline,
         work: Promise<BrowserConversationRecoveryPage>,
     ) => budget.run(() => work, signal);
-    async function read(budget: BrowserDeadline, position?: BrowserCursor) {
+    async function read(
+        budget: BrowserDeadline,
+        position?: BrowserCursor,
+        repeated = false,
+    ): Promise<BrowserConversationRecoveryPage> {
         check();
         const previous = flight;
         if (previous) {
@@ -546,14 +569,20 @@ export function createBrowserEvents(
         }
         budget.remaining();
         if (signal.aborted) throw ctx.error("cancelled");
-        const work = ctx.read(position);
+        const work = ctx.read(position, repeated ? Math.min(2000, budget.remaining()) : 2000);
         flight = work;
         const done = () => {
             if (flight === work) flight = undefined;
             cleanup();
         };
         void work.then(done, done);
-        const page = await wait(budget, work);
+        let page;
+        try {
+            page = await wait(budget, work);
+        } catch (error) {
+            if (!repeated && takeBusyRead(error)) return read(budget, position, true);
+            throw error;
+        }
         check();
         budget.remaining();
         if (signal.aborted) throw ctx.error("cancelled");

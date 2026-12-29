@@ -233,11 +233,21 @@ paths. Python's generic legacy `session` result validator still uses the older
 shape; the remaining facade migration must be handled in G6-060/G6-062/G6-063,
 without a compatibility alias. Schema agreement here is not complete SDK parity.
 
+### A busy signed Conversation read
+
+The typed Rust, Node, Python and browser SDKs repeat a signed snapshot page,
+finite event permission read, live subscription or renewal once when the sole
+reply is `503 authorization/authority_unavailable`. They keep the same
+authorized position and use a fresh signed request under the original deadline
+or lease. A partial answer, denial, silence or second refusal does not trigger
+a repeat. Raw and plain HTTP calls retain their existing behavior.
+
 ### A snapshot refused while a change is being saved
 
-A conversation snapshot answered `503 state/session_unavailable` was refused
-only because a change of the same conversation, such as a device move, had not
-been saved yet. The server waits for that save inside the read (250 ms on a
+A conversation snapshot answered `503 state/session_unavailable` may mean
+a change of the same conversation, such as a device move, has not been saved
+yet. It can also mean the Session owner is unavailable. When a save is in
+progress the server waits for it inside the read (250 ms on a
 signed connection, 2 s on plain HTTP). Each SDK then asks the same read again
 at once, at most three times, inside the caller's time limit and without a
 timer of its own.

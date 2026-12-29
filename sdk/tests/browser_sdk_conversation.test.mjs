@@ -54,8 +54,21 @@ async function scenario(run,{path='wss-webrtc',fault,algorithm='EdDSA'}={}){
    return reply('ack',{details:value},mode==='ack-scope'?{...frame,sid:'foreign'}:frame);
   }
   if(frame.type==='operation.get')return reply('operation.updated',{...records.get(frame.payload.operation_id),...(mode==='record-command'?{command_type:'message.send'}:{})});
+  const busy=async(scope=frame)=>{
+   await peer.emit('error',{code:503,category:'authorization',reason:'authority_unavailable'},frame.id,scope);
+   return true;
+  };
+  if(frame.type==='conversation.get' && mode==='snapshot-busy'){mode=undefined;return busy();}
+  if(frame.type==='conversation.get' && mode==='snapshot-foreign')return busy({...frame,cid:'other'});
+  if(frame.type==='conversation.get' && mode==='snapshot-partial'){
+   await peer.emit('conversation.snapshot',{revision:0,cursor:'cursor-0',items:[],has_more:false},frame.id,frame);
+   return busy();
+  }
   if(frame.type==='conversation.get')return reply('conversation.snapshot',{revision:0,cursor:'cursor-0',items:[{kind:'conversation',data:{conversation_id:'room',revision:0,closed:false,policy:'persistent'}}],has_more:false});
   if(frame.type==='conversation.subscribe'){
+   if(!frame.payload.live && mode==='finite-busy'){mode=undefined;return busy();}
+   if(frame.payload.live && mode==='live-busy'){mode=undefined;return busy();}
+   if(frame.payload.live && mode==='always-busy')return busy();
    if(mode==='revoked')return peer.emit('error',{code:403,category:'auth',reason:'forbidden'},frame.id,frame).then(()=>true);
    const position=Number(frame.payload.after.split('-').at(-1));const selected=journal.find(v=>Number(v.cursor.split('-').at(-1))>position);const captured=selected?structuredClone(selected):undefined;if(gate)await gate(frame);
    if(frame.payload.live===true){
@@ -300,6 +313,52 @@ test('renewal at the signed lease deadline recovers a lost notice without any id
  assert.equal(fresh.frame.payload.after,initial.frame.payload.after);
  assert.deepEqual(subscriptions(f).map(v=>v.payload.live),[false,true,true,false]);
  await reader.close();
+}));
+
+test('one signed busy renewal keeps the original watermark and ignores its old lease',()=>scenario(async({room,journal,subscribed,f,setMode})=>{
+ const reader=room.events({},{timeoutMs:3500});
+ await reader.ready();
+ setMode('short-lease');
+ const waiting=reader.next(),initial=await subscribed();
+ setMode('live-busy');
+ journal.push(fact());
+ assert.equal((await waiting).value.cursor,'cursor-1');
+ const live=subscriptions(f).filter(v=>v.payload.live);
+ assert.equal(live.length,3);
+ assert.equal(new Set(live.map(v=>v.id)).size,3);
+ assert(live.every(v=>v.payload.after===initial.frame.payload.after));
+ assert.deepEqual(subscriptions(f).map(v=>v.payload.live),[false,true,true,true,false]);
+ await reader.close();
+}));
+
+test('a second busy registration returns its refusal and keeps the reader position',()=>scenario(async({room,journal,f,setMode})=>{
+ const reader=room.events({},opts);
+ await reader.ready();
+ setMode('always-busy');
+ await assert.rejects(reader.next(),{kind:'application',certainty:'read-only',problem:{code:503,category:'authorization',reason:'authority_unavailable'}});
+ assert.deepEqual(subscriptions(f).map(v=>v.payload.live),[false,true,true]);
+ setMode('finite-busy');
+ journal.push(fact());
+ assert.equal((await reader.next()).value.cursor,'cursor-1');
+ const reads=subscriptions(f);
+ assert.deepEqual(reads.map(v=>v.payload.live),[false,true,true,false,false]);
+ assert(reads.every(v=>v.payload.after==='cursor-0'));
+ await reader.close();
+}));
+
+test('signed busy snapshot repeats once with a fresh request, never on a foreign or partial reply',()=>scenario(async({room,f,setMode})=>{
+ setMode('snapshot-busy');
+ await room.refresh(opts);
+ const snapshots=()=>f.sent.filter(v=>v.type==='conversation.get');
+ assert.equal(snapshots().length,2);
+ assert.notEqual(snapshots()[0].id,snapshots()[1].id);
+ assert.deepEqual(snapshots()[0].payload,snapshots()[1].payload);
+ for(const mode of ['snapshot-foreign','snapshot-partial']){
+  setMode(mode);
+  const before=snapshots().length;
+  await assert.rejects(room.refresh(opts),{kind:'application',certainty:'read-only'});
+  assert.equal(snapshots().length,before+1);
+ }
 }));
 
 test('a signed registration refusal requiring resync preserves the delivered cursor',()=>scenario(async({room,f,journal,setMode})=>{

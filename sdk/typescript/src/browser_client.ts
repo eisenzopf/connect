@@ -28,6 +28,14 @@ import {
     type Scope,
 } from "./uctp_wire.js";
 
+// Preserve the scope and completeness checks that the public problem
+// intentionally omits. Only a signed refusal of one exact read qualifies.
+const busyConversationReads = new WeakSet<ConnectError>();
+/** @internal Consumed once by the typed conversation reader. */
+export function takeBusyRead(error: unknown): boolean {
+    return error instanceof ConnectError && busyConversationReads.delete(error);
+}
+
 // Keep late retries of a release already accepted by its renderer out of an
 // idle event queue. Unobserved notices, changed floors and live listeners
 // still follow the normal signed event path.
@@ -1073,7 +1081,7 @@ export class BrowserClient {
                               reason: p.reason,
                           })
                         : undefined;
-                throw new ConnectError(
+                const refusal = new ConnectError(
                     "refused",
                     frame.type +
                         ": " +
@@ -1084,6 +1092,17 @@ export class BrowserClient {
                               : "Canonical request refused"),
                     problem,
                 );
+                if (
+                    signed && frames.length === 1 &&
+                    (frame.type === "conversation.get" || frame.type === "conversation.subscribe") &&
+                    frame.cid !== undefined && error.cid === frame.cid &&
+                    error.in_reply_to === frame.id &&
+                    error.sid === undefined && error.connid === undefined &&
+                    error.operation_id === undefined && error.expected_revision === undefined &&
+                    problem?.code === 503 && problem.category === "authorization" &&
+                    problem.reason === "authority_unavailable"
+                ) busyConversationReads.add(refusal);
+                throw refusal;
             }
             return frames;
         } catch (error) {

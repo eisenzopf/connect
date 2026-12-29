@@ -169,7 +169,7 @@ import {
     type BrowserTransportClientOptions,
     type BrowserOperationReference,
 } from "./browser_transport_client.js";
-import { BrowserAuthorityRetired, BrowserClient, type RequestOptions } from "./browser_client.js";
+import { BrowserAuthorityRetired, BrowserClient, takeBusyRead, type RequestOptions } from "./browser_client.js";
 import {
     CanonicalError,
     type CanonicalErrorKind,
@@ -1280,7 +1280,7 @@ class State {
         // A snapshot refused because a change is still being saved is asked
         // again at most this often in all. The server waits for the save
         // inside each read, so no timer runs here.
-        let unsettled = 3;
+        let unsettled = 3, retriedBusy = false;
         for (let i = 0; i < 256; i++) {
             let batch;
             for (;;) {
@@ -1291,6 +1291,11 @@ class State {
                     );
                     break;
                 } catch (e) {
+                    if (!retriedBusy && takeBusyRead(e)) {
+                        this.observe(peer, epoch);
+                        retriedBusy = true;
+                        continue;
+                    }
                     if (unsettled > 0 && unsettledReadRefusal(e)) {
                         unsettled--;
                         continue;
@@ -2801,14 +2806,14 @@ export class BrowserConversation {
         return createBrowserEvents(this.id, input, options, {
             check: () => s.observe(peer, epoch),
             arm: () => s.eventLeases.arm(peer, this.id),
-            read: (after) =>
+            read: (after, timeoutMs) =>
                 s.owner.recoverConversation(
                     {
                         conversationId: this.id,
                         ...(after === undefined ? {} : { cursor: after }),
                         limit: 1,
                     },
-                    { timeoutMs: 2000 },
+                    { timeoutMs },
                 ),
             reserve: (retire) => {
                 s.observe(peer, epoch);
