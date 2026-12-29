@@ -40,8 +40,8 @@
       },
       "impact": "CPU and routing",
       "case": "Single immediate Session fact with a delivery set",
-      "baseline": "One fact INSERT and one batched delivery INSERT. With no recipients the delivery INSERT is absent.",
-      "comparison": "Keep 1 or 2. Compare VM steps at fixed audience and count admission reads separately. The measured fixture isolates the append."
+      "baseline": "Historical estimate. One fact INSERT and one batched delivery INSERT. With no recipients the delivery INSERT is absent.",
+      "comparison": "WR-006 stages installed invitations. Compare the WR-037 library original against WR-027 membership. Compare JRN-001 addressed and JRN-002 solo with a creator event. Both include a frozen audience. Check that a solo start sends no invitation and cannot establish readiness."
     },
     "reply": {
       "kind": "merge",
@@ -82,8 +82,8 @@
       },
       "impact": "CPU and routing",
       "case": "Accept against a racing cancellation, then record readiness",
-      "baseline": "A winning membership decision costs one fact INSERT and at most one delivery INSERT. Measure a later readiness transition independently. A losing reply must never append another winning decision.",
-      "comparison": "One winning local decision append. A later flow or external teardown requires independent evidence."
+      "baseline": "Historical estimate. A winning membership decision costs one fact INSERT and at most one delivery INSERT. Measure a later readiness transition independently. A losing reply must never append another winning decision.",
+      "comparison": "Compare the WR-006 Session and WR-037 library winner in JRN-003. Race acceptance with cancellation in both orders, then replay across restart. Count WR-007 activation in JRN-004 only when a later readiness observation activates the Session."
     },
     "change": {
       "kind": "conditional",
@@ -127,8 +127,8 @@
       },
       "impact": "CPU and routing",
       "case": "Role-only update versus codec change with two live targets",
-      "baseline": "One membership append for policy, plus child work for affected targets. A single policy commit cannot account for the full reconciliation cost.",
-      "comparison": "Record only the policy result and required witnesses. Count an independent reconciliation by child attempts and outcomes."
+      "baseline": "Historical estimate. One membership append for policy, plus child work for affected targets. A single policy commit cannot account for the full reconciliation cost.",
+      "comparison": "WR-006 stages membership and WR-010 tracks codec reconciliation. Compare JRN-005 for a policy change alone with JRN-006 for a codec change. Keep the aggregate result separate from child attempts and check cancellation by original ID."
     },
     "end": {
       "kind": "keep",
@@ -169,8 +169,8 @@
       },
       "impact": "Baseline only",
       "case": "Joined Session end versus connection-only shutdown",
-      "baseline": "One terminal membership append follows Session shutdown. A connection-only command takes the device settlement route. Report physical joins and the two command scopes separately.",
-      "comparison": "Use one append only for fully local or already proved release. Record custody before a real external teardown and settle after the join."
+      "baseline": "Historical estimate. One terminal membership append follows Session shutdown. A connection-only command takes the device settlement route. Report physical joins and the two command scopes separately.",
+      "comparison": "WR-030 owns connection retirement and WR-061 records provider release. Distinguish JRN-007 for a joined end, JRN-008 for irreversible teardown and JRN-009 for an addressed connection admission. At capacity, fence immediately and verify every required join."
     },
     "offer": {
       "kind": "redesign",
@@ -181,8 +181,8 @@
         "Validate proof",
         "Append outcome and publish"
       ],
-      "action": "Use one immutable result to rebuild operation, effect and outcome projections. Separate admission, possible external submission and resolution. Validate the actual answer before success.",
-      "saving": "Target mutable finish writes and their triggers. Apply the write ceiling to each append and report the total across all phases.",
+      "action": "Reserve the exact original in Rust. Record the authorization to issue before the device signal and validate the actual answer before publishing success.",
+      "saving": "Compare the admission and dispatch boundary only where a single issue is safe. An earlier cancellable acceptance requires its own checkpoint.",
       "guard": "Lose the answer after submission. Restore the attempt without another submission. A provisional answer cannot establish readiness.",
       "refs": [
         "crates/connect-service/src/session_runtime/offer_journal.rs:235",
@@ -227,9 +227,9 @@
         "yaml": "ORCH-CONNECTION-PREPARE and ORCH-CONNECTION-CONFIRM cover reservation, answer and private readiness. ORCH-SESSION-START/native-flow-observed requires eligible public Connections."
       },
       "impact": "SQLite writes",
-      "case": "Fresh ready offer with one acknowledged effect, result bytes and terminal events",
-      "baseline": "8 top-level writes across three phases. Acceptance writes operation and event. First attempt writes effect and committing state. Finish updates operation, stores outcome, settles effect and appends events. Reservation also has 5 capacity SELECTs.",
-      "comparison": "Eliminate mutable operation, outcome, attempt and capacity SQL. Preserve owner acceptance and result deliveries. Combine acceptance and issue only for dispatch-ready work."
+      "case": "Immediately issuable and queued offers with a visible result",
+      "baseline": "Historical estimate. 8 top-level writes across three phases. Acceptance writes operation and event. First attempt writes effect and committing state. Finish updates operation, stores outcome, settles effect and appends events. Reservation also has 5 capacity SELECTs.",
+      "comparison": "WR-030 separates an immediately issuable offer in JRN-010 from an earlier acceptance in JRN-011. The Linux device ledger fixture at 897b95ca4 followed the latter sequence with one Session and one recipient. Validate the signed route, capacity refusal and restart without issuing again."
     },
     "control": {
       "kind": "redesign",
@@ -288,9 +288,9 @@
         "yaml": "ORCH-STREAM-INTENT covers hold, mute and reversals. ORCH-RENEGOTIATE/installed and ORCH-RENEGOTIATE/preserve distinguish parameter outcomes. ORCH-SIGNAL/connection.update:quality has its own policy effect."
       },
       "impact": "SQLite writes",
-      "case": "Applied device control with one acknowledged effect, result bytes and terminal events",
-      "baseline": "8 top-level writes across three phases. Acceptance writes operation and event. First attempt writes effect and committing state. Finish updates operation, stores outcome, settles effect and appends events. A permit miss can add 5 capacity SELECTs per refill.",
-      "comparison": "Eliminate mutable operation, outcome, attempt and capacity SQL. Preserve owner acceptance and result deliveries. Combine acceptance and issue only for dispatch-ready work."
+      "case": "Local capability, immediate control and deferred device issue",
+      "baseline": "Historical estimate. 8 top-level writes across three phases. Acceptance writes operation and event. First attempt writes effect and committing state. Finish updates operation, stores outcome, settles effect and appends events. A permit miss can add 5 capacity SELECTs per refill.",
+      "comparison": "WR-030 records the correlated control. Compare JRN-012 for immediate dispatch, JRN-013 for a local capability and JRN-014 for queued work. Hold generation constant and verify that uncertainty cannot repeat the device signal."
     },
     "repair": {
       "kind": "conditional",
@@ -300,8 +300,8 @@
         "Exchange candidates or restart",
         "Validate and settle"
       ],
-      "action": "Keep passive probes transient. For browser ICE restart replace the general intent copy of SDP with a binding to the private evidence. Update the custody constraint first.",
-      "saving": "Avoid a duplicate sensitive payload and its serialization. Explicit restart still needs evidence and generation settlement.",
+      "action": "Keep passive probes transient. Bind a browser restart to the protected baseline and answer and validate current custody on disclosure.",
+      "saving": "Avoid repeated serialization of protected evidence while retaining the exact restart generation.",
       "guard": "Reject stale generations, verify private answer recovery and inspect general status and backup projections for leaked SDP.",
       "refs": [
         "contracts/webrtc-ice-restart.md:132",
@@ -326,8 +326,8 @@
       },
       "impact": "Payload and storage",
       "case": "Passive probe versus browser ICE restart",
-      "baseline": "Transient candidates and an explicit browser restart have different owners. The restart captures baseline and answer, then advances the operation and generation on completion.",
-      "comparison": "Keep passive repair transient. Preserve exact private ICE evidence outside SQLite through protected references only after the custody contract is resolved."
+      "baseline": "Historical estimate. Transient candidates and an explicit browser restart have different owners. The restart captures baseline and answer, then advances the operation and generation on completion.",
+      "comparison": "WR-035 keeps the private ICE witness. Compare passive JRN-015 with JRN-016 when the baseline is ready at issue and JRN-017 when acceptance precedes capture. Verify scoped disclosure and count protected object IO separately."
     },
     "select": {
       "kind": "conditional",
@@ -387,9 +387,9 @@
         "yaml": "ORCH-STREAM-INTENT/stream.subscribe, ORCH-STREAM-INTENT/stream.unsubscribe and ORCH-STREAM-INTENT/stream.reconcile govern whole programmes. Packet flow remains outside the chart."
       },
       "impact": "SQLite writes",
-      "case": "Applied signed subscription with one acknowledged effect, result bytes and terminal events",
-      "baseline": "8 top-level writes across three phases. Acceptance writes operation and event. First attempt writes effect and committing state. Finish updates operation, stores outcome, settles effect and appends events. A permit miss can add 5 capacity SELECTs per refill.",
-      "comparison": "Eliminate mutable operation, outcome, attempt and capacity SQL. Preserve owner acceptance and result deliveries. Combine acceptance and issue only for dispatch-ready work."
+      "case": "Selector-only change, a new programme and follow-up reconciliation",
+      "baseline": "Historical estimate. 8 top-level writes across three phases. Acceptance writes operation and event. First attempt writes effect and committing state. Finish updates operation, stores outcome, settles effect and appends events. A permit miss can add 5 capacity SELECTs per refill.",
+      "comparison": "Trace WR-057 with an identical programme and then a changed generation. Distinguish applied JRN-018, selector-only JRN-019 and queued JRN-021. Count a later reconciliation JRN-020 as a child. A saved selector cannot prove Core applied it."
     },
     "replace": {
       "kind": "redesign",
@@ -447,9 +447,9 @@
         "yaml": "ORCH-REPLACE/begin, ORCH-REPLACE/request-publish and ORCH-REPLACE/uncertain separate intent, guarded publication and uncertain cut. ORCH-NOTIFY governs publication receipts and retries."
       },
       "impact": "SQLite writes",
-      "case": "Fresh native replacement with one attempt, a successful cut, outcome bytes and a nonempty event batch",
-      "baseline": "7 top-level writes. Acceptance writes one operation. First attempt adds an effect and committing state. Finish writes the operation, outcome, one effect and one event batch. Each additional settled effect adds an update. Reservation also has 5 capacity SELECTs.",
-      "comparison": "Count only journal batches. Compare the same prerequisites and audience. Separate reversible preparation from every independently issued effect. The cut alone excludes admission and setup."
+      "case": "Native setup and confirmed cut, telephone transfer, and independent retirement",
+      "baseline": "Historical estimate. 7 top-level writes. Acceptance writes one operation. First attempt adds an effect and committing state. Finish writes the operation, outcome, one effect and one event batch. Each additional settled effect adds an update. Reservation also has 5 capacity SELECTs.",
+      "comparison": "WR-050 records attempts and WR-034 publishes the confirmed cut. Compare reserved JRN-022 with the cut segments JRN-023 and JRN-024. JRN-025 is illustrative. The Linux move ledger fixture at 897b95ca4 follows JRN-066 with one Session and one recipient. For telephone JRN-067, count the dial segment JRN-026 only once. Keep the incumbent through confirmed duplex and measure any later drain JRN-027 separately."
     },
     "consult": {
       "kind": "redesign",
@@ -489,8 +489,8 @@
       },
       "impact": "SQLite writes",
       "case": "Consult, private return and interrupted return",
-      "baseline": "Completion writes a private lifetime, updates the operation and produces movement, delivery and event records. Return has a different original and can also change the parent.",
-      "comparison": "Keep independent originals for consult and return. Batch the switch result, lifetime evidence and addressed events."
+      "baseline": "Historical estimate. Completion writes a private lifetime, updates the operation and produces movement, delivery and event records. Return has a different original and can also change the parent.",
+      "comparison": "WR-055 records private attempts and WR-034 commits the topology. Compare JRN-028 with the independent return JRN-029. Require the original to settle when the unanswered consultant leaves, before Session teardown. Verify private audience isolation in both directions."
     },
     "handoff": {
       "kind": "redesign",
@@ -528,8 +528,8 @@
       },
       "impact": "SQLite writes",
       "case": "Transfer with and without leaving the old leg",
-      "baseline": "Transfer completion writes movement and operation state and publishes events. A leave can add connection retirements and changes to Conversation defaults.",
-      "comparison": "Project role and ownership from one transfer result. Preserve independent prerequisites and the original outgoing disposition."
+      "baseline": "Historical estimate. Transfer completion writes movement and operation state and publishes events. A leave can add connection retirements and changes to Conversation defaults.",
+      "comparison": "WR-056 admits the transfer and WR-034 publishes the confirmed disposition. Compare prepared JRN-030 against a recorded refusal JRN-031. Check Observe and Leave independently under both scopes, including restart after an uncertain cut."
     },
     "room": {
       "kind": "redesign",
@@ -589,8 +589,8 @@
       },
       "impact": "Idle work",
       "case": "Explicit close versus blocked idle expiry",
-      "baseline": "Blocked idle closure schedules another check in 60 seconds. Busy authority schedules a one-second retry. Explicit close has separate lifecycle writes.",
-      "comparison": "Compare the historical SQL path with a mounted opening, a matching replay and eligible idle expiry. Count zero appends on replay or blocked idle work. Preserve the explicit close obligation across a crash."
+      "baseline": "Historical estimate. Blocked idle closure schedules another check in 60 seconds. Busy authority schedules a one-second retry. Explicit close has separate lifecycle writes.",
+      "comparison": "WR-043 installs the committed directory. Compare local JRN-032 with JRN-033 when live children must join. Blocked expiry JRN-034 must stay idle until the blocker changes or an actual deadline arrives. Verify that warm creation bypasses historical address writes."
     },
     "member": {
       "kind": "merge",
@@ -643,8 +643,8 @@
       },
       "impact": "SQLite writes",
       "case": "Remove, readmit and apply a delayed withdrawal",
-      "baseline": "Removal updates participant state, stops presence and advances roster evidence. Dependent withdrawal and later readmission can each require separate durable facts.",
-      "comparison": "Compare the former participant rows and event writes with an addressed membership decision, its no-append replay and independently confirmed withdrawal work."
+      "baseline": "Historical estimate. Removal updates participant state, stops presence and advances roster evidence. Dependent withdrawal and later readmission can each require separate durable facts.",
+      "comparison": "WR-043 updates the membership epoch and WR-047 scopes historical visibility. Compare JRN-035 with dependent withdrawal JRN-036. Remove and reactivate a participant, then verify stale invitations and grants cannot be reused."
     },
     "message": {
       "kind": "merge",
@@ -655,8 +655,8 @@
         "Append message and recipients",
         "Deliver"
       ],
-      "action": "Resolve the audience once per unchanged authorization snapshot. Derive queued state from the durable delivery set and retire the per-recipient trigger only after replay is equivalent.",
-      "saving": "Avoid repeat audience expansion and one queued projection per eligible recipient. The delivery rows and validation still scale with audience.",
+      "action": "Resolve the audience once per unchanged authorization snapshot. Derive queued state from the frozen delivery set.",
+      "saving": "Batch recipient deliveries. Rows and validation still scale with audience size.",
       "guard": "Retry a private message after membership changes. Verify identical original recipients, current read permission and no duplicate queued receipts.",
       "refs": [
         "crates/connect-store/src/messages/journal.rs:380",
@@ -689,8 +689,8 @@
       },
       "impact": "SQLite writes",
       "case": "New native recipient audience rows",
-      "baseline": "One queued receipt trigger INSERT per qualifying recipient row, in addition to message and audience writes.",
-      "comparison": "Compare Send, a lost-reply replay and delivery to multiple recipients. Measure statements, trigger work, VM steps and elapsed time, including all admission and message sequence reads."
+      "baseline": "Historical estimate. One queued receipt trigger INSERT per qualifying recipient row, in addition to message and audience writes.",
+      "comparison": "WR-038 freezes the audience in JRN-037. Vary recipient count and measure rows, statements, trigger bodies, VM steps and elapsed time. Check duplicate suppression after a lost reply. Track later WR-051 provider jobs independently."
     },
     "receipt": {
       "kind": "remove",
@@ -738,8 +738,8 @@
       },
       "impact": "SQLite writes",
       "case": "Read after exact native delivery for the same epoch",
-      "baseline": "2 receipt INSERT attempts. One can hit an existing row. Delivery rank alone does not identify that row.",
-      "comparison": "Compare private suppression and addressed publication with equal-state replay and a fresh report from a later epoch. Count provider observations only in their own scope."
+      "baseline": "Historical estimate. 2 receipt INSERT attempts. One can hit an existing row. Delivery rank alone does not identify that row.",
+      "comparison": "WR-039 binds rank to the recipient epoch. Compare delivered or read JRN-038, private preference JRN-039 and exact authorized replay JRN-040. Rejoin under a new epoch and verify the old receipt cannot advance."
     },
     "file": {
       "kind": "redesign",
@@ -750,8 +750,8 @@
         "Publish or retire",
         "Retain evidence"
       ],
-      "action": "Verify the owned staging object directly. Publish its immutable reference or tombstone once. Avoid rereading SQLite chunks solely to copy them into another file.",
-      "saving": "Remove database byte reconstruction and the separate revision update after safe object publication is established.",
+      "action": "Verify the staged object directly and publish its immutable reference or tombstone once.",
+      "saving": "Keep file verification and cleanup outside the SQLite transaction.",
       "guard": "Race verification with retirement and corrupt the last chunk. Check crash recovery, size, digest, revision and retained reference permissions.",
       "refs": [
         "crates/connect-store/src/artifacts/verification.rs:582",
@@ -778,8 +778,8 @@
       },
       "impact": "Payload and storage",
       "case": "Publish verified content versus concurrent retirement",
-      "baseline": "Verification reads staged content from SQLite in chunks. Persistent storage also copies the bytes to a temporary file. Publication and retirement change state and trigger revision updates.",
-      "comparison": "Keep bytes outside SQLite. Journal the reservation, publication and retirement as separate logical commands.",
+      "baseline": "Historical estimate. Verification reads staged content from SQLite in chunks. Persistent storage also copies the bytes to a temporary file. Publication and retirement change state and trigger revision updates.",
+      "comparison": "WR-040 publishes references to verified content. Distinguish private reservation JRN-041 from visible publication or retirement JRN-042. Check digest, recipient epoch and restart after staging. Measure filesystem IO independently.",
       "supports": [
         "Message.send",
         "Message.receive"
@@ -793,8 +793,8 @@
         "Stage bytes",
         "Acknowledge progress"
       ],
-      "action": "Write to a bounded staging object with a recoverable offset. Replace SQL BLOB concatenation and the revision trigger. Publish through the file transaction.",
-      "saving": "Eliminate content UPDATEs and revision triggers. Target zero journal work for a recoverable staging-only chunk.",
+      "action": "Stage a bounded piece under its upload generation and advance the visible offset only after the required evidence commits.",
+      "saving": "Avoid a separate receipt when the binding promises recoverable staging only.",
       "guard": "Retry the same chunk after interruption. Reject a different payload at the same offset and stale upload generations. Verify final digest.",
       "refs": [
         "crates/connect-store/src/artifacts/rules.rs:75",
@@ -820,8 +820,8 @@
       },
       "impact": "Payload and storage",
       "case": "Nonempty chunk advancing an owned generation",
-      "baseline": "One content UPDATE plus one triggered revision UPDATE, excluding command handling.",
-      "comparison": "Keep all bytes outside SQLite. Count a receipt only where the binding requires separate durable mutation evidence.",
+      "baseline": "Historical estimate. One content UPDATE plus one triggered revision UPDATE, excluding command handling.",
+      "comparison": "WR-041 stages bytes outside SQLite. Compare recoverable staging JRN-043 with a separately promised receipt JRN-044. Fail the append, restart and verify that neither a stale offset nor a changed piece can be accepted.",
       "supports": [
         "Message.send"
       ]
@@ -861,8 +861,8 @@
       },
       "impact": "SQLite writes",
       "case": "Decision with a target revision advance",
-      "baseline": "The ordinary event now carries the link on INSERT. A separate decision event is emitted only when the target revision stays unchanged. The transaction still writes mutable state.",
-      "comparison": "No journal rewrites. Batch the linked decision and any confirmed target outcome. Count external cancellation separately."
+      "baseline": "Historical estimate. The ordinary event now carries the link on INSERT. A separate decision event is emitted only when the target revision stays unchanged. The transaction still writes mutable state.",
+      "comparison": "Trace the WR-056 handoff decision against its original. Keep WR-033 private library receipts separate from addressed outcomes. Compare local JRN-045 with JRN-046 when a cancellation can reach a provider. Confirm linked target progress and reject repeated dispatch after uncertainty."
     },
     "signal": {
       "kind": "conditional",
@@ -898,8 +898,8 @@
       },
       "impact": "Payload and storage",
       "case": "Transient observation versus externally submitted tone",
-      "baseline": "A submitted tone records operation, scope, membership, event and per-target work. Treat transient observation as a separate case.",
-      "comparison": "Remove stream-operation tables. Persist an actual submission and its outcome with protected correlation. A received sample needs no append."
+      "baseline": "Historical estimate. A submitted tone records operation, scope, membership, event and per-target work. Treat transient observation as a separate case.",
+      "comparison": "WR-032 distinguishes transient observation JRN-047, durable policy JRN-048 and submitted tone JRN-049. Account for each issued destination. Replay under current authority and verify that raw tones stay outside the ledger."
     },
     "read": {
       "kind": "redesign",
@@ -939,8 +939,8 @@
       },
       "impact": "SQLite reads",
       "case": "Repeated authorized lookup with a resident result",
-      "baseline": "The HTTP path still uses a Store credential snapshot. SQL counts depend on admission and owner choice.",
-      "comparison": "Serve a resident request from Rust. A cold miss reads bounded journal history and never creates a cache of SQLite results."
+      "baseline": "Historical estimate. The HTTP path still uses a Store credential snapshot. SQL counts depend on admission and owner choice.",
+      "comparison": "JRN-050 permits no append. Compare a warm WR-030 device receipt and a WR-056 handoff with an authorized cold lookup. Trace all credential and Store fallback reads and reject a replay after revocation."
     },
     "history": {
       "kind": "redesign",
@@ -987,8 +987,8 @@
       },
       "impact": "SQLite reads",
       "case": "Interleaved history with page size one",
-      "baseline": "The reader merges two ordered sources by observed time. Admission, scope calculation and final publication can revisit the same page. Initial snapshots have wider scope.",
-      "comparison": "Read an ordered range, including initial snapshot projections. Zero server-side writes for paging."
+      "baseline": "Historical estimate. The reader merges two ordered sources by observed time. Admission, scope calculation and final publication can revisit the same page. Initial snapshots have wider scope.",
+      "comparison": "JRN-051 permits no append. Compare WR-038 message ranges with and without an imported prefix. Page one item at a time across a restart and changed WR-047 visibility. Attribute historical SQL separately."
     },
     "notice": {
       "kind": "remove",
@@ -999,8 +999,8 @@
         "Recheck disclosure",
         "Deliver"
       ],
-      "action": "Replace periodic status and IPC checks with sequenced wakeups, reconnect catch-up and actual deadlines. Keep journal recovery when a notification is lost.",
-      "saving": "Remove idle wakeups. Separate local IPC timeouts from status SQL and count dispatch as zero additional appends.",
+      "action": "Arm the scoped listener before the authorized read. On a change or lost hint, reread the original under the existing deadline.",
+      "saving": "Measure idle IPC and reconnect work separately from delivery and catch-up.",
       "guard": "Drop a wake, disconnect, revoke and reconnect. Require ordered catch-up, bounded cancellation and no idle polling.",
       "refs": [
         "crates/connect-client/src/sdk/helper/managed/events.rs:140",
@@ -1029,8 +1029,8 @@
       },
       "impact": "Idle work",
       "case": "Quiet connected client between actual deadlines",
-      "baseline": "Timer wakeups can cause IPC or catch-up work. Dispatch adds no append.",
-      "comparison": "Target zero periodic wakeups and zero extra appends. Compare idle IPC, server queries and missed-wake catch-up separately."
+      "baseline": "Historical estimate. Timer wakeups can cause IPC or catch-up work. Dispatch adds no append.",
+      "comparison": "JRN-052 permits no append for a wake. Trace WR-030 publication through signed transport and managed IPC. Measure idle wakeups and test rollback, a lost hint and an authorized reconnect from the prior cursor."
     },
     "identity": {
       "kind": "remove",
@@ -1065,9 +1065,9 @@
         "yaml": "ORCH-MEMBER/identity-revoked, ORCH-MEMBER/binding-revoke and ORCH-MEMBER/binding-expire fence affected state. Credential verification and policy storage belong to security ingress."
       },
       "impact": "SQLite reads",
-      "case": "Key UPDATE changes one row",
-      "baseline": "One immediate SELECT of the new revoked flag. Its result only affects the zero-change branch.",
-      "comparison": "No key UPDATE or verification SELECT on the live path. Rebuild the authority index from evidence."
+      "case": "Private revocation and authority change with affected recipients",
+      "baseline": "Historical estimate. One immediate SELECT of the new revoked flag. Its result only affects the zero-change branch.",
+      "comparison": "WR-045 records principal changes and WR-059 manages local grants. Compare private JRN-053 with addressed JRN-054. Revoke during a blocked commit and verify immediate denial before and after restart."
     },
     "transport": {
       "kind": "keep",
@@ -1108,8 +1108,8 @@
       },
       "impact": "Baseline only",
       "case": "First handshake versus a command on the live channel",
-      "baseline": "A handshake verifies credentials and establishes a binding. Key lookup can still read Store policy. Routine keepalive needs no Session append.",
-      "comparison": "Keep peer state and current policy checks in Rust. An independent binding mutation follows identity."
+      "baseline": "Historical estimate. A handshake verifies credentials and establishes a binding. Key lookup can still read Store policy. Routine keepalive needs no Session append.",
+      "comparison": "JRN-055 permits no channel append. Separate handshake and live traffic from independent WR-045 enrollment. Verify current grants and peer fencing on both signed transports, including a refused optional feature."
     },
     "external": {
       "kind": "keep",
@@ -1168,9 +1168,9 @@
         "yaml": "ORCH-OPERATION covers shared outcome handling. ORCH-RECEIPT/provider.uncertain is specific to delivery. Provider protocols and assistant business policy remain outside these rules."
       },
       "impact": "Baseline only",
-      "case": "Interrupted provider attempt followed by two restarts",
-      "baseline": "Signaling records an effect and state before dispatch. Settlement or uncertain recovery occurs later. A recorded attempt must survive a lost response.",
-      "comparison": "No effect table. Use scoped attempt and disposition facts. An earlier queued acknowledgment or a later resolution needs its own checkpoint."
+      "case": "Interrupted provider attempt followed by two restarts, and separate private export",
+      "baseline": "Historical estimate. Signaling records an effect and state before dispatch. Settlement or uncertain recovery occurs later. A recorded attempt must survive a lost response.",
+      "comparison": "WR-066 owns SIP dispatch and WR-058 tracks provider effects. Compare direct JRN-056, queued JRN-057 and uncertain JRN-058. Measure WR-062 assistant creation and context export JRN-059 separately from a private result JRN-060. Restart twice without redial or duplicate export."
     },
     "admin": {
       "kind": "conditional",
@@ -1243,8 +1243,8 @@
       },
       "impact": "SQLite reads",
       "case": "Newly prepared task effect versus replay",
-      "baseline": "The new task-effect path checks capacity, inserts an effect and its authority, then loads the stored result. Subsequent outcome updates are separate.",
-      "comparison": "Compare the previous effect and authority rows with the paired Session append and the replay. Count claims, issue, final resolution and provider IO separately."
+      "baseline": "Historical estimate. The new task-effect path checks capacity, inserts an effect and its authority, then loads the stored result. Subsequent outcome updates are separate.",
+      "comparison": "Compare private task JRN-061 under WR-042 with visible record JRN-062 under WR-046. Trace WR-048 delegation, Session effects and provider attempts separately. Lose the reply and verify the original grant and one result."
     },
     "recovery": {
       "kind": "conditional",
@@ -1296,8 +1296,8 @@
       },
       "impact": "SQLite reads",
       "case": "Cold activation versus restart with independent repairs",
-      "baseline": "Catalog startup visits ordered pages of 128 facts. A cold activation folds Session history. Each newly proved repair is submitted separately.",
-      "comparison": "Rebuild indexes in memory from the ordered journal. Append only proved new outcomes or obligations."
+      "baseline": "Historical estimate. Catalog startup visits ordered pages of 128 facts. A cold activation folds Session history. Each newly proved repair is submitted separately.",
+      "comparison": "WR-004 supplies the Session sequence. Keep WR-029 period rotation separate. Separate a read-only fold JRN-063 from a newly proved private repair JRN-064 or addressed result JRN-065. Measure startup and warm access separately. Check a second restart for duplicate work and stale authority."
     }
   },
   "methods": {
