@@ -27,6 +27,10 @@ impl Watch {
         self.start.lock().await
     }
 
+    fn observing_start(&self) -> bool {
+        self.start.try_lock().is_err()
+    }
+
     pub(super) fn target_refused(&self) -> &CancellationToken {
         &self.refused
     }
@@ -160,6 +164,21 @@ impl crate::Service {
 }
 
 impl NativeMove {
+    /// Called only after the Session has cancelled this preparation.
+    /// A new Start can no longer pass setup_generation. An already issued
+    /// Start still owns the ticket proving activation or Core cancellation.
+    pub(crate) fn pending_cancelled_start(
+        self: &Arc<Self>,
+    ) -> Option<impl Future<Output = ()> + Send + 'static> {
+        if !self.native_setup() || !self.watch.observing_start() {
+            return None;
+        }
+        let plan = self.clone();
+        Some(async move {
+            drop(plan.watch.before_refusal().await);
+        })
+    }
+
     pub(crate) fn authority_prepared(&self) {
         self.watch.prepared.notify_one();
     }

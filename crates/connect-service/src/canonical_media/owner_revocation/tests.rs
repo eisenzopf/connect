@@ -188,6 +188,28 @@ async fn target_loss_wakes_start_before_waiting_for_its_journal_observation() {
     assert!(first.target_refused().is_cancelled());
 }
 
+#[tokio::test(start_paused = true)]
+async fn pre_cut_cancellation_waits_only_for_its_own_issued_start() {
+    let watch = Watch::default();
+    let other = Watch::default();
+    assert!(!watch.observing_start());
+    let issued = watch.start_observation().await;
+    assert!(watch.observing_start());
+    assert!(!other.observing_start());
+    let cancelled = watch.before_refusal();
+    tokio::pin!(cancelled);
+    tokio::select! {
+        biased;
+        _ = &mut cancelled => panic!("cancel settlement overtook Start"),
+        _ = watch.target_refused().cancelled() => {}
+    }
+    // The wake may precede the settlement waiter's next poll.
+    drop(issued);
+    drop(cancelled.await);
+    assert!(!watch.observing_start());
+    assert!(!other.target_refused().is_cancelled());
+}
+
 #[test]
 fn only_the_exact_target_credential_finishes_the_reserved_move_once() {
     let (mut session, original, old, new, _, _) = preparation();

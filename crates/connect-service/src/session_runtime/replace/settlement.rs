@@ -67,6 +67,40 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                 // Media callbacks cannot bypass the owner's settlement gate.
                 return DurableOutcome::Deferred;
             }
+            // The signed cancel and candidate fence are already effective.
+            // Do not close the original ahead of its in-flight Start receipt:
+            // the ledger correctly treats an unobserved attempt as Unknown.
+            if outcome == Finish::Cancelled && entry.cancel_requested && !entry.cut_issued {
+                if let Some(observation) = entry
+                    .scope
+                    .native
+                    .as_ref()
+                    .and_then(|plan| plan.pending_cancelled_start())
+                {
+                    let Some(owner) = self.owner() else {
+                        return DurableOutcome::Refused;
+                    };
+                    entry.owed = Some(outcome);
+                    drop(live);
+                    // Keep the exact settlement ticket in the index. Free the
+                    // ordered writer for other Sessions and resume it once.
+                    let original = original.clone();
+                    let stop = owner.stop.clone();
+                    let owner = Arc::downgrade(&owner);
+                    self.runtime.spawn(async move {
+                        tokio::select! {
+                            biased;
+                            _ = stop.cancelled() => {}
+                            _ = observation => {
+                                if let Some(owner) = owner.upgrade() {
+                                    owner.resume_finish(original, accepted);
+                                }
+                            }
+                        }
+                    });
+                    return DurableOutcome::Deferred;
+                }
+            }
             // A grant can arrive before the write returns. Install the next
             // listener in the same critical section on every attempt.
             let (wake, resume) = oneshot::channel();
