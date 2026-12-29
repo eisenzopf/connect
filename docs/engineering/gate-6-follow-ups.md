@@ -180,6 +180,21 @@ Store unit tests ported off the old device-move set-up (28 December)
   call (today a call gets the text that exists when it is created; the lower-level update exists and
   has no caller in the server). Two tests of the assistant group stay red and named until then:
   `the_same_call_goes_on_when_someone_leaves` and `two_people_who_join_together_get_one_new_call`.
+- Hosted assistant: the reason it stopped, readable by an application for the causes that lie
+  before any provider is asked (`assistant-not-assigned`, `reachability-refused`, the host's own
+  credential). Today the word is in the server's log and the host's status; a failure at the
+  provider is in the delivery receipt. The form to build: one reason field in the append that
+  retires the assistant's connection, so that no extra write is made, shown on the connection item
+  of the snapshot. It touches the ledger row (`connect-store`
+  `authority_writer_boundary/phase_ledger/scoped/retirement.rs`), the snapshot's connection item,
+  the contract text, the schemas and the SDK parity rows, and its contract text needs the owner's
+  yes. The word must not tell a member which right somebody lacks.
+- Hosted assistant, two recommendations about the delivery receipt a member reads when the
+  provider fails. Where no request left the server at all (the provider could not be reached) a
+  definite `failed` would let an application try again safely; today the receipt says `uncertain`
+  with the problem `unknown`, as it does when a request may have arrived. And whether a member's
+  application should get the provider's closed word (today only the operator has it, in the log and
+  the host's status), and in which field. Both change the receipt's contract.
 - Hosted assistant: somebody whose sound arrives later is added to the running provider call in
   place (today the call is renewed, so two people who connect one after the other cost two provider
   calls).

@@ -39,7 +39,7 @@ async fn an_assistant_without_a_route_stops_at_selection_and_the_log_says_so() {
     assert_eq!(
         status,
         AssistantVapiStatus::Stopped {
-            problem: Some("endpoint-unavailable".into())
+            problem: Some("assistant-not-assigned".into())
         }
     );
     assert_eq!(a.provider.creates(), 0, "the provider was never asked");
@@ -47,12 +47,12 @@ async fn an_assistant_without_a_route_stops_at_selection_and_the_log_says_so() {
     let failed = lines(&r.cid, "Hosted assistant step failed");
     assert_eq!(failed.len(), 1, "{:?}", logs::of(&r.cid));
     assert_eq!(field(&failed[0], "step"), "selection");
-    assert_eq!(field(&failed[0], "reason"), "endpoint-unavailable");
+    assert_eq!(field(&failed[0], "reason"), "assistant-not-assigned");
     assert_eq!(field(&failed[0], "session"), SESSION);
     assert_eq!(field(&failed[0], "level"), "WARN");
     let told = lines(&r.cid, "Hosted assistant stopped");
     assert_eq!(told.len(), 1, "{:?}", logs::of(&r.cid));
-    assert_eq!(field(&told[0], "reason"), "endpoint-unavailable");
+    assert_eq!(field(&told[0], "reason"), "assistant-not-assigned");
     assert_eq!(field(&told[0], "level"), "WARN");
 
     let heard = baseline(&r.host, call.host_handle, &mut r.guest, 10_000).await;

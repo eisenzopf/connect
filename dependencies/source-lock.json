@@ -4502,6 +4502,12 @@
       "path": "patches/rvoip/connect-switch-names-a-too-old-packet.patch",
       "sha256": "f43e2a7a97a1abf94c36f366b23c2c6cd4f3328565acca8afcf3f2a9c5cd8eab",
       "source": "A device switch that comes after the new device's claimed packet has grown too old is refused as Backpressure, like a switch that met a held lock. Nothing is released then, so a caller that waits for a release waits for nothing. The refusal now says that only the packet was too old, and the caller awaits the next one."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-hangup-joins-an-ended-call.patch",
+      "sha256": "ba57132abe2ead6d35e8c3cfa96758ae9f9f6ff77b0f5229e5d3938123fc1800",
+      "source": "A hang-up of an established call waits for the answer to its BYE. When the other side's BYE had already ended the call, no BYE of ours was sent, and the hang-up waited the whole transaction timeout for a transaction that would never exist; its task stayed behind until then. The wait now ends as soon as the exact call has ended: with success when no BYE of this call was ever dispatched, with the former error at once when one was and its outcome is gone. Only a wait that began on an active call can know that none was dispatched; a wait that began in any other state gets the error. Exact dialog cleanup wakes the wait; there is no timer. A hang-up that finds the exact call already released answers not found, also when the call ended while the hang-up was on its way, and the outbound route's cleanup reads that answer as the call having ended."
     }
   ]
 }
