@@ -108,7 +108,7 @@ class RtcAudioFactsFixture(unittest.TestCase):
         keyword = next(n for n in ast.walk(main) if isinstance(n, ast.keyword) and n.arg == 'rtcAudioFacts')
         self.assertIsInstance(keyword.value, ast.Name)
         self.assertEqual(keyword.value.id, 'rtc_browser_audio_facts')
-        base_log = ('warn,connect_service::canonical_replacement=debug,rvoip_core::replacement_commit=debug,'
+        base_log = ('warn,connect_service::read_wait=info,connect_store::read_refusal=info,connect_service::canonical_replacement=debug,rvoip_core::replacement_commit=debug,'
                     'rvoip_core::audio_summary=debug,connect_service::packet_refusal=debug,'
                     'connect_service::runtime_retention=debug,connect_service::session_runtime::replacement=debug,'
                     'quinn_proto::datagram_queue=debug')
