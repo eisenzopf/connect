@@ -1,5 +1,6 @@
 """Synthetic trees and result files. No product test runs."""
 
+import importlib.util
 import os
 import re
 from pathlib import Path
@@ -256,6 +257,22 @@ class NamedEvidence(unittest.TestCase):
             note.write_text("crates/kept.rs\twhy\n")
             with self.assertRaises(SystemExit):
                 named_evidence.run_notes(folder)
+
+    def test_a_longer_time_limit_is_a_committed_line_for_a_program_the_runner_runs(self):
+        spec = importlib.util.spec_from_file_location("runner_limits", SCRIPTS / "run-named-evidence.py")
+        runner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(runner)
+        limits = runner.time_limits(str(SCRIPTS.parent))
+        self.assertGreater(limits["connect-server--gate6_canonical_runtime"], 3600)
+        known = set(Path(SCRIPTS / "fixtures" / "confirming-run-places.tsv").read_text().replace("\t", "\n").split("\n"))
+        self.assertEqual(set(limits) - known, set())
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "scripts" / "fixtures").mkdir(parents=True)
+            line = Path(folder) / runner.TIME_LIMITS
+            for bad in ("a--b\tsoon\twhy\n", "a--b\t9\n", "a--b\t9\twhy\na--b\t8\twhy\n"):
+                line.write_text(bad)
+                with self.assertRaises(SystemExit):
+                    runner.time_limits(folder)
 
     def test_a_test_no_fault_can_fail_is_printed_as_not_evidence(self):
         signed = "owner 2026-12-29 project chat 00:23 UTC; independent validator; adversarial validator"
