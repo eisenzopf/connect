@@ -167,7 +167,7 @@ def verify_evidence(directory):
         require(set(hashes) == keys and all(isinstance(h, str) and re.fullmatch(r'[0-9a-f]{64}', h)
                                             for h in hashes.values()), f'missing or malformed {field} hashes')
     tests = report['tests']
-    require(Counter((t['lane'], t['function']) for t in tests) == Counter(parity.functions()),
+    require(Counter((t['lane'], t['function']) for t in tests) == Counter(parity.functions().keys()),
             'wrong, missing or duplicate SDK test')
     for test in tests:
         lane, function = test['lane'], test['function']
