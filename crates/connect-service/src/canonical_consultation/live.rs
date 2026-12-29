@@ -267,14 +267,7 @@ impl Runtime {
         if !answering::keeps_open(decided.effects) {
             self.close_invitation(&record);
         }
-        // A revoked published handoff is already fenced and settled by
-        // its physical owner. Never expire the consultation a second time.
-        if decided.effects.contains(&Command::JournalSettleOriginal)
-            && !decided.effects.starts_with(&[
-                Command::AuthorityFenceCandidate,
-                Command::JournalSettleOriginal,
-            ])
-        {
+        if settle_here(decided.effects) {
             // The original may still be committing. No invitation or caller
             // is required for the Session to record its own decision.
             self.settle_consultation_row(record, lost_before_switch(decided.row));
@@ -619,4 +612,46 @@ fn leaving_before_answer_settles_the_withdrawn_original_once() {
     ] {
         assert!(!lost_before_switch(other));
     }
+}
+
+/// The physical handoff owner settles a revoked publication. A refused
+/// return still needs its original settled here even when it fences a party.
+fn settle_here(effects: &[Command]) -> bool {
+    use Command::{AuthorityFenceCandidate, JournalSettleOriginal, NotifyRemoteAlone};
+    effects.contains(&JournalSettleOriginal)
+        && !matches!(
+            effects,
+            [AuthorityFenceCandidate, JournalSettleOriginal]
+                | [
+                    AuthorityFenceCandidate,
+                    JournalSettleOriginal,
+                    NotifyRemoteAlone
+                ]
+        )
+}
+
+#[test]
+fn a_refused_return_settles_here_but_a_fenced_publication_has_one_physical_owner() {
+    use Command::{
+        AdapterDiscardCandidate, AuthorityFenceCandidate, JournalSettleOriginal, NotifyRemoteAlone,
+    };
+    assert!(settle_here(&[
+        JournalSettleOriginal,
+        AuthorityFenceCandidate,
+        AdapterDiscardCandidate
+    ]));
+    assert!(settle_here(&[JournalSettleOriginal]));
+    assert!(!settle_here(&[
+        AuthorityFenceCandidate,
+        JournalSettleOriginal
+    ]));
+    assert!(!settle_here(&[
+        AuthorityFenceCandidate,
+        JournalSettleOriginal,
+        NotifyRemoteAlone
+    ]));
+    assert!(!settle_here(&[
+        AuthorityFenceCandidate,
+        AdapterDiscardCandidate
+    ]));
 }
