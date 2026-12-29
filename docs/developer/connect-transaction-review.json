@@ -4374,7 +4374,7 @@
           ]
         }
       ],
-      "route_sha256": "5fbc64c624af99ac88aeb5418ef7ff49b3799717d26c2e0084d3f5987680d652"
+      "route_sha256": "79d0b4bed7e26987d166d83b9481368ed827b802560fce195448f6458cd5c4b7"
     },
     "connection.offer": {
       "stages": [

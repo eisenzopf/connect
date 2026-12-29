@@ -17,7 +17,7 @@
     },
     "footprints_sha256": "093d02c542052738eafefdcfeb258355f1e62f8495a33f61944f2ab41d07a80b"
   },
-  "modules": 1276,
+  "modules": 1278,
   "transactions": {
     "TX-001": "Invite or reinvite",
     "TX-002": "Accept, reject or cancel an invitation",
@@ -519,7 +519,7 @@
           "symbol": "Writer::execute_ordered"
         },
         {
-          "source": "crates/connect-service/src/session_runtime/membership_journal/host.rs:232",
+          "source": "crates/connect-service/src/session_runtime/membership_journal/host.rs:234",
           "symbol": "Host::join_end"
         },
         {
@@ -571,7 +571,7 @@
           "symbol": "Catalog::load_installed_with"
         },
         {
-          "source": "crates/connect-service/src/canonical_sessions.rs:889",
+          "source": "crates/connect-service/src/canonical_sessions.rs:898",
           "symbol": "crate::canonical_runtime::Runtime::run_admitted_member_command"
         },
         {
@@ -820,7 +820,7 @@
       "responsibility": "Record exact setup attempts and outcomes before publication. Retain the former route until the successor is confirmed. Only addressed outcomes enter the issuer inbox under current operation authority. Check telephone and WebRTC paths separately.",
       "owners": [
         {
-          "source": "crates/connect-service/src/session_runtime/replace_adapter.rs:155",
+          "source": "crates/connect-service/src/session_runtime/replace_adapter.rs:178",
           "symbol": "ServiceMedia::prepare"
         },
         {
@@ -958,7 +958,7 @@
           "symbol": "get"
         },
         {
-          "source": "crates/connect-store/src/session_admission/access.rs:31",
+          "source": "crates/connect-store/src/session_admission/access.rs:33",
           "symbol": "RuntimeSessionAdmission::current"
         },
         {
@@ -3014,15 +3014,15 @@
       "responsibility": "Sign the provisioning outcome, immutable identity, numeric tenant and principal, and exact device or credential binding without recording bearer material. Restore installation parents and signed key ownership before dependent domains accept work.",
       "owners": [
         {
-          "source": "crates/connect-store/src/provisioning/journal.rs:266",
+          "source": "crates/connect-store/src/provisioning/journal.rs:302",
           "symbol": "commit"
         },
         {
-          "source": "crates/connect-store/src/provisioning/journal.rs:325",
+          "source": "crates/connect-store/src/provisioning/journal.rs:361",
           "symbol": "issue"
         },
         {
-          "source": "crates/connect-store/src/provisioning/journal.rs:393",
+          "source": "crates/connect-store/src/provisioning/journal.rs:429",
           "symbol": "append"
         },
         {
@@ -3054,25 +3054,25 @@
           "symbol": "Directory::bind"
         },
         {
-          "source": "crates/connect-store/src/provisioning/journal.rs:428",
+          "source": "crates/connect-store/src/provisioning/journal.rs:471",
           "symbol": "register"
         },
         {
-          "source": "crates/connect-store/src/provisioning/journal.rs:98",
+          "source": "crates/connect-store/src/provisioning/journal.rs:134",
           "symbol": "Decision::publish_identity"
         }
       ],
       "readers": [
         {
-          "source": "crates/connect-store/src/provisioning/journal.rs:232",
+          "source": "crates/connect-store/src/provisioning/journal.rs:268",
           "symbol": "fold"
         },
         {
-          "source": "crates/connect-store/src/provisioning/journal.rs:239",
+          "source": "crates/connect-store/src/provisioning/journal.rs:275",
           "symbol": "replay"
         },
         {
-          "source": "crates/connect-store/src/provisioning/journal.rs:218",
+          "source": "crates/connect-store/src/provisioning/journal.rs:254",
           "symbol": "grants"
         },
         {
@@ -3116,7 +3116,7 @@
           "symbol": "register"
         },
         {
-          "source": "crates/connect-store/src/provisioning/journal.rs:475",
+          "source": "crates/connect-store/src/provisioning/journal.rs:518",
           "symbol": "recover_identities"
         },
         {
@@ -5906,25 +5906,25 @@
     {
       "group": "WR-045",
       "method": "append",
-      "source": "crates/connect-store/src/provisioning/journal.rs:320",
+      "source": "crates/connect-store/src/provisioning/journal.rs:356",
       "symbol": "commit"
     },
     {
       "group": "WR-045",
       "method": "append",
-      "source": "crates/connect-store/src/provisioning/journal.rs:354",
+      "source": "crates/connect-store/src/provisioning/journal.rs:390",
       "symbol": "issue"
     },
     {
       "group": "WR-045",
       "method": "append_application",
-      "source": "crates/connect-store/src/provisioning/journal.rs:410",
+      "source": "crates/connect-store/src/provisioning/journal.rs:453",
       "symbol": "append"
     },
     {
       "group": "WR-045",
       "method": "append_application",
-      "source": "crates/connect-store/src/provisioning/journal.rs:465",
+      "source": "crates/connect-store/src/provisioning/journal.rs:508",
       "symbol": "register"
     },
     {

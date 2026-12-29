@@ -4502,9 +4502,10 @@
         "layer": "service",
         "fn": "Host::join_end",
         "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:358",
-        "note": "Reserve the stamped end and persist the private release issue. Check the caller at issue commit. A confirmed retry resumes settlement without issuing a second release.",
+        "note": "Reserve the stamped session.end and persist the private release issue. Only a correlated server ingress can select routed shutdown. A caller supplying the same reason or operation ID still selects session.end. Check the caller at issue commit. A confirmed retry resumes settlement without issuing a second release.",
         "branch_refs": [
           "crates/connect-service/src/session_runtime/membership_journal/host.rs:275",
+          "crates/connect-service/src/session_runtime/membership_journal/host.rs:303",
           "crates/connect-service/src/session_runtime/membership_journal/host.rs:310",
           "crates/connect-service/src/session_runtime/membership_journal/end_attempt.rs:419"
         ]

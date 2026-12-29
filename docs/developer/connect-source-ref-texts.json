@@ -5161,6 +5161,7 @@
    "pub(super) fn publish(": 6,
    "s.confirm_staged_end(stamp, &turn, correlated, same),": 1,
    "s.reserve_staged_end(stamp, &admission.actor, request.expected_revision)": 1,
+   "s.reserve_staged_shutdown(": 1,
    "{\nend_attempt::settle_bound(journal, fact, stamp, departures)?;\nreturn Ok(Cost::default());": 1
   },
   "crates/connect-service/src/session_runtime/membership_journal/projection.rs": {
