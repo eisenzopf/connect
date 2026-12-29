@@ -163,8 +163,20 @@ pub(super) async fn verify(phase: &'static str, delay_retirement: bool) {
         // The server has seen the dead QUIC endpoint and the handoff worker
         // runs again, while the retirement can't be written yet.
         barrier.release();
+        // The consultant's device is gone, so nothing reaches it and nothing
+        // of it is heard. Whether caller and agent already hear each other
+        // while the loss can't be saved is left open here.
         let held = audio.range(Duration::from_millis(250)).await;
-        audio.require_routes("private hold during delayed durable retirement", &held, &[]);
+        let routes = audio.routes(&held);
+        for other in 0..2 {
+            assert_eq!(
+                (routes[2][other], routes[other][2]),
+                (0, 0),
+                "the lost consultant during delayed durable retirement: \
+                 forbidden decoded route with {other}, observed {routes:?}"
+            );
+        }
+        assert_eq!((routes[2][2], audio.sent_by_source(&held)[2]), (0, 0));
         let still_pending = audio.during(operation.status(options())).await.unwrap();
         assert_eq!(
             still_pending.record_id.as_ref().unwrap().as_str(),

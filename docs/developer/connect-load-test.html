@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Connect • Load test of resident Sessions without audio</title>
+<style>
+body{font:16px/1.55 system-ui,sans-serif;max-width:68rem;margin:auto;color:#132d3a;padding:2rem}
+table{border-collapse:collapse;margin:1em 0;display:block;overflow-x:auto}th,td{border:1px solid #b9cdd4;padding:.35em .6em;text-align:right;vertical-align:top}th{background:#eef4f6;font-weight:600}
+h2{border-top:2px solid #7ba1ac;padding-top:.8em;margin-top:2em}code{background:#f1f5f6;padding:.1em .3em;border-radius:.25em}
+.box{background:#f4f8fa;padding:1em 1.4em;border-radius:.6em}
+</style>
+<h1>Load test of resident Sessions without audio</h1>
+<p>Measured on 27 December 2026 on the product code of main <code>e19eb26ec</code> (the session-runtime migration, unchanged by this test) on one Mac Studio: macOS arm64, 14 cores, 36 GB memory, database on a local volume of that Mac. This is one machine with the server and all clients in one process. It is a measurement, not a qualification, and it changes no product code.</p>
+<p><strong>What a Session is here.</strong> A Session in this test is invited and accepted and then stays resident. It has no connection offer, no media and no end. These are not 8,000 calls. One separate call carries audio so that its packets can be watched. Memory and statement counts therefore contain no media work for the resident Sessions.</p>
+<p><strong>How long.</strong> Each of the two runs lasted 52 seconds and closed nothing. This is no soak test: it shows nothing about growth over hours, about ending Sessions, or about a restart.</p>
+
+<div class="box">
+<p><strong>Result in short.</strong></p>
+<ul>
+<li><strong>One server takes about 8,000 two-person Sessions without audio today, not 100,000.</strong> The limit is not speed. The media engine profile accepts at most 512 native connections (<code>connection_limit</code> in <code>connect-service/src/canonical_runtime.rs</code>), and the protocol library lets one connected peer hold at most 32 Sessions (<code>MAX_SESSIONS_PER_PEER</code> in rvoip-uctp). Two people per Session gives 512 ÷ 2 × 32 = 8,192. The test ran to 7,901 and could not be stepped further without changing the product.</li>
+<li><strong>Up to that size the server stays fast and flat in its storage work.</strong> Opening a Session costs 16 SQL statements, the same at 1,000 and at 7,900 resident Sessions: 8 on the journal's connection (4 journal rows, no read) and 8 on the Store's own connection (2 writes, no select; the other 6 are not broken down yet, see below). A journal append takes about 30 µs at the median and under 0.2 ms at the 99th percentile.</li>
+<li><strong>Established audio was not disturbed.</strong> The longest gap between packets of a running call was 41.5 ms while Sessions were opened at full rate, against 42.4 ms with nothing else running.</li>
+<li><strong>Two things grow and need a look before 100,000.</strong> Setup rate fell from 482 to 366 Sessions per second as the resident count went from 1,000 to 7,900, with no extra SQL, so some work in memory grows with the number of Sessions or connections. And each Session costs about 170 KB of memory of the whole test process. That figure is not the server's: the process also holds both clients of every Session. At that rate 100,000 would be about 17 GB.</li>
+</ul>
+</div>
+
+<h2>Method</h2>
+<ul>
+<li>The driver is <code>crates/connect-server/tests/load_resident_sessions.rs</code>, an ignored test that is run on request in a release build. It starts one real server on a file database and talks to it only through the public signed client, over real QUIC connections on the loopback interface.</li>
+<li>The installation's own limits are raised in its configuration, as an operator would: Sessions 4,000,000, journal events 400,000,000, operation receipts 40,000,000, connections 512 (the most the server accepts).</li>
+<li>One call is established first: two people, native audio both ways. One side sends a packet every 20 ms and the other records every arrival. Its longest gap is measured with nothing else running, then during every ramp, then again in a quiet window at each size.</li>
+<li>Eight client pairs open Sessions at once. A Session is opened in full: create the Conversation, invite the second person to a voice Session, the second person receives the invitation and accepts, and the first person receives the acceptance. After that the Session has two members and stays resident. Every 32 Sessions a pair is replaced by two new people with their own connections, which stay open. Nothing is closed during the run.</li>
+<li>Steps: 1,000, 2,000, 4,000, 6,000 and 7,900 resident Sessions. People and connections for a step are created before its clock starts.</li>
+<li>Two runs. The first measures rate, latency, memory and audio without any tracing. The second repeats it with SQL tracing on both database connections and a timer on every journal append; its rates are slightly lower because of the tracing.</li>
+<li>The clients run in the server's process and share its 8 runtime threads. The clients take processor time the server would otherwise have, so the setup rates are a floor for the server, not its capacity.</li>
+<li>Memory is the resident size of the whole process from <code>ps</code>, so it contains the server, 500 client connections and the test itself. The server's own share was not separated.</li>
+<li>No cache and no counter was added in front of the database. The server is configured as the repository's own server tests configure it.</li>
+</ul>
+
+<h2>Setup rate, latency and memory (run without tracing)</h2>
+<table><thead><tr><th>Resident Sessions</th><th>Opened per second</th><th>Setup p50 (ms)</th><th>Setup p99 (ms)</th><th>Setup worst (ms)</th><th>Open connections</th><th>Process memory (GB)</th><th>Memory per added Session (KB)</th><th>Database per added Session (KB)</th></tr></thead><tbody><tr><td>1,001</td><td>482</td><td>10.4</td><td>23.9</td><td>29.7</td><td>66</td><td>0.39</td><td>168</td><td>4.8</td></tr><tr><td>2,001</td><td>443</td><td>11.2</td><td>35.5</td><td>39.5</td><td>130</td><td>0.57</td><td>171</td><td>4.3</td></tr><tr><td>4,001</td><td>431</td><td>12.0</td><td>50.9</td><td>77.8</td><td>258</td><td>0.92</td><td>162</td><td>4.5</td></tr><tr><td>6,001</td><td>400</td><td>13.2</td><td>44.5</td><td>90.3</td><td>386</td><td>1.25</td><td>149</td><td>4.3</td></tr><tr><td>7,901</td><td>366</td><td>13.6</td><td>66.5</td><td>92.8</td><td>500</td><td>1.60</td><td>172</td><td>4.3</td></tr></tbody></table>
+<p>Setup latency is the whole exchange for one Session as one client pair sees it, with seven other pairs working at the same time. The whole run took 0.9 minutes.</p>
+
+<h2>Established audio while Sessions are opened</h2>
+<table><thead><tr><th>Resident Sessions</th><th>Audio packets heard during the ramp</th><th>Ramp window (s)</th><th>Longest gap during the ramp (ms)</th><th>Longest gap, quiet, at this size (ms)</th></tr></thead><tbody><tr><td>1,001</td><td>179</td><td>3.6</td><td>41.5</td><td>25.0</td></tr><tr><td>2,001</td><td>188</td><td>3.8</td><td>41.3</td><td>37.1</td></tr><tr><td>4,001</td><td>307</td><td>6.2</td><td>23.8</td><td>38.6</td></tr><tr><td>6,001</td><td>325</td><td>6.5</td><td>40.8</td><td>22.9</td></tr><tr><td>7,901</td><td>335</td><td>6.7</td><td>40.4</td><td>21.9</td></tr></tbody></table>
+<p>The sender's interval is 20 ms. With nothing else running the longest gap was 42.4 ms. The test's own rule, taken from the repository's audio tests, allows the idle gap plus 120 ms; the worst gap under load was 41.5 ms in the first run and 44.2 ms in the traced run. Media did not wait for signaling or for the journal.</p>
+
+<h2>SQL statements and journal append time (traced run)</h2>
+<table><thead><tr><th>Resident Sessions</th><th>Statements per Session (journal connection)</th><th>Statements per Session (Store connection)</th><th>Both connections together</th><th>Reads</th><th>Journal rows per Session</th><th>Commits per Session</th><th>Trigger statements</th><th>Append p50 (µs)</th><th>Append p99 (µs)</th><th>Append p99.9 (µs)</th><th>Append worst (µs)</th></tr></thead><tbody><tr><td>1,001</td><td>8.67</td><td>8.26</td><td>16.93</td><td>0</td><td>4.00</td><td>0.91</td><td>0</td><td>27</td><td>149</td><td>219</td><td>446</td></tr><tr><td>2,001</td><td>8.69</td><td>8.52</td><td>17.21</td><td>0</td><td>4.00</td><td>0.94</td><td>0</td><td>31</td><td>160</td><td>254</td><td>1460</td></tr><tr><td>4,001</td><td>8.75</td><td>8.52</td><td>17.27</td><td>0</td><td>4.00</td><td>0.88</td><td>0</td><td>34</td><td>177</td><td>293</td><td>2066</td></tr><tr><td>6,001</td><td>8.83</td><td>8.77</td><td>17.60</td><td>0</td><td>4.00</td><td>0.89</td><td>0</td><td>35</td><td>185</td><td>264</td><td>4674</td></tr><tr><td>7,901</td><td>8.83</td><td>9.05</td><td>17.88</td><td>0</td><td>4.00</td><td>0.92</td><td>0</td><td>36</td><td>188</td><td>342</td><td>1496</td></tr></tbody></table>
+<p>The journal and the Store each have their own database connection and their own trace. One trace cannot see the other connection, so the two counts are different work and add up: about 17 statements per Session during the ramps and exactly 16 for one Session alone. Commits are below one per Session because appends of several clients are committed together. Neither trace counted a trigger statement, and neither counted a read or select.</p>
+<p><strong>What the 16 are.</strong> Journal connection: 4 inserts of journal rows, 2 begins and 2 commits, no read. Store connection: 2 writes and no select; its other 6 statements are not broken down yet, and the two tables it writes are still to be named here.</p>
+<p><strong>Why "no trigger" stands.</strong> SQLite reports a trigger to the trace even when its <code>WHEN</code> condition is false and its body does not run. The journal probe's own test shows this (<code>crates/connect-durable/src/statement_probe.rs</code>, the test with the trigger <code>positive</code>: two rows inserted, two trigger marks, one body). Both connections showed zero trigger marks in every step, so no trigger was evaluated for these writes.</p>
+<p>One Session opened alone at each size, with nothing else running. The columns are the journal's connection; the Store's connection ran 8 statements (2 writes, no select) each time as well, 16 together:</p>
+<table><thead><tr><th>Resident Sessions before it</th><th>Statements</th><th>Reads</th><th>Journal rows</th><th>Commits</th><th>Whole setup (ms)</th></tr></thead><tbody><tr><td>1,000</td><td>8</td><td>0</td><td>4</td><td>2</td><td>20.5</td></tr><tr><td>2,000</td><td>8</td><td>0</td><td>4</td><td>2</td><td>17.9</td></tr><tr><td>4,000</td><td>8</td><td>0</td><td>4</td><td>2</td><td>19.9</td></tr><tr><td>6,000</td><td>8</td><td>0</td><td>4</td><td>2</td><td>17.0</td></tr><tr><td>7,900</td><td>8</td><td>0</td><td>4</td><td>2</td><td>13.5</td></tr></tbody></table>
+
+<h2>What this does not show</h2>
+<ul>
+<li>Nothing above 7,901 resident Sessions on a real server. The earlier in-memory probe (<code>residency::doubling_resident_sessions_preserves_work</code>, 100,000 resident Sessions in the runtime crate alone) passed in the confirming run, but it has no server, no connections and no database.</li>
+<li>Calls. One call carried audio; the resident Sessions had no connection offer, no media and no end, so none of that work is in the rates, the memory or the statement counts.</li>
+<li>Time. 52 seconds per run, nothing closed: no soak, no growth over time.</li>
+<li>That the Sessions are still resident at the end. The run counts the Sessions it opened and never asks the server afterwards whether all 7,901 are still held.</li>
+<li>The server's limit. Each of the eight client pairs sends a request and waits for its answer before the next, so the rate is eight clients' response time turned into a number, not the most the server can take.</li>
+<li>Operations on old Sessions under load (offers, handoffs, ends), restarts with many resident Sessions, and recovery time.</li>
+<li>A network, a second machine, Linux, or clients outside the server's process.</li>
+</ul>
+
+<h2>For the list after the migration</h2>
+<ol>
+<li>The ceiling of 512 native connections and 32 Sessions per peer decides the scale of one server long before speed does. Carrier scale needs either a much higher bound, proven by measurement, or many servers; that is a product and architecture decision.</li>
+<li>Find what makes setup slower as residents grow (482 to 366 per second, p99 from 24 ms to 66 ms) although the SQL work is constant.</li>
+<li>Measure the server's own memory per Session, separately from the clients, and where the roughly 170 KB goes.</li>
+<li>Repeat with clients in separate processes, with media on many calls, and on the Linux ARM64 host.</li>
+</ol>
+
+<h2>How to repeat</h2>
+<pre>ulimit -n 100000
+LOAD_STEPS=1000,2000,4000,6000,7900 LOAD_WORKERS=8 \
+  cargo test --release --locked --offline -p connect-server --features test-support \
+  --test load_resident_sessions -- --ignored --nocapture --test-threads=1
+# add LOAD_PROBE=1 for the SQL counts and journal append times</pre>
+<p>Each result is one <code>LOADROW</code> line of JSON on standard error.</p>
+</html>
