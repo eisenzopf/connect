@@ -11,7 +11,7 @@ import platform
 import re
 import uuid
 
-from . import guest_dedicated
+from . import guest_dedicated, single_guest_scope
 
 PLACE = "single-guest"
 RECEIPT = "single-guest.json"
@@ -52,7 +52,7 @@ def finish(out, run, files, successful, exceptions, commit, tree):
     logs = guest_dedicated.digests(Path(out).resolve() / run, exceptions, commit, tree) if successful else {}
     with (Path(out) / RECEIPT).open("w") as handle:
         json.dump({"run": run, "state": "complete" if successful else "failed", "files": files,
-                   "before_final": guest_dedicated.HOOK, "dedicated": logs},
+                   "before_final": guest_dedicated.HOOK, "dedicated": logs, "not_run_macos": single_guest_scope.not_run()},
                   handle, sort_keys=True, indent=2)
 
 
@@ -67,6 +67,8 @@ def verify(out, assigned, exceptions, commit, tree):
         raise SystemExit("invalid single-guest run identifier")
     if receipt.get("state") != "complete":
         raise SystemExit("single-guest run failed or did not finish")
+    if receipt.get("not_run_macos") != single_guest_scope.not_run():
+        raise SystemExit("missing or altered macOS-only inventory")
     folder = root.resolve() / receipt["run"]
     if (receipt.get("before_final") != guest_dedicated.HOOK
             or receipt.get("dedicated") != guest_dedicated.digests(folder, exceptions, commit, tree)):

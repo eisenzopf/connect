@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
-from lib import guest_dedicated, named_evidence, single_guest
+from lib import guest_dedicated, named_evidence, single_guest, single_guest_scope as scope
 
 spec = importlib.util.spec_from_file_location("runner", SCRIPTS / "run-named-evidence.py")
 runner = importlib.util.module_from_spec(spec)
@@ -97,6 +97,15 @@ class GuestTests(unittest.TestCase):
             single_guest.finish(root, run, files, True, EXCEPTIONS, COMMIT, TREE)
             assigned, actual = single_guest.verify(root, PLACES, EXCEPTIONS, COMMIT, TREE)
             self.assertEqual(actual, folder.resolve())
+            receipt = root / single_guest.RECEIPT
+            saved = receipt.read_text()
+            altered = json.loads(saved)
+            self.assertEqual(altered["not_run_macos"], scope.not_run())
+            altered["not_run_macos"]["sample--a"] = ["t"]
+            receipt.write_text(json.dumps(altered))
+            with self.assertRaisesRegex(SystemExit, "macOS-only inventory"):
+                single_guest.verify(root, PLACES, EXCEPTIONS, COMMIT, TREE)
+            receipt.write_text(saved)
             for path in guest_dedicated.LOGS:
                 log = folder / path
                 original = log.read_text()
@@ -242,6 +251,45 @@ class GuestTests(unittest.TestCase):
                      ["--exceptions", "other.tsv"]]:
             rejected("check-named-evidence-ran.py", "--final", "--results", "out", *args)
 
+    def test_only_the_pinned_ignored_macos_load_case_is_allowed(self):
+        results = {scope.SECRETS: dict.fromkeys(scope.LINUX, "pass"),
+                   scope.RETIREMENT: {**dict.fromkeys(scope.LISTENERS, "pass"), scope.LOAD: "ignored"}}
+        _, named, _ = named_evidence.named(SCRIPTS.parent, results)
+        self.assertEqual(scope.check(SCRIPTS.parent, results, named, {}), [])
+        for program, names in results.items():
+            for test, expected in names.items():
+                for state in ("fail", "ignored", "pass", None):
+                    if state == expected:
+                        continue
+                    cases = dict(results[program])
+                    if state:
+                        cases[test] = state
+                    else:
+                        del cases[test]
+                    self.assertTrue(scope.check(SCRIPTS.parent, {**results, program: cases}, named, {}))
+        for test in scope.KEYCHAIN:
+            cases = {**results[scope.SECRETS], test: "pass"}
+            self.assertTrue(scope.check(SCRIPTS.parent, {**results, scope.SECRETS: cases}, named, {}))
+        self.assertTrue(scope.check(SCRIPTS.parent, results, named, {scope.RETIREMENT + ("*",): ()}))
+        with tempfile.TemporaryDirectory() as temp:
+            self.assertTrue(scope.check(temp, results, named, {}))
+
+        # Exercise the adjudicator separately from the source checks. The
+        # split profile must still reject the ignored load, as must the
+        # guest if a new exact requirement claims it.
+        with patch.object(named_evidence, "named", return_value=(dict.fromkeys(results), named, {})), \
+                patch.object(named_evidence, "named_libs", return_value={}), \
+                patch.object(named_evidence, "must_run", return_value=[]), \
+                patch.object(named_evidence, "required_by_name", return_value=[]):
+            def judge(guest, exact=()):
+                return named_evidence.judge(SCRIPTS.parent, results, {}, exact=exact, final=True, single_guest=guest)
+            self.assertTrue(judge(False)[1])
+            lines, failures, count, _ = judge(True)
+            self.assertEqual(failures, [])
+            self.assertEqual(count, 2)
+            self.assertTrue(any(line.startswith("NOT RUN ON LINUX") and scope.LOAD in line for line in lines))
+            self.assertTrue(judge(True, [("new claim", scope.RETIREMENT[1], scope.LOAD)])[1])
+
     def test_inventory_matches_default_and_partial_runs_are_refused(self):
         def invoke(script, *args):
             return subprocess.run([sys.executable, str(SCRIPTS / script), *args], capture_output=True, text=True,
@@ -251,6 +299,7 @@ class GuestTests(unittest.TestCase):
         local = invoke("run-named-evidence.py", "--list", "--single-guest")
         self.assertEqual(local.returncode, 0, local.stderr)
         self.assertIn("cargo test ", default.stdout)
+        self.assertIn("--test " + scope.RETIREMENT[1] + " ", local.stdout)
         self.assertEqual(default.stdout, local.stdout)
         for option, value in [("--place", "guest"), ("--only", "connect-server--lib"), ("--threads", "2")]:
             self.assertEqual(invoke("run-named-evidence.py", "--list", "--single-guest", option, value).returncode, 2)

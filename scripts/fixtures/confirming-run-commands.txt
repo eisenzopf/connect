@@ -30,6 +30,9 @@ python3 scripts/run-gate6-sdk-tests.py sdk/tests/*.test.mjs
 # For one local Ubuntu 24.04 ARM64 guest, select this mode before starting. Keep every preceding command
 # and the final clean-tree check. Replace only the next two named-evidence commands with this one:
 #   python3 scripts/run-named-evidence.py --single-guest --out .local/gate-6/named-evidence-single --before-final 'python3 scripts/check-gate6-incoming-calls.py --carried-by G6-100 --refusal-only' --final
+# The single guest lists the pinned macOS ARM64 voice-retirement load test as ignored.
+# Its receipt identifies that test and the two macOS Keychain cases as NOT RUN, never passed.
+# Both listener tests in that same binary and the Linux protected environment tests must pass.
 # Use a fresh folder for each whole run. Never combine it with split results or rerun an individual program.
 # Before starting, configure 203.0.113.7/32 on the guest loopback and export CONNECT_GATE6_FFMPEG
 # (absolute path to the decoder) and CONNECT_GATE6_AV_FIXTURE_DIR (absolute path containing red.vp8,

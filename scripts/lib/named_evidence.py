@@ -16,7 +16,7 @@ NAMING = ["scripts/*.py", "scripts/*.mjs", "scripts/*.sh", "scripts/lib/**/*", "
           "docs/developer/*.json", "docs/developer/*.csv", "docs/developer/orchestration-readiness/*.json",
           "docs/developer/validation/*.json", "contracts/*.json"]
 # This module, its checker and the rulings file name tests in order to report on them, not as evidence.
-NOT_NAMING = {"scripts/lib/named_evidence.py", "scripts/check-named-evidence-ran.py",
+NOT_NAMING = {"scripts/lib/named_evidence.py", "scripts/lib/single_guest_scope.py", "scripts/check-named-evidence-ran.py",
               "scripts/fixtures/named-evidence-exceptions.tsv",
               # A list of known failures claims nothing passed (ruled 2026-12-28). Its tests stay judged
               # as members of the Store library, which is required through other names.
@@ -587,7 +587,8 @@ def dedicated_log_shows(text, test, commit, tree):
     return None
 
 
-def judge(repo, results, exceptions, exact=None, problems=(), final=False, log_root=None, commit=None, tree=None):
+def judge(repo, results, exceptions, exact=None, problems=(), final=False, log_root=None, commit=None, tree=None,
+          single_guest=False):
     """Lines to print and the failures among them."""
     named_programs, named_tests, unresolved = named(repo, results)
     libraries = named_libs(repo)
@@ -640,6 +641,14 @@ def judge(repo, results, exceptions, exact=None, problems=(), final=False, log_r
         lines.append(head + (wrong or "pass") + f"\t{REQUIRED_BY_NAME}")
         if wrong:
             failures.append(lines[-1])
+
+    if single_guest:
+        from . import single_guest_scope
+        if not final:
+            raise SystemExit("Linux guest scope requires final verification")
+        issues = single_guest_scope.check(repo, results, named_tests, exceptions)
+        lines.extend(issues)
+        failures.extend(issues)
 
     def exception(crate, program, test):
         key = (crate, program, test)
@@ -709,7 +718,10 @@ def judge(repo, results, exceptions, exact=None, problems=(), final=False, log_r
             got, found = tests[test], exception(crate, program, test)
             kind = found[0] if found else None
             wanted = {"fail": "known-red", "ignored": "ignored-by-design"}.get(got)
-            if kind == "no-fault-fails-it":
+            if (single_guest and (crate, program) == single_guest_scope.RETIREMENT
+                    and test == single_guest_scope.LOAD and got == "ignored" and kind is None):
+                lines.append(f"NOT RUN ON LINUX\t{crate}\t{program}\t{test}\tmacOS ARM64 load profile")
+            elif kind == "no-fault-fails-it":
                 on_page(crate, program, test)
                 if got == "pass":
                     lines.append(f"PASS, NOT EVIDENCE (no planted fault makes it fail)\t{crate}\t{program}\t{test}")

@@ -58,7 +58,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from lib import named_evidence, single_guest
+from lib import named_evidence, single_guest, single_guest_scope
 from lib.judging_run import refuse_recording
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -119,6 +119,8 @@ def main():
             parser.error("--single-guest requires the complete committed assignment")
         assigned, args.log_root = single_guest.verify(args.results[0], assigned, exceptions, commit, tree)
         print("Checking one local Ubuntu 24.04 Linux aarch64 guest run")
+        for notice in single_guest_scope.notices():
+            print(notice)
     elif args.final and any(os.path.exists(os.path.join(folder, single_guest.RECEIPT)) for folder in args.results):
         parser.error("single-guest results cannot be used in a split run")
     if args.final and len(args.results) > 1 and assigned is None:
@@ -126,7 +128,7 @@ def main():
     results = named_evidence.read_results(args.results, commit, tree, made, problems, with_logs=args.final, assigned=assigned)
     lines, failures, programs, tests = named_evidence.judge(
         args.repo, results, exceptions, problems=problems, final=args.final, log_root=args.log_root,
-        commit=commit, tree=tree)
+        commit=commit, tree=tree, single_guest=args.single_guest)
     notes, missing = named_evidence.run_notes(args.repo)
     lines += notes + missing
     failures += missing
@@ -153,6 +155,8 @@ def main():
         return 1
     if kinds["known-red"]:
         print(f"PASS WITH {kinds['known-red']} KNOWN-RED TESTS: this is not the final run; --final fails on them")
+    elif args.single_guest:
+        print("PASS: Linux guest evidence only. The macOS profile and two Keychain cases were not run.")
     else:
         print("PASS: every named program has a result file and every test in it passed or has a committed exception")
     return 0
