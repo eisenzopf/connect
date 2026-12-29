@@ -102,6 +102,22 @@ class NamedEvidence(unittest.TestCase):
         _, failures = self.taken_out(f"{LONG}\tfail\nother_case\tfail\n", one, text)
         self.assertEqual([line.split("\t")[3] for line in failures], ["other_case"])
 
+    def test_the_runner_neither_builds_nor_runs_a_program_the_owner_took_out(self):
+        import subprocess
+        runner = str(SCRIPTS / "run-named-evidence.py")
+        env = {k: v for k, v in os.environ.items() if k != "CONNECT_TEST_RECORDS_SILENCE"}
+        before = subprocess.run([sys.executable, runner, "--list"], capture_output=True, text=True, env=env).stdout
+        self.assertIn("-p connect-client --features test-support --test sdk_contract ", before)
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "exceptions.tsv")
+            with open(path, "w") as handle:
+                handle.write("connect-client\tsdk_contract\t*\tnot-run-since-migration\told proof\tnobody\t"
+                             + named_evidence.NOT_RUN_PAGE + "\towner 2026-12-29; independent validator; adversarial validator\n")
+            after = subprocess.run([sys.executable, runner, "--list", "--exceptions", path], capture_output=True, text=True, env=env).stdout
+        self.assertNotIn("--test sdk_contract ", after)
+        self.assertIn("NOT RUN since the migration\tconnect-client--sdk_contract", after)
+        self.assertEqual(len(after.splitlines()), len(before.splitlines()))  # one command less, one line that says so
+
     def test_a_test_no_fault_can_fail_is_printed_as_not_evidence(self):
         signed = "owner; independent validator; adversarial validator"
         page = named_evidence.NOT_RUN_PAGE
