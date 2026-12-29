@@ -116,6 +116,8 @@ impl Proposal {
 
 struct Usage {
     sessions: u64,
+    /// Openings that hold a place and are not saved yet.
+    openings: u64,
     receipts: u64,
     session_limit: u64,
     receipt_limit: u64,
@@ -127,6 +129,7 @@ impl Default for Usage {
         let limits = connect_protocol::Limits::default();
         Self {
             sessions: 0,
+            openings: 0,
             receipts: 0,
             session_limit: limits.sessions,
             receipt_limit: limits.operation_receipts,
@@ -142,8 +145,13 @@ pub(super) struct Reservation {
 }
 
 impl Reservation {
+    /// The command is saved: an opening's place now belongs to its Session.
     pub(super) fn retain(mut self) {
         self.retained = true;
+        if self.opening {
+            let mut usage = self.budget.0.lock().unwrap_or_else(|e| e.into_inner());
+            usage.openings = usage.openings.saturating_sub(1);
+        }
     }
 }
 
@@ -153,6 +161,7 @@ impl Drop for Reservation {
             let mut usage = self.budget.0.lock().unwrap_or_else(|e| e.into_inner());
             usage.receipts -= 1;
             usage.sessions -= u64::from(self.opening);
+            usage.openings -= u64::from(self.opening);
         }
     }
 }
@@ -185,6 +194,7 @@ impl Views {
         }
         usage.receipts += 1;
         usage.sessions += u64::from(opening);
+        usage.openings += u64::from(opening);
         Ok(Some(Reservation {
             budget: self.budget.clone(),
             opening,
@@ -192,12 +202,45 @@ impl Views {
         }))
     }
 
-    pub(super) fn restored(&self, sessions: u64, receipts: u64) -> Result<(), Refusal> {
+    /// A Session that was open has ended, and its end is saved: its place
+    /// under the Session limit is free for the next opening.
+    pub(super) fn ended(&self) {
+        if self.restoring {
+            return;
+        }
+        let mut usage = self.budget.0.lock().unwrap_or_else(|e| e.into_inner());
+        usage.sessions = usage.sessions.saturating_sub(1);
+    }
+
+    /// The count of Sessions equals the open Sessions of the projection and
+    /// the openings not saved yet, after every change of either, in tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn recount(&self, state: &State) {
+        if self.restoring {
+            return;
+        }
+        let usage = self.budget.0.lock().unwrap_or_else(|e| e.into_inner());
+        let open = state
+            .sessions
+            .values()
+            .filter(|live| !terminal(&live.session.state))
+            .count() as u64;
+        assert_eq!(
+            usage.sessions,
+            open + usage.openings,
+            "Sessions counted against the limit"
+        );
+    }
+
+    /// Sessions that a recovery found open, less those it found ended that
+    /// this process had counted as open, and the receipts it found.
+    pub(super) fn restored(&self, opened: u64, ended: u64, receipts: u64) -> Result<(), Refusal> {
         let mut usage = self.budget.0.lock().map_err(|_| Refusal::Unavailable)?;
         let sessions = usage
             .sessions
-            .checked_add(sessions)
-            .ok_or(Refusal::Capacity)?;
+            .checked_add(opened)
+            .ok_or(Refusal::Capacity)?
+            .saturating_sub(ended);
         let receipts = usage
             .receipts
             .checked_add(receipts)

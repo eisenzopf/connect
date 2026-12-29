@@ -987,3 +987,93 @@ fn policy_uses_the_actual_engagement_and_rejects_grace_before_reserving_a_write(
         ));
     }
 }
+
+fn paired(r: &Runtime, slot: SlotRef, guests: &[&str]) -> (MembershipStamp, MembershipStage) {
+    let stamp = write(r, slot, open(guests));
+    let consent = r
+        .stage_consultation_accept(
+            &stamp,
+            1,
+            command("guest", "accept", 0, MembershipAction::Accept),
+        )
+        .unwrap();
+    (stamp, consent)
+}
+
+#[test]
+fn an_opening_and_its_one_acceptance_publish_from_one_writer_job() {
+    let (r, slot) = setup();
+    let (stamp, consent) = paired(&r, slot, &["guest"]);
+    let MembershipStage::Write {
+        stamp: second,
+        intent,
+    } = consent
+    else {
+        panic!("expected the acceptance")
+    };
+    assert_eq!((intent.base_revision, intent.revision), (0, 1));
+    assert!(matches!(intent.fact, Fact::InvitationAccepted { .. }));
+    // Nothing is visible before the one job is confirmed.
+    assert_eq!(
+        r.read_membership(slot, |m| m.phase()).unwrap(),
+        Phase::Reserved
+    );
+    r.precommit_membership(&stamp, 2, true).unwrap();
+    let opened = r
+        .finish_membership(&stamp, 3, MembershipWrite::Committed)
+        .unwrap()
+        .unwrap();
+    assert_eq!(opened.revision, 0);
+    assert_eq!(second.confirmed_consultation_accept().unwrap().revision, 1);
+    assert_eq!(
+        r.read_membership(slot, |m| (m.phase(), m.revision()))
+            .unwrap(),
+        (Phase::Accepted, 1)
+    );
+    // The second ticket owns no job of its own.
+    assert_eq!(
+        r.finish_membership(&second, 4, MembershipWrite::Committed),
+        Err(Refusal::Unavailable)
+    );
+}
+
+#[test]
+fn a_rolled_back_opening_takes_its_paired_acceptance_with_it() {
+    let (r, slot) = setup();
+    let (stamp, _consent) = paired(&r, slot, &["guest"]);
+    r.finish_membership(&stamp, 2, MembershipWrite::RolledBack)
+        .unwrap();
+    assert_eq!(
+        r.read_membership(slot, |m| m.phase()).unwrap(),
+        Phase::Reserved
+    );
+    // The same opening can be staged again: nothing of the pair was kept.
+    write(&r, slot, open(&["guest"]));
+}
+
+#[test]
+fn an_opening_pairs_only_with_its_single_invitee() {
+    let (r, slot) = setup();
+    let stamp = write(&r, slot, open(&["guest", "other"]));
+    assert_eq!(
+        r.stage_consultation_accept(
+            &stamp,
+            1,
+            command("guest", "accept", 0, MembershipAction::Accept),
+        )
+        .unwrap_err(),
+        Refusal::WrongScope
+    );
+    r.finish_membership(&stamp, 2, MembershipWrite::RolledBack)
+        .unwrap();
+    let stamp = write(&r, slot, open(&["guest"]));
+    for (who, revision) in [("host", 0), ("stranger", 0), ("guest", 1)] {
+        assert!(r
+            .stage_consultation_accept(
+                &stamp,
+                1,
+                command(who, "accept", revision, MembershipAction::Accept),
+            )
+            .is_err());
+    }
+}

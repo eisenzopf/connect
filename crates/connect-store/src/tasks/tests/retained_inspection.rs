@@ -1,8 +1,7 @@
 //! Retained owner reads never revive the original continuation authority.
 use super::{effect_helpers, fixture::Fixture, recall_helpers};
-use crate::changed_rows::Changed as _;
 use crate::{IssuedCredential, Scope};
-use connect_protocol::{tasks::*, Operation};
+use connect_protocol::tasks::*;
 
 fn setup() -> (Fixture, TaskRecord, TaskRequest, IssuedCredential) {
     let f = Fixture::new();
@@ -160,16 +159,9 @@ fn terminal_tasks_and_closed_conversations_retain_authorized_owner_journal_and_s
         );
         f.run(&Fixture::transition(&running, "terminal", terminal))
             .unwrap();
-        f.store
-            .execute(
-                &inspector.id,
-                &Operation::Close {
-                    request_id: "close-conversation".into(),
-                    conversation_id: f.cid.clone(),
-                    options: Default::default(),
-                },
-            )
-            .unwrap();
+        // Closing is settled by the Conversation's owner in the service; the
+        // library fixture has none, so the closed state is set as it would be.
+        crate::membership::journal::close_for_test(&f.store.connection().unwrap(), &f.cid);
         inspect(&f, &task, &inspector.id, f.now);
         // Closed conversation/terminal inspection cannot produce another effect.
         let fresh = effect_helpers::send(&f, &task, "new-effect", "Do not dispatch", false);
@@ -227,12 +219,7 @@ fn retained_inspection_still_requires_current_reader_scope_owner_membership_and_
             .code,
         "unauthorized"
     );
-    f.change_fixture()
-        .execute(
-            "UPDATE participants SET active=0 WHERE conversation_id=?1",
-            [&f.cid],
-        )
-        .changed();
+    f.leave(&inspector.id);
     assert_eq!(
         f.store
             .execute_task_at(&inspector.id, &source, f.now)

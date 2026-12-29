@@ -1,0 +1,173 @@
+diff --git a/crates/uctp/rvoip-uctp/src/staged_media/video_feedback.rs b/crates/uctp/rvoip-uctp/src/staged_media/video_feedback.rs
+index 6626958..de31f3d 100644
+--- a/crates/uctp/rvoip-uctp/src/staged_media/video_feedback.rs
++++ b/crates/uctp/rvoip-uctp/src/staged_media/video_feedback.rs
+@@ -471,6 +471,11 @@ impl Endpoint {
+ }
+ #[cfg(feature = "test-support")]
+ impl Endpoint {
++    /// Core's route of this receiver's latest delivered picture.
++    pub(super) fn receiver_route_for_test(&self) -> Option<VideoFeedbackRoute> {
++        let state = self.receiver.lock().unwrap_or_else(|p| p.into_inner());
++        state.as_ref().map(|receiver| receiver.route.clone())
++    }
+     pub(super) fn diagnostic_snapshot(&self) -> Option<video_diagnostic::Snapshot> {
+         self.diagnostic
+             .as_ref()
+diff --git a/crates/uctp/rvoip-uctp/src/staged_media.rs b/crates/uctp/rvoip-uctp/src/staged_media.rs
+index c9a604b..9253607 100644
+--- a/crates/uctp/rvoip-uctp/src/staged_media.rs
++++ b/crates/uctp/rvoip-uctp/src/staged_media.rs
+@@ -617,6 +617,10 @@ impl CheckedMediaIngress for PortIngress {
+     ) -> Option<Arc<dyn rvoip_core::staged_streams::video_feedback_endpoint::VideoFeedbackEndpoint>> {
+         self.port.upgrade()?.video_feedback().cloned()
+     }
++    #[cfg(feature = "test-support")]
++    fn receiver_route_for_test(&self) -> Option<rvoip_core::staged_streams::VideoFeedbackRoute> {
++        self.feedback.as_ref()?.receiver_route_for_test()
++    }
+     fn retain_rtp_observed(
+         self: Arc<Self>,frame:MediaFrame,ssrc:u32,datagram_bytes:usize,sequence:u32,received_at:std::time::Instant,
+     )->Result<Option<Box<dyn crate::substrate::peer_media_router::PendingNativeIngress>>,()> {
+diff --git a/crates/uctp/rvoip-uctp/src/substrate/peer_media_router.rs b/crates/uctp/rvoip-uctp/src/substrate/peer_media_router.rs
+index da9669a..4d84829 100644
+--- a/crates/uctp/rvoip-uctp/src/substrate/peer_media_router.rs
++++ b/crates/uctp/rvoip-uctp/src/substrate/peer_media_router.rs
+@@ -52,6 +52,12 @@ pub trait CheckedMediaIngress: Send + Sync {
+     ) -> Option<Arc<dyn rvoip_core::staged_streams::video_feedback_endpoint::VideoFeedbackEndpoint>> {
+         None
+     }
++    /// Core's feedback route of the picture this stream last received, for a
++    /// test to ask through Core's own admission as another adapter does.
++    #[cfg(feature = "test-support")]
++    fn receiver_route_for_test(&self) -> Option<rvoip_core::staged_streams::VideoFeedbackRoute> {
++        None
++    }
+     fn try_send(&self, frame: MediaFrame) -> Result<(), mpsc::error::TrySendError<MediaFrame>>;
+     fn try_send_rtp(
+         &self,
+diff --git a/crates/uctp/rvoip-uctp/src/v2/native_media.rs b/crates/uctp/rvoip-uctp/src/v2/native_media.rs
+index 3863073..b3b4585 100644
+--- a/crates/uctp/rvoip-uctp/src/v2/native_media.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/native_media.rs
+@@ -186,6 +186,17 @@ impl NativePeerMedia {
+             PeerMediaIngress::Channel(_) => None,
+         }
+     }
++    /// Core's feedback route of the picture last received on this handle.
++    #[cfg(feature = "test-support")]
++    pub fn receiver_route_for_test(
++        &self,
++        handle: u16,
++    ) -> Option<rvoip_core::staged_streams::VideoFeedbackRoute> {
++        match self.router.lookup(NonZeroU16::new(handle)?)?.ingress() {
++            PeerMediaIngress::Checked(ingress) => ingress.receiver_route_for_test(),
++            PeerMediaIngress::Channel(_) => None,
++        }
++    }
+     pub fn snapshot(&self) -> NativeMediaSnapshot {
+         NativeMediaSnapshot {
+             reader_claimed: self.claimed.load(Ordering::Acquire),
+diff --git a/crates/uctp/rvoip-uctp/tests/support/canonical_media/video_feedback.rs b/crates/uctp/rvoip-uctp/tests/support/canonical_media/video_feedback.rs
+index 7b0c1df..dfd0a7e 100644
+--- a/crates/uctp/rvoip-uctp/tests/support/canonical_media/video_feedback.rs
++++ b/crates/uctp/rvoip-uctp/tests/support/canonical_media/video_feedback.rs
+@@ -372,3 +372,98 @@ async fn a_native_video_source_is_asked_for_a_picture_through_its_port() {
+     assert_eq!(changed.seq, 2);
+     n.stop().await;
+ }
++
++/// What another adapter's receiver does with Core's route: ask the source's
++/// own endpoint, inside Core's admission of that receiver and that source.
++#[cfg(feature = "test-support")]
++async fn ask_through_core(
++    route: &rvoip_core::staged_streams::VideoFeedbackRoute,
++    ssrc: u32,
++) -> ControlResult<()> {
++    route
++        .dispatch_current(
++            tokio::time::Instant::now() + Duration::from_millis(100),
++            move |port, _| async move {
++                port.video_feedback()
++                    .ok_or(StreamControlError::Unsupported)?
++                    .request_picture(ssrc)
++                    .await
++            },
++        )
++        .await
++}
++#[cfg(feature = "test-support")]
++async fn nothing_arrives(n: &Network) {
++    assert!(tokio::time::timeout(
++        Duration::from_millis(150),
++        n.wire.quic.as_ref().unwrap().2.read_datagram(),
++    )
++    .await
++    .is_err());
++}
++/// Only a receiver that may currently see the source's picture causes a request.
++#[cfg(feature = "test-support")]
++#[tokio::test]
++async fn a_receiver_whose_right_ended_causes_no_picture_request_to_a_native_source() {
++    let mut n = Network::new("quic").await;
++    let a = n.configure(0).await;
++    let b = n.configure(1).await;
++    let notices = Arc::new(Notices::default());
++    for leg in [&a, &b] {
++        *leg.readiness.feedback.lock().unwrap() = Some(notices.clone());
++        n.start(leg, &[Medium::Audio, Medium::Video]).await;
++    }
++    select(&n, &a, &b).await;
++    let ah = binding(&a, Medium::Video).stream_local_id;
++    let bh = binding(&b, Medium::Video).stream_local_id;
++    let mut input = a
++        .controller
++        .take_ingress(&desired(Medium::Video).logical_id)
++        .unwrap();
++    send(&n.wire, source_video(ah, 1, 7));
++    packet(&mut input)
++        .await
++        .try_forward_to(&b.controller, &desired(Medium::Video).logical_id)
++        .unwrap();
++    let _ = received(&n.wire).await;
++    notices.announced(ah, true).await;
++    notices.announced(bh, false).await;
++    let route = b
++        .media
++        .receiver_route_for_test(bh)
++        .expect("the receiver has Core's route of the delivered picture");
++    // While the receiver may see the picture, its request reaches the publisher.
++    ask_through_core(&route, 7).await.unwrap();
++    assert_eq!(feedback(&n).await.stream_local_id, ah);
++    tokio::time::sleep(Duration::from_millis(110)).await;
++    // Either side's current denial refuses it, and the publisher receives nothing.
++    for denied in [&a, &b] {
++        n.grants.0.write().await.denied.insert(denied.id.clone());
++        assert!(ask_through_core(&route, 7).await.is_err());
++        nothing_arrives(&n).await;
++        n.grants.0.write().await.denied.remove(&denied.id);
++    }
++    // A private talk that excludes the receiver refuses it too.
++    n.grants.0.write().await.private = true;
++    assert!(ask_through_core(&route, 7).await.is_err());
++    nothing_arrives(&n).await;
++    n.grants.0.write().await.private = false;
++    // The right is back: the same route asks again.
++    ask_through_core(&route, 7).await.unwrap();
++    assert_eq!(feedback(&n).await.seq, 1);
++    tokio::time::sleep(Duration::from_millis(110)).await;
++    // The receiver stops watching: its old route asks nothing any more.
++    b.controller
++        .change_direct_subscriptions(
++            b.controller.revision(),
++            DirectSubscriptionChange::Clear,
++            deadline(),
++            CancellationToken::new(),
++            None,
++        )
++        .await
++        .unwrap();
++    assert!(ask_through_core(&route, 7).await.is_err());
++    nothing_arrives(&n).await;
++    n.stop().await;
++}

@@ -75,6 +75,19 @@ class MatrixPlateauTests(unittest.TestCase):
         self.assertEqual(tokio[0]['version'], SERVER_RUNTIME_CONFIGURATION['version'])
         self.assertEqual(tokio[0]['checksum'], SERVER_RUNTIME_CONFIGURATION['tokio_package_checksum'])
 
+    def test_the_pinned_main_still_starts_the_default_runtime(self):
+        # The pin stands for one fact: the server starts tokio's default multi-thread runtime, whose
+        # blocking pool holds 512 threads. Whoever renews the pin after main.rs changed renews it against
+        # this: one bare #[tokio::main] on main, and no runtime built or sized by hand anywhere in the file.
+        root = Path(__file__).resolve().parents[2]
+        main = (root / 'crates/connect-server/src/main.rs').read_text()
+        self.assertEqual(main.count('#[tokio::main]\nasync fn main('), 1)
+        self.assertEqual(main.count('tokio::main'), 1)
+        for word in ('runtime::Builder', 'Builder::new_', 'max_blocking_threads', 'worker_threads', 'flavor', 'current_thread'):
+            self.assertNotIn(word, main)
+        self.assertEqual(SERVER_RUNTIME_CONFIGURATION['builder'], 'tokio::main-default-multi-thread')
+        self.assertEqual(SERVER_RUNTIME_CONFIGURATION['max_blocking_threads'], 512)
+
     def test_actual_producer_refuses_changed_main_or_lock_without_capacity_fallback(self):
         # Exercise the real producer read path, not injected reviewed hashes.
         from unittest.mock import patch

@@ -1,7 +1,7 @@
 //! A stalled authenticator cannot retain admission or decode tool arguments.
 #![recursion_limit = "256"]
 #![allow(clippy::unwrap_used)]
-#[path = "support/mcp_fixture.rs"]
+#[path = "support/task_grant_fixture.rs"]
 mod fixture;
 #[path = "support/mcp_client.rs"]
 mod mcp;

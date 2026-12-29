@@ -602,7 +602,10 @@ impl Host {
         let provisioning = directory.provisioning.as_ref();
         store
             .publish_provisioned_roster(roster, provisioning.ok_or(Refusal::Unavailable)?)
-            .map_err(|_| Refusal::Unavailable)
+            .map_err(|error| match error.code.as_str() {
+                "capacity-exceeded" => Refusal::Capacity,
+                _ => Refusal::Unavailable,
+            })
     }
 
     pub(crate) fn dispatch(&self, slot: SlotRef, decision: Decision) {
@@ -970,6 +973,13 @@ impl Server {
         match self.membership_writer() {
             Ok(writer) => writer.host.read_state(cid),
             Err(_) => ReadState::Ready,
+        }
+    }
+    /// Returns once no published cut of this conversation waits for its
+    /// outcome, and at once when no Session owner runs here.
+    pub(crate) async fn publications_settle(&self, cid: &str) {
+        if let Some(owner) = self.session_owner.get() {
+            owner.publications_settle(cid).await;
         }
     }
     /// See `Host::read_settles`.

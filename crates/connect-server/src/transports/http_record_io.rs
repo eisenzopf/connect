@@ -298,6 +298,93 @@ impl AsyncWrite for GuardedStream {
         }
     }
 }
+// A connection over the limit is told so: it gets one fixed 503 and is closed.
+// It never reaches a route, holds no connection permit and is bounded in time.
+const REFUSAL_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+const REFUSAL_DRAIN_BYTES: usize = 64 * 1024;
+
+impl GuardedListener {
+    /// Answer `503 capacity-exceeded` to a connection that found every
+    /// connection permit taken. Each answer holds a handshake permit, so the
+    /// answers in flight are bounded too; with none free the socket closes.
+    fn refuse(&self, stream: TcpStream) {
+        let Ok(slot) = self.handshakes.clone().try_acquire_owned() else {
+            return;
+        };
+        let Ok(body) = serde_json::to_vec(&connect_protocol::Response {
+            profile: connect_protocol::PROFILE.into(),
+            result: Err(Error::new(
+                "capacity-exceeded",
+                "HTTP connection limit reached",
+            )),
+        }) else {
+            return;
+        };
+        let (tls, stop) = (self.tls.clone(), self.cancellation.clone());
+        tokio::spawn(async move {
+            let _slot = slot;
+            let answer = async {
+                match tls {
+                    None => refusal(stream, &body).await,
+                    Some(config) => {
+                        let stream = tokio_rustls::TlsAcceptor::from(config)
+                            .accept(stream)
+                            .await?;
+                        refusal(stream, &body).await
+                    }
+                }
+            };
+            tokio::select! {
+                _ = stop.cancelled() => {}
+                _ = tokio::time::timeout(REFUSAL_GRACE, answer) => {}
+            }
+        });
+    }
+}
+
+/// Read the request head, write the answer, end our side, then read what
+/// the client still sends: closing over unread bytes would reset the
+/// connection and could take the answer with it.
+async fn refusal<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, body: &[u8]) -> io::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let head = format!(
+        "HTTP/1.1 503 Service Unavailable\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        body.len()
+    );
+    // An HTTP/1 client treats bytes that arrive before its request as a
+    // protocol fault, so answer only after the request head has been read.
+    let mut sink = [0u8; 1024];
+    let mut left = REFUSAL_DRAIN_BYTES;
+    let mut tail = [0u8; 4];
+    loop {
+        let read = stream.read(&mut sink).await?;
+        if read == 0 || read > left {
+            return Ok(());
+        }
+        left -= read;
+        let mut ended = false;
+        for byte in &sink[..read] {
+            tail = [tail[1], tail[2], tail[3], *byte];
+            ended |= tail == *b"\r\n\r\n";
+        }
+        if ended {
+            break;
+        }
+    }
+    stream.write_all(head.as_bytes()).await?;
+    stream.write_all(body).await?;
+    stream.shutdown().await?;
+    // Let the client finish sending what it had started, within the budget,
+    // so that closing does not reset the connection under the answer.
+    while left > 0 {
+        match stream.read(&mut sink).await? {
+            0 => break,
+            read => left = left.saturating_sub(read),
+        }
+    }
+    Ok(())
+}
+
 impl Listener for GuardedListener {
     type Io = GuardedStream;
     type Addr = SocketAddr;
@@ -311,6 +398,7 @@ impl Listener for GuardedListener {
                 }
             };
             let Ok(connection) = self.connections.clone().try_acquire_owned() else {
+                self.refuse(stream);
                 continue;
             };
             // Bound kernel output buffering per HTTP connection as well as the
@@ -361,5 +449,194 @@ impl Listener for GuardedListener {
 impl Connected<IncomingStream<'_, GuardedListener>> for Custody {
     fn connect_info(stream: IncomingStream<'_, GuardedListener>) -> Self {
         stream.io().custody.clone()
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use connect_service::resources::ResourceBudget;
+    use std::time::{Duration, Instant};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const REQUEST: &[u8] = b"GET /v2/health HTTP/1.1\r\nHost: localhost\r\n\r\n";
+
+    struct Served {
+        address: SocketAddr,
+        accepted: tokio::sync::mpsc::UnboundedReceiver<GuardedStream>,
+        handshakes: Arc<ResourceBudget>,
+        stop: CancellationToken,
+    }
+    /// The listener as the server builds it, with one connection place. What
+    /// it accepts is handed to the test, which holds the place by keeping it.
+    async fn serve(tls: Option<Arc<rustls::ServerConfig>>, handshakes: usize) -> Served {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let handshakes = ResourceBudget::new(handshakes).unwrap();
+        let stop = CancellationToken::new();
+        let mut guarded = GuardedListener {
+            listener,
+            cancellation: stop.clone(),
+            tls,
+            handshakes: handshakes.clone(),
+            connections: ResourceBudget::new(1).unwrap(),
+        };
+        let (sender, accepted) = tokio::sync::mpsc::unbounded_channel();
+        let ended = stop.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = ended.cancelled() => return,
+                    (io, _) = guarded.accept() => {
+                        if sender.send(io).is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+        Served {
+            address,
+            accepted,
+            handshakes,
+            stop,
+        }
+    }
+    impl Served {
+        async fn occupy(&mut self) -> (TcpStream, GuardedStream) {
+            let client = TcpStream::connect(self.address).await.unwrap();
+            let held = tokio::time::timeout(Duration::from_secs(2), self.accepted.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            (client, held)
+        }
+    }
+    async fn all<S: AsyncRead + Unpin>(stream: &mut S) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(4), stream.read_to_end(&mut bytes))
+            .await
+            .unwrap();
+        bytes
+    }
+    /// The answer this listener's routes give when their own limit is reached.
+    async fn route_capacity_answer() -> (String, Vec<u8>) {
+        let response = super::super::http::error(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            Error::new("capacity-exceeded", "HTTP connection limit reached"),
+        );
+        let kind = response.headers()["content-type"]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let body = axum::body::to_bytes(response.into_body(), 65_536)
+            .await
+            .unwrap()
+            .to_vec();
+        (kind, body)
+    }
+    async fn assert_refusal(answer: &[u8]) {
+        let text = String::from_utf8(answer.to_vec()).unwrap();
+        let (head, body) = text.split_once("\r\n\r\n").unwrap();
+        let (kind, expected) = route_capacity_answer().await;
+        assert!(
+            head.starts_with("HTTP/1.1 503 Service Unavailable\r\n"),
+            "{head}"
+        );
+        assert!(
+            head.contains(&format!("content-type: {kind}\r\n")),
+            "{head}"
+        );
+        assert!(head.contains("connection: close"), "{head}");
+        assert_eq!(body.as_bytes(), expected.as_slice());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_connection_over_the_limit_is_answered_like_a_route_at_capacity() {
+        let mut served = serve(None, 4).await;
+        let _occupied = served.occupy().await;
+        let mut over = TcpStream::connect(served.address).await.unwrap();
+        over.write_all(REQUEST).await.unwrap();
+        assert_refusal(&all(&mut over).await).await;
+        served.stop.cancel();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn silent_connections_over_the_limit_end_in_time_and_a_freed_place_is_usable() {
+        let mut served = serve(None, 4).await;
+        let occupied = served.occupy().await;
+        let start = Instant::now();
+        let mut silent = Vec::new();
+        for _ in 0..32 {
+            silent.push(TcpStream::connect(served.address).await.unwrap());
+        }
+        for mut socket in silent {
+            // Nothing was asked, so nothing is answered: the socket ends.
+            assert!(all(&mut socket).await.is_empty());
+        }
+        assert!(
+            start.elapsed() < REFUSAL_GRACE + Duration::from_millis(500),
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(served.accepted.try_recv().is_err());
+        drop(occupied);
+        let _next = served.occupy().await;
+        served.stop.cancel();
+    }
+
+    fn tls() -> (Arc<rustls::ServerConfig>, tokio_rustls::TlsConnector) {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let pair = crate::tls::generate_local_certificate().unwrap();
+        let certificate = pair.cert.der().clone();
+        let key =
+            rustls::pki_types::PrivateKeyDer::try_from(pair.signing_key.serialize_der()).unwrap();
+        let mut server = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate.clone()], key)
+            .unwrap();
+        server.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(certificate).unwrap();
+        let client = rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        (
+            Arc::new(server),
+            tokio_rustls::TlsConnector::from(Arc::new(client)),
+        )
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn over_tls_the_answer_follows_the_handshake_and_without_a_permit_the_socket_closes() {
+        let (config, connector) = tls();
+        let name = || rustls::pki_types::ServerName::try_from("localhost").unwrap();
+        // The occupying connection keeps its place and its handshake permit
+        // until it is read, so two permits leave one for an answer.
+        let mut served = serve(Some(config), 2).await;
+        let _occupied = served.occupy().await;
+        let socket = TcpStream::connect(served.address).await.unwrap();
+        let mut over = connector.connect(name(), socket).await.unwrap();
+        over.write_all(REQUEST).await.unwrap();
+        assert_refusal(&all(&mut over).await).await;
+        // The answer gives its permit back once the client is gone. With
+        // that last permit taken there is no handshake and no answer.
+        drop(over);
+        let taken = Instant::now();
+        let _last = loop {
+            if let Ok(permit) = served.handshakes.clone().try_acquire_owned() {
+                break permit;
+            }
+            assert!(taken.elapsed() < REFUSAL_GRACE + Duration::from_millis(500));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        let socket = TcpStream::connect(served.address).await.unwrap();
+        let closed =
+            tokio::time::timeout(Duration::from_secs(2), connector.connect(name(), socket))
+                .await
+                .unwrap();
+        assert!(closed.is_err());
+        served.stop.cancel();
     }
 }

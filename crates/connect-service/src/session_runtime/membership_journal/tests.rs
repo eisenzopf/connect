@@ -6,6 +6,8 @@ mod consultation;
 mod conversation_close;
 #[path = "tests/invitation_delivery.rs"]
 mod invitation_delivery;
+#[path = "tests/routed_call.rs"]
+mod routed_call;
 #[path = "tests/task_session.rs"]
 mod task_session;
 use serde_json::json;

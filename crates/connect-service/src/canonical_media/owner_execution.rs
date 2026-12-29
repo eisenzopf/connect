@@ -274,6 +274,14 @@ impl Completion {
                             biased;
                             answer = confirmed => if !matches!(answer, Ok(false)) {
                                 if matches!(answer, Ok(true)) {
+                                    // Only the saved result proves the new
+                                    // device's own rights. One that is already
+                                    // gone has nothing left to announce.
+                                    if let Some(started) = root.started.get() {
+                                        if let Err(error) = started.lifecycle.announce() {
+                                            tracing::debug!(code = %error.code, "Moved device ended before its notices");
+                                        }
+                                    }
                                     root.hand_over_others(&runtime).await;
                                 }
                                 return;

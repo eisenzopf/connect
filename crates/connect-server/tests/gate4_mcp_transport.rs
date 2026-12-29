@@ -1,6 +1,6 @@
 //! Independent MCP client and raw HTTP authority/transport boundaries.
 #![allow(clippy::unwrap_used)]
-#[path = "support/mcp_fixture.rs"]
+#[path = "support/task_grant_fixture.rs"]
 mod fixture;
 use connect_mcp::{FixedBindingAuth, RunningMcp};
 use connect_protocol::tasks::{TaskCommand, TaskRequest};
@@ -69,7 +69,14 @@ async fn independent_mcp_client_negotiates_discovers_and_uses_only_its_bound_tas
                 .iter()
                 .map(|tool| tool.name.as_ref())
                 .collect::<Vec<_>>(),
-            ["connect_task_status", "connect_recall", "connect_history"]
+            // A history grant also reads receipts
+            // (docs/developer/attachments-and-receipts.md, "delegated history authority").
+            [
+                "connect_task_status",
+                "connect_recall",
+                "connect_message_receipts",
+                "connect_history"
+            ]
         );
         assert_eq!(tools.tools[0].name, "connect_task_status");
         assert_eq!(tools.tools[0].input_schema["additionalProperties"], false);
@@ -261,5 +268,52 @@ async fn cancellation_denies_existing_mcp_client_and_nonloopback_binding_is_refu
         .is_err());
     let _ = client.cancel().await;
     listener.shutdown().await.unwrap();
+    f.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_grant_without_history_is_neither_offered_nor_served_the_receipts_tool() {
+    let f =
+        Fixture::start_permitted(true, vec![connect_protocol::tasks::TaskPermission::Send]).await;
+    let http = tokio::task::spawn_blocking(|| {
+        reqwest_mcp::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(15))
+            .build()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    let client = ClientConfig::default()
+        .serve(StreamableHttpClientTransport::with_client(
+            http,
+            StreamableHttpClientTransportConfig::with_uri(format!(
+                "http://{}/mcp",
+                f.server.mcp_address.unwrap()
+            ))
+            .auth_header(f.issued.expose_secret()),
+        ))
+        .await
+        .unwrap();
+    let tools = client.list_tools(None).await.unwrap();
+    let names: Vec<_> = tools.tools.iter().map(|tool| tool.name.as_ref()).collect();
+    assert!(names.contains(&"connect_send"), "{names:?}");
+    assert!(!names.contains(&"connect_message_receipts"), "{names:?}");
+    assert!(!names.contains(&"connect_history"), "{names:?}");
+    let asked = client
+        .call_tool(
+            CallToolRequestParams::new("connect_message_receipts").with_arguments(
+                json!({"request_id":"no-history","step_id":"receipts","message_id":"any"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+        )
+        .await;
+    assert!(
+        asked.map_or(true, |answer| answer.is_error == Some(true)),
+        "receipts were served to a grant without history"
+    );
+    client.cancel().await.unwrap();
     f.close().await;
 }

@@ -220,6 +220,29 @@ impl PeerSip {
             .await
             .unwrap();
     }
+    /// The phone that rings turns the call down, for example as busy.
+    async fn decline(&self, status: StatusCode, tag: &str) {
+        let (invite, from) = self
+            .ringing
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("no ringing call");
+        let mut response = rvoip_sip_dialog::transaction::utils::response_builders::create_response(
+            &invite, status,
+        );
+        if let Some(rvoip_sip_core::TypedHeader::To(to)) = response
+            .headers
+            .iter_mut()
+            .find(|h| matches!(h, rvoip_sip_core::TypedHeader::To(_)))
+        {
+            to.set_tag(tag);
+        }
+        self.socket
+            .send_to(&Message::Response(response).to_bytes(), from)
+            .await
+            .unwrap();
+    }
     fn count(&self, method: Method) -> usize {
         let methods = self.methods.lock().unwrap();
         methods.iter().filter(|seen| **seen == method).count()

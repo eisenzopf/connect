@@ -90,6 +90,12 @@ impl Cleanup {
 struct NativePeer {
     audio: PublicNativeAudio,
     back: Option<oneshot::Sender<Returned>>,
+    /// Asks a running call to end so that another one follows through this
+    /// peer. Only a call that gives its peer back listens to it.
+    renew: CancellationToken,
+    /// The stop of the job that owns this peer. It ends a wait before the
+    /// call exists; the call itself has its own stop.
+    stop: CancellationToken,
 }
 struct Returned {
     audio: PublicNativeAudio,
@@ -98,12 +104,24 @@ struct Returned {
 }
 impl NativePeer {
     fn owned(audio: PublicNativeAudio) -> Self {
-        Self { audio, back: None }
+        Self {
+            audio,
+            back: None,
+            renew: CancellationToken::new(),
+            stop: CancellationToken::new(),
+        }
     }
-    fn returning(audio: PublicNativeAudio, back: oneshot::Sender<Returned>) -> Self {
+    fn returning(
+        audio: PublicNativeAudio,
+        back: oneshot::Sender<Returned>,
+        renew: CancellationToken,
+        stop: CancellationToken,
+    ) -> Self {
         Self {
             audio,
             back: Some(back),
+            renew,
+            stop,
         }
     }
     /// True when the peer was handed over, or closed and drained.
@@ -205,12 +223,39 @@ impl AssistantVapiContextSession {
             let validation = transport.validate();
             let svc = service.clone();
             let timing = profile.context_timing;
+            // A call that gives its peer back can be tried again by its job.
+            let repeatable = peer.as_ref().is_some_and(|peer| peer.back.is_some());
+            let stopped = peer
+                .as_ref()
+                .map(|peer| peer.stop.clone())
+                .unwrap_or_default();
             let context = match async {
                 validation?;
-                blocking(move || {
-                    svc.prepare_assistant_provider_timed(&operation_id, selection, timing)
+                let (result, mut wake) = tokio::task::spawn_blocking(move || {
+                    connect_store::Store::assistant_attempt(move || {
+                        svc.prepare_assistant_provider_timed(&operation_id, selection, timing)
+                    })
                 })
                 .await
+                .map_err(|_| Error::storage())?;
+                match result {
+                    // Somebody else's step holds this Conversation and nothing
+                    // was reserved. Its release is the event to go on at.
+                    Err(e) if repeatable && e.code == "authority-busy" && wake.blocked() => {
+                        // A bounded wait: the release, the job's stop, or 5 s.
+                        tokio::select! {
+                            biased;
+                            _ = stopped.cancelled() => Err(e),
+                            released = tokio::time::timeout(ADMISSION_WAIT, wake.released()) => {
+                                match released {
+                                    Ok(_) => Err(problem_error(ADMISSION_RELEASED)),
+                                    Err(_) => Err(e),
+                                }
+                            }
+                        }
+                    }
+                    result => result,
+                }
             }
             .await
             {
@@ -238,6 +283,10 @@ impl AssistantVapiContextSession {
             });
             let completed = cleanup.clone();
             let group = context.clone();
+            let renew = peer
+                .as_ref()
+                .map(|peer| peer.renew.clone())
+                .unwrap_or_default();
             let task = tokio::spawn(owned_context_work(async move {
                 let mut result = run(
                     service,
@@ -245,6 +294,7 @@ impl AssistantVapiContextSession {
                     transport,
                     secrets,
                     &token,
+                    &renew,
                     &tx,
                     peer.as_mut().map(|peer| &mut peer.audio),
                     &mut requests,
@@ -268,7 +318,8 @@ impl AssistantVapiContextSession {
                         ));
                     }
                 }
-                if let Err(error) = &result {
+                // A call that was asked to make room for the next is no problem.
+                if let Some(error) = result.as_ref().err().filter(|e| e.code != RENEWED) {
                     stop_report::call_stopped(group.delivery_id(), &error.code);
                 }
                 tx.send_replace(AssistantVapiStatus::Stopped {
@@ -359,6 +410,13 @@ impl Drop for AssistantVapiContextSession {
         self.stop.cancel();
     }
 }
+/// A call could not start because another step held its Conversation, and
+/// that step has finished since. Nothing was reserved or sent.
+const ADMISSION_RELEASED: &str = "assistant-admission-released";
+/// Longest wait for that step to finish.
+const ADMISSION_WAIT: Duration = Duration::from_secs(5);
+/// A call ended because its job asked for another one through the same peer.
+const RENEWED: &str = "assistant-call-renewed";
 fn problem_error(code: &str) -> Error {
     Error::new(code, "Assistant provider context stopped")
 }
@@ -449,6 +507,7 @@ async fn run(
     profile: PrivateVapiProfile,
     secrets: ProviderSecrets,
     stop: &CancellationToken,
+    renew: &CancellationToken,
     status: &watch::Sender<AssistantVapiStatus>,
     audio: Option<&mut PublicNativeAudio>,
     updates: &mut mpsc::Receiver<UpdateRequest>,
@@ -633,6 +692,7 @@ async fn run(
                         socket,
                         audio,
                         stop,
+                        renew,
                         updates,
                         status,
                         &mut ended_before_ack,

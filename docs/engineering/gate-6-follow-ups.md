@@ -38,6 +38,12 @@ Device moves and browser calls
   hold, with its two planted faults.
 - A test that turns red when only the switch question is removed; the fault "alone" at the switch.
 - Coverage by current tests for eleven outdated browser move tests.
+- A stream selection with ephemeral storage while another writer holds the database for longer
+  than the journal worker's busy timeout of five seconds: a test. Shorter holds are tested; the wait
+  there is SQLite's busy handler, which sleeps in 20 ms steps.
+- The older stream worker (`ledger_stream_worker`): a statement, by test or by reading, of which
+  commands still reach it and whether a `stream.subscribe` among them can succeed there; code that
+  nothing reaches is then listed for removal.
 - The move refusal code named in the contract as the code sends it.
 - A test of the settled stream revision when a private candidate is revoked; "selection withdrawn"
   at the last step, one test.
@@ -90,6 +96,13 @@ Contracts and guides
   replays that one result. A caller must not rely on a refusal being repeated." and "A membership
   command is admitted when its decision is accepted; a decision that refuses it (conflict, closed
   Conversation, invalid request, no room) is a refusal before admission."
+- A data send that the Store's admission refuses for its media profile (`unsupported-media-profile`,
+  `crates/connect-store/src/peer_authority/native_data.rs`) reaches the client as 403
+  `auth/forbidden`, because admission has four answers only (`contracts/connect-uctp.md`, "Installed
+  Store policy admission"; `store_error` in `crates/connect-service/src/peer_authority.rs`). The
+  contract does not say that an unsupported profile at admission is a permission denial, and its
+  handler list answers a missing feature with 501. Either one sentence in the contract that says so,
+  or the refusal shown as 501 `unsupported/unsupported_feature`; with a test of the answer.
 
 Measurements
 - Database statements of a first call out to a phone with its hang-up, by the method used for a move
@@ -125,6 +138,25 @@ Calls that come in
 - A call lasting over an hour, with its session checks.
 - The real carrier call repeated on the frozen head.
 
+Store unit tests ported off the old device-move set-up (28 December)
+- Binding a snapshot to its original source checks expiry three times
+  (`peer_authority/connection_media.rs`, `bound_to_original_source_with`). The test
+  `unary_snapshot_refuses_expired_original_without_renewing_live_publication` turns red only when
+  all three are removed. One test with an original that expires before the fresh snapshot does.
+- A lifetime snapshot refuses a foreign origin by lineage, device, credential and key
+  (`lifetime_snapshot.rs`, `observe_original_generation`). A signing key belongs to one device and
+  that cannot change (`peer_signing_keys`: `key_id` is the primary key, the owner is immutable), so
+  with an unchanged credential the device clause is redundant by construction. After a credential
+  was renewed the key is not compared: one test with a renewed credential from another device,
+  which only lineage and device refuse.
+- Retiring an established connection (`settle_native_offer_cleanup_with_wait`) waits while the same
+  person holds a snapshot proof for another conversation. Name the line that wakes the wait when
+  that proof is released, and either say why a proof for another conversation holds this
+  retirement or narrow the scope it takes.
+- "A fresh media read is refused after the conversation is closed" was asserted by a Store test
+  through a Store close, which the Store no longer performs. Name the current test of the
+  Conversation owner that proves it, or write one.
+
 ## Before the release
 
 - A device move while somebody else switches a stream off or on: the move goes on with the changed
@@ -146,6 +178,42 @@ Calls that come in
 - A warning in the server's status before a phone's route account expires.
 - `connect setup demo` and the documented `connect voice-route` refuse on a current installation.
 - The wording of the release notice; the list of public error codes.
+- Hosted assistant: text written in the conversation during a call reaches the running provider
+  call. Today a call gets the text that exists when it is created; the lower-level update exists and
+  has no caller in the server. This is a later capability, outside what G6-044 asks. Two tests say
+  what it must do and fail until it exists. They are the test program
+  `connect-server` `behaviour_assistant_written_text`, which the confirming run does not run:
+  `written_text::the_same_call_goes_on_when_someone_leaves` and
+  `written_text::two_people_who_join_together_get_one_new_call`. The change that builds the
+  capability moves them back into `behaviour_assistant`.
+- Handing on a person whose call was moved to a phone: somebody moved their running call to their
+  own phone, and the other person then hands them to a third person. Today this handoff is refused
+  (`docs/developer/native-handoff.md`, "These are refused"); a handoff beside a phone that the
+  server called works. No contract sentence promises it yet, so the change that builds it also
+  writes that sentence. Jonathan decided on 2026-12-28 that it is built beside the gate 6 run and
+  lands before the release for carriers. One test says what it must do and fails until it exists.
+  It is the test program `connect-server` `behaviour_telephone_moved_phone_handoff`, which the
+  confirming run does not run:
+  `moved_phone_handoff::a_person_whose_call_moved_to_a_phone_is_handed_to_someone_else`. The
+  change that builds the capability moves it back into `behaviour_telephone`.
+- Hosted assistant: the reason it stopped, readable by an application for the causes that lie
+  before any provider is asked (`assistant-not-assigned`, `reachability-refused`, the host's own
+  credential). Today the word is in the server's log and the host's status; a failure at the
+  provider is in the delivery receipt. The form to build: one reason field in the append that
+  retires the assistant's connection, so that no extra write is made, shown on the connection item
+  of the snapshot. It touches the ledger row (`connect-store`
+  `authority_writer_boundary/phase_ledger/scoped/retirement.rs`), the snapshot's connection item,
+  the contract text, the schemas and the SDK parity rows, and its contract text needs the owner's
+  yes. The word must not tell a member which right somebody lacks.
+- Hosted assistant, two recommendations about the delivery receipt a member reads when the
+  provider fails. Where no request left the server at all (the provider could not be reached) a
+  definite `failed` would let an application try again safely; today the receipt says `uncertain`
+  with the problem `unknown`, as it does when a request may have arrived. And whether a member's
+  application should get the provider's closed word (today only the operator has it, in the log and
+  the host's status), and in which field. Both change the receipt's contract.
+- Hosted assistant: somebody whose sound arrives later is added to the running provider call in
+  place (today the call is renewed, so two people who connect one after the other cost two provider
+  calls).
 
 ## After the gate
 
@@ -194,6 +262,9 @@ Calls that come in
   second review.
 - The load test run again for ceilings (the owner said yes on 27 December).
 - A review of the crate structure (the owner asked for it after the migration).
+- Comments such as `/*completed replacements only*/` and `/*rows of operation ?1*/` remain in
+  about ten Store queries. Nothing reads them since the memory in front of SQLite was removed
+  (`authority_facts.rs`). Remove the comments.
 
 ## Recommendations and information for the owner
 

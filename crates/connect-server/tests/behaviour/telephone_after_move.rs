@@ -534,6 +534,38 @@ async fn a_tone_of_unknown_outcome_is_not_reported_as_busy_and_is_never_sent_lat
     m.finish().await;
 }
 
+/// A key pressed in the moment the server takes a phone in is answered
+/// `authority-busy` before anything is done with it, and the sender sends it
+/// again (docs/developer/native-dtmf-journal.md). This sends the same tone
+/// again while that is the answer, a bounded number of times. The phone gets
+/// nothing meanwhile, and any other answer is the result.
+async fn tone_past_busy(
+    host: &Host,
+    call: &mut Call,
+    id: &str,
+    phone: &Phone,
+) -> Result<(), String> {
+    const TRIES: usize = 10;
+    for attempt in 1..=TRIES {
+        let answer = tone(host, call, id).await;
+        assert!(
+            !phone.received(Method::Info),
+            "try {attempt}: the phone got a tone"
+        );
+        match answer {
+            Err(busy) if busy.starts_with("send: ") && busy.contains("\"authority-busy\"") => {
+                println!("tone try {attempt} of {TRIES} answered busy");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            answer => {
+                println!("tone answered at try {attempt} of {TRIES}");
+                return answer;
+            }
+        }
+    }
+    Err(format!("busy at each of {TRIES} tries"))
+}
+
 /// While the phone has been answered but the move is not confirmed, the
 /// owner's device is still their place in the call and gets the tone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -543,7 +575,8 @@ async fn a_tone_goes_to_the_old_device_and_not_to_a_phone_still_being_added() {
     let (mut call, person) = call_with_consultant(&mut host).await;
     let transfer = start_transfer(&host, &call, &route, "unconfirmed").await;
     route.phone.wait_for_call(Duration::from_secs(5)).await;
-    assert_eq!(tone(&host, &mut call, "tone-early").await, Ok(()));
+    let early = tone_past_busy(&host, &mut call, "tone-early", &route.phone).await;
+    assert_eq!(early, Ok(()));
     no_tone(&route.phone, "not yet published").await;
     drop(transfer);
     let _ = person.client.shutdown().await;

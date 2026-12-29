@@ -473,3 +473,76 @@ fn physical_publication_advances_topology_once_without_rewriting_the_original() 
         }
     }
 }
+
+/// A preparation ended because the call changed under it takes the chart
+/// turn of a refused preparation and emits exactly its effects. Only the
+/// receipt differs: it says `conflict`.
+#[test]
+fn a_preparation_the_call_changed_under_ends_as_a_refused_one_that_says_conflict() {
+    let prepared = || {
+        let (mut s, request) = fixture();
+        let id = request.original.clone();
+        s.admit(request).unwrap();
+        assert!(matches!(
+            s.reserved(&id).as_slice(),
+            [Effect::Prepare { .. }]
+        ));
+        (s, id)
+    };
+    let (mut refused, id) = prepared();
+    let expected: Vec<_> = refused
+        .prepare_refused(&id)
+        .into_iter()
+        .map(|effect| match effect {
+            Effect::Settle { original, state } => {
+                assert_eq!(state, ReceiptState::Refused("preparation"));
+                Effect::Settle {
+                    original,
+                    state: ReceiptState::Refused("conflict"),
+                }
+            }
+            other => other,
+        })
+        .collect();
+    assert_eq!(expected.len(), 3, "{expected:?}");
+
+    let (mut s, id) = prepared();
+    let effects = s.prepare_outdated(&id);
+    assert_eq!(effects, expected);
+    assert_eq!(
+        s.move_transition(&id),
+        Some("ORCH-REPLACE/preparation-refused")
+    );
+    assert_eq!(
+        s.receipt(&id).unwrap().state,
+        ReceiptState::Refused("conflict")
+    );
+    // The end is final: nothing afterwards changes it or emits again.
+    assert!(s.prepare_outdated(&id).is_empty());
+    assert!(s.prepare_refused(&id).is_empty());
+    assert_eq!(
+        s.receipt(&id).unwrap().state,
+        ReceiptState::Refused("conflict")
+    );
+    // A later refused preparation is not told it was a conflict.
+    let (mut later, id) = prepared();
+    assert!(later
+        .prepare_outdated(&OriginalId::new("another").unwrap())
+        .is_empty());
+    later.prepare_refused(&id);
+    assert_eq!(
+        later.receipt(&id).unwrap().state,
+        ReceiptState::Refused("preparation")
+    );
+
+    // A move that is not being prepared is left alone.
+    let (mut s, request) = fixture();
+    let id = request.original.clone();
+    assert!(s.prepare_outdated(&id).is_empty());
+    s.admit(request).unwrap();
+    let before = s.receipt(&id).unwrap().state.clone();
+    let early = s.prepare_outdated(&id);
+    if early.is_empty() {
+        assert_eq!(s.receipt(&id).unwrap().state, before);
+    }
+}

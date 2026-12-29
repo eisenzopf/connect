@@ -1,6 +1,6 @@
 //! Task endpoint teardown cannot overwrite the primary MCP readiness.
 #![allow(clippy::unwrap_used)]
-#[path = "support/mcp_fixture.rs"]
+#[path = "support/task_grant_fixture.rs"]
 mod fixture;
 use connect_mcp::{LocalGrantAuth, RunningMcp};
 use connect_protocol::ReadinessState;

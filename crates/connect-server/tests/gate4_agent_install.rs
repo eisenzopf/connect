@@ -14,7 +14,7 @@ use std::time::Duration;
 fn protected_identity_setup_is_atomic_idempotent_and_rechecks_current_admin() {
     let temp = tempfile::tempdir().unwrap();
     let database = temp.path().join("state.sqlite3");
-    let store = Store::initialize(&database, Limits::default()).unwrap();
+    let store = Store::initialize_owned_for_test(&database, Limits::default()).unwrap();
     let owner = store.create_identity("owner").unwrap();
     let ordinary = store.create_identity("ordinary").unwrap();
     let expiry = chrono::Utc::now().timestamp() + 3600;
@@ -102,7 +102,7 @@ fn protected_identity_setup_is_atomic_idempotent_and_rechecks_current_admin() {
 async fn readonly_install_authentication_never_writes_or_purges_and_observes_revoke_and_expiry() {
     let temp = tempfile::tempdir().unwrap();
     let database = temp.path().join("state.sqlite3");
-    let store = Store::initialize(&database, Limits::default()).unwrap();
+    let store = Store::initialize_owned_for_test(&database, Limits::default()).unwrap();
     let owner = store.create_identity("owner").unwrap();
     let identity = store.create_identity("agent").unwrap();
     let expiry = chrono::Utc::now().timestamp() + 3600;

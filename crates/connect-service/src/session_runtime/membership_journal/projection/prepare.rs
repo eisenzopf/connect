@@ -230,16 +230,22 @@ impl Views {
         // published prefix. Preserve the normal source and recipient checks.
         let mut preview;
         let prior = if let Some((first, _)) = invite {
-            let live = prior.ok_or(Refusal::WrongState)?;
             if first.key != key
-                || first.seq_base != Some(live.seq)
-                || first.initial
+                || first.seq_base != prior.map(|live| live.seq)
+                || first.initial != prior.is_none()
+                || a.initial
                 || !matches!(first.request.action, Action::Invite { .. })
                 || !matches!(request.action, Action::Accept { .. })
             {
-                return Err(Refusal::WrongScope);
+                return Err(if prior.is_none() && !first.initial {
+                    Refusal::WrongState
+                } else {
+                    Refusal::WrongScope
+                });
             }
-            preview = live.clone();
+            // An opening invitation has no published Session to read yet.
+            // Its answer is checked against the Session it would open.
+            preview = prior.cloned().unwrap_or_else(|| Live::opened(first, 0));
             preview.session = first.session.clone();
             for row in &first.changes {
                 preview

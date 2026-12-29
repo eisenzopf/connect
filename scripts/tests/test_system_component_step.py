@@ -230,10 +230,15 @@ class ReceiptTests(unittest.TestCase):
         return subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
 
     def builder(self, built):
+        asked = []
+
         def build(arguments):
-            self.assertEqual(arguments, sealer.command())
+            asked.append(arguments)
+            self.assertEqual(arguments, sealer.command()[len(asked) - 1])
             lines = ['   Compiling noise']
             for target in sealer.TARGETS:
+                if arguments[-2:] != ['--test', target]:
+                    continue
                 program = built / (target + '-0123')
                 program.write_text(target)
                 lines.append(json.dumps({'reason': 'compiler-artifact', 'executable': str(program),
@@ -255,8 +260,9 @@ class ReceiptTests(unittest.TestCase):
             self.assertEqual(receipt['source_lock_sha256'], sealer.digest(root / 'dependencies/source-lock.json'))
             self.assertEqual(receipt['cargo_lock_sha256'], sealer.digest(root / 'Cargo.lock'))
             self.assertEqual(receipt['command'], sealer.command())
-            for flag in ('--locked', '--offline', '--no-run', sealer.FEATURES):
-                self.assertIn(flag, receipt['command'])
+            for step in receipt['command']:
+                for flag in ('--locked', '--offline', sealer.FEATURES):
+                    self.assertIn(flag, step)
             self.assertEqual(set(receipt['binaries']), set(runner.TARGETS))
             for target, entry in receipt['binaries'].items():
                 copy = Path(entry['path'])
@@ -318,6 +324,27 @@ class EnvironmentTests(unittest.TestCase):
                 sealer.seal(Path(path), output, build=no_cargo)
 
 
+class BuildCommandTests(unittest.TestCase):
+    def test_the_programs_are_built_without_debug_information_by_the_command_itself(self):
+        sealer = load('sealer_command', 'seal-gate6-system-components.py')
+        for command in sealer.command():
+            settings = [command[index + 1] for index, word in enumerate(command) if word == '--config']
+            self.assertEqual(settings, ['profile.dev.debug=0', 'profile.test.debug=0'])
+            self.assertLess(command.index('--config'), command.index('-p'))
+
+    def test_only_the_first_build_has_many_jobs_and_it_links_no_test_program(self):
+        sealer = load('sealer_steps', 'seal-gate6-system-components.py')
+        steps = sealer.command()
+        self.assertEqual(steps[0][-1], '--lib')
+        self.assertNotIn('--test', steps[0])
+        self.assertNotIn('--jobs', steps[0])
+        self.assertEqual([step[-4:] for step in steps[1:]],
+                         [['--jobs', '1', '--test', target] for target in sealer.TARGETS])
+        for step in steps:
+            self.assertIn('--no-run', step)
+            self.assertEqual(step[:step.index(sealer.FEATURES) + 1], steps[0][:-1])
+
+
 class FixtureReceiptTests(unittest.TestCase):
     """The decoder here is a stand-in that paints by the payload's last byte."""
 
@@ -325,7 +352,7 @@ class FixtureReceiptTests(unittest.TestCase):
 import sys
 arguments = sys.argv[1:]
 payload = open(arguments[arguments.index('-i') + 1], 'rb').read()[44:]
-colour = {{82: (254, 0, 0), 71: (0, 128, 0), 66: (0, 0, 254)}}[payload[-1]]
+colour = {{82: (254, 0, 0), 71: (0, 128, 1), 66: (0, 0, 254), 76: (0, 254, 0)}}[payload[-1]]
 open(arguments[-1], 'wb').write(bytes(colour) * (64 * 64))
 """
 
@@ -363,6 +390,21 @@ open(arguments[-1], 'wb').write(bytes(colour) * (64 * 64))
         with self.assertRaisesRegex(ValueError, 'red.vp8: decodes to another colour'):
             self.maker.write(self.fixture, self.decoder)
         self.assertFalse((self.root / 'vp8-sha256.json').exists())
+
+    def test_a_bright_green_file_gets_no_receipt_because_the_tests_refuse_it(self):
+        frame = (self.fixture / 'green.vp8').read_bytes()
+        (self.fixture / 'green.vp8').write_bytes(frame[:-1] + b'L')
+        with self.assertRaisesRegex(ValueError, r'green\.vp8: decodes to another colour.*\[0, 254, 0\]'):
+            self.maker.write(self.fixture, self.decoder)
+        self.assertFalse((self.fixture.parent / self.maker.RECEIPT).exists())
+
+    def test_the_rule_is_the_one_of_the_server_tests(self):
+        accepted = {0: [254, 0, 0], 1: [0, 128, 1], 2: [0, 0, 254]}
+        for channel, mean in accepted.items():
+            self.assertTrue(self.maker.is_colour(channel, mean))
+        for channel, mean in ((0, [200, 0, 0]), (0, [254, 40, 0]), (1, [5, 128, 1]), (1, [0, 133, 1]),
+                              (1, [0, 123, 1]), (1, [0, 128, 6]), (1, [0, 254, 0]), (2, [40, 0, 254])):
+            self.assertFalse(self.maker.is_colour(channel, mean), (channel, mean))
 
     def test_a_file_that_is_no_key_frame_gets_no_receipt(self):
         (self.fixture / 'blue.vp8').write_bytes(b'not a picture at all')

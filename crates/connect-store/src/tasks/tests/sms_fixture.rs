@@ -39,7 +39,8 @@ pub(super) fn refresh(f: &Fixture, revision: i64, selected: bool) {
         disclosure_text: "Explicit fixture consent".into(),
         submitted_at: f.now - 10,
         approved_at: f.now - 5,
-        expires_at: f.now + 3600,
+        // The selected grant lapses before anything else in the fixture.
+        expires_at: f.now + if id == "selected" { 120 } else { 3_600 },
     };
     let mut grants = vec![grant("other", "A different reviewed request")];
     if selected {

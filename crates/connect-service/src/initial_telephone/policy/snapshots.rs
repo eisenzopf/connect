@@ -64,6 +64,37 @@ impl PacketEpoch for Epoch {
         self.0.current()
     }
 }
+/// What the Session's start asks about this called phone. It holds no call:
+/// a phone whose call is given up has no rights.
+pub(crate) struct Rights {
+    leg: Weak<Leg>,
+}
+impl Rights {
+    pub(super) fn of(leg: &Arc<Leg>) -> Self {
+        Self {
+            leg: Arc::downgrade(leg),
+        }
+    }
+}
+impl connect_store::RuntimeTelephoneRights for Rights {
+    fn current(&self) -> bool {
+        self.leg.upgrade().is_some_and(|leg| {
+            // The phone's own published grant, as each of its packets asks
+            // it. Whoever saves a loss of its endpoint, route or membership
+            // withdraws this publication before that save begins.
+            !leg.cancel.is_cancelled()
+                && leg
+                    .snapshots
+                    .published
+                    .load()
+                    .get(&None)
+                    .is_some_and(|route| route.snapshot.admit().is_ok_and(|read| read.current()))
+        })
+    }
+    fn changed(&self) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> {
+        self.leg.upgrade()?.snapshot_changes()
+    }
+}
 fn error(e: connect_protocol::Error) -> StreamControlError {
     crate::canonical_media::packet_authority_error(e)
 }

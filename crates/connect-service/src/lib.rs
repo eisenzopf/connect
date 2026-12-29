@@ -92,7 +92,7 @@ mod session_runtime;
 #[cfg(feature = "test-support")]
 pub use canonical_media::registry_probe::RegistryProbe;
 #[cfg(feature = "test-support")]
-pub use canonical_media::switch_faults::{SwitchFault, SwitchFaults};
+pub use canonical_media::switch_faults::{CutHold, SwitchFault, SwitchFaults};
 #[cfg(feature = "test-support")]
 pub use canonical_native_streams::selection_probe::SelectionReplyProbe;
 #[cfg(feature = "test-support")]
@@ -497,6 +497,15 @@ impl Service {
             runtime.lost_control_marks.arm(count);
         }
         Ok(runtime.lost_control_marks.left())
+    }
+    /// The next device move is carried out and its outcome saved, and its
+    /// owner is told, but the Session's published connections stay
+    /// unsettled until the returned sender is used or dropped.
+    #[cfg(feature = "test-support")]
+    pub fn hold_move_settlement_for_test(&self) -> Result<std::sync::mpsc::Sender<()>> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        let owner = runtime.session_owner.get().ok_or_else(Error::forbidden)?;
+        Ok(owner.hold_next_move_settlement())
     }
     /// How many further handoff switches meet a busy Session model. Zero
     /// after a run proves that each one was really refused and retried.
@@ -1240,6 +1249,31 @@ impl Service {
             receives,
             hold,
         )
+    }
+    /// Keep the watcher of one called phone from looking, or let it look again.
+    #[cfg(feature = "test-support")]
+    pub fn hold_initial_sip_watcher_for_test(&self, id: &str, held: bool) -> Result<()> {
+        self.canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .media
+            .hold_initial_sip_watcher_for_test(
+                &rvoip_core::ids::ConnectionId::from_string(id),
+                held,
+            )
+    }
+    /// Whether the watcher of one called phone is in a turn. After a hold,
+    /// "not looking" means no turn that began before the hold is left.
+    #[cfg(feature = "test-support")]
+    pub fn initial_sip_watcher_looking_for_test(
+        &self,
+        id: &str,
+    ) -> Result<tokio::sync::watch::Receiver<bool>> {
+        self.canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .media
+            .initial_sip_watcher_looking_for_test(&rvoip_core::ids::ConnectionId::from_string(id))
     }
     #[cfg(feature = "test-support")]
     pub fn initial_sip_watcher_turns_for_test(&self, id: &str) -> Result<u64> {

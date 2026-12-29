@@ -44,14 +44,18 @@ async fn refused_media(
             Err(error)
                 if error.kind == sdk::ErrorKind::Deadline
                     && error.certainty == sdk::Certainty::ReadOnly => {}
+            // Authority loss ends the peer: the SDK reports that end as an
+            // authentication refusal. Its other terminal reads stay read-only.
             Err(error)
-                if error.certainty == sdk::Certainty::ReadOnly
-                    && matches!(
-                        error.kind,
-                        sdk::ErrorKind::Authentication
-                            | sdk::ErrorKind::Unsupported
-                            | sdk::ErrorKind::Cancelled
-                    ) =>
+                if (error.kind == sdk::ErrorKind::Authentication
+                    && error.certainty == sdk::Certainty::Refused)
+                    || (error.certainty == sdk::Certainty::ReadOnly
+                        && matches!(
+                            error.kind,
+                            sdk::ErrorKind::Authentication
+                                | sdk::ErrorKind::Unsupported
+                                | sdk::ErrorKind::Cancelled
+                        )) =>
             {
                 // With a new uncancelled request, Cancelled is the owned
                 // SDK peer's closed flag or its terminal media inbox.

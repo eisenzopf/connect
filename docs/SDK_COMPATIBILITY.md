@@ -233,6 +233,23 @@ paths. Python's generic legacy `session` result validator still uses the older
 shape; the remaining facade migration must be handled in G6-060/G6-062/G6-063,
 without a compatibility alias. Schema agreement here is not complete SDK parity.
 
+### A snapshot refused while a change is being saved
+
+A conversation snapshot answered `503 state/session_unavailable` was refused
+only because a change of the same conversation, such as a device move, had not
+been saved yet. The server waits for that save inside the read (250 ms on a
+signed connection, 2 s on plain HTTP). Each SDK then asks the same read again
+at once, at most three times, inside the caller's time limit and without a
+timer of its own.
+
+| SDK | Repeats | Where |
+| --- | --- | --- |
+| Browser | yes | `sdk/typescript/src/browser_sdk.ts` `snapshot`, `unsettledReadRefusal` in `errors.ts` |
+| Rust | yes | `crates/connect-client/src/sdk/snapshot.rs` `read`, used by every `refresh` in `conversations.rs`, `participants.rs`, `sessions.rs`, `connections.rs` and `streams.rs` |
+| Node | through Rust | `node_sdk.ts` (`conversation_refresh`, `participant_refresh`, session `refresh`) and `node_connections.ts` (connection `refresh`, `stream_refresh`) are helper requests, served by `crates/connect-client/src/sdk/helper.rs`, `helper/session.rs` and `helper/connection.rs`, which call the Rust `refresh` |
+| Python | through Rust | `connect_sdk/client.py` (`conversation_refresh`, `participant_refresh`), `sdk_sessions.py` and `sdk_connections.py` (`refresh`) are the same helper requests |
+| Plain HTTP reads | no | the server's own wait is 2 s there; a refusal after it is returned to the caller |
+
 Events preserve original actor, source, audience and scoped IDs with audience-bound resumable cursors. Specialized incoming invitation events carry public Session handles; kind-specific payload validation follows the current protocol event models and shared event matrix. Advanced/extension payload data remains JSON. Notifications are hints. Actions use
 current snapshots/status and authority, not cached presence, caller ID or a
 notification. Cursor loss/refusal and resubscription are explicit. Closed or

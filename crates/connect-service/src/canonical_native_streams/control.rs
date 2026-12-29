@@ -283,9 +283,7 @@ impl Armed {
             .status(&query(&self.prepared.intent().operation_id))?;
         match result.state {
             OperationState::Cancelled | OperationState::Failed => self.slot.no_effect(),
-            OperationState::Completed | OperationState::Unknown => {
-                runtime.end_moves_a_stream_change_outdated()
-            }
+            OperationState::Completed | OperationState::Unknown => runtime.end_outdated_moves(),
             _ => return Err(Error::storage()),
         }
         self.capacity

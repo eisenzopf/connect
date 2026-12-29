@@ -1,10 +1,9 @@
 //! Parsed work arriving after the tool cutoff gets an honest recovery handle.
 #![allow(clippy::unwrap_used)]
-#[path = "support/mcp_fixture.rs"]
+#[path = "support/task_grant_fixture.rs"]
 mod fixture;
 #[path = "support/mcp_client.rs"]
 mod mcp;
-use connect_client::ConnectClient;
 use connect_mcp::{FixedBindingAuth, RunningMcp};
 use connect_protocol::tasks::TaskPermission;
 use futures_util::{stream, StreamExt};
@@ -61,13 +60,7 @@ async fn late_decoded_tool_returns_uncertain_task_handle_and_original_ids_recove
     assert_eq!(result["result"]["_meta"]["connect"]["task_id"], f.task.id);
     assert_eq!(result["result"]["_meta"]["connect"]["reconcile"], true);
     assert!(!result.to_string().contains(f.issued.expose_secret()));
-    let mut peer = ConnectClient::open(f.peer.clone()).await.unwrap();
-    assert!(peer
-        .history(&f.task.conversation_id, None, 100)
-        .await
-        .unwrap()
-        .messages
-        .is_empty());
+    assert!(f.peer_messages().await.is_empty());
     let client = mcp::client_from_grant(listener.address, f.issued.expose_secret()).await;
     let accepted = mcp::call(&client, "connect_send", args.clone()).await;
     assert_eq!(
@@ -83,15 +76,7 @@ async fn late_decoded_tool_returns_uncertain_task_handle_and_original_ids_recove
         mcp::success(mcp::call(&client, "connect_send", args).await),
         outcome
     );
-    assert_eq!(
-        peer.history(&f.task.conversation_id, None, 100)
-            .await
-            .unwrap()
-            .messages
-            .len(),
-        1
-    );
-    peer.close().await;
+    assert_eq!(f.peer_messages().await.len(), 1);
     client.cancel().await.unwrap();
     listener.shutdown().await.unwrap();
     f.close().await;

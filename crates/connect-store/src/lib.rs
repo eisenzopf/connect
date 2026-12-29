@@ -72,8 +72,9 @@ pub use transitions::provider_sessions::{
     ProviderIncomingVoiceResolutionPreparation, ProviderIncomingVoiceResolutionResult,
     ProviderSessionVoiceAction, ProviderSessionVoiceCapture, ProviderSessionVoiceDispatch,
     ProviderSessionVoiceOrigin, ProviderSessionVoicePolicy, ProviderSessionVoiceView,
-    ProviderSessionVoiceWorker, ProviderVoiceImport, ProviderVoiceIngressPolicy, ProviderVoiceScan,
-    ProviderVoiceScanCapture,
+    ProviderSessionVoiceWorker, ProviderVoiceImport, ProviderVoiceIngressPolicy,
+    ProviderVoiceReach, ProviderVoiceScan, ProviderVoiceScanCapture, PROVIDER_VOICE_LAG_MS,
+    PROVIDER_VOICE_LOOK_BACK_MS, PROVIDER_VOICE_SAVE_SPAN_MS,
 };
 pub use transitions::{
     CleanupSettlement, ConsultationEndApplied, ConsultationEndAttempt, EvidenceSource,
@@ -219,7 +220,7 @@ pub use endpoint_directory::{EndpointDirectory, VerifiedEndpoint};
 pub use runtime_membership::{
     AssistantGroup, AssistantJoin, CancelledConsultation, ConfirmedControl, ConfirmedHandoff,
     ConfirmedTopology, MovementPublication, RuntimeCodecPolicy, RuntimeInvitation, RuntimeRoster,
-    RuntimeRosterMember, RuntimeTelephoneRole,
+    RuntimeRosterMember, RuntimeTelephoneRole, SessionSources,
 };
 pub use session_control::ending::RuntimeSessionEnd;
 #[cfg(feature = "test-support")]
@@ -241,7 +242,7 @@ mod session_lifecycle;
 mod session_media;
 pub use session_media::{
     RuntimeConversationClose, RuntimeReplacementAdmission, RuntimeSessionMedia,
-    RuntimeSessionStatus, RuntimeTelephoneFlow,
+    RuntimeSessionStatus, RuntimeTelephoneFlow, RuntimeTelephoneRights,
 };
 mod session_participant_lifecycle;
 mod session_reconnect;
@@ -285,7 +286,8 @@ pub use identity::{Actor, IssuedCredential, RuntimeHttpCredential, Scope};
 pub use recovery::schema_fixture::SchemaStep;
 pub use recovery::{Snapshot, SnapshotBlob};
 pub use sessions::{
-    MediaBindingLifetime, MediaProjectionLifetime, RoutedInboundSession, VapiSessionRoute,
+    IncomingCallName, MediaBindingLifetime, MediaProjectionLifetime, RoutedInboundSession,
+    RuntimeRoutedAdmission, VapiSessionRoute,
 };
 pub use sip_legs::{SipConnectionEnd, SipLegAction, SipLegJob};
 pub use tasks::{
@@ -1320,25 +1322,42 @@ pub fn fault_point(stage: &str, request_id: &str) {
 mod tests {
     use super::*;
     use connect_protocol::{Operation, Outcome};
-    #[test]
-    fn actual_sqlite_full_rolls_back_without_acceptance() {
-        let dir = tempfile::tempdir().unwrap();
-        let store =
-            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
-                .unwrap();
-        assert_sqlite_full_rolls_back_without_acceptance(&store);
+    fn wait<T>(pending: impl std::future::Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(pending)
     }
 
-    #[test]
-    fn ephemeral_sqlite_full_rolls_back_without_acceptance() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("memory.sqlite3");
-        let owner = Store::acquire_ephemeral_ownership(&path).unwrap();
-        let store = Store::initialize_ephemeral(&path, Limits::default(), &owner).unwrap();
-        assert_sqlite_full_rolls_back_without_acceptance(&store);
+    fn send(store: &Store, key: &str, conversation: &str, request: &str) -> Result<Outcome> {
+        store.execute(
+            key,
+            &Operation::Send {
+                request_id: request.into(),
+                conversation_id: conversation.into(),
+                message: connect_protocol::messages::MessageDraft::text_all("x".repeat(16_384)),
+            },
+        )
     }
 
-    fn assert_sqlite_full_rolls_back_without_acceptance(store: &Store) {
+    fn history(store: &Store, key: &str, conversation: &str) -> usize {
+        match store
+            .execute(
+                key,
+                &Operation::History {
+                    conversation_id: conversation.into(),
+                    after: None,
+                    limit: 10,
+                },
+            )
+            .unwrap()
+        {
+            Outcome::History { messages, .. } => messages.len(),
+            _ => panic!("history"),
+        }
+    }
+
+    fn conversation(store: &Store) -> (String, String) {
         let app = store.create_identity("app").unwrap();
         let key = store.issue(&app.id, Scope::operator(), now() + 60).unwrap();
         let id = match store
@@ -1354,35 +1373,120 @@ mod tests {
             Outcome::Conversation(c) => c.id,
             _ => panic!("create"),
         };
+        (key.id, id)
+    }
+
+    /// The file cannot grow by one page for either connection that writes
+    /// it: the Store's own, which records a send, and the journal writer's.
+    /// A page limit is per connection, and a file keeps pages it has freed,
+    /// so the Store's connection also uses up every free page first.
+    fn fill(store: &Store) -> (i64, i64) {
+        let writer = store.test_writer().unwrap();
+        let writer_limit = wait(writer.write(|tx| tx.fault_file_is_full()))
+            .unwrap()
+            .value;
+        let c = store.connection().unwrap();
+        let limit: i64 = c
+            .pragma_query_value(None, "max_page_count", |r| r.get(0))
+            .unwrap();
+        let pages: i64 = c
+            .pragma_query_value(None, "page_count", |r| r.get(0))
+            .unwrap();
+        c.pragma_update(None, "max_page_count", pages).unwrap();
+        let free: i64 = c
+            .pragma_query_value(None, "freelist_count", |r| r.get(0))
+            .unwrap();
+        let made = c.execute_batch("CREATE TABLE fault_fill(b BLOB)");
+        let mut filled = 0;
+        while c
+            .execute("INSERT INTO fault_fill VALUES(zeroblob(3000))", [])
+            .is_ok()
         {
-            let c = store.connection().unwrap();
-            let pages: u32 = c
-                .pragma_query_value(None, "page_count", |r| r.get(0))
-                .unwrap();
-            c.pragma_update(None, "max_page_count", pages).unwrap();
+            filled += 1;
         }
-        let send = Operation::Send {
-            request_id: "full".into(),
-            conversation_id: id,
-            message: connect_protocol::messages::MessageDraft::text_all("x".repeat(16_384)),
-        };
+        assert!(made.is_ok() == (free > 0) && filled <= 2 * free);
+        (limit, writer_limit)
+    }
+
+    fn room(store: &Store, (limit, writer_limit): (i64, i64)) {
+        let writer = store.test_writer().unwrap();
+        wait(writer.write(move |tx| tx.fault_file_has_room(writer_limit))).unwrap();
+        let c = store.connection().unwrap();
+        c.pragma_update(None, "max_page_count", limit).unwrap();
+        let _ = c.execute_batch("DROP TABLE IF EXISTS fault_fill");
+    }
+
+    fn assert_full_send_is_refused_then_accepted_with_room(
+        store: &Store,
+        key: &str,
+        conversation: &str,
+    ) {
+        let limits = fill(store);
         assert_eq!(
-            store.execute(&key.id, &send).unwrap_err().code,
+            send(store, key, conversation, "full").unwrap_err().code,
             "storage-unavailable"
         );
-        let c = store.connection().unwrap();
-        for (table, expected) in [
-            ("messages", 0),
-            ("journal", 1),
-            ("operation_control_receipts", 1),
-        ] {
-            assert_eq!(
-                c.query_row::<i64, _, _>(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r
-                    .get(0))
-                    .unwrap(),
-                expected
-            );
-        }
+        assert_eq!(history(store, key, conversation), 0);
+        room(store, limits);
+        assert!(matches!(
+            send(store, key, conversation, "room").unwrap(),
+            Outcome::Accepted { .. }
+        ));
+        assert_eq!(history(store, key, conversation), 1);
+    }
+
+    #[test]
+    fn actual_sqlite_full_rolls_back_without_acceptance() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sqlite3");
+        let store = Store::initialize_owned_for_test(&path, Limits::default()).unwrap();
+        let (key, conversation) = conversation(&store);
+        let limits = fill(&store);
+        assert_eq!(
+            send(&store, &key, &conversation, "full").unwrap_err().code,
+            "storage-unavailable"
+        );
+        assert_eq!(history(&store, &key, &conversation), 0);
+        // Nothing is sent between lifting the limit and the restart.
+        room(&store, limits);
+        drop(store);
+        // A restart finds no message of the refused send.
+        let store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+        assert_eq!(history(&store, &key, &conversation), 0);
+        assert_full_send_is_refused_then_accepted_with_room(&store, &key, &conversation);
+        drop(store);
+        let store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+        assert_eq!(history(&store, &key, &conversation), 1);
+    }
+
+    #[test]
+    fn ephemeral_sqlite_full_rolls_back_without_acceptance() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory.sqlite3");
+        let owner = Store::acquire_ephemeral_ownership(&path).unwrap();
+        let store = Store::initialize_ephemeral(&path, Limits::default(), &owner).unwrap();
+        let lease = store.claim_ephemeral_journal().unwrap();
+        let uri = lease.uri().to_owned();
+        let writer = connect_durable::Durable::open_ephemeral(
+            &uri,
+            connect_durable::Config {
+                installation_id: [4; 16],
+                id_secret: [3; 32],
+                transition_journal: Some(
+                    store
+                        .session_capacity(crate::runtime_transition_journal())
+                        .unwrap(),
+                ),
+                ..Default::default()
+            },
+            lease,
+        )
+        .unwrap();
+        store
+            .own_connector_journal(std::sync::Arc::new(writer))
+            .unwrap();
+        let (key, conversation) = conversation(&store);
+        assert_full_send_is_refused_then_accepted_with_room(&store, &key, &conversation);
     }
 }
 

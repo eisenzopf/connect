@@ -152,6 +152,12 @@ impl RuntimeSessionMedia for SessionRuntime {
                 if live.terminal {
                     return Err(Error::forbidden());
                 }
+                match flow.rights {
+                    Some(rights) => live
+                        .telephone_rights
+                        .insert(flow.runtime_connection_id.clone(), rights),
+                    None => live.telephone_rights.remove(&flow.runtime_connection_id),
+                };
                 live.record_flow(
                     flow.runtime_connection_id,
                     Arc::new(Flow {

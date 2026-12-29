@@ -70,6 +70,21 @@ pub(super) struct Snapshot {
     generation: u64,
     /// The server ended this Session itself and every connection is gone.
     failed: bool,
+    /// The rights of every called phone among `flows`.
+    rights: Vec<Arc<dyn connect_store::RuntimeTelephoneRights>>,
+    /// Every called phone among `flows` held its rights when the owner
+    /// looked, in that same turn. A Session does not start beside a phone
+    /// whose rights are withdrawn or unknown, whoever else has noticed.
+    rights_stand: bool,
+}
+
+/// One wait for the next publication of a called phone's rights. It ends
+/// with the Session's record of that phone.
+pub(super) struct RightsWait(tokio::task::AbortHandle);
+impl Drop for RightsWait {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 fn capabilities(flows: &[Arc<Flow>]) -> Value {
@@ -284,7 +299,7 @@ impl Snapshot {
                 && matches!(view.state.as_str(), "accepted" | "ready"),
             event_binding_matches_fact_binding: members.len() == self.accepted.len()
                 && !self.flows.is_empty(),
-            fact_all_accepted_ready: accepted_ready,
+            fact_all_accepted_ready: accepted_ready && self.rights_stand,
             ..Default::default()
         };
         if let Ok((_, row)) = step(
@@ -421,6 +436,8 @@ impl Writer {
                 started: false,
                 generation: 0,
                 failed: s.member_session_failing() && s.can_release(),
+                rights: Vec::new(),
+                rights_stand: true,
             };
             let mut queue = events.lock();
             let live = queue.sessions.get_mut(sid).ok_or(Refusal::Unavailable)?;
@@ -456,6 +473,14 @@ impl Writer {
                             && a.participant == p
                     })
             });
+            live.telephone_rights
+                .retain(|runtime, _| live.flows.contains_key(runtime));
+            if live.telephone_rights.is_empty() || live.started {
+                live.rights_wait = None;
+            }
+            state.rights = live.telephone_rights.values().cloned().collect();
+            // Memory only: no storage, and no lock that a writer can hold.
+            state.rights_stand = state.rights.iter().all(|rights| rights.current());
             state.flows.extend(live.flows.values().cloned());
             state
                 .flows
@@ -502,6 +527,54 @@ impl Writer {
                 .resume_topology(sid, projected.topology_revision, &events.wake);
         }
         Ok(snapshot)
+    }
+
+    /// A start that waits for a called phone's rights is asked again at their
+    /// next publication, refusal or withdrawal: an event, never a timer. A
+    /// phone whose call is given up leaves the record by itself.
+    fn observe_again_when_rights_change(
+        &self,
+        events: &Events,
+        sid: &str,
+        rights: &[Arc<dyn connect_store::RuntimeTelephoneRights>],
+    ) {
+        let mut queue = events.lock();
+        let Some(live) = queue.sessions.get_mut(sid) else {
+            return;
+        };
+        if live
+            .rights_wait
+            .as_ref()
+            .is_some_and(|wait| !wait.0.is_finished())
+        {
+            return;
+        }
+        // Listen first, then read: a publication in between is not missed.
+        let changes: Vec<_> = rights.iter().filter_map(|r| r.changed()).collect();
+        if rights.iter().all(|r| r.current()) {
+            live.rights_wait = None;
+            queue.dirty(sid);
+            events.wake.notify_one();
+            return;
+        }
+        if changes.is_empty() {
+            return;
+        }
+        let delivery = self.delivery.clone();
+        let subject = sid.to_owned();
+        let mut changes = changes;
+        let task = tokio::spawn(async move {
+            std::future::poll_fn(|cx| {
+                if changes.iter_mut().any(|c| c.as_mut().poll(cx).is_ready()) {
+                    std::task::Poll::Ready(())
+                } else {
+                    std::task::Poll::Pending
+                }
+            })
+            .await;
+            delivery.signal(&subject);
+        });
+        live.rights_wait = Some(RightsWait(task.abort_handle()));
     }
 
     pub(crate) async fn reconcile_session(
@@ -590,6 +663,9 @@ impl Writer {
                 .await;
         }
         let mut changes = snapshot.changes(&view, now)?;
+        if !snapshot.started && !snapshot.rights_stand {
+            self.observe_again_when_rights_change(events, sid, &snapshot.rights);
+        }
         let timer = snapshot.timer.as_ref().map(|t| t.at);
         let previous = events
             .lock()
@@ -923,6 +999,8 @@ fn example_appearance() -> (Snapshot, SessionSnapshot) {
         )]),
         actor: 1,
         timer: None,
+        rights: Vec::new(),
+        rights_stand: true,
         flows: vec![Arc::new(Flow {
             replaces: None,
             physical: 1,

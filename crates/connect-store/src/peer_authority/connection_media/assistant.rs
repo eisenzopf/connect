@@ -94,17 +94,150 @@ fn check_route(
         &routing.0,
         store,
     )?;
-    if !matches!(
+    if matches!(
         selected.reason,
         RouteReason::Selected | RouteReason::AttemptAllowed
-    ) || selected.selected.as_ref().map(|s| s.endpoint_id.as_str()) != Some(endpoint_id)
+    ) && selected.selected.as_ref().map(|s| s.endpoint_id.as_str()) == Some(endpoint_id)
     {
-        return Err(Error::new(
+        return Ok(());
+    }
+    let own = selected
+        .candidates
+        .iter()
+        .find(|candidate| candidate.endpoint_id == endpoint_id)
+        .map(|candidate| candidate.reason);
+    // This server is the far end of an Endpoint it hosts, so nothing outside
+    // can observe that Endpoint. Its binding stands for the observation. This
+    // names the one bound Endpoint and makes no other Endpoint eligible.
+    if binding_stands_for_observation(
+        own,
+        selected.selected.is_none(),
+        routing.0.endpoints.assistant_binding(endpoint_id).is_some(),
+    ) {
+        return Ok(());
+    }
+    // "Unconfigured" also names a host without the provider's profile or
+    // secret reference. Only a hosted Endpoint that lacks nothing but a route
+    // is told as not assigned.
+    let endpoints = &routing.0.endpoints;
+    let hosted = endpoints.supports(&EndpointTransport::VapiVoice, &[RouteMedium::Audio])
+        == Some(true)
+        && endpoints.has_secret(
+            &EndpointTransport::VapiVoice,
+            endpoint["secret_ref"].as_str(),
+        )
+        && (!endpoints.restricts_assistants()
+            || endpoints.assistant_binding(endpoint_id).is_some());
+    let (code, message) = route_refusal(own, hosted);
+    Err(Error::new(code, message))
+}
+
+/// The binding replaces one thing only: the observation. `Unknown` is the
+/// reason of a candidate that passed every other check (verification,
+/// capability, profile, secret reference, route, permission and consent are
+/// judged before reachability), so any other reason stays a refusal.
+fn binding_stands_for_observation(
+    own: Option<connect_protocol::routing::RouteReason>,
+    nothing_selected: bool,
+    bound: bool,
+) -> bool {
+    own == Some(connect_protocol::routing::RouteReason::Unknown) && nothing_selected && bound
+}
+
+/// Why the assistant's own Endpoint was not chosen, as a closed word. The
+/// word names the kind of cause and never a right that somebody lacks.
+fn route_refusal(
+    own: Option<connect_protocol::routing::RouteReason>,
+    hosted: bool,
+) -> (&'static str, &'static str) {
+    use connect_protocol::routing::RouteReason::*;
+    match own {
+        Some(Unconfigured) if hosted => (
+            "assistant-not-assigned",
+            "No route gives this Conversation the assistant",
+        ),
+        Some(Unknown | Offline | Busy) => (
+            "reachability-refused",
+            "Connect's reachability policy refused the assistant endpoint before the provider was asked",
+        ),
+        _ => (
             "endpoint-unavailable",
             "Configured assistant endpoint is not currently eligible",
-        ));
+        ),
     }
-    Ok(())
+}
+
+#[cfg(test)]
+mod route_refusal_tests {
+    use super::route_refusal;
+    use connect_protocol::routing::RouteReason::*;
+
+    #[test]
+    fn no_route_and_reachability_have_different_words() {
+        assert_eq!(
+            route_refusal(Some(Unconfigured), true).0,
+            "assistant-not-assigned"
+        );
+        for reason in [Unknown, Offline, Busy] {
+            for hosted in [true, false] {
+                assert_eq!(
+                    route_refusal(Some(reason), hosted).0,
+                    "reachability-refused"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_host_without_the_providers_profile_is_not_told_as_unassigned() {
+        assert_eq!(
+            route_refusal(Some(Unconfigured), false).0,
+            "endpoint-unavailable"
+        );
+    }
+
+    #[test]
+    fn a_binding_replaces_the_observation_and_no_other_prerequisite() {
+        use super::binding_stands_for_observation as stands;
+        assert!(stands(Some(Unknown), true, true));
+        assert!(!stands(Some(Unknown), true, false), "no binding");
+        assert!(!stands(Some(Unknown), false, true), "another choice");
+        for reason in [
+            Selected,
+            AttemptAllowed,
+            Ambiguous,
+            NoEndpoint,
+            Unverified,
+            UnsupportedCapability,
+            Unconfigured,
+            PermissionRequired,
+            ConsentRequired,
+            Offline,
+            Busy,
+            PrerequisitesMissing,
+        ] {
+            assert!(!stands(Some(reason), true, true), "{reason:?}");
+        }
+        assert!(!stands(None, true, true));
+    }
+
+    #[test]
+    fn a_missing_right_is_never_named() {
+        for reason in [
+            None,
+            Some(PermissionRequired),
+            Some(ConsentRequired),
+            Some(Ambiguous),
+            Some(NoEndpoint),
+            Some(Unverified),
+            Some(UnsupportedCapability),
+            Some(PrerequisitesMissing),
+        ] {
+            for hosted in [true, false] {
+                assert_eq!(route_refusal(reason, hosted).0, "endpoint-unavailable");
+            }
+        }
+    }
 }
 
 struct Facts {

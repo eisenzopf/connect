@@ -21,9 +21,10 @@ fn task_dispatch_uses_its_selected_purpose_for_owner_and_invocation() {
         assert!(f.store.claim_provider_job().unwrap().is_some());
         assert_eq!(
             decision(&f),
+            // No refusal is recorded, and the claim names the selected grant.
             (
                 "sending".into(),
-                Some("allowed".into()),
+                None,
                 Some("reviewed:selected".into())
             )
         );
@@ -126,22 +127,22 @@ fn removal_and_stale_lease_cannot_fall_back_to_another_eligible_purpose() {
         match unavailable {
             0 => f.store.expire_sms_authorities().unwrap(),
             1 => refresh(&f, 2, false),
-            _ => {
-                f.store
-                    .connection()
-                    .unwrap()
-                    .execute(
-                        "UPDATE sms_grants SET expires_at=?1 WHERE id='selected'",
-                        [f.now],
-                    )
-                    .unwrap();
-            }
+            _ => (),
+        }
+        // The third case: the selected grant's own time has passed. Saved
+        // evidence cannot be changed, so the claim is made after its expiry.
+        // The source's lease (90 seconds) is renewed at that later time with
+        // the same evidence, so the grant's expiry is the only thing passed.
+        let late = (unavailable == 2).then(|| crate::test_clock::Clock::at(f.now + 120));
+        if unavailable == 2 {
+            refresh(&f, 1, true);
         }
         assert!(f.store.claim_provider_job().unwrap().is_none());
         assert_eq!(
             decision(&f).1.as_deref(),
             Some("task-sms-enrollment-unavailable")
         );
+        drop(late);
         // SMS unavailability is not revocation of task history/native authority.
         assert!(f
             .run(&TaskRequest::new(TaskCommand::Recall {
@@ -277,7 +278,10 @@ fn sms_storage_failure_preserves_pending_job_without_dispatch_ack() {
     f.store
         .connection()
         .unwrap()
-        .execute_batch("DROP TABLE sms_grants")
+        .execute_batch(
+            "CREATE TRIGGER test_fault BEFORE INSERT ON durable_journal_facts
+             BEGIN SELECT RAISE(ABORT,'test fault'); END;",
+        )
         .unwrap();
     assert_eq!(
         f.store.claim_provider_job().unwrap_err().code,

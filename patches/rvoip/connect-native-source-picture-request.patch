@@ -1,0 +1,259 @@
+diff --git a/crates/uctp/rvoip-uctp/src/staged_media/video_feedback.rs b/crates/uctp/rvoip-uctp/src/staged_media/video_feedback.rs
+index e754d07..6626958 100644
+--- a/crates/uctp/rvoip-uctp/src/staged_media/video_feedback.rs
++++ b/crates/uctp/rvoip-uctp/src/staged_media/video_feedback.rs
+@@ -443,6 +443,32 @@ impl Endpoint {
+         result.map(|()|DispatchOutcome::Sent)
+     }
+ }
++/// The picture request of one native video source, for a receiver that another
++/// adapter serves. It carries no permission: Core's feedback admission stays
++/// held around the call. The request names only the source's own handle,
++/// picture and epoch, under the source's one rate limit, and never waits.
++struct SourcePicture(std::sync::Weak<Endpoint>);
++#[async_trait]
++impl rvoip_core::staged_streams::video_feedback_endpoint::VideoFeedbackEndpoint for SourcePicture {
++    async fn request_picture(&self, source_ssrc: u32) -> ControlResult<()> {
++        self.0
++            .upgrade()
++            .ok_or(StreamControlError::Cancelled)?
++            .dispatch(source_ssrc)
++    }
++}
++impl Endpoint {
++    /// Give this source Port the means to ask its own publisher for a picture.
++    pub(super) fn install_source_picture(
++        self: &Arc<Self>,
++        port: &AdapterMediaPort,
++    ) -> ControlResult<()> {
++        if !self.binding.source_ready || port.video_feedback().is_some() {
++            return Ok(());
++        }
++        port.install_video_feedback(Arc::new(SourcePicture(Arc::downgrade(self))))
++    }
++}
+ #[cfg(feature = "test-support")]
+ impl Endpoint {
+     pub(super) fn diagnostic_snapshot(&self) -> Option<video_diagnostic::Snapshot> {
+diff --git a/crates/uctp/rvoip-uctp/src/staged_media.rs b/crates/uctp/rvoip-uctp/src/staged_media.rs
+index e1ef8f9..c9a604b 100644
+--- a/crates/uctp/rvoip-uctp/src/staged_media.rs
++++ b/crates/uctp/rvoip-uctp/src/staged_media.rs
+@@ -611,6 +611,12 @@ impl Drop for OriginalNativeIngress {
+ }
+ impl CheckedMediaIngress for PortIngress {
+     fn original_video_source_incarnation(&self)->Option<u128> {self.clock.binding_incarnation()}
++    #[cfg(feature = "test-support")]
++    fn source_picture_for_test(
++        &self,
++    ) -> Option<Arc<dyn rvoip_core::staged_streams::video_feedback_endpoint::VideoFeedbackEndpoint>> {
++        self.port.upgrade()?.video_feedback().cloned()
++    }
+     fn retain_rtp_observed(
+         self: Arc<Self>,frame:MediaFrame,ssrc:u32,datagram_bytes:usize,sequence:u32,received_at:std::time::Instant,
+     )->Result<Option<Box<dyn crate::substrate::peer_media_router::PendingNativeIngress>>,()> {
+@@ -1565,6 +1571,9 @@ impl StagedRtpMedia {
+                 .feedback
+                 .lock()
+                 .unwrap_or_else(|p| p.into_inner()) = feedback.clone();
++            if let Some(feedback) = &feedback {
++                feedback.install_source_picture(&port)?;
++            }
+             #[cfg(feature = "test-support")]
+             let core_video_boundary = port.video_boundary_observation_for_test();
+             #[cfg(feature = "test-support")]
+diff --git a/crates/uctp/rvoip-uctp/src/substrate/peer_media_router.rs b/crates/uctp/rvoip-uctp/src/substrate/peer_media_router.rs
+index 9b59714..da9669a 100644
+--- a/crates/uctp/rvoip-uctp/src/substrate/peer_media_router.rs
++++ b/crates/uctp/rvoip-uctp/src/substrate/peer_media_router.rs
+@@ -44,6 +44,14 @@ pub trait CheckedMediaIngress: Send + Sync {
+         self.retain_rtp_observed(frame,ssrc,datagram_bytes,sequence,received_at)
+     }
+ 
++    /// The picture endpoint installed on this stream's source Port, for a
++    /// test to ask the way a receiver on another adapter does.
++    #[cfg(feature = "test-support")]
++    fn source_picture_for_test(
++        &self,
++    ) -> Option<Arc<dyn rvoip_core::staged_streams::video_feedback_endpoint::VideoFeedbackEndpoint>> {
++        None
++    }
+     fn try_send(&self, frame: MediaFrame) -> Result<(), mpsc::error::TrySendError<MediaFrame>>;
+     fn try_send_rtp(
+         &self,
+diff --git a/crates/uctp/rvoip-uctp/src/v2/native_media.rs b/crates/uctp/rvoip-uctp/src/v2/native_media.rs
+index c22a7cf..3863073 100644
+--- a/crates/uctp/rvoip-uctp/src/v2/native_media.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/native_media.rs
+@@ -175,6 +175,17 @@ impl NativePeerMedia {
+             && !self.io.is_closed()
+             && !self.router.is_shutdown()
+     }
++    /// The picture endpoint of the video source with this physical handle.
++    #[cfg(feature = "test-support")]
++    pub fn source_picture_for_test(
++        &self,
++        handle: u16,
++    ) -> Option<Arc<dyn rvoip_core::staged_streams::video_feedback_endpoint::VideoFeedbackEndpoint>> {
++        match self.router.lookup(NonZeroU16::new(handle)?)?.ingress() {
++            PeerMediaIngress::Checked(ingress) => ingress.source_picture_for_test(),
++            PeerMediaIngress::Channel(_) => None,
++        }
++    }
+     pub fn snapshot(&self) -> NativeMediaSnapshot {
+         NativeMediaSnapshot {
+             reader_claimed: self.claimed.load(Ordering::Acquire),
+diff --git a/crates/uctp/rvoip-uctp/tests/support/canonical_media/video_feedback.rs b/crates/uctp/rvoip-uctp/tests/support/canonical_media/video_feedback.rs
+index 9428e1b..7b0c1df 100644
+--- a/crates/uctp/rvoip-uctp/tests/support/canonical_media/video_feedback.rs
++++ b/crates/uctp/rvoip-uctp/tests/support/canonical_media/video_feedback.rs
+@@ -304,3 +304,71 @@ async fn native_duplex_rtp_sender_report_and_compound_feedback_share_original_wi
+     assert_eq!(a.controller.shutdown(deadline()).await,0);rejected(&n,&b,&request(bh,epoch,51)).await;
+     assert_eq!(b.controller.shutdown(deadline()).await,0);n.stop().await;
+ }
++
++/// A receiver that another adapter serves asks through the source's own Port.
++#[cfg(feature = "test-support")]
++#[tokio::test]
++async fn a_native_video_source_is_asked_for_a_picture_through_its_port() {
++    let mut n = Network::new("quic").await;
++    let a = n.configure(0).await;
++    let b = n.configure(1).await;
++    let notices = Arc::new(Notices::default());
++    for leg in [&a, &b] {
++        *leg.readiness.feedback.lock().unwrap() = Some(notices.clone());
++        n.start(leg, &[Medium::Audio, Medium::Video]).await;
++    }
++    select(&n, &a, &b).await;
++    let ah = binding(&a, Medium::Video).stream_local_id;
++    let mut input = a
++        .controller
++        .take_ingress(&desired(Medium::Video).logical_id)
++        .unwrap();
++    send(&n.wire, source_video(ah, 1, 7));
++    packet(&mut input)
++        .await
++        .try_forward_to(&b.controller, &desired(Medium::Video).logical_id)
++        .unwrap();
++    let _ = received(&n.wire).await;
++    notices.announced(ah, true).await;
++    let publisher = notices.latest(ah, true);
++    let endpoint = a
++        .media
++        .source_picture_for_test(ah)
++        .expect("a native video source Port has a picture endpoint");
++    // Another camera's picture is never asked of this source, and nothing is sent.
++    assert!(matches!(
++        endpoint.request_picture(8).await,
++        Err(StreamControlError::Authority)
++    ));
++    endpoint.request_picture(7).await.unwrap();
++    let first = feedback(&n).await;
++    // The request names the source's own handle, picture and epoch, nothing of the asker.
++    assert_eq!(first.stream_local_id, ah);
++    assert_eq!(first.media_ssrc, 7);
++    assert_eq!(first.activation_epoch, publisher.epoch);
++    assert_eq!(first.sender_ssrc, 1);
++    assert_eq!(first.seq, 0);
++    // One limit for the source: a second request at once queues nothing.
++    assert!(matches!(
++        endpoint.request_picture(7).await,
++        Err(StreamControlError::Backpressure)
++    ));
++    tokio::time::sleep(Duration::from_millis(110)).await;
++    endpoint.request_picture(7).await.unwrap();
++    assert_eq!(feedback(&n).await.seq, 1);
++    // A source that changed its picture stream is not asked for the old one.
++    send(&n.wire, source_video(ah, 2, 19));
++    let _ = packet(&mut input).await;
++    core_fixture::until(|| notices.latest(ah, true).ssrc == 19).await;
++    tokio::time::sleep(Duration::from_millis(110)).await;
++    assert!(matches!(
++        endpoint.request_picture(7).await,
++        Err(StreamControlError::Authority)
++    ));
++    endpoint.request_picture(19).await.unwrap();
++    let changed = feedback(&n).await;
++    assert_eq!(changed.media_ssrc, 19);
++    assert_eq!(changed.activation_epoch, notices.latest(ah, true).epoch);
++    assert_eq!(changed.seq, 2);
++    n.stop().await;
++}
+diff --git a/crates/webrtc/rvoip-webrtc/src/canonical/media.rs b/crates/webrtc/rvoip-webrtc/src/canonical/media.rs
+index be5a13d..0942d3b 100644
+--- a/crates/webrtc/rvoip-webrtc/src/canonical/media.rs
++++ b/crates/webrtc/rvoip-webrtc/src/canonical/media.rs
+@@ -1607,7 +1607,7 @@ async fn picture_feedback(
+             let forward = pictures.request_from_source(until, request.as_ref());
+             let attempt = tokio::select! {biased; _=stop.cancelled()=>return Ok(()), result=tokio::time::timeout_at(until, forward)=>result};
+             match attempt {
+-                Ok(PictureAttempt::Invoked) | Err(_) => break,
++                Ok(PictureAttempt::Invoked | PictureAttempt::Refused) | Err(_) => break,
+                 Ok(PictureAttempt::NotSubmitted) => {
+                     if !repeated {
+                         unsent = Some(request);
+diff --git a/crates/webrtc/rvoip-webrtc/src/media/core_video/picture_tests.rs b/crates/webrtc/rvoip-webrtc/src/media/core_video/picture_tests.rs
+index 416b540..cab23aa 100644
+--- a/crates/webrtc/rvoip-webrtc/src/media/core_video/picture_tests.rs
++++ b/crates/webrtc/rvoip-webrtc/src/media/core_video/picture_tests.rs
+@@ -1043,8 +1043,8 @@ async fn nack_identity_cannot_select_foreign_or_previous_source_and_rechecks_aut
+     assert!(foreign && unsent && no_feedback_stale && ordinary_unchanged && stale && bound == 1);
+     assert!(!invoked.load(Ordering::SeqCst));
+     assert!(matches!(queue_full, PictureAttempt::NotSubmitted));
+-    assert!(matches!(refused_for_good, PictureAttempt::Invoked));
+-    assert!(matches!(unanswered, PictureAttempt::Invoked));
++    assert!(matches!(refused_for_good, PictureAttempt::Refused));
++    assert!(matches!(unanswered, PictureAttempt::Refused));
+     assert!(matches!(refused, PictureAttempt::MetadataRefused));
+     assert!(matches!(
+         no_feedback_old_request,
+diff --git a/crates/webrtc/rvoip-webrtc/src/media/core_video.rs b/crates/webrtc/rvoip-webrtc/src/media/core_video.rs
+index bdbab1a..ce37aec 100644
+--- a/crates/webrtc/rvoip-webrtc/src/media/core_video.rs
++++ b/crates/webrtc/rvoip-webrtc/src/media/core_video.rs
+@@ -511,7 +511,10 @@ pub(crate) enum PictureAttempt {
+     MetadataRefused,
+     /// The source's queue refused the request, so nothing was sent.
+     NotSubmitted,
+-    /// The source was asked, refused for good, or its answer was lost.
++    /// The source refused for good, or its answer was never seen. Nothing is
++    /// known to have been sent, and the request is not repeated.
++    Refused,
++    /// The source accepted the request.
+     Invoked,
+ }
+ impl PictureRequests {
+@@ -690,7 +693,8 @@ impl PictureRequests {
+         let state = self.state.clone();
+         let invoked = AtomicBool::new(false);
+         let refused = AtomicBool::new(false);
+-        let (started, unsent) = (&invoked, &refused);
++        let accepted = AtomicBool::new(false);
++        let (started, unsent, sent) = (&invoked, &refused, &accepted);
+         let _result = route
+             .dispatch_current(until, move |port, descriptor| async move {
+                 if let Some(key) = key {
+@@ -715,16 +719,20 @@ impl PictureRequests {
+                 }
+                 started.store(true, Ordering::Release);
+                 let result = send(port, source.origin, source.ssrc).await;
+-                if matches!(result, Err(StreamControlError::Backpressure)) {
+-                    unsent.store(true, Ordering::Release);
++                match &result {
++                    Ok(()) => sent.store(true, Ordering::Release),
++                    Err(StreamControlError::Backpressure) => unsent.store(true, Ordering::Release),
++                    Err(_) => {}
+                 }
+                 result
+             })
+             .await;
+         if refused.load(Ordering::Acquire) {
+             PictureAttempt::NotSubmitted
+-        } else if invoked.load(Ordering::Acquire) {
++        } else if accepted.load(Ordering::Acquire) {
+             PictureAttempt::Invoked
++        } else if invoked.load(Ordering::Acquire) {
++            PictureAttempt::Refused
+         } else {
+             PictureAttempt::MetadataRefused
+         }

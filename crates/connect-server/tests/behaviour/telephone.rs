@@ -23,10 +23,19 @@ mod replace_harness;
 mod sip_harness;
 #[path = "telephone_after_move.rs"]
 mod telephone_after_move;
+#[path = "telephone_before_switch.rs"]
+mod telephone_before_switch;
+#[path = "telephone_handoff_support.rs"]
+mod telephone_handoff_support;
 #[path = "telephone_membership.rs"]
 mod telephone_membership;
+#[path = "telephone_shared.rs"]
+mod telephone_shared;
+#[path = "telephone_switch_control.rs"]
+mod telephone_switch_control;
 use replace_harness::*;
 use sip_harness::*;
+use telephone_shared::*;
 
 use connect_client::canonical::{CanonicalClient, CanonicalClientConfig, CommandScope};
 use connect_protocol::events::SnapshotItem;
@@ -40,372 +49,6 @@ use rvoip_uctp::v2::{
 use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::time::Instant;
-
-const REPLACE_OPS: &[&str] = &["connection.replace", "operation.cancel", "connection.end"];
-const ELSEWHERE: &str = "elsewhere-device";
-const TERMINAL: &[&str] = &[
-    "completed",
-    "failed",
-    "cancelled",
-    "unknown",
-    "expired",
-    "rejected",
-];
-
-fn terminal(state: &str) -> bool {
-    TERMINAL.contains(&state)
-}
-
-fn payload(kind: &str, value: Value) -> Payload {
-    serde_json::from_value(json!({"type":kind,"payload":value})).unwrap()
-}
-
-fn observe(label: &str, value: impl std::fmt::Display) {
-    eprintln!("CONTRACT-OBSERVATION {label} {value}");
-}
-
-/// A transfer of the owner's native device to the phone, driven through the
-/// public HTTP controller.
-struct Transfer {
-    controller: Controller,
-    command: TransitionCommand,
-    reader: CanonicalClientConfig,
-}
-
-async fn start_transfer(host: &Host, call: &Call, route: &PhoneRoute, id: &str) -> Transfer {
-    let (reader, _) = host.device(&host.owner.identity_id, &format!("{id}-reader"), &[]);
-    let revision = topology_revision(&reader, &call.cid).await;
-    let command = replace_command(id, &call.cid, revision, &route.endpoint);
-    let mut controller = Controller::open(host, REPLACE_OPS).await;
-    let root = controller.http.transition(command.clone()).await.unwrap();
-    assert_eq!(root.operation_id.as_str(), id);
-    Transfer {
-        controller,
-        command,
-        reader,
-    }
-}
-
-/// An unrelated call of the remote party on the same host, with one device
-/// connected to it.
-async fn another_call(host: &Host) -> CanonicalClient {
-    use connect_client::session_control::{Action, Request};
-    const OTHER: &str = "elsewhere-session";
-    let identity = host
-        .server()
-        .store
-        .create_identity("behaviour-elsewhere")
-        .unwrap()
-        .id;
-    let (config, _) = host.device(&identity, "elsewhere", &[]);
-    let mut client = CanonicalClient::open(config).await.unwrap();
-    let mut input = connect_client::conversations::CreateRequest::persistent(vec![host
-        .peer
-        .identity_id
-        .clone()]);
-    input.tenant_id = Some(TENANT.into());
-    let room = client
-        .create_conversation("elsewhere-room", input)
-        .await
-        .unwrap();
-    let peer = room
-        .participants
-        .iter()
-        .find(|p| p.identity_id == host.peer.identity_id)
-        .unwrap()
-        .participant_id
-        .clone();
-    let media = json!({"audio":["g.711-mu"]});
-    let command = |operation: &str, revision, action| Request {
-        operation_id: operation.into(),
-        conversation_id: room.id.clone(),
-        session_id: OTHER.into(),
-        by_participant: None,
-        expected_revision: revision,
-        action,
-    };
-    client
-        .session_command(command(
-            "elsewhere-invite",
-            None,
-            Action::Invite {
-                participants: vec![peer],
-                medium: "voice".into(),
-                intent: "conference".into(),
-                capabilities: media.clone(),
-            },
-        ))
-        .await
-        .unwrap();
-    let key = host.issue(&host.peer.identity_id, &[]);
-    connect_client::canonical::CanonicalHttpClient::open(host.http_config(&key.token))
-        .await
-        .unwrap()
-        .session_command(command(
-            "elsewhere-accept",
-            Some(0),
-            Action::Accept {
-                capabilities: media,
-            },
-        ))
-        .await
-        .unwrap();
-    // The inviter hears the accept before it offers media.
-    let accepted = receive_control(&mut client).await.unwrap();
-    assert_eq!(accepted.kind(), "session.accept", "{accepted:?}");
-    join_audio_in(
-        &mut client,
-        (&room.id, OTHER),
-        "elsewhere-offer",
-        ELSEWHERE,
-        "elsewhere-voice",
-    )
-    .await;
-    client
-}
-
-/// Transfer to an answering phone and confirm with the right digits; returns
-/// the transfer and the phone's connection ID.
-async fn transfer_to_phone(
-    host: &Host,
-    call: &Call,
-    route: &PhoneRoute,
-    id: &str,
-) -> (Transfer, String) {
-    let mut transfer = start_transfer(host, call, route, id).await;
-    let done = answer_and_confirm(&route.phone, &mut transfer.controller, &transfer.command).await;
-    assert_eq!(
-        state_of(&done),
-        "completed",
-        "{}",
-        serde_json::to_value(&done).unwrap()
-    );
-    let phone = done.result.as_ref().unwrap()["connection_id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert_eq!(
-        connection_state(&transfer.reader, &call.cid, &phone)
-            .await
-            .map(|s| s.0),
-        Some("ready".into())
-    );
-    (transfer, phone)
-}
-
-/// Read the original's status. Today a read can fail with
-/// `storage-unavailable` while telephone work settles; that is recorded as a
-/// contract observation (a status read must not fail) and retried.
-async fn poll_status(controller: &mut Controller, command: &TransitionCommand) -> OperationUpdated {
-    let until = Instant::now() + Duration::from_secs(5);
-    loop {
-        match controller.status(command).await {
-            Ok(current) => return current,
-            Err(error) => {
-                observe(
-                    &format!("status-read-error({})", command.operation_id),
-                    format!("{error:?}"),
-                );
-                assert!(
-                    Instant::now() < until,
-                    "status reads kept failing: {error:?}"
-                );
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        }
-    }
-}
-
-/// The phone talks for `within`, keying `digits` (one per 100 ms) once a
-/// second after the first second, until the original is terminal or time is
-/// up. Returns the last status.
-async fn talk(
-    phone: &Phone,
-    controller: &mut Controller,
-    command: &TransitionCommand,
-    digits: &[&str],
-    within: Duration,
-) -> OperationUpdated {
-    let until = Instant::now() + within;
-    let mut tick = tokio::time::interval(Duration::from_millis(20));
-    let mut frame = 0u64;
-    let mut current = poll_status(controller, command).await;
-    while Instant::now() < until && !terminal(&state_of(&current)) {
-        tick.tick().await;
-        phone.speak().await;
-        frame += 1;
-        let mut sink = [0; 4096];
-        while let Ok(Ok(_)) =
-            tokio::time::timeout(Duration::from_millis(1), phone.media.recv_from(&mut sink)).await
-        {
-        }
-        let slot = (frame % 50) as usize;
-        if frame >= 50 && slot.is_multiple_of(5) && slot / 5 < digits.len() {
-            phone.digit(digits[slot / 5]).await;
-        }
-        if frame.is_multiple_of(10) {
-            current = poll_status(controller, command).await;
-        }
-    }
-    current
-}
-
-/// The original two native devices still talk both ways.
-async fn natives_still_talk(call: &mut Call, what: &str) {
-    assert!(
-        hears(&mut call.remote, &mut call.old).await,
-        "{what}: remote→old"
-    );
-    assert!(
-        hears(&mut call.old, &mut call.remote).await,
-        "{what}: old→remote"
-    );
-}
-
-/// The Session's topology revision, as its members read it.
-async fn session_revision(owner: &mut CanonicalClient, cid: &str) -> u64 {
-    let page = owner
-        .conversation_snapshot(cid, serde_json::from_value(json!({"limit":100})).unwrap())
-        .await
-        .unwrap();
-    page.items
-        .into_iter()
-        .find_map(|item| {
-            match serde_json::from_value::<connect_protocol::events::SnapshotItem>(item).unwrap() {
-                connect_protocol::events::SnapshotItem::Session(s) if s.id == SESSION => {
-                    Some(s.topology_revision)
-                }
-                _ => None,
-            }
-        })
-        .unwrap()
-}
-
-async fn settle(controller: &mut Controller, command: &TransitionCommand) -> OperationUpdated {
-    let until = Instant::now() + Duration::from_secs(25);
-    loop {
-        let current = poll_status(controller, command).await;
-        if terminal(&state_of(&current)) {
-            return current;
-        }
-        assert!(
-            Instant::now() < until,
-            "{} stayed {}",
-            command.operation_id,
-            state_of(&current)
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-}
-
-async fn cancel(controller: &mut Controller, command: &TransitionCommand, id: &str) {
-    let reply = controller
-        .http
-        .request_value(
-            "operation.cancel",
-            json!({"operation_id":command.operation_id}),
-            CommandScope {
-                operation_id: Some(id.into()),
-                ..source_scope(&command.conversation_id)
-            },
-        )
-        .await
-        .unwrap();
-    reply.ack().unwrap();
-    for frame in &reply.frames {
-        observe(
-            &format!("cancel-reply({id}) kind={}", frame.kind()),
-            &frame.original()["payload"],
-        );
-    }
-}
-
-async fn wait_connection(
-    reader: &CanonicalClientConfig,
-    cid: &str,
-    connection: &str,
-    state: &str,
-    within: Duration,
-) -> Option<(String, u64)> {
-    let until = Instant::now() + within;
-    loop {
-        let current = connection_state(reader, cid, connection).await;
-        if current.as_ref().is_some_and(|(s, _)| s == state) || Instant::now() >= until {
-            return current;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
-/// Both native parties reconnect after a restart and talk both ways.
-async fn rejoin(host: &Host, call: Call, tag: &str) {
-    let _ = call.old.client.shutdown().await;
-    let _ = call.remote.client.shutdown().await;
-    let mut old = CanonicalClient::open(host.owner.clone()).await.unwrap();
-    let mut remote = CanonicalClient::open(call.remote_config.clone())
-        .await
-        .unwrap();
-    let (old_conn, remote_conn) = (format!("{tag}-old"), format!("{tag}-remote"));
-    let old_handle = join_audio(
-        &mut old,
-        &call.cid,
-        &format!("{tag}-old-offer"),
-        &old_conn,
-        &format!("{tag}-old-voice"),
-    )
-    .await;
-    let remote_handle = join_audio(
-        &mut remote,
-        &call.cid,
-        &format!("{tag}-remote-offer"),
-        &remote_conn,
-        &format!("{tag}-remote-voice"),
-    )
-    .await;
-    wait_completed(
-        host,
-        &host.owner.credential,
-        &call.cid,
-        &format!("{tag}-old-offer"),
-    )
-    .await;
-    wait_completed(
-        host,
-        &call.remote_config.credential,
-        &call.cid,
-        &format!("{tag}-remote-offer"),
-    )
-    .await;
-    subscribe(
-        &mut old,
-        &call.cid,
-        &old_conn,
-        &format!("{tag}-old-hears"),
-        1,
-        &format!("{tag}-remote-voice"),
-    )
-    .await;
-    subscribe(
-        &mut remote,
-        &call.cid,
-        &remote_conn,
-        &format!("{tag}-remote-hears"),
-        1,
-        &format!("{tag}-old-voice"),
-    )
-    .await;
-    let mut old = Party::new(old, &old_conn, old_handle, 0x6f6c_6403);
-    let mut remote = Party::new(remote, &remote_conn, remote_handle, 0x7265_6d03);
-    assert!(hears(&mut remote, &mut old).await, "rejoined remote→old");
-    assert!(hears(&mut old, &mut remote).await, "rejoined old→remote");
-    let _ = old.client.shutdown().await;
-    let _ = remote.client.shutdown().await;
-}
-
-async fn close(call: Call) {
-    let _ = call.old.client.shutdown().await;
-    let _ = call.remote.client.shutdown().await;
-}
 
 // ---------------------------------------------------------------------------
 // Ending an established phone call
@@ -1741,6 +1384,45 @@ async fn a_person_who_may_not_dial_cannot_move_a_call_to_a_phone() {
     host.finish().await;
 }
 
+/// A call can move to a phone only once its Session has started. Before
+/// that the move is refused and nobody is dialled, so a phone that a person
+/// moved to is never among the connections a Session starts with.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_to_a_phone_before_the_session_has_started_is_refused_and_dials_nobody() {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(false).await).await;
+    let mut call = negotiate_call(&host).await;
+    let mut controller = Controller::open(&host, REPLACE_OPS).await;
+    let before = signed_session(&mut call).await;
+    assert!(
+        matches!(before.state.as_str(), "accepted" | "ready"),
+        "the Session must not have started: {}",
+        before.state
+    );
+    let command = replace_command(
+        "phone-before-start",
+        &call.cid,
+        before.topology_revision,
+        &route.endpoint,
+    );
+    let refused = controller.http.transition(command).await;
+    let Err(connect_client::ClientError::Application(problem)) = refused else {
+        panic!(
+            "a move to a phone was taken before the Session started: {:?}",
+            refused.map(|r| state_of(&r))
+        );
+    };
+    // Which code a refusal for the Session's state carries is not ruled
+    // yet. It is shown, not pinned.
+    eprintln!("a move to a phone before the start is refused as {problem:?}");
+    let after = signed_session(&mut call).await;
+    assert_eq!(after.state, before.state);
+    assert_eq!(after.topology_revision, before.topology_revision);
+    assert_eq!(route.phone.calls(), 0, "nobody may be dialled");
+    close(call).await;
+    host.finish().await;
+}
+
 // ---------------------------------------------------------------------------
 // Restart
 // ---------------------------------------------------------------------------
@@ -2830,4 +2512,58 @@ async fn after_a_hundred_refused_callers_a_move_to_a_phone_still_completes() {
     );
     close(call).await;
     host.finish().await;
+}
+
+/// Ten moves to a phone that hangs up as soon as its answer is acknowledged,
+/// before the move is confirmed. Every move is told "failed" at once, never
+/// "unknown" after a wait, the call goes on, and a server stopped right
+/// afterwards stops cleanly within a second.
+///
+/// The phone's hang-up meets the server's own end of that call at a moment
+/// that differs from round to round (the answer is looked for every 20 ms),
+/// so that several of the ten rounds have the server begin its hang-up while
+/// the phone's BYE is still being taken in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ten_hang_ups_at_the_answer_are_failed_ten_times_and_the_server_stops_within_a_second() {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(true).await).await;
+    let mut call = establish_call(&host).await;
+    let mut told = Vec::new();
+    for round in 0..10usize {
+        let id = format!("hang-up-at-the-answer-{round}");
+        let acks = route.phone.count(Method::Ack);
+        let mut transfer = start_transfer(&host, &call, &route, &id).await;
+        let until = Instant::now() + Duration::from_secs(10);
+        while route.phone.calls() <= round || route.phone.count(Method::Ack) <= acks {
+            assert!(Instant::now() < until, "round {round}: no answered call");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        route.phone.hang_up().await;
+        let hung_up = Instant::now();
+        let done = settle(&mut transfer.controller, &transfer.command).await;
+        told.push((state_of(&done), hung_up.elapsed()));
+    }
+    observe("ten-hang-ups-at-the-answer", format!("told {told:?}"));
+    assert_eq!(route.phone.calls(), 10, "nothing redials by itself");
+    natives_still_talk(&mut call, "after ten hang-ups at the answer").await;
+    close(call).await;
+    let stopping = Instant::now();
+    let stopped = tokio::spawn(async move { host.finish().await }).await;
+    let stop_took = stopping.elapsed();
+    observe(
+        "ten-hang-ups-at-the-answer",
+        format!("clean stop {} after {stop_took:?}", stopped.is_ok()),
+    );
+    for (round, (state, took)) in told.iter().enumerate() {
+        assert_eq!(state, "failed", "round {round} after {took:?}: {told:?}");
+        assert!(
+            *took < Duration::from_secs(1),
+            "round {round} was told after {took:?}: {told:?}"
+        );
+    }
+    assert!(stopped.is_ok(), "the server did not stop cleanly");
+    assert!(
+        stop_took < Duration::from_secs(1),
+        "the stop took {stop_took:?}"
+    );
 }

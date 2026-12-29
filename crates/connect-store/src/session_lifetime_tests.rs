@@ -1,6 +1,5 @@
 #![allow(clippy::unwrap_used)]
-use crate::changed_rows::Changed as _;
-use crate::{AuthorityMode, AuthorityScope, IssuedCredential, Store};
+use crate::{IssuedCredential, Store};
 use connect_protocol::{Limits, Operation, Outcome};
 
 struct Fixture {
@@ -172,18 +171,25 @@ fn lost_membership_unknown_and_storage_failure_never_classify_as_terminal() {
             .code,
         "forbidden"
     );
-    {
-        let scope = AuthorityScope::conversation(&f.conversation, AuthorityMode::Write).unwrap();
-        let writer = f.store.try_acquire_authority(&[scope]).unwrap();
-        f.store
-            .connection_with_authority(&writer)
-            .unwrap()
-            .execute(
-                "UPDATE participants SET active=0 WHERE conversation_id=?1 AND identity_id=?2",
-                rusqlite::params![f.conversation, f.owner],
-            )
-            .changed();
-    }
+    // The owner leaves the Conversation by the ordinary command.
+    let expected_revision = f
+        .store
+        .membership_snapshot(&f.key.id, &f.conversation)
+        .unwrap()
+        .revision;
+    f.store
+        .execute(
+            &f.key.id,
+            &Operation::Membership {
+                request: connect_protocol::membership::MembershipRequest {
+                    operation_id: "leave".into(),
+                    conversation_id: f.conversation.clone(),
+                    expected_revision,
+                    change: connect_protocol::membership::MembershipAction::Leave {},
+                },
+            },
+        )
+        .unwrap();
     assert_eq!(
         f.store
             .authorize_session_lifetime(&f.key.id, &f.session)
@@ -191,18 +197,28 @@ fn lost_membership_unknown_and_storage_failure_never_classify_as_terminal() {
             .code,
         "forbidden"
     );
+    // A Session is no longer read from a table, so no table can be taken
+    // away under this check. What can still be missing is the Session
+    // owner's state: a Store opened again without a Session host has none.
     let g = Fixture::new();
     g.end();
-    g.store
-        .connection()
-        .unwrap()
-        .execute_batch("ALTER TABLE sessions RENAME TO deliberately_unavailable_sessions")
-        .unwrap();
+    let Fixture {
+        _directory,
+        host,
+        store,
+        key,
+        session,
+        ..
+    } = g;
+    let path = store.path().to_path_buf();
+    drop(host);
+    drop(store);
+    let reopened = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     assert_eq!(
-        g.store
-            .authorize_session_lifetime(&g.key.id, &g.session)
+        reopened
+            .authorize_session_lifetime(&key.id, &session)
             .unwrap_err()
             .code,
-        "storage-unavailable"
+        "forbidden"
     );
 }

@@ -155,6 +155,19 @@ pub(super) fn attempt(db: &Connection) -> Option<Attempt> {
     Some(found)
 }
 
+/// Each state this connection was announced in, with its generation.
+pub(super) fn connection_notices(db: &Connection, connection: &str) -> Vec<(String, u64)> {
+    evidence(db)
+        .iter()
+        .map(|row| &row["notice"]["connection"])
+        .filter(|notice| notice["connection_id"] == connection)
+        .map(|notice| {
+            let state = notice["state"].as_str().unwrap().to_owned();
+            (state, notice["generation"].as_u64().unwrap())
+        })
+        .collect()
+}
+
 /// How many phone calls are connected now, and how many answered ones are over.
 pub(super) fn settled(db: &Connection) -> (usize, usize) {
     let mut calls = std::collections::BTreeMap::<String, (bool, bool, bool)>::new();

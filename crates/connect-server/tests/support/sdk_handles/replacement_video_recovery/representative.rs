@@ -2135,19 +2135,27 @@ async fn representative_with_algorithm(
     // Every original and replacement peer uses the selected real key family.
     // This is setup-only: the programme/retirement clocks have not started.
     {
-        let c = rusqlite::Connection::open_with_flags(
-            &f.config.database,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .unwrap();
+        let installation = f.server.store.installation_id().unwrap();
         for config in configs.iter().chain(std::iter::once(&replacement_config)) {
             assert_eq!(config.signing_algorithm, algorithm);
             assert_eq!(config.server_algorithm, algorithm);
-            let enrolled: (String, String, String, u64) = c.query_row(
-                "SELECT identity_id,device_id,algorithm,length(public_key) FROM peer_signing_keys WHERE key_id=?1 AND revoked=0",
-                [&config.signing_key_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            ).unwrap();
+            // The server resolves only a current key that is not revoked.
+            let key = f
+                .server
+                .store
+                .resolve_identity_signing_key(
+                    &config.identity_id,
+                    &installation,
+                    &config.signing_key_id,
+                    &config.signing_algorithm,
+                )
+                .unwrap();
+            let enrolled = (
+                key.identity_id,
+                key.device_id,
+                key.algorithm.as_str().to_owned(),
+                key.public_key.len() as u64,
+            );
             assert_eq!(
                 enrolled,
                 (
@@ -2159,19 +2167,8 @@ async fn representative_with_algorithm(
             );
         }
     }
-    let endpoints = [&configs[0].device_id, &replacement_config.device_id].map(|device| {
-        rusqlite::Connection::open_with_flags(
-            &f.config.database,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .unwrap()
-        .query_row(
-            "SELECT id FROM endpoints WHERE device_id=?1",
-            [device],
-            |r| r.get::<_, String>(0),
-        )
-        .unwrap()
-    });
+    let endpoints = [&configs[0].device_id, &replacement_config.device_id]
+        .map(|device| crate::canonical_native_connections::endpoint_of(&f, device));
     let mut clients = Vec::new();
     for config in &configs {
         clients.push(

@@ -48,7 +48,7 @@ impl Runtime {
     /// whose private preparation that change ended is ended here, in the
     /// turn of the change, instead of waiting for a ready word that can no
     /// longer be accepted.
-    pub(crate) fn end_moves_a_stream_change_outdated(&self) {
+    pub(crate) fn end_outdated_moves(&self) {
         let Some(owner) = self.replacer.get() else {
             return;
         };

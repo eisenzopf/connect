@@ -1,7 +1,10 @@
 """Synthetic trees and result files. No product test runs."""
 
+import importlib.util
 import os
+import re
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -35,6 +38,9 @@ class NamedEvidence(unittest.TestCase):
         (crate / "tests" / "gate9_sample_program.rs").write_text(f"#[test]\nfn {LONG}() {{}}\n#[test]\nfn other_case() {{}}\n")
         (root / "scripts").mkdir()
         (root / "scripts" / "check-sample.py").write_text(checker)
+        (root / "scripts" / "fixtures").mkdir()
+        (root / named_evidence.MUST_RUN).write_text("# none in this sample\n")
+        (root / named_evidence.REQUIRED_BY_NAME).write_text("# none in this sample\n")
         (root / "docs" / "evidence" / "gate-6").mkdir(parents=True)
         (root / "docs" / "evidence" / "gate-6" / "inventory.json").write_text(inventory)
         out = root / "results"
@@ -67,6 +73,233 @@ class NamedEvidence(unittest.TestCase):
         _, failures, _, _ = self.judge(NAMED, results, red(), final=True)
         self.assertEqual(len(failures), 1)
         self.assertIn("never passes the final run", failures[0])
+
+    def required(self, results, listed, exceptions=None):
+        root, read = self.tree("# names nothing", results)
+        (root / named_evidence.REQUIRED_BY_NAME).write_text("# crate, program, test, reason\n" + listed)
+        return named_evidence.judge(str(root), read, exceptions or {}, exact=self.exact, final=True)[:2]
+
+    def test_a_test_required_by_name_must_be_there_once_and_pass_and_takes_no_exception(self):
+        line = f"connect-server\tgate9_sample_program\t{LONG}\treplaces an older test\n"
+        both = f"{LONG}\tpass\nother_case\tpass\n"
+        lines, failures = self.required(both, line)
+        self.assertEqual(failures, [])
+        self.assertTrue(any(l.startswith("REQUIRED TEST") and "\tpass\t" in l for l in lines))
+        self.assertTrue(any(l.startswith("EVIDENCE pass") and LONG in l for l in lines))
+        for results, word in ((f"{LONG}\tfail\nother_case\tpass\n", "\tred\t"),
+                              (f"{LONG}\tignored\nother_case\tpass\n", "ignored, so it did not run"),
+                              ("other_case\tpass\n", "not in the binary's listing"),
+                              (f"a::{LONG}\tpass\nb::{LONG}\tpass\n", "2 tests match"),
+                              (None, "no result file")):
+            _, failures = self.required(results, line)
+            self.assertTrue(any(l.startswith("REQUIRED TEST") and word in l for l in failures), (word, failures))
+        _, failures = self.required(both, "connect-server\tgate9_no_such_program\tsome_test_name\twhy\n")
+        self.assertTrue(any("no such program" in l for l in failures))
+        # No exception excuses it: neither for the test nor for its whole program.
+        _, failures = self.required(f"{LONG}\tfail\nother_case\tpass\n", line, red())
+        self.assertTrue(any("takes no exception" in l for l in failures))
+        _, failures = self.required(f"{LONG}\tignored\nother_case\tpass\n", line, ignored(LONG, "a.log"))
+        self.assertTrue(any("takes no exception" in l for l in failures))
+        whole = {PROGRAM + ("*",): ("not-evidence", "why", "owner", "where", "independent validator; adversarial validator")}
+        _, failures = self.required(both, line, whole)
+        self.assertTrue(any("its program is taken out" in l for l in failures))
+
+    def test_only_the_cells_of_the_required_list_name_a_program_never_its_reason(self):
+        root, read = self.tree("# names nothing", f"{LONG}\tpass\nother_case\tpass\n")
+        tests = root / "crates" / "connect-server" / "tests"
+        (tests / "gate9_other_program.rs").write_text("#[test]\nfn a_case_of_the_other_program_that_nobody_names() {}\n")
+        listed = root / named_evidence.REQUIRED_BY_NAME
+        other = ("connect-server", "gate9_other_program")
+        # A reason that names another program and one of its tests adds nothing.
+        listed.write_text(f"connect-server\tgate9_sample_program\t{LONG}\treplaces --test gate9_other_program "
+                          "a_case_of_the_other_program_that_nobody_names in crates/connect-server/tests/gate9_other_program.rs\n")
+        self.assertEqual(named_evidence.required_programs(str(root)), {PROGRAM})
+        programs, tests_named, _ = named_evidence.named(str(root), read)
+        self.assertNotIn(other, programs)
+        self.assertFalse(any(key == other for key, _ in tests_named))
+        lines, failures, count, _ = named_evidence.judge(str(root), read, {}, exact=self.exact, final=True)
+        self.assertEqual((failures, count), ([], 1))
+        self.assertFalse(any("gate9_other_program" in line for line in lines))
+        # A reason that says nothing of the program hides nothing: the cells alone demand it.
+        listed.write_text(f"connect-server\tgate9_sample_program\t{LONG}\tno name in this sentence\n")
+        self.assertEqual(named_evidence.required_programs(str(root)), {PROGRAM})
+        (root / "results" / "connect-server--gate9_sample_program.tsv").unlink()
+        failures = named_evidence.judge(str(root), named_evidence.read_results([str(root / "results")]), {},
+                                        exact=self.exact, final=True)[1]
+        self.assertTrue(any(line.startswith("REQUIRED TEST") and "no result file" in line for line in failures))
+        self.assertTrue(any(line.startswith("PROGRAM MISSING") for line in failures))
+
+    def test_a_missing_required_list_fails_the_check(self):
+        root, read = self.tree(NAMED, f"{LONG}\tpass\nother_case\tpass\n")
+        self.assertEqual(named_evidence.judge(str(root), read, {}, exact=self.exact, final=True)[1], [])
+        (root / named_evidence.REQUIRED_BY_NAME).unlink()
+        for final in (False, True):
+            failures = named_evidence.judge(str(root), read, {}, exact=self.exact, final=final)[1]
+            self.assertTrue(any(line.startswith("REQUIRED LIST MISSING") for line in failures))
+
+    def test_a_malformed_or_repeated_line_of_the_required_list_stops_the_check(self):
+        for listed in ("connect-server\tgate9_sample_program\tname_only\n",
+                       f"connect-server\tgate9_sample_program\t{LONG}\twhy\nconnect-server\tgate9_sample_program\t{LONG}\twhy\n"):
+            with self.assertRaises(SystemExit):
+                self.required(f"{LONG}\tpass\n", listed)
+
+    def taken_out(self, results, exceptions, page, final=True):
+        root, read = self.tree(NAMED, results)
+        if page is not None:
+            (root / "docs" / "engineering").mkdir(parents=True)
+            (root / named_evidence.NOT_RUN_PAGE).write_text(page)
+        return named_evidence.judge(str(root), read, exceptions, exact=self.exact, final=final)[:2]
+
+    def test_what_the_owner_took_out_reads_not_run_and_never_passed(self):
+        signed = "owner 2026-12-29 project chat 00:23 UTC; independent validator; adversarial validator"
+        page = named_evidence.NOT_RUN_PAGE
+        words = named_evidence.NOT_RUN_WORDS
+        whole = {PROGRAM + ("*",): ("not-run-since-migration", "old proof", "nobody", page, signed)}
+        text = f"Each entry: {words}.\n- `gate9_sample_program`\n"
+        # A whole program: no result file is needed, the line says NOT RUN, also in the final run.
+        lines, failures = self.taken_out(None, whole, text)
+        self.assertEqual(failures, [])
+        self.assertEqual([line.split("\t")[0] for line in lines], ["PROGRAM NOT RUN since the migration", "CHECKER NOT EVIDENCE"])
+        self.assertEqual(lines[1].split("\t")[1:4], ["scripts/check-sample.py", "connect-server", "gate9_sample_program"])
+        self.assertFalse(any("pass" in line.split("\t")[0].lower() for line in lines))
+        # The page must name it and must hold the sentence.
+        for bad in (None, f"{words}\n- `another_program`\n", "- `gate9_sample_program`\n"):
+            _, failures = self.taken_out(None, whole, bad)
+            self.assertEqual([line.split("\t")[0] for line in failures], ["EXCEPTION NOT ON THE PAGE"])
+        # One test: red or ignored it reads NOT RUN; when it passes the line must go.
+        one = {PROGRAM + (LONG,): ("not-run-since-migration", "old proof", "nobody", page, signed)}
+        text = f"{words}\n- `gate9_sample_program` `{LONG}`\n"
+        lines, failures = self.taken_out(f"{LONG}\tfail\nother_case\tpass\n", one, text)
+        self.assertEqual(failures, [])
+        self.assertTrue(any(line.startswith("EVIDENCE NOT RUN since the migration") and "red here" in line for line in lines))
+        _, failures = self.taken_out(f"{LONG}\tpass\nother_case\tpass\n", one, text)
+        self.assertTrue(any("BUT EXCEPTED AS not-run-since-migration" in line for line in failures))
+        # Another red test of the same program still fails.
+        _, failures = self.taken_out(f"{LONG}\tfail\nother_case\tfail\n", one, text)
+        self.assertEqual([line.split("\t")[3] for line in failures], ["other_case"])
+
+    def test_the_runner_neither_builds_nor_runs_a_program_the_owner_took_out(self):
+        import subprocess
+        runner = str(SCRIPTS / "run-named-evidence.py")
+        env = {k: v for k, v in os.environ.items() if k != "CONNECT_TEST_RECORDS_SILENCE"}
+        before = subprocess.run([sys.executable, runner, "--list"], capture_output=True, text=True, env=env).stdout
+        self.assertIn("-p connect-client --features test-support --test sdk_contract ", before)
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "exceptions.tsv")
+            with open(path, "w") as handle:
+                handle.write("connect-client\tsdk_contract\t*\tnot-run-since-migration\told proof\tnobody\t"
+                             + named_evidence.NOT_RUN_PAGE + "\towner 2026-12-29 project chat 00:23 UTC; independent validator; adversarial validator\n")
+            after = subprocess.run([sys.executable, runner, "--list", "--exceptions", path], capture_output=True, text=True, env=env).stdout
+        self.assertNotIn("--test sdk_contract ", after)
+        self.assertIn("NOT RUN since the migration\tconnect-client--sdk_contract", after)
+        self.assertEqual(len(after.splitlines()), len(before.splitlines()))  # one command less, one line that says so
+
+    def test_a_program_the_confirming_run_must_run_cannot_be_taken_out_or_be_missing(self):
+        signed = "owner 2026-12-29 project chat 00:23 UTC; independent validator; adversarial validator"
+        page = named_evidence.NOT_RUN_PAGE
+        text = f"{named_evidence.NOT_RUN_WORDS}\n- `gate9_sample_program`\n"
+
+        def judged(results, exceptions, must="connect-server--gate9_sample_program\n"):
+            root, read = self.tree(NAMED, results)
+            (root / "docs" / "engineering").mkdir(parents=True)
+            (root / page).write_text(text)
+            (root / "scripts" / "fixtures").mkdir(parents=True, exist_ok=True)
+            (root / named_evidence.MUST_RUN).write_text("# comment\n" + must)
+            return named_evidence.judge(str(root), read, exceptions, exact=self.exact, final=True)[1]
+
+        whole = {PROGRAM + ("*",): ("not-run-since-migration", "old proof", "nobody", page, signed)}
+        self.assertTrue(any(line.startswith("MUST RUN\t") and "may not take it out" in line for line in judged(None, whole)))
+        self.assertEqual(judged(None, whole, must=""), [])  # the same line is accepted for a program the list does not name
+        self.assertTrue(any(line.startswith("MUST RUN\t") and "no result file" in line for line in judged(None, {})))
+        self.assertEqual(judged(f"{LONG}\tpass\nother_case\tpass\n", {}), [])
+        # Before, these programs ran under plain cargo: no line may excuse one of their tests.
+        for kind, state in (("known-red", "fail"), ("not-run-since-migration", "fail"), ("no-fault-fails-it", "pass")):
+            one = {PROGRAM + (LONG,): (kind, "why", "nobody", page, signed)}
+            failures = judged(f"{LONG}\t{state}\nother_case\tpass\n", one)
+            self.assertTrue(any(line.startswith("MUST RUN\t") and "may not excuse a test" in line for line in failures), kind)
+        # Without the list nothing is guarded: that fails.
+        root, read = self.tree(NAMED, f"{LONG}\tpass\nother_case\tpass\n")
+        (root / named_evidence.MUST_RUN).unlink()
+        failures = named_evidence.judge(str(root), read, {}, exact=self.exact, final=True)[1]
+        self.assertEqual([line.split("\t")[0] for line in failures], ["MUST RUN LIST MISSING"])
+
+    def test_the_owners_signature_says_when_and_where(self):
+        row = "connect-server\tgate9_sample_program\t*\tnot-run-since-migration\told proof\tnobody\t" + named_evidence.NOT_RUN_PAGE + "\t{}\n"
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "exceptions.tsv")
+            for bad in ("owner; independent validator; adversarial validator",
+                        "route owner 2026-12-29 chat; independent validator; adversarial validator",
+                        "owner 2026-12-29; independent validator; adversarial validator"):
+                Path(path).write_text(row.format(bad))
+                with self.assertRaises(SystemExit, msg=bad):
+                    named_evidence.read_exceptions(path)
+            Path(path).write_text(row.format("independent validator; adversarial validator; owner 2026-12-29 project chat 00:23 UTC"))
+            self.assertEqual(len(named_evidence.read_exceptions(path)), 1)
+
+    def test_the_runs_record_carries_the_notes_and_a_note_that_points_at_nothing_fails(self):
+        lines, failures = named_evidence.run_notes(str(SCRIPTS.parent))
+        self.assertEqual(failures, [])
+        self.assertTrue(any(line.startswith("RUN NOTE\tcrates/connect-server/tests/behaviour_assistant_written_text.rs\t") for line in lines))
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "scripts" / "fixtures").mkdir(parents=True)
+            (root / "docs" / "engineering").mkdir(parents=True)
+            (root / "crates").mkdir()
+            (root / "crates" / "kept.rs").write_text("")
+            (root / named_evidence.FOLLOW_UPS).write_text("- Hosted assistant: one thing\n")
+            note = root / named_evidence.RUN_NOTES
+            note.write_text("crates/kept.rs\twhy\tHosted assistant: one thing\n")
+            self.assertEqual(named_evidence.run_notes(folder)[1], [])
+            note.write_text("crates/gone.rs\twhy\tHosted assistant: one thing\n")
+            self.assertEqual(named_evidence.run_notes(folder)[1][0].split("\t")[0], "RUN NOTE WITHOUT ITS FILE")
+            note.write_text("crates/kept.rs\twhy\tAnother entry\n")
+            self.assertEqual(named_evidence.run_notes(folder)[1][0].split("\t")[0], "RUN NOTE WITHOUT ITS ENTRY")
+            note.write_text("crates/kept.rs\twhy\n")
+            with self.assertRaises(SystemExit):
+                named_evidence.run_notes(folder)
+
+    def test_a_longer_time_limit_is_a_committed_line_for_a_program_the_runner_runs(self):
+        spec = importlib.util.spec_from_file_location("runner_limits", SCRIPTS / "run-named-evidence.py")
+        runner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(runner)
+        limits = runner.time_limits(str(SCRIPTS.parent))
+        self.assertGreater(limits["connect-server--gate6_canonical_runtime"], 3600)
+        known = set(Path(SCRIPTS / "fixtures" / "confirming-run-places.tsv").read_text().replace("\t", "\n").split("\n"))
+        self.assertEqual(set(limits) - known, set())
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "scripts" / "fixtures").mkdir(parents=True)
+            line = Path(folder) / runner.TIME_LIMITS
+            for bad in ("a--b\tsoon\twhy\n", "a--b\t9\n", "a--b\t9\twhy\na--b\t8\twhy\n"):
+                line.write_text(bad)
+                with self.assertRaises(SystemExit):
+                    runner.time_limits(folder)
+
+    def test_a_test_no_fault_can_fail_is_printed_as_not_evidence(self):
+        signed = "owner 2026-12-29 project chat 00:23 UTC; independent validator; adversarial validator"
+        page = named_evidence.NOT_RUN_PAGE
+        one = {PROGRAM + (LONG,): ("no-fault-fails-it", "four plants, none red", "nobody", page, signed)}
+        text = f"{named_evidence.NOT_RUN_WORDS}\n- `gate9_sample_program` `{LONG}`\n"
+        lines, failures = self.taken_out(f"{LONG}\tpass\nother_case\tpass\n", one, text)
+        self.assertEqual(failures, [])
+        self.assertTrue(any(line.startswith("PASS, NOT EVIDENCE") for line in lines))
+        self.assertFalse(any(line.startswith("EVIDENCE pass") and LONG in line for line in lines))
+        _, failures = self.taken_out(f"{LONG}\tfail\nother_case\tpass\n", one, text)
+        self.assertEqual(len(failures), 1)
+
+    def test_the_two_owner_kinds_need_the_page_and_three_signatures(self):
+        path = Path(tempfile.mkdtemp()) / "exceptions.tsv"
+        row = "connect-server\tgate9_sample_program\t{}\t{}\twhy\towner\t{}\t{}\n"
+        page, signed = named_evidence.NOT_RUN_PAGE, "owner 2026-12-29 project chat 00:23 UTC; independent validator; adversarial validator"
+        path.write_text(row.format("*", "not-run-since-migration", page, signed)
+                        + row.format(LONG, "no-fault-fails-it", page, signed))
+        self.assertEqual(len(named_evidence.read_exceptions(str(path))), 2)
+        for bad in (row.format("*", "not-run-since-migration", "another page", signed),
+                    row.format("*", "not-run-since-migration", page, "independent validator; adversarial validator"),
+                    row.format(LONG, "not-run-since-migration", page, "owner; adversarial validator"),
+                    row.format("*", "no-fault-fails-it", page, signed)):
+            path.write_text(bad)
+            with self.assertRaises(SystemExit):
+                named_evidence.read_exceptions(str(path))
 
     def test_a_new_red_test_beside_an_excepted_one_still_fails(self):
         _, failures, _, _ = self.judge(NAMED, f"{LONG}\tfail\nother_case\tfail\n", red())
@@ -141,6 +374,12 @@ class NamedEvidence(unittest.TestCase):
             return [line.split("\t")[0] for line in problems]
 
         self.assertEqual(final(), ["RESULT WITHOUT LIBTEST'S OWN FILE"])
+        # A result that does not say the recording switch was unset is no final evidence, also
+        # when its command happens to hold the words.
+        said = out / "connect-server--gate9_sample_program.tsv"
+        said.write_text(re.sub(re.escape(named_evidence.JUDGED) + r" (place \S+ arch \S+) command", r"\1 command " + named_evidence.JUDGED + ";", text))
+        self.assertEqual(final(), ["RESULT DOES NOT SAY THAT THE RECORDING SWITCH WAS UNSET"])
+        said.write_text(text)
         (out / "logs").mkdir()
         (out / "logs" / "connect-server--gate9_sample_program.libtest.log").write_text(libtest)
         self.assertEqual(final(), [])
@@ -195,12 +434,56 @@ class NamedEvidence(unittest.TestCase):
         commands = [line for line in (SCRIPTS / "fixtures" / "confirming-run-commands.txt").read_text().splitlines()
                     if line and not line.startswith("#")]
         cargo = [line for line in commands if "cargo test " in line]
-        self.assertGreater(len(cargo), 10)
+        self.assertEqual(len(cargo), 1)  # only what the last step does not run
+        # What the list named until 2026-12-29 must still run, and the runner runs each as its command did.
+        must = named_evidence.must_run(str(SCRIPTS.parent))
+        self.assertEqual(len(must), 87)
+        self.assertEqual(len(set(must)), 87)
+        listed = set(named_evidence.programs(str(SCRIPTS.parent)))
+        for crate, program in must:
+            self.assertIn((crate, program), listed)
+            self.assertEqual(runner.command(crate, program, 1)[-1], "--test-threads=1")
+        self.assertIn(("connect-store", "lib"), must)
+        listing = subprocess.run([sys.executable, str(SCRIPTS / "run-named-evidence.py"), "--list"], capture_output=True, text=True,
+                                 env={k: v for k, v in os.environ.items() if k != "CONNECT_TEST_RECORDS_SILENCE"}).stdout
+        for crate, program in must:  # also one that nothing else names
+            self.assertIn(" ".join(runner.command(crate, program, 1)), listing)
+        self.assertIn(("connect-server", "gate6_canonical_webtransport"), must)
+        self.assertEqual(runner.ENVIRONMENT[("connect-server", "gate6_canonical_runtime")], {"RUST_MIN_STACK": "67108864"})
         for line in cargo:
             found = re.search(r'-p (\S+)(?: --features (\S+))?', line)
             self.assertEqual(found.group(2) or "", runner.FEATURES.get(found.group(1), ""), line)
             self.assertIn("--locked --offline --no-fail-fast", line)
-        self.assertRegex(commands[-1], r'^python3 scripts/run-named-evidence\.py .*--final\b')
+        self.assertRegex(commands[-3], r'^python3 scripts/run-named-evidence\.py --place guest ')
+        self.assertNotIn("--final", commands[-3])
+        self.assertRegex(commands[-2], r'^python3 scripts/check-named-evidence-ran\.py --final --results \S+ --results \S+$')
+        # The very last command fails when the run changed the tree, and passes on a clean one.
+        self.assertIn("git status --porcelain", commands[-1])
+        with tempfile.TemporaryDirectory() as folder:
+            run = lambda *what: subprocess.run(list(what), cwd=folder, capture_output=True, text=True)
+            run("git", "init", "-q")
+            Path(folder, "kept.txt").write_text("a\n")
+            run("git", "add", "kept.txt")
+            run("git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "one")
+            self.assertEqual(run("sh", "-c", commands[-1]).returncode, 0)
+            Path(folder, "kept.txt").write_text("b\n")
+            changed = run("sh", "-c", commands[-1])
+            self.assertEqual(changed.returncode, 1)
+            self.assertIn("kept.txt", changed.stdout)
+            run("git", "checkout", "-q", "--", "kept.txt")
+            Path(folder, "new.txt").write_text("c\n")
+            self.assertEqual(run("sh", "-c", commands[-1]).returncode, 1)
+        # Not a checkout, or no git at all: the step fails and says so.
+        with tempfile.TemporaryDirectory() as folder:
+            outside = dict(os.environ, GIT_CEILING_DIRECTORIES=str(Path(folder).parent), GIT_DIR=str(Path(folder, "no-such.git")))
+            answer = subprocess.run(["sh", "-c", commands[-1]], cwd=folder, capture_output=True, text=True, env=outside)
+            self.assertEqual(answer.returncode, 1)
+            self.assertIn("git could not say", answer.stdout)
+            os.symlink("/bin/sh", os.path.join(folder, "sh"))  # a PATH with a shell and no git
+            without = subprocess.run(["/bin/sh", "-c", commands[-1]], cwd=folder, capture_output=True, text=True,
+                                     env={"PATH": folder})
+            self.assertEqual(without.returncode, 1)
+            self.assertIn("git could not say", without.stdout)
         whole = (SCRIPTS / "fixtures" / "confirming-run-commands.txt").read_text()
         self.assertNotRegex(whole, r'(?i)known failures? *=|list of known failures\n')
         self.assertIn("It knows no list of known failures.", whole)
@@ -352,6 +635,49 @@ class NamedEvidence(unittest.TestCase):
             path.write_text(bad)
             with self.assertRaises(SystemExit):
                 named_evidence.read_exceptions(str(path))
+
+    def test_a_split_run_takes_each_result_only_from_its_programs_place(self):
+        assigned = {("connect-server", "here"): "guest", ("connect-store", "there"): "cloud"}
+        head = "# {} commit " + COMMIT + " tree " + TREE + " listed 1 results " + "0" * 64 + " {}command cargo test\nt\tpass\n"
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "a.tsv").write_text(head.format("connect-server--here", "place guest arch aarch64 "))
+            (root / "b.tsv").write_text(head.format("connect-store--there", "place guest arch aarch64 "))  # moved
+            (root / "c.tsv").write_text(head.format("connect-store--nowhere", "place cloud arch x86_64 "))
+            (root / "d.tsv").write_text(head.format("connect-server--unsaid", ""))
+            problems = []
+            read = named_evidence.read_results([folder], COMMIT, TREE, None, problems,
+                                               assigned={**assigned, ("connect-server", "unsaid"): "guest"})
+            self.assertEqual(sorted(read), [("connect-server", "here")])
+            self.assertEqual(sorted(line.split("\t")[0] for line in problems),
+                             ["RESULT NOT FROM ITS PLACE (cloud)", "RESULT NOT FROM ITS PLACE (guest)", "RESULT OF A PROGRAM WITHOUT A PLACE"])
+            # A second result file for one program stops the check, whatever the folders.
+            other = root / "second"
+            other.mkdir()
+            (other / "a.tsv").write_text(head.format("connect-server--here", "place guest arch aarch64 "))
+            with self.assertRaises(SystemExit):
+                named_evidence.read_results([folder, str(other)], COMMIT, TREE, None, [], assigned=assigned)
+
+    def test_every_program_of_the_runner_has_exactly_one_place(self):
+        assigned = named_evidence.places(str(SCRIPTS.parent))
+        self.assertEqual(set(assigned.values()), {"guest", "cloud"})
+        env = {k: v for k, v in os.environ.items() if k != "CONNECT_TEST_RECORDS_SILENCE"}
+        runner = [sys.executable, str(SCRIPTS / "run-named-evidence.py"), "--list"]
+        count = lambda more: sum(" cargo test " in " " + line for line in subprocess.run(
+            runner + more, capture_output=True, text=True, env=env).stdout.splitlines())
+        whole = count([])
+        self.assertEqual(whole, len(assigned))
+        self.assertEqual(count(["--place", "guest"]) + count(["--place", "cloud"]), whole)
+        # Everything of the server and the service stays in the gate's own guest.
+        self.assertTrue(all(place == "guest" for (crate, _), place in assigned.items() if crate in ("connect-server", "connect-service")))
+        # The second place gets only what the written rule lets go: no judged wall-clock time, no guest fixture.
+        from lib import confirming_places
+        repo, known = str(SCRIPTS.parent), named_evidence.programs(str(SCRIPTS.parent))
+        for (crate, program), place in sorted(assigned.items()):
+            found = confirming_places.needs_the_guest(repo, crate, program, known[(crate, program)])
+            self.assertEqual(place, "guest" if any(found) else "cloud", f"{crate}--{program}: clock {found[0]}, fixture {found[1]}")
+        self.assertTrue(any(confirming_places.CLOCK.findall("assert!(started.elapsed() < Duration::from_secs(1));")))
+        self.assertTrue(any(confirming_places.FIXTURE.findall('env::var("CONNECT_GATE6_AV_FIXTURE_DIR")')))
 
     def test_results_must_belong_to_the_commit_and_hold_the_whole_listing(self):
         root = Path(tempfile.mkdtemp())

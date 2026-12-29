@@ -211,3 +211,48 @@ async fn a_changed_role_retires_no_moved_device() {
         .unwrap();
     assert!(!owner.read(slot, |s| cut.attached(s)).unwrap());
 }
+
+/// A read that met a staged cut waits for the notice of its settlement.
+/// A saved outcome, a failed move and a closed Session each wake it, and
+/// only the settlement of the last waiting cut of that conversation does.
+#[tokio::test]
+async fn every_settlement_of_a_staged_cut_wakes_a_waiting_reader() {
+    use std::time::Duration;
+    for ended in ["saved", "failed", "closed-then-saved"] {
+        let (owner, slot, mut cut) = setup();
+        let index = &owner.publications;
+        // Nothing staged: a reader does not wait.
+        tokio::time::timeout(Duration::from_secs(1), owner.publications_settle("room"))
+            .await
+            .expect("a quiet conversation was waited for");
+        assert!(index.stage(slot, 12, "room", "first", cut.clone()));
+        cut.topology = 17;
+        assert!(index.stage(slot, 12, "room", "second", cut.clone()));
+        let waiting = owner.clone();
+        let reader = tokio::spawn(async move { waiting.publications_settle("room").await });
+        let still_waits = || async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(!reader.is_finished(), "{ended}: woken while a cut waits");
+        };
+        still_waits().await;
+        // Another conversation's and another record's settlement, and the
+        // first of two cuts, leave it waiting.
+        index.committed("other-session", "second");
+        index.discard("session", "unknown");
+        index.committed("session", "first");
+        still_waits().await;
+        match ended {
+            "saved" => index.committed("session", "second"),
+            "failed" => index.discard("session", "second"),
+            _ => {
+                owner.close(slot).unwrap();
+                still_waits().await;
+                index.committed("session", "second");
+            }
+        }
+        tokio::time::timeout(Duration::from_secs(1), reader)
+            .await
+            .unwrap_or_else(|_| panic!("{ended}: the reader was not woken"))
+            .unwrap();
+    }
+}

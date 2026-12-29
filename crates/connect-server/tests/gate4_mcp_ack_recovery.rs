@@ -1,12 +1,11 @@
 //! Lost MCP acknowledgement reconciles the accepted logical effect, without retry IDs.
 #![allow(clippy::unwrap_used)]
-#[path = "support/mcp_fixture.rs"]
+#[path = "support/task_grant_fixture.rs"]
 mod fixture;
 #[path = "support/mcp_client.rs"]
 mod mcp;
 #[path = "support/mcp_ack_proxy.rs"]
 mod proxy;
-use connect_client::ConnectClient;
 use connect_protocol::tasks::TaskPermission;
 use rmcp::model::CallToolRequestParams;
 use serde_json::json;
@@ -52,16 +51,7 @@ async fn abandoned_accepted_response_recovers_same_receipt_and_one_message() {
         mcp::success(mcp::call(&client, "connect_send", args).await),
         recorded["structuredContent"]
     );
-    let mut peer = ConnectClient::open(f.peer.clone()).await.unwrap();
-    assert_eq!(
-        peer.history(&f.task.conversation_id, None, 100)
-            .await
-            .unwrap()
-            .messages
-            .len(),
-        1
-    );
-    peer.close().await;
+    assert_eq!(f.peer_messages().await.len(), 1);
     client.cancel().await.unwrap();
     f.close().await;
 }

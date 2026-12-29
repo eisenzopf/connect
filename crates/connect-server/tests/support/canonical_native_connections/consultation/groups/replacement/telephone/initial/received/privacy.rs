@@ -39,6 +39,79 @@ pub(super) async fn signal(client: &mut CanonicalClient) -> Option<Envelope> {
     }
     panic!("private received signal missing behind lifecycle frames")
 }
+/// The key presses that reached this device up to now. It asks a question of
+/// its own and reads up to the answer: a read that is given up would close
+/// the device's connection.
+async fn signals_so_far(peer: &mut Peer, cid: &str) -> Vec<Envelope> {
+    let scope = CommandScope {
+        conversation_id: Some(cid.into()),
+        ..Default::default()
+    };
+    let question = json!({"operation_id": format!("offer-{}", peer.id)});
+    let question = peer
+        .client
+        .send_value("operation.get", question, scope)
+        .await
+        .unwrap();
+    let mut signals = Vec::new();
+    loop {
+        let frame = peer.client.receive().await.unwrap();
+        if frame.scope(WireScope::Reply) == Some(question.as_str()) {
+            return signals;
+        }
+        if frame.kind() == "dtmf.received" {
+            signals.push(frame);
+        }
+    }
+}
+/// The phone presses one key before anything private begins, and the two
+/// people in the public call get it. The server may drop a key that arrives
+/// while it is busy or while somebody joins (docs/developer/received-dtmf.md),
+/// and a dropped key reaches nobody. So the phone presses again, a bounded
+/// number of times, while NOBODY has it. A key that reaches only one of the
+/// two, or anybody else, is a failure.
+async fn baseline_press(peer: &PeerSip, peers: &mut [Peer], cid: &str) -> (Envelope, Envelope) {
+    const PRESSES: usize = 5;
+    for press in 1..=PRESSES {
+        send_info(peer).await;
+        // A key that is not dropped is delivered within the server's own
+        // bound of two seconds.
+        for _ in 0..6 {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let mut primary = signals_so_far(&mut peers[0], cid).await;
+            let remote = signals_so_far(&mut peers[1], cid).await;
+            let mut public = signals_so_far(&mut peers[3], cid).await;
+            assert!(remote.is_empty(), "press {press}: the phone's own person");
+            let waiting = signals_so_far(&mut peers[2], cid).await;
+            assert!(
+                waiting.is_empty(),
+                "press {press}: the device not yet in the call"
+            );
+            match (primary.len(), public.len()) {
+                (0, 0) => {}
+                (1, 1) => {
+                    println!("baseline key reached both people at press {press} of {PRESSES}");
+                    return (primary.remove(0), public.remove(0));
+                }
+                reached => {
+                    // One of the two may only be later than the other.
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    primary.extend(signals_so_far(&mut peers[0], cid).await);
+                    public.extend(signals_so_far(&mut peers[3], cid).await);
+                    assert_eq!(
+                        (primary.len(), public.len()),
+                        (1, 1),
+                        "press {press} reached {reached:?} at first"
+                    );
+                    println!("baseline key reached both people at press {press} of {PRESSES}");
+                    return (primary.remove(0), public.remove(0));
+                }
+            }
+        }
+        println!("baseline key press {press} of {PRESSES} reached nobody");
+    }
+    panic!("no baseline key press reached anybody");
+}
 pub(super) async fn settled(http: &mut CanonicalHttpClient, operation: &str, cid: &str) -> Value {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
     loop {
@@ -158,14 +231,7 @@ pub(in super::super) async fn exercise(
     let mut cfg = canonical_http_config(&f);
     cfg.credential = key.token;
     let mut http = CanonicalHttpClient::open(cfg).await.unwrap();
-    send_info(&peer).await;
-    let (primary, rest) = peers.split_at_mut(1);
-    let (baseline_primary, baseline_public) = tokio::join!(
-        tokio::time::timeout(Duration::from_secs(5), signal(&mut primary[0].client)),
-        tokio::time::timeout(Duration::from_secs(5), signal(&mut rest[2].client))
-    );
-    let baseline_primary = baseline_primary.unwrap().unwrap();
-    let baseline_public = baseline_public.unwrap().unwrap();
+    let (baseline_primary, baseline_public) = baseline_press(&peer, &mut peers, cid).await;
     assert_eq!(
         baseline_primary.scope(WireScope::Operation),
         baseline_public.scope(WireScope::Operation)

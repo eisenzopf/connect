@@ -134,12 +134,21 @@ impl Member {
 }
 
 impl Directory {
+    /// The count of open Sessions equals a recount of the list after every
+    /// change of the list, in every test that publishes a roster.
+    #[cfg(test)]
+    fn recount(&self) {
+        let open = self.sessions.values().filter(|s| s.blocks_idle()).count();
+        assert_eq!(self.open, open as u64, "open Sessions in the roster list");
+    }
+
     pub(super) fn install(&mut self, session: Session, limits: &Limits) -> Result<()> {
-        if self.sessions.len() as u64 >= limits.sessions
-            || session.original.len() > limits.participants
+        let open = session.blocks_idle();
+        if (open && self.open >= limits.sessions) || session.original.len() > limits.participants
         {
             return Err(load::capacity());
         }
+        self.open += u64::from(open);
         for key in session.dependencies() {
             self.dependents
                 .entry(key)
@@ -147,10 +156,19 @@ impl Directory {
                 .insert(session.id.clone());
         }
         self.sessions.insert(session.id.clone(), session);
+        #[cfg(test)]
+        self.recount();
         Ok(())
     }
     pub(super) fn remove(&mut self, id: &str, pending: &mut Withdrawals) -> Option<Session> {
         let previous = self.sessions.remove(id)?;
+        // Never below zero: an impossible count is replaced by a recount.
+        self.open = match self.open.checked_sub(u64::from(previous.blocks_idle())) {
+            Some(open) => open,
+            None => self.sessions.values().filter(|s| s.blocks_idle()).count() as u64,
+        };
+        #[cfg(test)]
+        self.recount();
         pending.invalidate(&previous.generation);
         for key in previous.dependencies() {
             self.unlink(id, &key);

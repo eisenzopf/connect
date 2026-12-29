@@ -46,12 +46,28 @@ def identity(root, expected=None):
             'cargo_lock_sha256': digest(root / 'Cargo.lock')}
 
 
+# Test programs are built without debug information. With it one link of
+# these programs takes 8 to 9 GB, three run at once, and the gate's guest has
+# 12 GB: the kernel killed the linker. The setting is part of the command, so
+# the receipt names it and no environment can change it.
+PROFILE = ('profile.dev.debug=0', 'profile.test.debug=0')
+
+
 def command():
-    build = ['cargo', 'test', '--locked', '--offline', '--no-run', '--message-format=json',
-             '-p', PACKAGE, '--features', FEATURES]
-    for target in TARGETS:
-        build += ['--test', target]
-    return build
+    """The builds, one after another, so that never two programs link at once.
+
+    Three test programs and the server program linking at the same time took
+    more memory than a guest of 12 GB has, also without debug information, and
+    the kernel killed the linker. The first step compiles the libraries with
+    every processor and links only the library's own test program. Each later
+    step has one job: it links the server program if that is still owed, then
+    one test program, one after the other.
+    """
+    start = ['cargo', 'test', '--locked', '--offline', '--no-run', '--message-format=json']
+    for setting in PROFILE:
+        start += ['--config', setting]
+    start += ['-p', PACKAGE, '--features', FEATURES]
+    return [start + ['--lib']] + [start + ['--jobs', '1', '--test', target] for target in TARGETS]
 
 
 def built_programs(messages):
@@ -82,7 +98,7 @@ def seal(root, output, expected=None, build=None):
         arguments, cwd=root, check=True, stdout=subprocess.PIPE, text=True).stdout)
     # The folder is made only once there is something to put in it, so that a
     # build that could not start leaves nothing a second try would meet.
-    programs = built_programs(build(command()))
+    programs = built_programs('\n'.join(build(step) for step in command()))
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     binaries = {}
     for target in TARGETS:

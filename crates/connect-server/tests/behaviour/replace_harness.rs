@@ -261,6 +261,23 @@ impl Host {
         self.server = Some(server);
     }
 
+    /// Start again while one result could not be saved before the stop. The
+    /// stopping server may report that one failed drain, and nothing else.
+    /// Returns whether it did.
+    pub async fn restart_unsettled(&mut self) -> bool {
+        let stopped = self.server.take().unwrap().shutdown().await;
+        if let Err(error) = &stopped {
+            assert!(
+                error
+                    .to_string()
+                    .contains("failed: canonical runtime retirement; public Session failure: None"),
+                "{error}"
+            );
+        }
+        self.restart().await;
+        stopped.is_err()
+    }
+
     pub async fn finish(mut self) {
         if let Some(server) = self.server.take() {
             server.shutdown().await.unwrap();
@@ -824,6 +841,19 @@ pub async fn select_streams(
     connection: &str,
     operation: &str,
     revision: u64,
+    selection: (&str, Value),
+    capabilities: &Value,
+) -> Option<Envelope> {
+    let place = (cid, SESSION, connection);
+    select_streams_in(client, place, operation, revision, selection, capabilities).await
+}
+
+/// [`select_streams`] in the Session with this ID.
+pub async fn select_streams_in(
+    client: &mut CanonicalClient,
+    (cid, session, connection): (&str, &str, &str),
+    operation: &str,
+    revision: u64,
     (command, payload): (&str, Value),
     capabilities: &Value,
 ) -> Option<Envelope> {
@@ -831,7 +861,7 @@ pub async fn select_streams(
     let until = Instant::now() + Duration::from_secs(8);
     let scope = CommandScope {
         conversation_id: Some(cid.into()),
-        session_id: Some(SESSION.into()),
+        session_id: Some(session.into()),
         connection_id: Some(connection.into()),
         operation_id: Some(operation.into()),
         expected_revision: Some(revision),

@@ -598,6 +598,10 @@ impl Runner {
             dtmf_registration: OnceLock::new(),
             #[cfg(feature = "test-support")]
             watcher_turns: Default::default(),
+            #[cfg(feature = "test-support")]
+            watcher_held: tokio::sync::watch::channel(false).0,
+            #[cfg(feature = "test-support")]
+            watcher_looking: tokio::sync::watch::channel(false).0,
         });
         runtime
             .media
@@ -631,6 +635,27 @@ impl Runner {
         leg.cancel.cancel();
         let source = leg.signal.origin().source();
         let session = SessionId::from_string(source.session_id.clone());
+        // The call is given up here, whatever the phone still confirms. Its
+        // connection leaves the Session's record in the owner's turn before
+        // the BYE is sent, so nothing recorded from now on lists it. The dialog
+        // and the media port stay held until the cleanup below has settled,
+        // and the person stays a member of the conversation. A server that
+        // stops records nothing here: its memory ends with it.
+        if !source.is_private_candidate() && !runtime.stop.is_cancelled() {
+            if let Some(owner) = runtime.session_owner.get().cloned() {
+                let (sid, call) = (source.session_id.clone(), leg.connection());
+                let _ = crate::canonical_consultation::store_call(move || {
+                    connect_store::RuntimeSessionMedia::retired(
+                        owner.as_ref(),
+                        &sid,
+                        call.as_str(),
+                        1,
+                    );
+                    Ok(())
+                })
+                .await;
+            }
+        }
         runtime
             .core
             .detach_session_connection(&session, &leg.connection());
@@ -923,6 +948,22 @@ impl Runner {
             if !leg.admitted_dialog_is_live() {
                 return Ok(());
             }
+            #[cfg(feature = "test-support")]
+            loop {
+                // Said before the hold is read, so a test that sets the hold
+                // and then waits for "not looking" has no turn left running.
+                leg.watcher_looking.send_replace(true);
+                if !*leg.watcher_held.borrow() {
+                    break;
+                }
+                leg.watcher_looking.send_replace(false);
+                let mut held = leg.watcher_held.subscribe();
+                tokio::select! { biased;
+                    _ = runtime.stop.cancelled() => return Ok(()),
+                    _ = leg.cancel.cancelled() => return Ok(()),
+                    _ = held.wait_for(|held| !*held) => {}
+                }
+            }
             let turn = changes.turn(self.established_turn(
                 runtime,
                 &leg,
@@ -934,6 +975,8 @@ impl Runner {
             let Some(open) = turn.await? else {
                 return Ok(());
             };
+            #[cfg(feature = "test-support")]
+            leg.watcher_looking.send_replace(false);
             let input = async {
                 match received.as_mut() {
                     Some(subscription) => subscription.recv().await,

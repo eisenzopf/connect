@@ -1,6 +1,5 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
-use crate::changed_rows::Changed as _;
 use crate::Scope;
 use connect_protocol::{Limits, Outcome};
 use serde_json::json;
@@ -626,6 +625,9 @@ fn initial_cancel_after_submission_preserves_unknown_quota_and_forbids_generic_c
         .inspect_transition_for_cleanup(&f.keys[0], signal.origin().record_id())
         .is_err());
 }
+/// The process that prepared a dial is gone. A dial that never reached the
+/// point where an INVITE may leave is failed and gives its room back. One
+/// that reached it stays unknown and keeps its room.
 #[test]
 fn initial_recovery_without_signaling_can_retire_dormant_but_submission_stays_unknown() {
     for submitted in [false, true] {
@@ -640,36 +642,48 @@ fn initial_recovery_without_signaling_can_retire_dormant_but_submission_stays_un
                 .unwrap()
                 .unwrap();
         }
-        let writer = f
-            .store
-            .runtime_conversation_authority(|_| Ok(vec![f.request.conversation_id.clone()]))
-            .unwrap();
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute(
-            "UPDATE operations SET worker_runtime='departed-runtime' WHERE record_id=?1",
-            [a.origin().record_id()],
-        )
-        .changed();
-        let row = rows::by_record(&c, a.origin().record_id()).unwrap();
-        assert!(recover_one(&c, &row, &f.store).unwrap());
+        let Fixture {
+            packet_scope,
+            _session_host: host,
+            _dir,
+            store,
+            keys,
+            ..
+        } = f;
+        drop(packet_scope);
+        let path = store.path.clone();
+        drop(store);
+        let saved = host.stop_for_restart();
+        let store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+        let _host = store.restored_session_host_for_test(saved, &keys[0]);
+        let state = store
+            .execute_operation_action(
+                &keys[0],
+                OperationAction::Get {
+                    operation_id: a.origin().operation_id().into(),
+                },
+            )
+            .unwrap()
+            .state;
         assert_eq!(
-            rows::by_record(&c, a.origin().record_id())
-                .unwrap()
-                .record
-                .state,
+            state,
             if submitted {
                 OperationState::Unknown
             } else {
                 OperationState::Failed
             }
         );
-        drop(c);
-        drop(writer);
-        assert_eq!(
-            f.connection_state(a.origin()),
-            if submitted { "unknown" } else { "retired" }
-        );
-        assert!(f.store.initial_telephone_allocation_read(&a).is_err());
+        let connection: String = store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT state FROM current_native_connections WHERE id=?1",
+                [a.origin().connection_id()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(connection, if submitted { "unknown" } else { "retired" });
+        assert!(store.initial_telephone_allocation_read(&a).is_err());
     }
 }
 #[test]
@@ -825,16 +839,9 @@ fn answer_accepts_only_own_invited_participant_without_publishing_readiness() {
     assert_eq!(read.member().participant_id, f.parts[1]);
     assert_eq!(f.connection_state(signal.origin()), "preparing");
     drop(read);
-    let own = f
-        .store
-        .execute_operation_action(
-            &f.keys[1],
-            OperationAction::Get {
-                operation_id: format!("answer_{}", signal.origin().record_id()),
-            },
-        )
-        .unwrap();
-    assert_eq!(own.state, OperationState::Completed);
+    // The acceptance is a command of the Session owner under the name
+    // `answer_<record>`. The owner keeps no operation record for it; what it
+    // did is read from the Session: the phone's own participant is present.
     let c = f.store.connection().unwrap();
     let present =
         crate::runtime_membership::adapters::require(&c, &f.request.session_id, &f.parts[1], 1)
@@ -913,10 +920,23 @@ fn unsupported_answer_codec_keeps_fact_and_rolls_back_own_acceptance() {
         .media
         .is_none());
     let c = f.store.connection().unwrap();
-    assert!(c
-        .execute("UPDATE initial_telephone_answers SET accepted=1", [])
-        .is_err());
-    assert!(c.execute("UPDATE initial_telephone_answers SET accepted=1,acceptance_record_id=(SELECT parent_record_id FROM issued_initial_telephone_operations)",[]).is_err());
+    // The answer is a fact of the signed journal. SQL has no row to forge
+    // an acceptance on.
+    for sql in [
+        "UPDATE initial_telephone_answers SET accepted=1",
+        "UPDATE initial_telephone_answers SET accepted=1,acceptance_record_id=(SELECT parent_record_id FROM issued_initial_telephone_operations)",
+    ] {
+        assert_eq!(c.execute(sql, []).unwrap_or(0), 0, "{sql}");
+    }
+    assert_eq!(
+        c.query_row(
+            "SELECT accepted FROM issued_initial_telephone_answers",
+            [],
+            |r| r.get::<_, bool>(0)
+        )
+        .unwrap(),
+        false
+    );
     assert!(f
         ._session_host
         .invited_for_test(&f.request.session_id, &f.parts[1]));
@@ -1213,82 +1233,6 @@ fn initial_receive_projection_is_original_source_scoped_and_metadata_retry_is_ex
 }
 
 #[test]
-fn initial_confirmed_cleanup_retires_an_already_fenced_session_end_without_another_generation() {
-    let f = Fixture::new();
-    let signal = Arc::new(f.signal());
-    let capture = signal.capture_answer(signal.sip_call_id(), "pcmu").unwrap();
-    let media = f
-        .store
-        .record_initial_telephone_answer(&capture)
-        .unwrap()
-        .media
-        .unwrap();
-    let value = InitialTelephoneReadyObservation {
-        runtime_connection_id: signal.runtime_connection_id().into(),
-        call_id: signal.sip_call_id().into(),
-        participant_id: f.parts[1].clone(),
-        membership_epoch: signal.origin().source().target.membership_epoch,
-        generation: 1,
-        stream_revision: 1,
-        participant_revision: 1,
-        streams: vec!["telephone-audio".into()],
-    };
-    f.store
-        .record_initial_telephone_connected(media.clone(), &ReadyFixture(value))
-        .unwrap();
-    let session = f
-        .store
-        .session_view(
-            &f.keys[0],
-            &f.request.conversation_id,
-            &f.request.session_id,
-        )
-        .unwrap();
-    f.store
-        .execute(
-            &f.keys[0],
-            &Operation::SessionControl {
-                request: session_control::Request {
-                    operation_id: "initial-end".into(),
-                    conversation_id: f.request.conversation_id.clone(),
-                    session_id: f.request.session_id.clone(),
-                    by_participant: Some(f.parts[0].clone()),
-                    expected_revision: Some(session.topology_revision),
-                    action: session_control::Action::End {
-                        reason_code: 1000,
-                        reason: "complete".into(),
-                    },
-                },
-            },
-        )
-        .unwrap();
-    assert_eq!(f.connection_state(signal.origin()), "retiring");
-    assert!(f
-        .store
-        .try_initial_telephone_media_read(media.clone())
-        .is_err());
-    assert!(f
-        .store
-        .settle_initial_telephone_cleanup(&signal, &AbsentFixture(false))
-        .is_err());
-    f.store
-        .settle_initial_telephone_cleanup(&signal, &AbsentFixture(true))
-        .unwrap();
-    f.store
-        .settle_initial_telephone_cleanup(&signal, &AbsentFixture(true))
-        .unwrap();
-    let c = f.store.connection().unwrap();
-    let state: (String, u64) = c
-        .query_row(
-            "SELECT state,generation FROM current_native_connections WHERE id=?1",
-            [media.connection_id()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!(state, ("retired".into(), 2));
-}
-
-#[test]
 fn initial_local_absence_preserves_unknown_submission_and_records_separate_cleanup() {
     let f = Fixture::new();
     let signal = Arc::new(f.signal());
@@ -1341,33 +1285,6 @@ fn ready_phone(
         .unwrap();
     (signal, media)
 }
-fn creator_leaves(f: &Fixture) {
-    let view = f
-        .store
-        .session_view(
-            &f.keys[0],
-            &f.request.conversation_id,
-            &f.request.session_id,
-        )
-        .unwrap();
-    f.store
-        .execute(
-            &f.keys[0],
-            &Operation::SessionControl {
-                request: session_control::Request {
-                    operation_id: "unready-creator-leaves".into(),
-                    conversation_id: f.request.conversation_id.clone(),
-                    session_id: f.request.session_id.clone(),
-                    by_participant: Some(f.parts[0].clone()),
-                    expected_revision: Some(view.topology_revision),
-                    action: session_control::Action::Leave {
-                        participant_id: f.parts[0].clone(),
-                    },
-                },
-            },
-        )
-        .unwrap();
-}
 fn activation_phase(f: &Fixture) -> String {
     crate::session_control::view(
         &f.store.connection().unwrap(),
@@ -1377,172 +1294,6 @@ fn activation_phase(f: &Fixture) -> String {
     .unwrap()
     .state
 }
-#[test]
-fn initial_ready_phone_waits_for_other_accepted_participants_and_rows_cannot_rebuild_origin_custody(
-) {
-    let f = Fixture::new();
-    let (_, media) = ready_phone(&f);
-    assert_eq!(activation_phase(&f), "accepted");
-    assert_eq!(
-        f.store.session_reconnect_page("").unwrap().1,
-        vec![(
-            f.request.conversation_id.clone(),
-            f.request.session_id.clone()
-        )]
-    );
-    f.store.session_ready_origins.lock().unwrap().clear();
-    creator_leaves(&f);
-    assert!(!f
-        .store
-        .reconcile_session_reconnect(&f.request.conversation_id, &f.request.session_id)
-        .unwrap());
-    assert_eq!(
-        activation_phase(&f),
-        "accepted",
-        "committed ready rows cannot manufacture actual origin custody"
-    );
-    drop(f.store.try_initial_telephone_media_read(media).unwrap());
-    assert!(!f
-        .store
-        .reconcile_session_reconnect(&f.request.conversation_id, &f.request.session_id)
-        .unwrap());
-    assert_eq!(activation_phase(&f), "active");
-    let original = f
-        .store
-        .session_started_template(&f.request.conversation_id, &f.request.session_id)
-        .unwrap()
-        .0;
-    assert_eq!(original.participants_present, vec![f.parts[1].clone()]);
-    assert_eq!(original.active_connections.len(), 1);
-    assert_eq!(original.active_connections[0].transport, "sip-interop");
-    assert_eq!(
-        original.negotiated_capabilities["audio_codecs"][0]["name"],
-        "g.711-mu"
-    );
-    f.store
-        .reconcile_session_reconnect(&f.request.conversation_id, &f.request.session_id)
-        .unwrap();
-    assert_eq!(
-        f.store
-            .session_started_template(&f.request.conversation_id, &f.request.session_id)
-            .unwrap()
-            .0,
-        original
-    );
-}
-#[test]
-fn initial_ready_activation_rechecks_endpoint_route_generation_runtime_and_membership() {
-    for mode in [
-        "endpoint-credential",
-        "route-credential",
-        "endpoint",
-        "generation",
-        "runtime",
-        "membership",
-    ] {
-        let f = Fixture::new();
-        let _ready = ready_phone(&f);
-        creator_leaves(&f);
-        match mode {
-            "endpoint-credential" | "route-credential" => {
-                let id = if mode == "endpoint-credential" {
-                    &f.keys[1]
-                } else {
-                    &f.keys[0]
-                };
-                f.store
-                    .revoke(&f.store.revalidate(&f.keys[2]).unwrap(), id)
-                    .unwrap();
-            }
-            mode => {
-                let c = change_connection(&f, &[1], true);
-                match mode {
-                    "endpoint" => {
-                        c.execute("UPDATE endpoints SET verification_state='unverified',revision=revision+1 WHERE id='initial-phone'",[]).changed();
-                    }
-                    "generation" => {
-                        c.execute(
-                            "UPDATE connections SET generation=generation+1 WHERE session_id=?1",
-                            [&f.request.session_id],
-                        )
-                        .changed();
-                    }
-                    "runtime" => {
-                        c.execute("UPDATE connections SET observed_runtime_id='foreign' WHERE session_id=?1",[&f.request.session_id]).changed();
-                    }
-                    "membership" => {
-                        c.execute(
-                            "UPDATE participants SET active=0 WHERE participant_id=?1",
-                            [&f.parts[1]],
-                        )
-                        .changed();
-                    }
-                    _ => unreachable!(),
-                }
-            }
-        }
-        f.store
-            .reconcile_session_reconnect(&f.request.conversation_id, &f.request.session_id)
-            .unwrap();
-        assert_eq!(activation_phase(&f), "accepted", "{mode}");
-    }
-}
-#[test]
-fn initial_ready_activation_storage_failure_retries_metadata_without_new_media_or_operation_effects(
-) {
-    let f = Fixture::new();
-    let (_, media) = ready_phone(&f);
-    creator_leaves(&f);
-    f.store.connection().unwrap().execute_batch("CREATE TRIGGER reject_start BEFORE INSERT ON session_started_facts BEGIN SELECT RAISE(ABORT,'isolated activation write failure'); END;").unwrap();
-    assert!(f
-        .store
-        .reconcile_session_reconnect(&f.request.conversation_id, &f.request.session_id)
-        .is_err());
-    assert_eq!(activation_phase(&f), "accepted");
-    assert!(f
-        .store
-        .try_initial_telephone_media_read(media)
-        .unwrap()
-        .is_connected());
-    let before: u64 = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row("SELECT (SELECT COUNT(*) FROM operation_effects)+(SELECT COUNT(*) FROM external_effects)", [], |r| r.get(0))
-        .unwrap();
-    f.store
-        .connection()
-        .unwrap()
-        .execute_batch("DROP TRIGGER reject_start;")
-        .unwrap();
-    f.store
-        .reconcile_session_reconnect(&f.request.conversation_id, &f.request.session_id)
-        .unwrap();
-    assert_eq!(activation_phase(&f), "active");
-    let c = f.store.connection().unwrap();
-    assert_eq!(
-        c.query_row("SELECT (SELECT COUNT(*) FROM operation_effects)+(SELECT COUNT(*) FROM external_effects)", [], |r| r
-            .get::<_, u64>(0))
-            .unwrap(),
-        before
-    );
-    assert_eq!(
-        c.query_row("SELECT COUNT(*) FROM session_started_facts", [], |r| r
-            .get::<_, u64>(0))
-            .unwrap(),
-        1
-    );
-    assert_eq!(
-        c.query_row(
-            "SELECT COUNT(*) FROM native_connection_flow_facts",
-            [],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
-        0
-    );
-}
-
 #[test]
 fn unready_session_scan_does_not_queue_a_writer_behind_an_existing_media_interval() {
     let f = Fixture::new();

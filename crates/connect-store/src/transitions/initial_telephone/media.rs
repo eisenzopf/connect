@@ -952,6 +952,10 @@ pub struct InitialTelephoneReadyObservation {
 /// binding and guarded controller. It must not enter Store or perform IO.
 pub trait InitialTelephoneRuntimeObservation: Send + Sync {
     fn observe(&self) -> Result<InitialTelephoneReadyObservation>;
+    /// The phone's rights as the Session's start may ask them, from memory.
+    fn rights(&self) -> Option<Arc<dyn crate::RuntimeTelephoneRights>> {
+        None
+    }
 }
 /// Installed service composition only: attest actual private Core admission,
 /// committed guarded ports and the original muted controller at revision two.
@@ -969,7 +973,12 @@ impl Store {
         if origin.source().is_private_candidate() {
             return Err(Error::forbidden());
         }
-        self.record_initial_telephone_connected_inner(origin, &|| observation.observe(), false)
+        self.record_initial_telephone_connected_inner(
+            origin,
+            &|| observation.observe(),
+            false,
+            observation.rights(),
+        )
     }
     pub fn record_private_initial_telephone_connected(
         &self,
@@ -983,6 +992,7 @@ impl Store {
             origin.clone(),
             &|| observation.observe_private(),
             true,
+            None,
         )?;
         // Only committed private readiness can seed the separate metadata cache.
         let c = self.connection()?;
@@ -994,6 +1004,7 @@ impl Store {
         origin: Arc<InitialTelephoneMediaOrigin>,
         observe: &dyn Fn() -> Result<InitialTelephoneReadyObservation>,
         private: bool,
+        rights: Option<Arc<dyn crate::RuntimeTelephoneRights>>,
     ) -> Result<OperationRecord> {
         let value = observe()?;
         let original = origin.signal.origin();
@@ -1071,11 +1082,12 @@ impl Store {
             })?;
             if !private {
                 let ready = self.initial_telephone_session_readiness(&c, &origin)?;
-                let flow = crate::RuntimeTelephoneFlow::from_ready(
+                let mut flow = crate::RuntimeTelephoneFlow::from_ready(
                     origin.runtime_connection_id(),
                     1,
                     ready,
                 );
+                flow.rights = rights;
                 self.remember_session_ready(
                     crate::session_lifecycle::ReadyOrigin::InitialTelephone(origin.clone()),
                 )?;
@@ -1112,10 +1124,10 @@ impl Store {
             None
         } else {
             let ready = self.initial_telephone_session_readiness(&tx, &origin)?;
-            Some((
-                self.session_media()?,
-                crate::RuntimeTelephoneFlow::from_ready(origin.runtime_connection_id(), 1, ready),
-            ))
+            let mut flow =
+                crate::RuntimeTelephoneFlow::from_ready(origin.runtime_connection_id(), 1, ready);
+            flow.rights = rights;
+            Some((self.session_media()?, flow))
         };
         super::super::workers::invalidate(&tx, origin.record_id())?;
         let result = rows::by_record(&tx, origin.record_id())?.record;

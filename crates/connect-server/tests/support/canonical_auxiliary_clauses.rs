@@ -1949,9 +1949,32 @@ async fn production_cancellation_stops_at_first_acceptance_and_requires_end_thro
         else {
             panic!("pending identity")
         };
+        // In the conversation, and never invited to either Session.
+        let ProvisioningOutcome::Identity {
+            identity_id: bystander,
+            ..
+        } = f
+            .server
+            .store
+            .execute_provisioning(
+                &admin.credential_id,
+                ProvisioningCommand::Identity {
+                    operation_id: "cancel-boundary-bystander".into(),
+                    alias: "cancel-boundary-bystander".into(),
+                    kind: IdentityKind::Human,
+                    display_name: None,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("bystander identity")
+        };
         let mut native = CanonicalClient::open(f.client.clone()).await.unwrap();
-        let mut create =
-            CreateRequest::persistent(vec![f.peer.identity_id.clone(), pending_identity.clone()]);
+        let mut create = CreateRequest::persistent(vec![
+            f.peer.identity_id.clone(),
+            pending_identity.clone(),
+            bystander.clone(),
+        ]);
         create.tenant_id = Some("tnt_default".into());
         let room = native
             .create_conversation("cancel-boundary-room", create)
@@ -1986,6 +2009,21 @@ async fn production_cancellation_stops_at_first_acceptance_and_requires_end_thro
             .unwrap()
             .token;
         let mut peer_http = CanonicalHttpClient::open(peer_config).await.unwrap();
+        let mut bystander_config = canonical_http_config(&f);
+        bystander_config.credential = f
+            .server
+            .store
+            .issue(
+                &bystander,
+                Scope::collaboration(vec![
+                    f.client.identity_id.clone(),
+                    f.peer.identity_id.clone(),
+                ]),
+                chrono::Utc::now().timestamp() + 600,
+            )
+            .unwrap()
+            .token;
+        let mut bystander_http = CanonicalHttpClient::open(bystander_config).await.unwrap();
         for accepted in [false, true] {
             let sid = if accepted {
                 "cancel-after-accept"
@@ -2061,11 +2099,35 @@ async fn production_cancellation_stops_at_first_acceptance_and_requires_end_thro
                     caller_http.session_command(cancel.clone()).await.unwrap(),
                     receipt
                 );
-                assert!(
-                    matches!(peer_http.session_command(request("late-accept", Some(1), Action::Accept {
-                    capabilities: json!({"audio":["opus"]}),
-                })).await, Err(ClientError::Application(ref e)) if e.code == "conflict")
-                );
+                // A person whose invitation was cancelled is told so, alike
+                // on a repeat, at the current revision and at the one the
+                // invitation was made at. Somebody who was never invited to
+                // this Session learns nothing about it.
+                for (operation, revision) in [("late-accept", 1), ("early-accept", 0)] {
+                    let late = request(
+                        operation,
+                        Some(revision),
+                        Action::Accept {
+                            capabilities: json!({"audio":["opus"]}),
+                        },
+                    );
+                    let Err(ClientError::Application(first)) =
+                        peer_http.session_command(late.clone()).await
+                    else {
+                        panic!("an accept after the cancellation was not refused")
+                    };
+                    assert_eq!(first.code, "conflict", "{operation}: {first:?}");
+                    let Err(ClientError::Application(again)) =
+                        peer_http.session_command(late.clone()).await
+                    else {
+                        panic!("the repeated accept after the cancellation was not refused")
+                    };
+                    assert_eq!(format!("{again:?}"), format!("{first:?}"));
+                    for _ in 0..2 {
+                        assert!(matches!(bystander_http.session_command(late.clone()).await,
+                            Err(ClientError::Application(ref e)) if e.code == "forbidden"));
+                    }
+                }
             }
             let snapshot = native
                 .conversation_snapshot(&room.id, serde_json::from_value(json!({})).unwrap())

@@ -195,6 +195,30 @@ impl SessionInitializer for PublicVapiCoordinator {
         let Some(join) = service.store.assistant_join(&actor, &invocation.request)? else {
             return Ok(());
         };
+        // Any current credential of the assistant may accept. The job reads
+        // with the credential this host was configured with, never with the
+        // one that accepted, so an application needs no credential of the host.
+        let (store, peer) = (service.store.clone(), target.native_peer.credential.clone());
+        let reader = blocking(move || store.authenticate(&peer))
+            .await
+            .and_then(|reader| {
+                (reader.identity_id == actor.identity_id)
+                    .then_some(reader.credential_id)
+                    .ok_or_else(Error::forbidden)
+            });
+        let reader = match reader {
+            Ok(reader) => reader,
+            Err(error) => {
+                // The accept stands. The host's own credential is the cause.
+                stop_report::step_failed(
+                    &invocation.request.conversation_id,
+                    &invocation.request.session_id,
+                    stop_report::Step::NativePeer,
+                    &error,
+                );
+                return Err(error);
+            }
+        };
         let id = key(
             &invocation.request.conversation_id,
             &invocation.request.session_id,
@@ -269,13 +293,14 @@ impl SessionInitializer for PublicVapiCoordinator {
                 secrets,
                 conversation: invocation.request.conversation_id,
                 session: invocation.request.session_id,
-                credential: invocation.credential_id,
+                credential: reader,
                 id: job_id,
                 stop: stop.clone(),
                 state: state.clone(),
                 cleanup: cleanup.clone(),
             };
             let mut work = Box::pin(assistant.run());
+            let mut ended = false;
             let result = tokio::select! {
                 biased;
                 departure = join.departed() => {
@@ -283,6 +308,10 @@ impl SessionInitializer for PublicVapiCoordinator {
                     // Never drop the task while it owns an external call. A
                     // committed leave may race the old media read's refusal.
                     let result = (&mut work).await;
+                    // A Session that ended for everybody took nothing from
+                    // the assistant alone. It is an ordinary end, like a leave.
+                    ended = join.session_ended();
+                    let departure = if ended { Ok(()) } else { departure };
                     match (departure, result) {
                         (Err(loss), Ok(())) => Err(loss),
                         (Ok(()), Err(error))
@@ -305,6 +334,7 @@ impl SessionInitializer for PublicVapiCoordinator {
                 &reported.0,
                 &reported.1,
                 result.as_ref().err().map(|e| e.code.as_str()),
+                ended,
             );
             state.send_replace(AssistantVapiStatus::Stopped {
                 problem: result.as_ref().err().map(|e| e.code.clone()),

@@ -164,14 +164,17 @@ async fn handoff_failure_snapshot_preserves_private_consistent_state_and_case_me
         "ok"
     );
     let source = rusqlite::Connection::open(&f.config.database).unwrap();
-    let identities = |c: &rusqlite::Connection| {
-        c.query_row("SELECT COUNT(*) FROM identities", [], |r| {
-            r.get::<_, u64>(0)
-        })
+    // The copy holds the same saved facts as the installation it was taken from.
+    let facts = |c: &rusqlite::Connection| {
+        c.query_row(
+            "SELECT count(*), coalesce(max(seq), 0) FROM durable_journal_facts",
+            [],
+            |r| Ok((r.get::<_, u64>(0)?, r.get::<_, i64>(1)?)),
+        )
         .unwrap()
     };
-    assert!(identities(&saved) > 0);
-    assert_eq!(identities(&source), identities(&saved));
+    assert!(facts(&saved).0 > 0);
+    assert_eq!(facts(&source), facts(&saved));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

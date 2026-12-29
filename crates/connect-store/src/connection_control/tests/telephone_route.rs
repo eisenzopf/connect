@@ -101,24 +101,21 @@ fn a_dtmf_only_reduction_preserves_the_admitted_sip_route_under_the_held_writer(
     let mut cx = Context::from_waker(Waker::noop());
     let mut lost = pin!(watch.invalidated());
     assert!(watch.current() && lost.as_mut().poll(&mut cx).is_pending());
-    {
-        let c = f.change_fixture();
-        let tx = c.unchecked_transaction().unwrap();
-        assert_eq!(
-            tx.execute(
-                "UPDATE credentials SET operations=?1 WHERE id=?2",
-                rusqlite::params![serde_json::to_string(&reduced).unwrap(), route],
-            )
-            .unwrap(),
-            1
-        );
-        tx.commit().unwrap();
-        assert!(
-            watch.current(),
-            "losing only DTMF retired the live SIP credential"
-        );
-        assert!(lost.as_mut().poll(&mut cx).is_pending());
-    }
+    // The change goes the way a live permission change goes: through the
+    // credential's owner under the writer, not by a statement on a table.
+    f.store
+        .set_credential_operations_for_test(
+            &f.store.revalidate(&f.admin).unwrap(),
+            &owner,
+            &route,
+            &reduced,
+        )
+        .unwrap();
+    assert!(
+        watch.current(),
+        "losing only DTMF retired the live SIP credential"
+    );
+    assert!(lost.as_mut().poll(&mut cx).is_pending());
     assert!(watch.current_in(&f.store));
     let remaining = f.store.revalidate(&route).unwrap();
     assert!(!remaining.permits("dtmf.send") && !remaining.permits("dtmf.receive"));

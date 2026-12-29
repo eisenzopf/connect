@@ -59,6 +59,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lib import named_evidence
+from lib.judging_run import refuse_recording
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -78,6 +79,8 @@ def main():
     args = parser.parse_args()
     if bool(args.commit) != bool(args.tree):
         parser.error("give --commit and --tree together")
+    if args.final:
+        refuse_recording(stream=sys.stderr)
 
     def git(*what):
         return subprocess.run(["git", "-C", args.repo, *what], check=True, capture_output=True, text=True).stdout.strip()
@@ -100,17 +103,36 @@ def main():
         changed = git("status", "--porcelain")
         if changed:
             problems.append(f"TREE NOT CLEAN\t{len(changed.splitlines())} files differ from {commit} or are untracked and not ignored\tthe final run reads a committed tree only")
-    results = named_evidence.read_results(args.results, commit, tree, made, problems, with_logs=args.final)
+    # The committed assignment binds the final run, however many directories it reads.
+    assigned = named_evidence.places(args.repo) if args.final else None
+    if args.final and len(args.results) > 1 and assigned is None:
+        problems.append(f"PLACES MISSING\t{named_evidence.PLACES}\tresults from more than one directory need the committed assignment")
+    results = named_evidence.read_results(args.results, commit, tree, made, problems, with_logs=args.final, assigned=assigned)
     exceptions = named_evidence.read_exceptions(args.exceptions)
     lines, failures, programs, tests = named_evidence.judge(
         args.repo, results, exceptions, problems=problems, final=args.final, log_root=args.log_root,
         commit=commit, tree=tree)
+    notes, missing = named_evidence.run_notes(args.repo)
+    lines += notes + missing
+    failures += missing
     for line in (failures if args.quiet else lines):
+        print(line)
+    for line in (notes if args.quiet else []):  # the record carries the notes also when it prints only failures
         print(line)
     print(f"checked against commit {commit} tree {tree}{' (final)' if args.final else ''}")
     print(f"named programs: {programs}; named tests: {tests}; failing lines: {len(failures)}")
     kinds = collections.Counter(value[0] for value in exceptions.values())
     print("exceptions: " + "; ".join(f"{kinds[kind]} {kind}" for kind in named_evidence.KINDS))
+    weak = sorted({line.split("\t")[1] for line in lines if line.startswith("CHECKER NOT EVIDENCE\t")})
+    for line in ([] if not args.quiet else [line for line in lines if line.startswith("CHECKER NOT EVIDENCE\t")]):
+        print(line)
+    if weak:
+        print(f"CHECKER SCRIPTS that name a program not run since the migration: {len(weak)}. Their results are not evidence "
+              "for those programs: " + ", ".join(weak))
+    out = [key for key, value in exceptions.items() if value[0] == "not-run-since-migration"]
+    print(f"NOT RUN since the migration, by signed lines: {sum(1 for key in out if key[2] == '*')} whole programs and "
+          f"{sum(1 for key in out if key[2] != '*')} single tests. They are not evidence of anything; "
+          f"{named_evidence.NOT_RUN_WORDS}.")
     if failures:
         print("FAIL: named evidence is missing, red or not run")
         return 1

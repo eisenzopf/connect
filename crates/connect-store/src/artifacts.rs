@@ -7,7 +7,9 @@ mod retention;
 pub(crate) mod rules;
 pub(crate) mod verification;
 pub(crate) use command::{mutate, Transaction};
-pub(crate) use journal::{inventory, journal_answer, journal_event, registry, Registry};
+pub(crate) use journal::{
+    inventory, journal_answer, journal_event, recall_reference, registry, Registry,
+};
 pub(crate) use read::get_chunk;
 
 use crate::{now, Actor, Store};

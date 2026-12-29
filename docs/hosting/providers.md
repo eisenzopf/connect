@@ -185,8 +185,14 @@ documentation. Connect has no default for them and none for the model.
 
 - The AI hears and remembers only what it may see in that Conversation. When
   somebody joins, Connect ends that provider call and starts a new one with new context.
-- `reachability = "require_fresh"` refuses a call when Vapi's state is unknown.
-  `"allow_unknown"` tries anyway. It doesn't make Vapi ready.
+- An assistant that this server hosts needs no `reachability` line. The setting
+  matters only for an Endpoint the server does not host: `"require_fresh"`
+  refuses a call when its state is unknown, `"allow_unknown"` tries anyway.
+- The server does not start when the assistant's own credential lacks an
+  operation it needs, and names the credential's id and each missing operation.
+  The list is in the [developer page](../developer/public-assistant-host.md).
+- An application answers the assistant's invitations with a credential of its
+  own. It never needs the credential in the assistant's `native_peer` file.
 
 **Vapi's own telephone calls** use `[provider_voice]`. That profile controls the
 call but carries no audio through Connect. See [provider telephone control](../developer/provider-session-voice.md).

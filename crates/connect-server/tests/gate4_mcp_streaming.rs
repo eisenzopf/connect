@@ -1,7 +1,7 @@
 //! Shutdown cancels admitted body decoding before a tool context exists.
 #![recursion_limit = "256"]
 #![allow(clippy::unwrap_used)]
-#[path = "support/mcp_fixture.rs"]
+#[path = "support/task_grant_fixture.rs"]
 mod fixture;
 use async_trait::async_trait;
 use connect_mcp::{FixedBindingAuth, McpAuthenticator, RunningMcp};

@@ -582,24 +582,32 @@ fn expired_observations_do_not_resurrect_and_read_only_selection_does_not_change
 #[test]
 fn other_tenants_are_not_discoverable_even_with_wildcard_recipient_scope() {
     let f = Fixture::new();
-    let c = rusqlite::Connection::open(f.store.path()).unwrap();
-    c.execute_batch("PRAGMA foreign_keys=ON;INSERT INTO tenants(id) VALUES('tnt_other')")
-        .unwrap();
-    c.execute(
-        "UPDATE identities SET tenant_id='tnt_other' WHERE id=?1",
-        [&f.ids[2]],
-    )
-    .changed();
+    // The other tenant's person is registered as any identity is; no
+    // command creates a second tenant, so the fixture names it.
+    let foreign = f
+        .store
+        .create_identity_in_tenant_for_test("foreigner", "tnt_other")
+        .unwrap()
+        .id;
+    let foreign_key = f
+        .store
+        .issue(
+            &foreign,
+            Scope::collaboration(vec!["*".into()]),
+            chrono::Utc::now().timestamp() + 600,
+        )
+        .unwrap()
+        .id;
     for op in [
         Operation::Resolve {
-            address: "connect:outsider@local".into(),
+            address: "connect:foreigner@local".into(),
         },
         Operation::Capabilities {
-            address: "connect:outsider@local".into(),
+            address: "connect:foreigner@local".into(),
             conversation_id: None,
         },
         Operation::AvailabilityGet {
-            identity_id: f.ids[2].clone(),
+            identity_id: foreign.clone(),
         },
     ] {
         assert_eq!(
@@ -613,7 +621,7 @@ fn other_tenants_are_not_discoverable_even_with_wildcard_recipient_scope() {
     let Outcome::Conversation(other) = f
         .store
         .execute(
-            &f.keys[2],
+            &foreign_key,
             &Operation::Create {
                 request_id: "foreign".into(),
                 request: connect_protocol::conversations::CreateRequest::persistent(vec![]),
