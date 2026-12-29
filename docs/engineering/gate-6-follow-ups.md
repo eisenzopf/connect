@@ -73,9 +73,9 @@ Device moves and browser calls
 - A stream selection with ephemeral storage while another writer holds the database for longer
   than the journal worker's busy timeout of five seconds: a test. Shorter holds are tested; the wait
   there is SQLite's busy handler, which sleeps in 20 ms steps.
-- The older stream worker (`ledger_stream_worker`): a statement, by test or by reading, of which
-  commands still reach it and whether a `stream.subscribe` among them can succeed there; code that
-  nothing reaches is then listed for removal.
+- The [stream worker review](../developer/stream-selection-routing.md) found no fresh
+  selection producer for `ledger_stream_worker` on a mounted server. Check the listed
+  cleanup candidates against retained receipt replay and the shared ICE and Data paths.
 - The move refusal code named in the contract as the code sends it.
 - A test of the settled stream revision when a private candidate is revoked; "selection withdrawn"
   at the last step, one test.
