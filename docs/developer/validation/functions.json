@@ -17839,7 +17839,7 @@
   }
  },
  "crates/connect-store/src/runtime_membership/topology/attempts/control.rs": {
-  "sha256": "38c247dd0c50a81a214bff8c9c9a075de5297cfe09b1bea4a7471f0b31110148",
+  "sha256": "c9f291b346d9176275e2d8572c7019b956b1ee9660de73c8eb49701d0460e9de",
   "sites": {
    "1218": [
     [
@@ -17868,7 +17868,7 @@
    "1540": [
     [
      1515,
-     1590,
+     1604,
      "Pending::commit"
     ],
     [
