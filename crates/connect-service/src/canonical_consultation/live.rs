@@ -270,7 +270,10 @@ impl Runtime {
         // A revoked published handoff is already fenced and settled by
         // its physical owner. Never expire the consultation a second time.
         if decided.effects.contains(&Command::JournalSettleOriginal)
-            && !decided.effects.contains(&Command::AuthorityFenceCandidate)
+            && !decided.effects.starts_with(&[
+                Command::AuthorityFenceCandidate,
+                Command::JournalSettleOriginal,
+            ])
         {
             // The original may still be committing. No invitation or caller
             // is required for the Session to record its own decision.
