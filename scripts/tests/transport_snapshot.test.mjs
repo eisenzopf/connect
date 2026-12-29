@@ -68,6 +68,10 @@ test("owned raw read avoids a synchronous validator and retries only signed temp
     const result = await read(sdk);
     assert.equal(result.pages, 1); assert.equal(sdk.calls.length, 2);
     assert.equal(result.refusedReads, 1, "a repeated read stays visible");
+    assert.equal(result.refusedReadRecords.length, 1, "with when and why");
+    assert.deepEqual(Object.keys(result.refusedReadRecords[0]).sort(), ["pending_ms", "read", "reason", "round"]);
+    assert.equal(result.refusedReadRecords[0].reason, "authority_unavailable");
+    assert.ok(result.refusedReadRecords[0].pending_ms >= 0);
     assert.ok(sdk.calls[1].options.timeoutMs < sdk.calls[0].options.timeoutMs);
     assert.deepEqual(sdk.calls.map(call => call.request.payload), [{ limit: 100 }, { limit: 100 }]);
 });

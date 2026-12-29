@@ -90,6 +90,20 @@ class CallsStarted(unittest.TestCase):
         self.assertEqual(self.workload(cell, **facts, calls_started=[started()],
             movement=dict(final_ends=dict(receipts=[dict(refused_reads=1)]))), "failed")
 
+    def test_the_cell_names_the_picture_hole_of_every_move_and_each_refused_read(self):
+        from lib.calls_started import picture_holes, refused_read_records
+        coverage = {"original_public_cuts": [{"id": "move-0", "atMs": 12000}, {"id": "move-1", "atMs": 30000}],
+                    "transitions": [{"id": "move-0", "interruption_ms": 310}], "maximum_clean_gap_ms": 1400}
+        report = {"cycles": [{"observation": {"routes": [
+            {"index": 3, "audio": {"transition_coverage": {"transitions": [{"id": "x", "interruption_ms": 1}]}},
+             "video": {"decoded_window_frames": 1500, "transition_coverage": coverage}}]}}],
+            "moves": [{"refused_reads": 1, "refused_read_records": [{"read": "conversation.get", "pending_ms": 40}]}]}
+        self.assertEqual(picture_holes(report), [{"route": 3, "longest_other_gap_ms": 1400, "moves": [
+            {"cut": "move-0", "cut_ms": 12000, "picture_hole_ms": 310},
+            {"cut": "move-1", "cut_ms": 30000, "picture_hole_ms": None}]}])  # a hole over a second is not a handoff
+        self.assertEqual(refused_read_records(report), [{"read": "conversation.get", "pending_ms": 40}])
+        self.assertEqual(reads_refused(report), 1)  # the records are not counted a second time
+
     def test_a_browser_cell_needs_the_record_of_every_cycle(self):
         for transport in ("chrome-webtransport", "chrome-wss-webrtc", "firefox-wss-webrtc"):
             cell = self.cell(transport)
