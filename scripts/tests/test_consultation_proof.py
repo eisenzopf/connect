@@ -1,6 +1,8 @@
-"""Synthetic receipts only. No binaries are built or run."""
+"""Synthetic trace controls and pinned evidence. No binaries are built or run."""
+import json
 from pathlib import Path
 import runpy
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -73,6 +75,53 @@ class ConsultationProof(unittest.TestCase):
             self.assertEqual(len(selectors), len(set(selectors)))
             for selector in selectors:
                 self.assertEqual(source.count(f"\nasync fn {selector}() {{"), 1, selector)
+
+
+class ReviewedConsultationProof(unittest.TestCase):
+    def setUp(self):
+        checker = runpy.run_path(str(ROOT / "scripts/check-consultation-proof.py"))
+        self.verify = checker["verify"]
+        self.proof = json.loads(checker["PROOF"].read_text())
+        self.live = set(self.proof["rows"]) | {"ORCH-CONSULT/withdrawn-preparing"}
+
+    def test_distinct_tests_and_multiple_decisions(self):
+        rows, linux = self.verify(self.proof, self.live)
+        self.assertEqual(len(linux), 5)
+        self.assertNotIn("ORCH-CONSULT/withdrawn-preparing", rows)
+        key = "ORCH-HANDOFF/begin-linked-heard"
+        self.assertEqual(len(rows[key]), 2)
+        self.assertEqual(sum(len(r["decision_lines"].get(key, []))
+                             for r in self.proof["linux"]["runs"]), 3)
+
+    def test_another_passing_test_is_not_evidence_for_this_rule(self):
+        self.proof["rows"][ROW] = self.proof["rows"]["ORCH-CONSULT/consult.refused"]
+        with self.assertRaisesRegex(ValueError, "rule-to-test"):
+            self.verify(self.proof, self.live)
+
+    def test_an_unobserved_rule_cannot_borrow_a_test(self):
+        self.proof["rows"]["ORCH-CONSULT/withdrawn-preparing"] = self.proof["rows"][ROW]
+        with self.assertRaisesRegex(ValueError, "unobserved"):
+            self.verify(self.proof, self.live)
+
+    def test_retired_and_modified_evidence_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "retired"):
+            self.verify(self.proof, self.live - {ROW})
+        self.proof["linux"]["runs"][0]["decision_lines"][ROW] = [1]
+        with self.assertRaisesRegex(ValueError, "receipt"):
+            self.verify(self.proof, self.live)
+
+    def test_input_drift_requires_review(self):
+        with patch.object(Path, "read_bytes", return_value=b"changed"):
+            with self.assertRaisesRegex(ValueError, "Stale consultation binding"):
+                self.verify(self.proof, self.live)
+
+    def test_raw_replay_cannot_succeed_from_a_summary(self):
+        with TemporaryDirectory() as tmp:
+            with self.assertRaises(FileNotFoundError):
+                self.verify(self.proof, self.live, Path(tmp))
+            (Path(tmp) / "results.json").write_text('{"complete":true}')
+            with self.assertRaisesRegex(ValueError, "Wrong Linux capture"):
+                self.verify(self.proof, self.live, Path(tmp))
 
 
 if __name__ == "__main__":

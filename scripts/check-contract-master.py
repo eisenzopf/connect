@@ -338,11 +338,9 @@ def graph():
             w['direction']+'. '+(w['notes']+' '+' '.join(w['gaps'])).rstrip()+'\n'+fields,refs+assertions)
     uncalled=json.loads((ROOT/'docs/developer/connect-chart-callers.json').read_text())['events']
     # Rows of a private consultation that a test on a running server has applied.
-    served=json.loads((ROOT/'docs/developer/connect-consultation-server-proof.json').read_text())['rows']
-    old=json.loads((ROOT/'orchestration/superseded-v2-rows.json').read_text())
-    retired=set(old['history_only'])|{v['id'] for v in old['rows']}
     consulting={v['id'] for v in chart['transitions'] if v['id'] not in retired
                 and 'Session.consultation' in {*v['from'],*v['assign']}}
+    served,linux_rows=runpy.run_path(str(ROOT/'scripts/check-consultation-proof.py'))['bindings'](consulting)
     assert served.keys()<=consulting,'Server proof names a row that no consultation runs: '+str(served.keys()-consulting)
     for row,number in zip(chart['transitions'],mapping['ruleLines'],strict=True):
         flow=mapping['ruleFlows'].get(row['id'], family[row['family'].removeprefix('ORCH-')])
@@ -376,6 +374,8 @@ def graph():
         if not reason and row['id'] in consulting:
             seen=served.get(row['id'])
             said='Applied on a running server by '+', '.join(seen)+'. · ' if seen else 'Not proven on a server: no test on a running server has applied this rule. · '
+            if row['id'] in linux_rows:
+                said='Linux aarch64 at 21d610dc1. Execution only. '+said
             reason=not seen
         add(row['id'],'YAML v3',row['on'],'orchestration/connect.yaml:'+str(number),match or related(flows),flows,
             'Open' if reason else 'Scope',said+row['proof']+' · '+', '.join(row['guards'])+' → '+', '.join(row['emit'])+
