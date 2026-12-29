@@ -1044,7 +1044,7 @@
     "contracts/fixtures/sip_release.json": "4ae7755f9839facf03f25295730afd8fe68d8de84233f993fbca3ed4400e0932"
   },
   "batch_checks_sha256": "a64b595657cb8e18784eba91c21b9f9d7769718f1bb3d6b4e42a9e74ffcce3e7",
-  "journal_sha256": "6a7cf8ac1cf6b746d45af3a6b5fa1e265b39e737f733acce36bb2319ab68009d",
+  "journal_sha256": "4417352476b7d76be5ecd75a2ce75a6d9550a274d526d3df56ef1da008011202",
   "transactions_sha256": "ba73175d7ba4980a5781a79a4a776b46bcfdca1b7e1977ff80988f18de8a1dc9",
   "related_rule_flows": {
     "Participant.join": [

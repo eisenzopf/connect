@@ -177,7 +177,7 @@
           "symbol": "Tx<'_>::append_transition_journal"
         },
         {
-          "source": "crates/connect-durable/src/transition.rs:161",
+          "source": "crates/connect-durable/src/transition.rs:175",
           "symbol": "Tx<'_>::append_ordinary"
         },
         {
@@ -1397,7 +1397,7 @@
           "symbol": "Store::native_stream_record_at"
         },
         {
-          "source": "crates/connect-store/src/runtime_membership/adapters.rs:125",
+          "source": "crates/connect-store/src/runtime_membership/adapters.rs:145",
           "symbol": "roster"
         },
         {
@@ -2062,7 +2062,7 @@
       "responsibility": "Persist exact device intent, registration and retirement under the device subject. Recovery folds the original scope. Project only the addressed recipient.",
       "owners": [
         {
-          "source": "crates/connect-service/src/session_runtime/offer_journal.rs:178",
+          "source": "crates/connect-service/src/session_runtime/offer_journal.rs:180",
           "symbol": "Admission::reserve"
         },
         {
@@ -2074,31 +2074,31 @@
           "symbol": "Tx<'_>::accept_device_with_source"
         },
         {
-          "source": "crates/connect-durable/src/movement_ledger/device/write.rs:301",
+          "source": "crates/connect-durable/src/movement_ledger/device/write.rs:340",
           "symbol": "Tx<'_>::flush_admissions"
         },
         {
-          "source": "crates/connect-durable/src/movement_ledger/device/write.rs:371",
+          "source": "crates/connect-durable/src/movement_ledger/device/write.rs:410",
           "symbol": "Tx<'_>::device_public"
         },
         {
-          "source": "crates/connect-durable/src/movement_ledger/device/write.rs:172",
+          "source": "crates/connect-durable/src/movement_ledger/device/write.rs:200",
           "symbol": "Tx<'_>::record_device_registration"
         },
         {
-          "source": "crates/connect-durable/src/movement_ledger/device/write.rs:202",
+          "source": "crates/connect-durable/src/movement_ledger/device/write.rs:230",
           "symbol": "Tx<'_>::retire_device"
         },
         {
-          "source": "crates/connect-store/src/session_control/ending/budget.rs:427",
+          "source": "crates/connect-store/src/session_control/ending/budget.rs:452",
           "symbol": "Limits::reserve_offer"
         },
         {
-          "source": "crates/connect-store/src/session_control/ending/budget.rs:520",
+          "source": "crates/connect-store/src/session_control/ending/budget.rs:545",
           "symbol": "Limits::committed"
         },
         {
-          "source": "crates/connect-store/src/session_control/ending/budget.rs:542",
+          "source": "crates/connect-store/src/session_control/ending/budget.rs:567",
           "symbol": "Limits::rolled_back"
         }
       ],
@@ -4998,13 +4998,13 @@
     {
       "group": "WR-003",
       "method": "append_ordinary",
-      "source": "crates/connect-durable/src/transition.rs:150",
+      "source": "crates/connect-durable/src/transition.rs:164",
       "symbol": "Tx<'_>::append_transition_journal"
     },
     {
       "group": "WR-003",
       "method": "append_ordinary",
-      "source": "crates/connect-durable/src/transition.rs:158",
+      "source": "crates/connect-durable/src/transition.rs:172",
       "symbol": "Tx<'_>::append_transition_journal"
     },
     {
@@ -5708,19 +5708,19 @@
     {
       "group": "WR-030",
       "method": "stage_move",
-      "source": "crates/connect-durable/src/movement_ledger/device/write.rs:312",
+      "source": "crates/connect-durable/src/movement_ledger/device/write.rs:351",
       "symbol": "Tx<'_>::flush_admissions"
     },
     {
       "group": "WR-030",
       "method": "stage_move",
-      "source": "crates/connect-durable/src/movement_ledger/device/write.rs:419",
+      "source": "crates/connect-durable/src/movement_ledger/device/write.rs:458",
       "symbol": "Tx<'_>::device_public"
     },
     {
       "group": "WR-030",
       "method": "append_in",
-      "source": "crates/connect-service/src/session_runtime/offer_journal.rs:261",
+      "source": "crates/connect-service/src/session_runtime/offer_journal.rs:265",
       "symbol": "Admission::reserve"
     },
     {
@@ -9688,7 +9688,7 @@
       "writes": [
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/transitions/mod.rs:521",
+          "source": "crates/connect-store/src/transitions/mod.rs:532",
           "symbol": "Store::admit_transition_inner"
         }
       ],

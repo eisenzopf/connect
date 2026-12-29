@@ -3089,7 +3089,7 @@
       {
         "layer": "store",
         "fn": "Store::admit_transition_inner",
-        "ref": "crates/connect-store/src/transitions/mod.rs:509",
+        "ref": "crates/connect-store/src/transitions/mod.rs:520",
         "note": "Claim the original under its issuer and freeze sources, resources and expiry. A matching retry shares that admission."
       },
       {
@@ -3302,7 +3302,7 @@
       {
         "layer": "store",
         "fn": "Store::admit_transition_inner",
-        "ref": "crates/connect-store/src/transitions/mod.rs:509",
+        "ref": "crates/connect-store/src/transitions/mod.rs:520",
         "note": "Claim the original under its issuer and freeze sources, resources and expiry. A matching retry shares that admission."
       },
       {
@@ -3511,7 +3511,7 @@
       {
         "layer": "store",
         "fn": "Store::admit_transition_inner",
-        "ref": "crates/connect-store/src/transitions/mod.rs:509",
+        "ref": "crates/connect-store/src/transitions/mod.rs:520",
         "note": "Claim the original under its issuer and freeze sources, resources and expiry. A matching retry shares that admission."
       },
       {
@@ -4134,13 +4134,13 @@
       {
         "layer": "service",
         "fn": "Runtime::start_codec_control",
-        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:382",
+        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:383",
         "note": "Asynchronous codec child only. Verify the actual prepared control and use the codec initiator."
       },
       {
         "layer": "service",
         "fn": "Runtime::start_prepared",
-        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:433",
+        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:435",
         "note": "For a changed target follow the connection.update control path in TX-006. Its durable admission, physical attempt and terminal outcome are separate from the policy append."
       },
       {
@@ -4843,7 +4843,7 @@
       {
         "layer": "service",
         "fn": "offer_journal::Admission::reserve",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:178",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:180",
         "note": "Reserve the exact original. Only a new acceptance appends the owner event."
       },
       {
@@ -4855,7 +4855,7 @@
       {
         "layer": "service",
         "fn": "offer_journal::Admission::reserve",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:261",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:265",
         "note": "Fresh original only. An acceptance event commits here, separately from the later terminal event."
       },
       {
@@ -5011,7 +5011,7 @@
       {
         "layer": "service",
         "fn": "Runtime::start_control",
-        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:323",
+        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:324",
         "note": "Return exact prior results or reserve the original physical control slot."
       },
       {
@@ -5023,13 +5023,13 @@
       {
         "layer": "service",
         "fn": "Runtime::start_prepared",
-        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:399",
+        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:400",
         "note": "Accept and register the original. A stale revision stops before dispatch."
       },
       {
         "layer": "service",
         "fn": "offer_journal::Admission::reserve",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:178",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:180",
         "note": "Reserve the exact original. Only a new acceptance appends the owner event."
       },
       {
@@ -5041,7 +5041,7 @@
       {
         "layer": "service",
         "fn": "offer_journal::Admission::reserve",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:261",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:265",
         "note": "Fresh original only. An acceptance event commits here, separately from the later terminal event."
       },
       {
@@ -5083,7 +5083,7 @@
       {
         "layer": "service",
         "fn": "offer_journal::Open::control_result",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal/control.rs:215",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal/control.rs:216",
         "note": "Require the original acknowledged attempt, matching parent and audience."
       },
       {
@@ -5324,7 +5324,7 @@
         "branch_refs": [
           "crates/connect-service/src/session_runtime/replace/settlement.rs:156",
           "crates/connect-service/src/session_runtime/replace/settlement.rs:216",
-          "crates/connect-service/src/session_runtime/durable_sink.rs:316",
+          "crates/connect-service/src/session_runtime/durable_sink.rs:318",
           "crates/connect-service/src/session_runtime/replace/operations.rs:137",
           "crates/connect-service/src/session_runtime/publications.rs:256"
         ]
@@ -5443,7 +5443,7 @@
       {
         "layer": "service",
         "fn": "Runtime::start_control",
-        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:323",
+        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:324",
         "note": "Return exact prior results or reserve the original physical control slot."
       },
       {
@@ -5455,13 +5455,13 @@
       {
         "layer": "service",
         "fn": "Runtime::start_prepared",
-        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:399",
+        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:400",
         "note": "Accept and register the original. A stale revision stops before dispatch."
       },
       {
         "layer": "service",
         "fn": "offer_journal::Admission::reserve",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:178",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:180",
         "note": "Reserve the exact original. Only a new acceptance appends the owner event."
       },
       {
@@ -5473,7 +5473,7 @@
       {
         "layer": "service",
         "fn": "offer_journal::Admission::reserve",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:261",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:265",
         "note": "Fresh original only. An acceptance event commits here, separately from the later terminal event."
       },
       {
@@ -5521,13 +5521,13 @@
       {
         "layer": "service",
         "fn": "offer_journal::Open::ended",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal/control.rs:249",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal/control.rs:250",
         "note": "Validate the released fact against the parent connection. Uncertain release is not success."
       },
       {
         "layer": "service",
         "fn": "Armed::settle_held",
-        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:264",
+        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:265",
         "note": "Await the guarded journal finish before publishing the control or catalog. The chart check runs inside finish, before submitting the write."
       },
       {
@@ -5653,7 +5653,7 @@
       {
         "layer": "service",
         "fn": "Runtime::start_control",
-        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:323",
+        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:324",
         "note": "Return exact prior results or reserve the original physical control slot."
       },
       {
@@ -5665,13 +5665,13 @@
       {
         "layer": "service",
         "fn": "Runtime::start_prepared",
-        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:399",
+        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:400",
         "note": "Accept and register the original. A stale revision stops before dispatch."
       },
       {
         "layer": "service",
         "fn": "offer_journal::Admission::reserve",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:178",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:180",
         "note": "Reserve the exact original. Only a new acceptance appends the owner event."
       },
       {
@@ -5683,7 +5683,7 @@
       {
         "layer": "service",
         "fn": "offer_journal::Admission::reserve",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:261",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:265",
         "note": "Fresh original only. An acceptance event commits here, separately from the later terminal event."
       },
       {
@@ -5745,13 +5745,13 @@
       {
         "layer": "service",
         "fn": "offer_journal::Open::selection",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal/control.rs:239",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal/control.rs:240",
         "note": "Validate the observed selection before writing the result."
       },
       {
         "layer": "service",
         "fn": "Armed::settle_held",
-        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:264",
+        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:265",
         "note": "Await the guarded journal finish before publishing the control or catalog. The chart check runs inside finish, before submitting the write."
       },
       {
@@ -5877,7 +5877,7 @@
       {
         "layer": "service",
         "fn": "Runtime::start_control",
-        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:323",
+        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:324",
         "note": "Return exact prior results or reserve the original physical control slot."
       },
       {
@@ -5889,13 +5889,13 @@
       {
         "layer": "service",
         "fn": "Runtime::start_prepared",
-        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:399",
+        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:400",
         "note": "Accept and register the original. A stale revision stops before dispatch."
       },
       {
         "layer": "service",
         "fn": "offer_journal::Admission::reserve",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:178",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:180",
         "note": "Reserve the exact original. Only a new acceptance appends the owner event."
       },
       {
@@ -5907,7 +5907,7 @@
       {
         "layer": "service",
         "fn": "offer_journal::Admission::reserve",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:261",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:265",
         "note": "Fresh original only. An acceptance event commits here, separately from the later terminal event."
       },
       {
@@ -5969,13 +5969,13 @@
       {
         "layer": "service",
         "fn": "offer_journal::Open::selection",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal/control.rs:239",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal/control.rs:240",
         "note": "Validate the observed selection before writing the result."
       },
       {
         "layer": "service",
         "fn": "Armed::settle_held",
-        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:264",
+        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:265",
         "note": "Await the guarded journal finish before publishing the control or catalog. The chart check runs inside finish, before submitting the write."
       },
       {

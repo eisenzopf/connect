@@ -3690,52 +3690,52 @@
   }
  },
  "crates/connect-durable/src/movement_ledger/device/write.rs": {
-  "sha256": "f4d21ee9d7d63f26d21526e37de1b331df771b3ec45572d34ab4a732f7355f23",
+  "sha256": "c6e0d780f135634a8995c63384e98c3923a78fd6c2815cddc39f1fed7c60a7de",
   "sites": {
    "4": [
     [
      4,
-     170,
+     11,
      "Tx<'_>::accept_device_with_source"
     ],
     []
    ],
-   "172": [
+   "200": [
     [
-     172,
-     201,
+     200,
+     229,
      "Tx<'_>::record_device_registration"
     ],
     []
    ],
-   "202": [
+   "230": [
     [
-     202,
-     210,
+     230,
+     238,
      "Tx<'_>::retire_device"
     ],
     []
    ],
-   "301": [
+   "340": [
     [
-     301,
-     324,
+     340,
+     363,
      "Tx<'_>::flush_admissions"
     ],
     []
    ],
-   "325": [
+   "364": [
     [
-     325,
-     370,
+     364,
+     409,
      "Tx<'_>::device_finish"
     ],
     []
    ],
-   "371": [
+   "410": [
     [
-     371,
-     428,
+     410,
+     467,
      "Tx<'_>::device_public"
     ],
     []
@@ -4694,12 +4694,12 @@
   }
  },
  "crates/connect-durable/src/transition.rs": {
-  "sha256": "73305f97efc96ab1b75ec20c32fcc230346c320c4beeb35a02a5f2182b138935",
+  "sha256": "00fb105f64ee153926a3c559877a178df9bd27c0ee5fa8d14153816f61811097",
   "sites": {
    "107": [
     [
      107,
-     159,
+     173,
      "Tx<'_>::append_transition_journal"
     ],
     []
@@ -4707,7 +4707,7 @@
   }
  },
  "crates/connect-durable/src/transition_capacity.rs": {
-  "sha256": "96cb79c3264d8969f99911aa075eee3c0b775f81c5e80e4a59bae7b3a32f7f0c",
+  "sha256": "a270620aabd7f52bda33a905110854493af34ab806b96dfaecc84e33cc6111a9",
   "sites": {
    "16": [
     [
@@ -4717,18 +4717,18 @@
     ],
     []
    ],
-   "141": [
+   "146": [
     [
-     141,
-     149,
+     146,
+     154,
      "installation_lease"
     ],
     []
    ],
-   "258": [
+   "281": [
     [
-     242,
-     284,
+     265,
+     321,
      "Tx<'_>::reserve_terminal"
     ],
     [
@@ -4736,36 +4736,36 @@
      "source.offer"
     ]
    ],
-   "264": [
+   "287": [
     [
-     242,
-     284,
+     265,
+     321,
      "Tx<'_>::reserve_terminal"
     ],
     [
      "budget.reserve_replace"
     ]
    ],
-   "307": [
+   "344": [
     [
-     307,
-     309,
+     344,
+     346,
      "Tx<'_>::no_lifetime"
     ],
     []
    ],
-   "326": [
+   "363": [
     [
-     326,
-     342,
+     363,
+     379,
      "Tx<'_>::record_deliveries"
     ],
     []
    ],
-   "388": [
+   "425": [
     [
-     388,
-     408,
+     425,
+     445,
      "Tx<'_>::charge_append"
     ],
     []
@@ -7691,62 +7691,62 @@
   }
  },
  "crates/connect-service/src/canonical_native_streams/control.rs": {
-  "sha256": "df01d205a129c800fa1a79f4ca1c01f1a7ba6c8b4aa0f73cbb334334d70708df",
+  "sha256": "c66b4d4211ad5360c774993c905b0365a8984d785c34cbab76afa86b70ce88c3",
   "sites": {
    "102": [
     [
      102,
-     112,
+     113,
      "rejected"
     ],
     []
    ],
-   "264": [
+   "265": [
     [
-     264,
-     292,
+     265,
+     293,
      "Armed::settle_held"
     ],
     []
    ],
-   "270": [
+   "271": [
     [
-     264,
-     292,
+     265,
+     293,
      "Armed::settle_held"
     ],
     [
      "finish_journal"
     ]
    ],
-   "323": [
+   "324": [
     [
-     323,
-     361,
+     324,
+     362,
      "Runtime::start_control"
     ],
     []
    ],
-   "382": [
+   "383": [
     [
-     382,
-     397,
+     383,
+     398,
      "Runtime::start_codec_control"
     ],
     []
    ],
-   "399": [
+   "400": [
     [
-     399,
-     548,
+     400,
+     550,
      "Runtime::start_prepared"
     ],
     []
    ],
-   "433": [
+   "435": [
     [
-     399,
-     548,
+     400,
+     550,
      "Runtime::start_prepared"
     ],
     [
@@ -7755,10 +7755,10 @@
      "store.clone"
     ]
    ],
-   "537": [
+   "539": [
     [
-     399,
-     548,
+     400,
+     550,
      "Runtime::start_prepared"
     ],
     [
@@ -9539,7 +9539,7 @@
   }
  },
  "crates/connect-service/src/session_runtime/durable_admission.rs": {
-  "sha256": "f40c8abd4dcf197bb8ed30b3f6ffa22c38a37fb30d0129460e26652386cbab24",
+  "sha256": "bd31bbfe4de412ab656c9d28efc4ccc0400c7730678d2531bf15ce6e6d732d70",
   "sites": {
    "49": [
     [
@@ -9786,12 +9786,12 @@
   }
  },
  "crates/connect-service/src/session_runtime/durable_mapping.rs": {
-  "sha256": "b2194a27c70b16030d18d3583db86ff72d7ef88c51567c35cfd0f05abad71afb",
+  "sha256": "ba0aab586f0de5db251eb8c7ae4af452bc0c6c8b6dd8b49cfa9be3554c6ca2a9",
   "sites": {
    "40": [
     [
      40,
-     56,
+     57,
      "error"
     ],
     []
@@ -9828,12 +9828,12 @@
   }
  },
  "crates/connect-service/src/session_runtime/durable_sink.rs": {
-  "sha256": "3aa0f0d5b046744a609091723cc6d2c117c1e8557d8f19fb429004fce89146bd",
+  "sha256": "168ae6873f2f909005ccaef795e1c6bbf8791578a8869c63cf293d55eef830ba",
   "sites": {
-   "316": [
+   "318": [
     [
-     316,
      318,
+     320,
      "InstalledPublication::abandon"
     ],
     []
@@ -11415,38 +11415,38 @@
   }
  },
  "crates/connect-service/src/session_runtime/offer_journal.rs": {
-  "sha256": "abfebebd32d1556813f4221daaa16da1289de9033db9bc0e5a3db54d0530207a",
+  "sha256": "2712c119b937a443c5774812bb6b144445bcb1f9920fa80d06a9b8e71ba6cf01",
   "sites": {
-   "116": [
+   "118": [
     [
-     116,
-     154,
+     118,
+     156,
      "terminal"
     ],
     []
    ],
-   "178": [
+   "180": [
     [
-     178,
-     283,
+     180,
+     287,
      "Admission::reserve"
     ],
     []
    ],
-   "212": [
+   "235": [
     [
-     178,
-     283,
+     180,
+     287,
      "Admission::reserve"
     ],
     [
      "tx.accept_device_with_source"
     ]
    ],
-   "261": [
+   "265": [
     [
-     178,
-     283,
+     180,
+     287,
      "Admission::reserve"
     ],
     [
@@ -11495,28 +11495,28 @@
   }
  },
  "crates/connect-service/src/session_runtime/offer_journal/control.rs": {
-  "sha256": "3e3931218e3455dc70a7601e83c466220207af30e885577e9baa263dd8c32cec",
+  "sha256": "51f2c1292f26f154bda1f3e58b3bb8a984418424ccc6d977bd3d5aee35c104b2",
   "sites": {
-   "215": [
+   "216": [
     [
-     215,
-     237,
+     216,
+     238,
      "Open::control_result"
     ],
     []
    ],
-   "239": [
+   "240": [
     [
-     239,
-     247,
+     240,
+     248,
      "Open::selection"
     ],
     []
    ],
-   "249": [
+   "250": [
     [
-     249,
-     264,
+     250,
+     265,
      "Open::ended"
     ],
     []
@@ -11749,7 +11749,7 @@
   }
  },
  "crates/connect-service/src/session_runtime/offer_journal/tests.rs": {
-  "sha256": "888e2d401652e4cb0ab2a2804e4ad580342323a6118db6c1b9b5ed05a500c03d",
+  "sha256": "b09473af863c5b01ab7e7a75c25aab56f9760dd0660e7aeb18bfbd33e2502664",
   "sites": {
    "40": [
     [
@@ -11762,7 +11762,7 @@
   }
  },
  "crates/connect-service/src/session_runtime/offer_journal/tests/controls/control_precommit.rs": {
-  "sha256": "b35e68339c336d4dc93abcb0716c1477b522aba76bc592153deab3a4365264ac",
+  "sha256": "021d03191db0d2bbb3b8c06a4e6a7c8120fcef7a67c939aaf74ddfbbb4760a4f",
   "sites": {
    "1": [
     null,
@@ -11942,7 +11942,7 @@
   }
  },
  "crates/connect-service/src/session_runtime/replace/dispatch.rs": {
-  "sha256": "5148ca9ad2fa3597daf5746d3007059fb46f4ac7408c11a69474bb3f35f6bd0a",
+  "sha256": "c2deb72e3acfaa89c62da11ddc21edef22dc189ae82aa9e7dacda8924e1ed22c",
   "sites": {
    "28": [
     [
@@ -11955,7 +11955,7 @@
    "93": [
     [
      93,
-     198,
+     202,
      "ReplaceCarriers<S, M>::durable"
     ],
     []
@@ -11963,7 +11963,7 @@
    "109": [
     [
      93,
-     198,
+     202,
      "ReplaceCarriers<S, M>::durable"
     ],
     [
@@ -12298,7 +12298,7 @@
   }
  },
  "crates/connect-service/src/session_runtime/replace_submit.rs": {
-  "sha256": "b3f45d4f1764c847ae6859f1ea164ef8fe2dd28d42178b2d5adb82b23dc82a38",
+  "sha256": "3662e51ca12843590b30aa45650d262ed91283bf29426a2d7dc2be54d417e609",
   "sites": {
    "116": [
     [
@@ -17398,7 +17398,7 @@
   }
  },
  "crates/connect-store/src/runtime_membership/adapters.rs": {
-  "sha256": "b2427410f231a6b0dce1647fd535c2db8dca92727ba58ecc73ffed2984cd34d7",
+  "sha256": "f2850ae68f507af7e27acbca3e298ca9603b110350e3a26b6e902f03e828af2c",
   "sites": {
    "43": [
     [
@@ -17408,10 +17408,10 @@
     ],
     []
    ],
-   "180": [
+   "200": [
     [
-     180,
-     209,
+     200,
+     229,
      "Index::session_update_generation"
     ],
     []
@@ -17914,7 +17914,7 @@
   }
  },
  "crates/connect-store/src/session_control/ending/budget.rs": {
-  "sha256": "9023f0ad96cb048ba55e96c446341df2e55101cf170fe154a5dd7c0ce4a89335",
+  "sha256": "0dc5d67c94cdc781443ea6383fa37d57cb5f30b380e2f1425e2045ab44a8803f",
   "sites": {
    "177": [
     [
@@ -17972,30 +17972,30 @@
     ],
     []
    ],
-   "435": [
+   "460": [
     [
-     427,
      452,
+     477,
      "Limits::reserve_offer"
     ],
     [
      "self.owner"
     ]
    ],
-   "470": [
+   "495": [
     [
-     454,
-     480,
+     479,
+     505,
      "Limits::reserve_replace"
     ],
     [
      "self.check_receipts"
     ]
    ],
-   "511": [
+   "536": [
     [
-     487,
-     515,
+     512,
+     540,
      "Limits::append"
     ],
     [
@@ -19269,7 +19269,7 @@
   }
  },
  "crates/connect-store/src/transitions/mod.rs": {
-  "sha256": "f085a60ba5c367403578cbc3751886688684d1686b78174086b5b7d0806a0b26",
+  "sha256": "cc15a94aa97a09c0ff0387e16d422a4b98f6ac01576135bf9116154bb293756d",
   "sites": {
    "252": [
     [
@@ -19282,23 +19282,23 @@
    "285": [
     [
      285,
-     542,
+     553,
      "Store::admit_transition_inner"
     ],
     []
    ],
-   "509": [
+   "520": [
     [
      285,
-     542,
+     553,
      "Store::admit_transition_inner"
     ],
     []
    ],
-   "521": [
+   "532": [
     [
      285,
-     542,
+     553,
      "Store::admit_transition_inner"
     ],
     [

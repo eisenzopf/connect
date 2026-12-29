@@ -185,11 +185,11 @@
       "saving": "Target mutable finish writes and their triggers. Apply the write ceiling to each append and report the total across all phases.",
       "guard": "Lose the answer after submission. Restore the attempt without another submission. A provisional answer cannot establish readiness.",
       "refs": [
-        "crates/connect-service/src/session_runtime/offer_journal.rs:212",
+        "crates/connect-service/src/session_runtime/offer_journal.rs:235",
         "crates/connect-service/src/session_runtime/offer_journal/finish.rs:42",
         "crates/connect-service/src/session_runtime/offer_journal/finish.rs:70",
         "crates/connect-service/src/session_runtime/offer_journal/finish.rs:194",
-        "crates/connect-service/src/session_runtime/offer_journal.rs:261",
+        "crates/connect-service/src/session_runtime/offer_journal.rs:265",
         "crates/connect-durable/src/operations.rs:255",
         "crates/connect-durable/src/external_effects.rs:173",
         "crates/connect-durable/src/external_effects.rs:182",
@@ -204,8 +204,8 @@
         "crates/connect-service/src/session_runtime/offer_journal/attempt.rs:148",
         "crates/connect-service/src/session_runtime/offer_journal/finish.rs:73",
         "crates/connect-service/src/session_runtime/durable_open.rs:164",
-        "crates/connect-durable/src/transition_capacity.rs:258",
-        "crates/connect-durable/src/transition_capacity.rs:264",
+        "crates/connect-durable/src/transition_capacity.rs:281",
+        "crates/connect-durable/src/transition_capacity.rs:287",
         "crates/connect-store/src/session_control/ending/budget/shared.rs:16",
         "crates/connect-store/src/tasks/budget.rs:8"
       ],
@@ -244,10 +244,10 @@
       "saving": "Remove duplicate intent construction and separate mutable result writes. Count renegotiation attempts explicitly.",
       "guard": "Refuse mismatched applied evidence. Check refused, unknown and quality-only results. Keep the previous usable profile on failure.",
       "refs": [
-        "crates/connect-service/src/canonical_native_streams/control.rs:270",
+        "crates/connect-service/src/canonical_native_streams/control.rs:271",
         "crates/connect-service/src/canonical_native_streams/control/chart.rs:65",
-        "crates/connect-service/src/session_runtime/offer_journal.rs:212",
-        "crates/connect-service/src/session_runtime/offer_journal.rs:261",
+        "crates/connect-service/src/session_runtime/offer_journal.rs:235",
+        "crates/connect-service/src/session_runtime/offer_journal.rs:265",
         "crates/connect-durable/src/operations.rs:255",
         "crates/connect-durable/src/external_effects.rs:173",
         "crates/connect-durable/src/external_effects.rs:182",
@@ -265,8 +265,8 @@
         "crates/connect-service/src/session_runtime/offer_journal/attempt.rs:148",
         "crates/connect-service/src/session_runtime/offer_journal/finish.rs:73",
         "crates/connect-service/src/session_runtime/durable_open.rs:164",
-        "crates/connect-durable/src/transition_capacity.rs:258",
-        "crates/connect-durable/src/transition_capacity.rs:264",
+        "crates/connect-durable/src/transition_capacity.rs:281",
+        "crates/connect-durable/src/transition_capacity.rs:287",
         "crates/connect-store/src/session_control/ending/budget/shared.rs:16",
         "crates/connect-store/src/tasks/budget.rs:8"
       ],
@@ -342,12 +342,12 @@
       "saving": "A proven unchanged plan could avoid device attempt writes. Preserve required selector revision and receipt work.",
       "guard": "Compare identical selectors, changed grants and an actual reoffer. Never skip active revocation or promote an unconfirmed route.",
       "refs": [
-        "crates/connect-service/src/canonical_native_streams/control.rs:537",
+        "crates/connect-service/src/canonical_native_streams/control.rs:539",
         "crates/connect-service/src/canonical_native_streams/selection.rs:321",
         "crates/connect-service/src/canonical_native_streams/selection.rs:339",
         "crates/connect-service/src/canonical_native_streams/selection.rs:253",
-        "crates/connect-service/src/session_runtime/offer_journal.rs:212",
-        "crates/connect-service/src/session_runtime/offer_journal.rs:261",
+        "crates/connect-service/src/session_runtime/offer_journal.rs:235",
+        "crates/connect-service/src/session_runtime/offer_journal.rs:265",
         "crates/connect-durable/src/operations.rs:255",
         "crates/connect-durable/src/external_effects.rs:173",
         "crates/connect-durable/src/external_effects.rs:182",
@@ -365,8 +365,8 @@
         "crates/connect-service/src/session_runtime/offer_journal/attempt.rs:148",
         "crates/connect-service/src/session_runtime/offer_journal/finish.rs:73",
         "crates/connect-service/src/session_runtime/durable_open.rs:164",
-        "crates/connect-durable/src/transition_capacity.rs:258",
-        "crates/connect-durable/src/transition_capacity.rs:264",
+        "crates/connect-durable/src/transition_capacity.rs:281",
+        "crates/connect-durable/src/transition_capacity.rs:287",
         "crates/connect-store/src/session_control/ending/budget/shared.rs:16",
         "crates/connect-store/src/tasks/budget.rs:8"
       ],
@@ -408,7 +408,7 @@
         "crates/connect-service/src/session_runtime/durable_binding/finish.rs:67",
         "crates/connect-service/src/session_runtime/durable_binding/finish.rs:87",
         "crates/connect-service/src/session_runtime/durable_binding/finish.rs:91",
-        "crates/connect-service/src/session_runtime/durable_mapping.rs:191",
+        "crates/connect-service/src/session_runtime/durable_mapping.rs:192",
         "crates/connect-service/src/session_runtime/durable_journal.rs:97",
         "crates/connect-service/src/session_runtime/replace_finish.rs:103",
         "crates/connect-durable/src/operations.rs:617",
@@ -425,8 +425,8 @@
         "crates/connect-durable/src/external_effects.rs:173",
         "crates/connect-durable/src/operations.rs:763",
         "crates/connect-service/src/session_runtime/durable_open.rs:164",
-        "crates/connect-durable/src/transition_capacity.rs:258",
-        "crates/connect-durable/src/transition_capacity.rs:264",
+        "crates/connect-durable/src/transition_capacity.rs:281",
+        "crates/connect-durable/src/transition_capacity.rs:287",
         "crates/connect-store/src/session_control/ending/budget/shared.rs:16",
         "crates/connect-store/src/tasks/budget.rs:8"
       ],
@@ -3451,7 +3451,7 @@
           ]
         }
       ],
-      "route_sha256": "cbb95e38bddd955292e2ec01dffea7520e967137209165143bab393f0d9c030f"
+      "route_sha256": "ae09c62eef2ad20210c787f0335ff1527c09c5350d6e5db57ac3afb2fe9a6d28"
     },
     "session.consult.return": {
       "stages": [
@@ -3584,7 +3584,7 @@
           ]
         }
       ],
-      "route_sha256": "a9bc1a9ca6145adbf9895318ef5f5bdfccd25390ae301bba0e178d41de341d20"
+      "route_sha256": "0428e99a280e8f4499d32f53116cf2ab5aea99f1043f1c1fbc84406f5f175569"
     },
     "session.handoff": {
       "stages": [
@@ -3717,7 +3717,7 @@
           ]
         }
       ],
-      "route_sha256": "bbff3b6ab6256b1bb31b1e76e458acee5bdfe1498e6e22370ccdb895e072a0f3"
+      "route_sha256": "789ada1b61f939aca8f4bc6dfc90bfcd97992158b644c64cd8095d0c6a8b2926"
     },
     "session.update": {
       "stages": [
@@ -3998,8 +3998,8 @@
           "refs": [
             "crates/connect-service/src/canonical_session_codecs/aggregate/coordinator.rs:244",
             "crates/connect-service/src/canonical_session_codecs/runtime.rs:274",
-            "crates/connect-service/src/canonical_native_streams/control.rs:382",
-            "crates/connect-service/src/canonical_native_streams/control.rs:433"
+            "crates/connect-service/src/canonical_native_streams/control.rs:383",
+            "crates/connect-service/src/canonical_native_streams/control.rs:435"
           ]
         },
         {
@@ -4041,7 +4041,7 @@
           ]
         }
       ],
-      "route_sha256": "2bf67d1e314cd4e0cfce2d2c7912b8029231fca4a378a3c3c8c6636bbf2a121c"
+      "route_sha256": "468118e1b8799369e549884825523d0eaf77292ca745ae1e79254b292c6f987b"
     },
     "session.end": {
       "stages": [
@@ -4437,9 +4437,9 @@
           "why": "Resolve the immutable source issuer once inside the retained job, validate the principal and reuse that borrow for the acceptance event. Keep cheap audience validation before queueing.",
           "guard": "Keep rejection of mismatched issuers, transaction-time expiry and exact replay without a second event.",
           "refs": [
-            "crates/connect-service/src/session_runtime/offer_journal.rs:194",
-            "crates/connect-service/src/session_runtime/offer_journal.rs:207",
-            "crates/connect-service/src/session_runtime/offer_journal.rs:255",
+            "crates/connect-service/src/session_runtime/offer_journal.rs:196",
+            "crates/connect-service/src/session_runtime/offer_journal.rs:209",
+            "crates/connect-service/src/session_runtime/offer_journal.rs:259",
             "crates/connect-service/src/session_runtime/offer_journal/control.rs:20"
           ]
         },
@@ -4479,7 +4479,7 @@
           "guard": "Keep event ID deduplication, recipient scope and order in the same transaction. Do not count each forwarding function as a write.",
           "refs": [
             "crates/connect-durable/src/movement_ledger/write.rs:373",
-            "crates/connect-durable/src/movement_ledger/device/write.rs:325",
+            "crates/connect-durable/src/movement_ledger/device/write.rs:364",
             "crates/connect-durable/src/session_journal.rs:1189"
           ]
         },
@@ -4506,7 +4506,7 @@
           ]
         }
       ],
-      "route_sha256": "e67011df4080ce4a1aea9f169bd9a08743686744a9e0f597b51a2398e4d42711"
+      "route_sha256": "97ae4ee82323459a7f2b082293e68cf45964840721a80e5c826bf072ac4e24fb"
     },
     "connection.update": {
       "stages": [
@@ -4568,9 +4568,9 @@
           "why": "Short-circuit an authorized prior receipt. Keep the transactional replay check for another submitter winning after classification.",
           "guard": "Race two identical submissions. Only one can dispatch. A changed digest, revoked issuer or stale generation must fail.",
           "refs": [
-            "crates/connect-service/src/canonical_native_streams/control.rs:336",
-            "crates/connect-service/src/canonical_native_streams/control.rs:469",
-            "crates/connect-service/src/canonical_native_streams/control.rs:481",
+            "crates/connect-service/src/canonical_native_streams/control.rs:337",
+            "crates/connect-service/src/canonical_native_streams/control.rs:471",
+            "crates/connect-service/src/canonical_native_streams/control.rs:483",
             "crates/connect-durable/src/operations.rs:299"
           ]
         },
@@ -4580,10 +4580,10 @@
           "why": "Derive the command, issuer and kind for the immutable source once. Pass the checked values into digest sealing instead of repeating those lookups inside record_digest.",
           "guard": "Recheck expiry in the transaction. Preserve parent identity, membership epoch, operation, selector audience and stream binding in the sealed digest.",
           "refs": [
-            "crates/connect-service/src/session_runtime/offer_journal.rs:192",
-            "crates/connect-service/src/session_runtime/offer_journal.rs:199",
-            "crates/connect-service/src/session_runtime/offer_journal/control.rs:143",
-            "crates/connect-service/src/session_runtime/offer_journal/control.rs:156"
+            "crates/connect-service/src/session_runtime/offer_journal.rs:194",
+            "crates/connect-service/src/session_runtime/offer_journal.rs:201",
+            "crates/connect-service/src/session_runtime/offer_journal/control.rs:144",
+            "crates/connect-service/src/session_runtime/offer_journal/control.rs:157"
           ]
         },
         {
@@ -4608,7 +4608,7 @@
           "refs": [
             "crates/connect-service/src/session_runtime/offer_journal/control/witness.rs:164",
             "crates/connect-service/src/session_runtime/offer_journal/finish.rs:160",
-            "crates/connect-service/src/canonical_native_streams/control.rs:264"
+            "crates/connect-service/src/canonical_native_streams/control.rs:265"
           ]
         },
         {
@@ -4633,7 +4633,7 @@
           "guard": "Keep event ID deduplication, recipient scope and order in the same transaction. Do not count each forwarding function as a write.",
           "refs": [
             "crates/connect-durable/src/movement_ledger/write.rs:373",
-            "crates/connect-durable/src/movement_ledger/device/write.rs:325",
+            "crates/connect-durable/src/movement_ledger/device/write.rs:364",
             "crates/connect-durable/src/session_journal.rs:1189"
           ]
         },
@@ -4659,7 +4659,7 @@
           ]
         }
       ],
-      "route_sha256": "1c226df187bf572a02120e7483a5381fda5e80f0bde38bcddd5d6126c1d73005"
+      "route_sha256": "fab4b26f8cb4f0ff4eeb32075f3defea812f24b4c33672b5d9f0c4d1a0d48398"
     },
     "connection.replace": {
       "stages": [
@@ -4729,8 +4729,8 @@
           "refs": [
             "crates/connect-service/src/session_runtime/replace/dispatch.rs:111",
             "crates/connect-service/src/session_runtime/replace/dispatch.rs:123",
-            "crates/connect-service/src/session_runtime/replace/dispatch.rs:131",
-            "crates/connect-service/src/session_runtime/replace/dispatch.rs:147"
+            "crates/connect-service/src/session_runtime/replace/dispatch.rs:135",
+            "crates/connect-service/src/session_runtime/replace/dispatch.rs:151"
           ]
         },
         {
@@ -4820,7 +4820,7 @@
           ]
         }
       ],
-      "route_sha256": "580cf05fc6c9a6aa28d4219cf5154311fd611e9f0a4c07cc575a724745dc257e"
+      "route_sha256": "194a39a276c4cd037e0765a4c210658c3dd88e2de78fd0f27dc5ee1f6e160724"
     },
     "connection.end": {
       "stages": [
@@ -4882,9 +4882,9 @@
           "why": "Short-circuit an authorized prior receipt. Keep the transactional replay check for another submitter winning after classification.",
           "guard": "Race two identical submissions. Only one can dispatch. A changed digest, revoked issuer or stale generation must fail.",
           "refs": [
-            "crates/connect-service/src/canonical_native_streams/control.rs:336",
-            "crates/connect-service/src/canonical_native_streams/control.rs:469",
-            "crates/connect-service/src/canonical_native_streams/control.rs:481",
+            "crates/connect-service/src/canonical_native_streams/control.rs:337",
+            "crates/connect-service/src/canonical_native_streams/control.rs:471",
+            "crates/connect-service/src/canonical_native_streams/control.rs:483",
             "crates/connect-durable/src/operations.rs:299"
           ]
         },
@@ -4894,10 +4894,10 @@
           "why": "Derive the command, issuer and kind for the immutable source once. Pass the checked values into digest sealing instead of repeating those lookups inside record_digest.",
           "guard": "Recheck expiry in the transaction. Preserve parent identity, membership epoch, operation, selector audience and stream binding in the sealed digest.",
           "refs": [
-            "crates/connect-service/src/session_runtime/offer_journal.rs:192",
-            "crates/connect-service/src/session_runtime/offer_journal.rs:199",
-            "crates/connect-service/src/session_runtime/offer_journal/control.rs:143",
-            "crates/connect-service/src/session_runtime/offer_journal/control.rs:156"
+            "crates/connect-service/src/session_runtime/offer_journal.rs:194",
+            "crates/connect-service/src/session_runtime/offer_journal.rs:201",
+            "crates/connect-service/src/session_runtime/offer_journal/control.rs:144",
+            "crates/connect-service/src/session_runtime/offer_journal/control.rs:157"
           ]
         },
         {
@@ -4910,7 +4910,7 @@
             "crates/connect-service/src/canonical_native_streams/end.rs:79",
             "crates/connect-session-runtime/src/connection/control.rs:64",
             "crates/connect-service/src/canonical_native/worker.rs:174",
-            "crates/connect-service/src/session_runtime/offer_journal/control.rs:249",
+            "crates/connect-service/src/session_runtime/offer_journal/control.rs:250",
             "crates/connect-service/src/canonical_native_streams/end.rs:102"
           ]
         },
@@ -4920,9 +4920,9 @@
           "why": "Await journal settlement. Only a Succeeded record runs the applied transition. Publish the resulting registration after this check, keeping pre-dispatch authorization separate.",
           "guard": "A failed, cancelled or unknown outcome must bypass the applied transition. After a lost commit reply recover the original result without repeating the adapter effect.",
           "refs": [
-            "crates/connect-service/src/canonical_native_streams/control.rs:270",
+            "crates/connect-service/src/canonical_native_streams/control.rs:271",
             "crates/connect-service/src/canonical_native_streams/control/chart.rs:65",
-            "crates/connect-service/src/canonical_native_streams/control.rs:278"
+            "crates/connect-service/src/canonical_native_streams/control.rs:279"
           ]
         },
         {
@@ -4947,7 +4947,7 @@
           "guard": "Keep event ID deduplication, recipient scope and order in the same transaction. Do not count each forwarding function as a write.",
           "refs": [
             "crates/connect-durable/src/movement_ledger/write.rs:373",
-            "crates/connect-durable/src/movement_ledger/device/write.rs:325",
+            "crates/connect-durable/src/movement_ledger/device/write.rs:364",
             "crates/connect-durable/src/session_journal.rs:1189"
           ]
         },
@@ -4973,7 +4973,7 @@
           ]
         }
       ],
-      "route_sha256": "a43c8e859ed033fc000fe3a85791536a0d5bdb1398a20cc38a2d353e26177d81"
+      "route_sha256": "d8488c5b916165d01a2a46662c3acff83918d19ccfc41a83f0f886de447e1953"
     },
     "stream.subscribe": {
       "stages": [
@@ -5035,9 +5035,9 @@
           "why": "Short-circuit an authorized prior receipt. Keep the transactional replay check for another submitter winning after classification.",
           "guard": "Race two identical submissions. Only one can dispatch. A changed digest, revoked issuer or stale generation must fail.",
           "refs": [
-            "crates/connect-service/src/canonical_native_streams/control.rs:336",
-            "crates/connect-service/src/canonical_native_streams/control.rs:469",
-            "crates/connect-service/src/canonical_native_streams/control.rs:481",
+            "crates/connect-service/src/canonical_native_streams/control.rs:337",
+            "crates/connect-service/src/canonical_native_streams/control.rs:471",
+            "crates/connect-service/src/canonical_native_streams/control.rs:483",
             "crates/connect-durable/src/operations.rs:299"
           ]
         },
@@ -5047,10 +5047,10 @@
           "why": "Derive the command, issuer and kind for the immutable source once. Pass the checked values into digest sealing instead of repeating those lookups inside record_digest.",
           "guard": "Recheck expiry in the transaction. Preserve parent identity, membership epoch, operation, selector audience and stream binding in the sealed digest.",
           "refs": [
-            "crates/connect-service/src/session_runtime/offer_journal.rs:192",
-            "crates/connect-service/src/session_runtime/offer_journal.rs:199",
-            "crates/connect-service/src/session_runtime/offer_journal/control.rs:143",
-            "crates/connect-service/src/session_runtime/offer_journal/control.rs:156"
+            "crates/connect-service/src/session_runtime/offer_journal.rs:194",
+            "crates/connect-service/src/session_runtime/offer_journal.rs:201",
+            "crates/connect-service/src/session_runtime/offer_journal/control.rs:144",
+            "crates/connect-service/src/session_runtime/offer_journal/control.rs:157"
           ]
         },
         {
@@ -5085,7 +5085,7 @@
           "refs": [
             "crates/connect-service/src/canonical_native_streams/selection.rs:178",
             "crates/connect-service/src/canonical_native_streams/selection.rs:192",
-            "crates/connect-service/src/session_runtime/offer_journal/control.rs:239"
+            "crates/connect-service/src/session_runtime/offer_journal/control.rs:240"
           ]
         },
         {
@@ -5094,9 +5094,9 @@
           "why": "Await journal settlement. Only a Succeeded record runs the applied transition. Publish the resulting registration after this check, keeping pre-dispatch authorization separate.",
           "guard": "A failed, cancelled or unknown outcome must bypass the applied transition. After a lost commit reply recover the original result without repeating the adapter effect.",
           "refs": [
-            "crates/connect-service/src/canonical_native_streams/control.rs:270",
+            "crates/connect-service/src/canonical_native_streams/control.rs:271",
             "crates/connect-service/src/canonical_native_streams/control/chart.rs:65",
-            "crates/connect-service/src/canonical_native_streams/control.rs:278"
+            "crates/connect-service/src/canonical_native_streams/control.rs:279"
           ]
         },
         {
@@ -5121,7 +5121,7 @@
           "guard": "Keep event ID deduplication, recipient scope and order in the same transaction. Do not count each forwarding function as a write.",
           "refs": [
             "crates/connect-durable/src/movement_ledger/write.rs:373",
-            "crates/connect-durable/src/movement_ledger/device/write.rs:325",
+            "crates/connect-durable/src/movement_ledger/device/write.rs:364",
             "crates/connect-durable/src/session_journal.rs:1189"
           ]
         },
@@ -5146,7 +5146,7 @@
           ]
         }
       ],
-      "route_sha256": "1bfd02e7a6ba2ad0d20ab1c421aafb26ecb8f7e50bc986a5283138dbc7ed4c2c"
+      "route_sha256": "f8041f42c0739647056e22729c0c35b1008ef1d0e9f7473f0f31dd30a21c563f"
     },
     "stream.unsubscribe": {
       "stages": [
@@ -5208,9 +5208,9 @@
           "why": "Short-circuit an authorized prior receipt. Keep the transactional replay check for another submitter winning after classification.",
           "guard": "Race two identical submissions. Only one can dispatch. A changed digest, revoked issuer or stale generation must fail.",
           "refs": [
-            "crates/connect-service/src/canonical_native_streams/control.rs:336",
-            "crates/connect-service/src/canonical_native_streams/control.rs:469",
-            "crates/connect-service/src/canonical_native_streams/control.rs:481",
+            "crates/connect-service/src/canonical_native_streams/control.rs:337",
+            "crates/connect-service/src/canonical_native_streams/control.rs:471",
+            "crates/connect-service/src/canonical_native_streams/control.rs:483",
             "crates/connect-durable/src/operations.rs:299"
           ]
         },
@@ -5220,10 +5220,10 @@
           "why": "Derive the command, issuer and kind for the immutable source once. Pass the checked values into digest sealing instead of repeating those lookups inside record_digest.",
           "guard": "Recheck expiry in the transaction. Preserve parent identity, membership epoch, operation, selector audience and stream binding in the sealed digest.",
           "refs": [
-            "crates/connect-service/src/session_runtime/offer_journal.rs:192",
-            "crates/connect-service/src/session_runtime/offer_journal.rs:199",
-            "crates/connect-service/src/session_runtime/offer_journal/control.rs:143",
-            "crates/connect-service/src/session_runtime/offer_journal/control.rs:156"
+            "crates/connect-service/src/session_runtime/offer_journal.rs:194",
+            "crates/connect-service/src/session_runtime/offer_journal.rs:201",
+            "crates/connect-service/src/session_runtime/offer_journal/control.rs:144",
+            "crates/connect-service/src/session_runtime/offer_journal/control.rs:157"
           ]
         },
         {
@@ -5258,7 +5258,7 @@
           "refs": [
             "crates/connect-service/src/canonical_native_streams/selection.rs:178",
             "crates/connect-service/src/canonical_native_streams/selection.rs:192",
-            "crates/connect-service/src/session_runtime/offer_journal/control.rs:239"
+            "crates/connect-service/src/session_runtime/offer_journal/control.rs:240"
           ]
         },
         {
@@ -5267,9 +5267,9 @@
           "why": "Await journal settlement. Only a Succeeded record runs the applied transition. Publish the resulting registration after this check, keeping pre-dispatch authorization separate.",
           "guard": "A failed, cancelled or unknown outcome must bypass the applied transition. After a lost commit reply recover the original result without repeating the adapter effect.",
           "refs": [
-            "crates/connect-service/src/canonical_native_streams/control.rs:270",
+            "crates/connect-service/src/canonical_native_streams/control.rs:271",
             "crates/connect-service/src/canonical_native_streams/control/chart.rs:65",
-            "crates/connect-service/src/canonical_native_streams/control.rs:278"
+            "crates/connect-service/src/canonical_native_streams/control.rs:279"
           ]
         },
         {
@@ -5294,7 +5294,7 @@
           "guard": "Keep event ID deduplication, recipient scope and order in the same transaction. Do not count each forwarding function as a write.",
           "refs": [
             "crates/connect-durable/src/movement_ledger/write.rs:373",
-            "crates/connect-durable/src/movement_ledger/device/write.rs:325",
+            "crates/connect-durable/src/movement_ledger/device/write.rs:364",
             "crates/connect-durable/src/session_journal.rs:1189"
           ]
         },
@@ -5319,7 +5319,7 @@
           ]
         }
       ],
-      "route_sha256": "39114fc442208a498a28e825a309c0632071e4943eb7621cd2255d3a25f9bdc0"
+      "route_sha256": "9a231fc7996f99f03f819d5388a3e4d4b8c1b7363ca9e6b3702f728174a7e69d"
     },
     "operation.status": {
       "stages": [

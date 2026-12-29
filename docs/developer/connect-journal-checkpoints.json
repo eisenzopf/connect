@@ -232,7 +232,7 @@
         "orchestration/connect.yaml:3151",
         "orchestration/connect.yaml:9187",
         "orchestration/connect.yaml:9220",
-        "crates/connect-service/src/session_runtime/offer_journal.rs:261"
+        "crates/connect-service/src/session_runtime/offer_journal.rs:265"
       ],
       "variants": [
         {
