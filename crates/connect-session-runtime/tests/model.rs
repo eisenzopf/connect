@@ -546,3 +546,37 @@ fn a_preparation_the_call_changed_under_ends_as_a_refused_one_that_says_conflict
         assert_eq!(s.receipt(&id).unwrap().state, before);
     }
 }
+
+#[test]
+fn admitted_cancel_prevents_a_second_plan_only_after_definite_nonpublication() {
+    for published in [false, true] {
+        let (mut s, request) = fixture();
+        let id = request.original.clone();
+        let track = request.required[0].clone();
+        s.admit(request).unwrap();
+        let effects = s.reserved(&id);
+        let [Effect::Prepare { generation, .. }] = effects.as_slice() else {
+            panic!("{effects:?}")
+        };
+        s.observe_ready(&id, &track, *generation);
+        let first = s.begin_cut(&id, 2).unwrap().attempt;
+        // An already admitted cancellation reaches the owner after issue.
+        let _ = s.request_cancel(&id);
+        assert_eq!(s.issued_cut(&id), Some(&first));
+        assert_eq!(s.work().publications, 0);
+        if published {
+            s.complete_cut(&first, CutOutcome::Published, 3).unwrap();
+            assert_eq!(s.work().publications, 1);
+            assert_ne!(s.phase(&id), Some(&MovePhase::Cancelled));
+        } else {
+            s.complete_cut(&first, CutOutcome::Unpublished, 3).unwrap();
+            assert_eq!(s.phase(&id), Some(&MovePhase::Cancelled));
+            assert_eq!(
+                s.move_transition(&id),
+                Some("ORCH-REPLACE/move.cancel-preparing")
+            );
+            assert!(s.begin_cut(&id, 4).is_err());
+            assert_eq!(s.work().publications, 0);
+        }
+    }
+}

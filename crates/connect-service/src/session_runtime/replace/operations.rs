@@ -313,7 +313,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 {
                     return (true, Vec::new());
                 }
-                match session.cancel(original) {
+                match session.request_cancel(original) {
                     Ok(effects) => {
                         entry.cancel_requested = true;
                         let _ = self.carriers.capacity().cancel_requested(original);

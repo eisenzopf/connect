@@ -228,6 +228,11 @@ impl Session {
         }
     }
 
+    /// Deliver a previously authorized cancellation of this exact move.
+    pub fn request_cancel(&mut self, original: &OriginalId) -> Result<Vec<Effect>, MoveError> {
+        self.cancel(original)
+    }
+
     /// Cancel before the cut. A cut in flight or published cannot be cancelled.
     pub fn cancel(&mut self, original: &OriginalId) -> Result<Vec<Effect>, MoveError> {
         let m = self.moves.get(original).ok_or(MoveError::UnknownOriginal)?;
