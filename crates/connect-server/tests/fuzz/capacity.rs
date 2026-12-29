@@ -120,7 +120,10 @@ pub(super) fn valid_offer_case(case: &Case, reuse: bool) -> bool {
         return false;
     }
     let offer = &case.steps[1];
-    if offer.operation.as_deref().is_none_or(str::is_empty) || case.steps[0].kind != FILL {
+    if offer.operation.as_deref().is_none_or(str::is_empty)
+        || case.steps[0].kind != FILL
+        || case.steps[0].operation.is_some()
+    {
         return false;
     }
     if !reuse {
@@ -154,4 +157,12 @@ fn require_the_same_actor_and_name_for_the_sequential_leave() {
     let mut changed = case;
     changed.steps[2].payload["kind"] = json!("other");
     assert!(!valid_offer_case(&changed, true));
+}
+
+#[test]
+fn a_fill_cannot_consume_the_first_use_of_the_offer_name() {
+    let mut case = Case::from_json(include_str!("regressions/offer-at-full-journal.json")).unwrap();
+    assert!(valid_offer_case(&case, false));
+    case.steps[0].operation = case.steps[1].operation.clone();
+    assert!(!valid_offer_case(&case, false));
 }

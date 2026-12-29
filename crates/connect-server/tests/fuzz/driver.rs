@@ -2091,6 +2091,39 @@ async fn full_journal_refuses_new_controls_but_ends_the_live_connection() {
     assert_eq!(end.settled.as_deref(), Some("completed"), "{end:?}");
 }
 
+fn invited_consultant_leaves(case: &Case) -> bool {
+    let [_, _, _, _, consult, leave] = case.steps.as_slice() else {
+        return false;
+    };
+    let guest = format!("$p{}", leave.actor);
+    consult.actor != leave.actor
+        && !case.steps.iter().any(|step| step.with_next)
+        && consult.kind == "session.consult"
+        && consult.payload["private_participants"] == json!([format!("$p{}", consult.actor), guest])
+        && leave.kind == "session.update"
+        && leave.payload["kind"] == "participant-leave"
+        && leave.payload["details"]["participant_id"] == guest
+}
+
+#[test]
+fn only_the_invited_consultants_own_departure_proves_withdrawal() {
+    let case = Case::from_json(include_str!(
+        "regressions/consultant-leaves-before-answer.json"
+    ))
+    .unwrap();
+    assert!(invited_consultant_leaves(&case));
+    let mut other = case.clone();
+    other.steps[5].actor = 2;
+    other.steps[5].payload["details"]["participant_id"] = json!("$p2");
+    assert!(!invited_consultant_leaves(&other));
+    let mut changed = case.clone();
+    changed.steps[5].payload["kind"] = json!("participant-remove");
+    assert!(!invited_consultant_leaves(&changed));
+    let mut changed = case;
+    changed.steps[5].payload["details"]["participant_id"] = json!("$p1");
+    assert!(!invited_consultant_leaves(&changed));
+}
+
 /// A fixed regression is evidence only when it exercised the whole scenario.
 pub(super) fn verify_replay(
     path: &std::path::Path,
@@ -2107,6 +2140,9 @@ pub(super) fn verify_replay(
     match path.file_name().and_then(|name| name.to_str()) {
         Some("data-to-a-moved-device.json") => data::prove_move(case, run)?,
         Some("consultant-leaves-before-answer.json") => {
+            if !invited_consultant_leaves(case) {
+                return Err("C5: expected the invited consultant to leave before answering".into());
+            }
             let consult = observation(4, "session.consult")?;
             let leave = observation(5, "session.update")?;
             if !matches!(&consult.outcome, Outcome::Reply { state, record: Some(_), .. } if state == "accepted")
