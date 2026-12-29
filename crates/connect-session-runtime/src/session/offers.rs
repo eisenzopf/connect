@@ -182,6 +182,17 @@ impl Session {
         }
     }
 
+    /// Fences a spontaneous transport loss. A later release of this exact
+    /// negotiation is still required. The Session and other members stay live.
+    pub fn remote_offer_ended(
+        &mut self,
+        n: &Negotiation,
+        confirmed: bool,
+    ) -> Result<(), ConnectionError> {
+        self.live_offer(n)?
+            .remote_end(&n.runtime, n.attempt, &n.original, confirmed)
+    }
+
     /// Only after confirmed absence. Disconnect may already have advanced
     /// the attachment generation, so use the original attempt for release.
     pub fn release_offer(&mut self, n: &Negotiation) -> Observed {

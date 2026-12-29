@@ -324,7 +324,7 @@ impl Runtime {
                                 tokio::select! { biased;
                                     claim=self.await_browser_end(
                                         id, &physical, &operation_stop, entry, attempt.as_ref(),
-                                        ends.as_ref(), &observe,
+                                        ends.as_ref(), owned.transport.as_ref(), &observe,
                                     )=>explicit_end=claim,
                                     never=self.follow_rtc_flow(
                                         id, &entry.physical_retirement, &physical.lifetime
@@ -353,13 +353,32 @@ impl Runtime {
         entry: &crate::canonical_media::Connection,
         attempt: &dyn Attempt,
         ends: Option<&crate::canonical_native_streams::end::Custody>,
+        transport: Option<&OfferTransport>,
         live: &(dyn Fn() -> Result<bool> + Sync),
     ) -> Option<Box<dyn crate::canonical_native_streams::end::Claim>> {
+        let mut locally_issued = false;
         loop {
             // Only the idle wait can lose to the driver closing by itself.
             // Our own end also closes the driver, before Core has answered.
             tokio::select! { biased;
-                _ = attempt.closed() => return None,
+                closed = attempt.closed() => {
+                    // A local close, an error or a replaced driver is not evidence
+                    // of spontaneous loss. Even a stale worker still joins its
+                    // own adapter below, never a replacement or the Session.
+                    if closed.is_ok() && !locally_issued && !self.stop.is_cancelled()
+                        && !stop.is_cancelled() && !physical.lifetime.is_cancelled()
+                        && !entry.physical_retirement.end.pending()
+                        && self.media.entry(id).is_ok_and(|current|
+                            Arc::ptr_eq(&entry.physical_retirement, &current.physical_retirement))
+                    {
+                        if let Some(transport) = transport {
+                            if let Err(error) = transport.remote_ended(self) {
+                                tracing::debug!(code=%error.code, "Original RTC offer no longer owns the remote loss");
+                            }
+                        }
+                    }
+                    return None;
+                },
                 _ = self.follow_live_offer(
                     id, physical, Some(stop), &entry.physical_retirement, None, live
                 ) => {},
@@ -372,6 +391,7 @@ impl Runtime {
             {
                 continue;
             }
+            locally_issued = true;
             if self
                 .core
                 .end_connection(id.clone(), EndReason::Normal)

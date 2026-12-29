@@ -219,6 +219,21 @@ impl Transport {
         }
     }
 
+    pub(crate) fn remote_ended(&self, runtime: &Runtime) -> Result<()> {
+        runtime
+            .session_owner
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .turn(self.slot, |session| {
+                (
+                    session.remote_offer_ended(&self.negotiation, true),
+                    Vec::new(),
+                )
+            })
+            .map_err(denied)?
+            .map_err(denied)
+    }
+
     pub(crate) fn released(
         self,
         runtime: &Runtime,
