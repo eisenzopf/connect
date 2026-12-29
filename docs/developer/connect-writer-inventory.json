@@ -17,7 +17,7 @@
     },
     "footprints_sha256": "093d02c542052738eafefdcfeb258355f1e62f8495a33f61944f2ab41d07a80b"
   },
-  "modules": 1274,
+  "modules": 1276,
   "transactions": {
     "TX-001": "Invite or reinvite",
     "TX-002": "Accept, reject or cancel an invitation",
@@ -334,11 +334,11 @@
           "symbol": "Tx<'_>::flush_moves"
         },
         {
-          "source": "crates/connect-durable/src/movement.rs:313",
+          "source": "crates/connect-durable/src/movement.rs:320",
           "symbol": "Durable::append_confirmed_movement"
         },
         {
-          "source": "crates/connect-durable/src/movement.rs:275",
+          "source": "crates/connect-durable/src/movement.rs:282",
           "symbol": "MovementTransaction<'c>::commit"
         },
         {
@@ -362,11 +362,11 @@
           "symbol": "Limits::rollback_deliveries"
         },
         {
-          "source": "crates/connect-durable/src/movement.rs:521",
+          "source": "crates/connect-durable/src/movement.rs:528",
           "symbol": "Durable::append_store_group"
         },
         {
-          "source": "crates/connect-durable/src/movement.rs:351",
+          "source": "crates/connect-durable/src/movement.rs:358",
           "symbol": "Durable::append_application_group"
         },
         {
@@ -1097,7 +1097,7 @@
           "symbol": "State::apply"
         },
         {
-          "source": "crates/connect-store/src/artifacts/command.rs:332",
+          "source": "crates/connect-store/src/artifacts/command.rs:354",
           "symbol": "mutate"
         }
       ],
@@ -2346,7 +2346,7 @@
           "symbol": "PendingMovement::commit"
         },
         {
-          "source": "crates/connect-durable/src/movement.rs:324",
+          "source": "crates/connect-durable/src/movement.rs:331",
           "symbol": "Durable::append_confirmed_movement_group"
         }
       ],
@@ -2681,7 +2681,7 @@
       "responsibility": "Stage private bytes separately and publish the authenticated artifact decision with the original audience. Retire content only after the corresponding decision succeeds.",
       "owners": [
         {
-          "source": "crates/connect-store/src/artifacts/command.rs:332",
+          "source": "crates/connect-store/src/artifacts/command.rs:354",
           "symbol": "mutate"
         },
         {
@@ -2730,7 +2730,7 @@
       "responsibility": "Persist the accepted range and its verification evidence. The file owner checks bytes and keeps snapshot and cleanup reservations separate from content visibility.",
       "owners": [
         {
-          "source": "crates/connect-store/src/artifacts/command.rs:332",
+          "source": "crates/connect-store/src/artifacts/command.rs:354",
           "symbol": "mutate"
         },
         {
@@ -2883,11 +2883,11 @@
           "symbol": "prepare"
         },
         {
-          "source": "crates/connect-store/src/membership/journal/member_rule.rs:350",
+          "source": "crates/connect-store/src/membership/journal/member_rule.rs:387",
           "symbol": "admit"
         },
         {
-          "source": "crates/connect-store/src/membership/journal/member_rule.rs:392",
+          "source": "crates/connect-store/src/membership/journal/member_rule.rs:436",
           "symbol": "Changing::commit"
         }
       ],
@@ -2941,7 +2941,7 @@
           "symbol": "restore"
         },
         {
-          "source": "crates/connect-store/src/membership/journal/member_rule.rs:422",
+          "source": "crates/connect-store/src/membership/journal/member_rule.rs:481",
           "symbol": "restore"
         }
       ],
@@ -3428,7 +3428,7 @@
       "responsibility": "Bind job transitions and early provider results to the original addressed message. Verify the job and current route before provider work. Read historical SQL status only in rooms with provider jobs at activation.",
       "owners": [
         {
-          "source": "crates/connect-store/src/messages/journal/providers.rs:974",
+          "source": "crates/connect-store/src/messages/journal/providers.rs:963",
           "symbol": "stage"
         },
         {
@@ -3436,13 +3436,13 @@
           "symbol": "admit"
         },
         {
-          "source": "crates/connect-store/src/messages/journal/providers.rs:594",
+          "source": "crates/connect-store/src/messages/journal/providers.rs:595",
           "symbol": "Routes::install"
         }
       ],
       "readers": [
         {
-          "source": "crates/connect-store/src/messages/journal/providers.rs:888",
+          "source": "crates/connect-store/src/messages/journal/providers.rs:877",
           "symbol": "Routes::fold"
         },
         {
@@ -3450,15 +3450,15 @@
           "symbol": "EarlyFinals::fold"
         },
         {
-          "source": "crates/connect-store/src/messages/journal/providers.rs:1051",
+          "source": "crates/connect-store/src/messages/journal/providers.rs:1040",
           "symbol": "Store::message_jobs"
         },
         {
-          "source": "crates/connect-store/src/messages/journal/providers.rs:460",
+          "source": "crates/connect-store/src/messages/journal/providers.rs:461",
           "symbol": "Routes::restore_history"
         },
         {
-          "source": "crates/connect-store/src/messages/journal/providers.rs:1004",
+          "source": "crates/connect-store/src/messages/journal/providers.rs:993",
           "symbol": "status"
         },
         {
@@ -4227,7 +4227,7 @@
           "symbol": "Decision::apply"
         },
         {
-          "source": "crates/connect-store/src/messages/journal/providers.rs:453",
+          "source": "crates/connect-store/src/messages/journal/providers.rs:454",
           "symbol": "PendingSms<'_>::cancel_before"
         },
         {
@@ -4301,7 +4301,7 @@
           "symbol": "get"
         },
         {
-          "source": "crates/connect-store/src/messages/journal/providers.rs:523",
+          "source": "crates/connect-store/src/messages/journal/providers.rs:524",
           "symbol": "Routes::recover_stops"
         },
         {
@@ -5142,31 +5142,31 @@
     {
       "group": "WR-004",
       "method": "append_confirmed_movement_group",
-      "source": "crates/connect-durable/src/movement.rs:318",
+      "source": "crates/connect-durable/src/movement.rs:325",
       "symbol": "Durable::append_confirmed_movement"
     },
     {
       "group": "WR-004",
       "method": "append_store_group",
-      "source": "crates/connect-durable/src/movement.rs:329",
+      "source": "crates/connect-durable/src/movement.rs:336",
       "symbol": "Durable::append_confirmed_movement_group"
     },
     {
       "group": "WR-004",
       "method": "append_application_group",
-      "source": "crates/connect-durable/src/movement.rs:335",
+      "source": "crates/connect-durable/src/movement.rs:342",
       "symbol": "Durable::append_application"
     },
     {
       "group": "WR-004",
       "method": "append_store_group",
-      "source": "crates/connect-durable/src/movement.rs:490",
+      "source": "crates/connect-durable/src/movement.rs:497",
       "symbol": "Durable::append_application_group"
     },
     {
       "group": "WR-004",
       "method": "append",
-      "source": "crates/connect-durable/src/movement.rs:850",
+      "source": "crates/connect-durable/src/movement.rs:857",
       "symbol": "Durable::append_store_group"
     },
     {
@@ -5954,7 +5954,7 @@
     {
       "group": "WR-051",
       "method": "stage_application",
-      "source": "crates/connect-store/src/messages/journal/providers.rs:995",
+      "source": "crates/connect-store/src/messages/journal/providers.rs:984",
       "symbol": "stage"
     },
     {
