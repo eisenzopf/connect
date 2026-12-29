@@ -2573,6 +2573,8 @@
       "verify": "Read the same resident receipt twice over HTTP. Measure reads and controls including admission. Revoke before a third read and check denial. Compare cold activation separately. Read an existing SIP leg under a different Conversation and after withdrawal. Neither request may disclose the leg.",
       "refs": [
         "contracts/connect-operations.md:14",
+        "crates/connect-client/src/sdk/worker/reconciliations.rs:383",
+        "crates/connect-client/src/canonical/exchange.rs:129",
         "crates/connect-service/src/canonical_sessions.rs:215",
         "crates/connect-service/src/canonical_sessions.rs:280",
         "crates/connect-store/src/session_admission/access.rs:433",
@@ -3108,6 +3110,8 @@
         "contracts/connect-uctp.md:36",
         "contracts/connect-uctp.md:429",
         "crates/connect-client/src/canonical.rs:197",
+        "crates/connect-client/src/canonical.rs:332",
+        "crates/connect-client/src/canonical.rs:393",
         "crates/connect-server/src/canonical.rs:338",
         "crates/connect-store/src/peer_credentials.rs:58",
         "crates/connect-service/src/session_runtime/replace_audio.rs:83",

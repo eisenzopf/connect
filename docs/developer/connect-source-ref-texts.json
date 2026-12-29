@@ -2487,6 +2487,8 @@
   },
   "crates/connect-client/src/canonical.rs": {
    "async fn open_inner(mut config: CanonicalClientConfig) -> Result<Self> {": 1,
+   "async fn write(&mut self, value: Value, signed: bool) -> Result<()> {": 1,
+   "client.write(response, true).await?;": 1,
    "let (code, message) = match code {": 2,
    "pub fn rebind_network(&mut self, bind: SocketAddr) -> Result<SocketAddr> {": 1
   },
@@ -2495,6 +2497,9 @@
    "pub async fn history(": 1,
    "pub async fn report_read(": 1,
    "pub async fn send_message(": 1
+  },
+  "crates/connect-client/src/canonical/exchange.rs": {
+   "pub(crate) async fn begin_exchange(": 1
   },
   "crates/connect-client/src/canonical/http.rs": {
    "fn rejection_error(status: u16, rejection: contract::Rejection) -> ClientError {": 2
@@ -2592,6 +2597,9 @@
   "crates/connect-client/src/sdk/streams.rs": {
    "pub async fn receive_packet(&self, options: RequestOptions) -> Result<MediaPacket> {": 1,
    "pub async fn send_rtp(": 1
+  },
+  "crates/connect-client/src/sdk/worker/reconciliations.rs": {
+   "peer.begin_exchange(": 1
   },
   "crates/connect-client/tests/sdk_contract.rs": {
    "pub async fn declared<A: Api>(": 2,
