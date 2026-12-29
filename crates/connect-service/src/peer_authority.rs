@@ -592,6 +592,14 @@ impl StorePeerAuthority {
                 replacement::admit(&store, runtime.as_deref(), &request, &credentials, &wait)
                     .map_err(|error| {
                         observe_unavailable("peer-policy", command, "store-admit", &error);
+                        // The wire shows most refusals of a data message as
+                        // plain "forbidden". The log keeps the server's own
+                        // code, so a refused send is never a silent one.
+                        if matches!(&request.command, PeerCommand::NativeStream(intent)
+                            if intent.command == connect_protocol::native_streams::Command::Data)
+                        {
+                            crate::canonical_native_data::failure("authority-admission", &error);
+                        }
                         if connect_store::ReadRefusal::of(&error).is_some() {
                             if let Ok(mut refused) = refused_here.lock() {
                                 *refused = Some(error.clone());
