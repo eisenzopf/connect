@@ -130,6 +130,21 @@ impl Completion {
             return None;
         };
         let runtime = prepared.runtime.clone();
+        // Reserve capacity before issuing an external attempt. No registry
+        // guard crosses an await or the physical cut.
+        let slot = if root.source.phone().is_some() {
+            match root
+                .when_available(&prepared.cancel, || {
+                    Ok(runtime.media.reserve_takeback(&root.candidate)?)
+                })
+                .await
+            {
+                Ok(slot) => Some(slot),
+                Err(_) => return None,
+            }
+        } else {
+            None
+        };
         let attempt = &self.plan.attempt.clone();
         // Core may close OLD inside commit. Protect only its Session
         // entry until we project the answer, never its physical route.
@@ -229,8 +244,12 @@ impl Completion {
         // custodian can still deny packets, close the driver and report its
         // physical join. Only removal of this Arc waits for projection.
         let target_guard = successor.entry.physical_retirement.before_projection();
-        let installed =
-            target_guard.is_some() && successor.install(&runtime, root, &published).is_ok();
+        let installed = if target_guard.is_some() {
+            successor.install(&runtime, root, &published, slot).is_ok()
+        } else {
+            drop(slot);
+            false
+        };
         if installed {
             #[cfg(feature = "test-support")]
             runtime

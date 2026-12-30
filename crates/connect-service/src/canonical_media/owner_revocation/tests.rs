@@ -145,6 +145,54 @@ fn loss_while_preparing_only_discards_the_candidate_and_settles_once() {
 }
 
 #[test]
+fn a_revoked_phone_and_a_hangup_select_the_same_loss_regardless_of_wake_order() {
+    for (initial, observed, at_turn, expected) in [
+        (
+            Loss::Refused,
+            true,
+            true,
+            "ORCH-REPLACE/preparation-refused",
+        ),
+        (
+            Loss::Refused,
+            true,
+            false,
+            "ORCH-REPLACE/preparation-withdrawn",
+        ),
+        (
+            Loss::Refused,
+            false,
+            false,
+            "ORCH-REPLACE/preparation-withdrawn",
+        ),
+        (
+            Loss::Withdrawn,
+            false,
+            false,
+            "ORCH-REPLACE/preparation-withdrawn",
+        ),
+    ] {
+        let (mut session, original, _, new, _, _) = preparation();
+        let loss = initial.with_phone_authority(Some(observed));
+        let effects =
+            loss.with_phone_authority(Some(at_turn))
+                .effects(&mut session, &original, &new);
+        assert_eq!(session.move_transition(&original), Some(expected));
+        assert!(
+            matches!(&effects[..], [Effect::Discard { candidate, .. }, _, Effect::Settle { .. }] if candidate == &new)
+        );
+        assert!(Loss::Withdrawn
+            .effects(&mut session, &original, &new)
+            .is_empty());
+    }
+    assert_eq!(Loss::Refused.with_phone_authority(None), Loss::Refused);
+    assert_eq!(
+        Loss::TargetWithdrawn.with_phone_authority(Some(false)),
+        Loss::TargetWithdrawn
+    );
+}
+
+#[test]
 fn late_target_loss_cannot_roll_back_an_issued_or_published_cut() {
     let (mut session, original, _, new, track, generation) = preparation();
     session.observe_ready(&original, &track, generation);

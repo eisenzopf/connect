@@ -76,7 +76,8 @@ impl Default for Carrier {
 }
 
 #[derive(Clone)]
-struct InfoFinal {
+struct DialogFinal {
+    method: String,
     from: SocketAddr,
     call: String,
     sequence: u32,
@@ -98,7 +99,7 @@ pub struct Phone {
     pub bye_calls: Arc<Mutex<Vec<String>>>,
     /// Final responses the server sent to our own requests: (CSeq method, status).
     pub responses: Arc<Mutex<Vec<(String, u16)>>>,
-    info_finals: tokio::sync::broadcast::Sender<InfoFinal>,
+    dialog_finals: tokio::sync::broadcast::Sender<DialogFinal>,
     method_seen: Arc<tokio::sync::Notify>,
     /// Audio port in each successful answer to a refresh INVITE of ours.
     pub refresh_ports: Arc<Mutex<Vec<u16>>>,
@@ -162,7 +163,7 @@ impl Phone {
         let info_calls = Arc::new(Mutex::new(Vec::new()));
         let bye_calls = Arc::new(Mutex::new(Vec::new()));
         let responses = Arc::new(Mutex::new(Vec::new()));
-        let (info_finals, _) = tokio::sync::broadcast::channel(16);
+        let (dialog_finals, _) = tokio::sync::broadcast::channel(16);
         let method_seen = Arc::new(tokio::sync::Notify::new());
         let refresh_ports = Arc::new(Mutex::new(Vec::new()));
         let refreshed = Arc::new(Mutex::new(Vec::new()));
@@ -188,7 +189,7 @@ impl Phone {
             let info_calls = info_calls.clone();
             let bye_calls = bye_calls.clone();
             let responses = responses.clone();
-            let info_finals = info_finals.clone();
+            let dialog_finals = dialog_finals.clone();
             let method_seen = method_seen.clone();
             let refresh_ports = refresh_ports.clone();
             let answer = answer.clone();
@@ -218,7 +219,9 @@ impl Phone {
                             if let Some(value) = response.raw_header_value(&HeaderName::CSeq) {
                                 let method =
                                     value.split_whitespace().nth(1).unwrap_or("").to_owned();
-                                if method == "INFO" && response.status.as_u16() >= 200 {
+                                if matches!(method.as_str(), "INFO" | "BYE")
+                                    && response.status.as_u16() >= 200
+                                {
                                     if let (Some(sequence), Some(call)) = (
                                         value
                                             .split_whitespace()
@@ -226,7 +229,8 @@ impl Phone {
                                             .and_then(|v| v.parse().ok()),
                                         response.raw_header_value(&HeaderName::CallId),
                                     ) {
-                                        let _ = info_finals.send(InfoFinal {
+                                        let _ = dialog_finals.send(DialogFinal {
+                                            method: method.clone(),
                                             from,
                                             call: call.trim().to_owned(),
                                             sequence,
@@ -428,7 +432,7 @@ impl Phone {
             info_calls,
             bye_calls,
             responses,
-            info_finals,
+            dialog_finals,
             method_seen,
             refresh_ports,
             refreshed,
@@ -627,12 +631,16 @@ impl Phone {
     /// A confirmation digit may still have a reply in flight. Only the
     /// server's final response to this INFO proves ingress of this digit.
     pub async fn acknowledged_digit(&self, digit: &str) {
-        let mut finals = self.info_finals.subscribe();
+        let mut finals = self.dialog_finals.subscribe();
         let (remote, sequence, call) = self.send_digit(digit).await;
         let status = tokio::time::timeout(Duration::from_secs(2), async {
             loop {
                 let reply = finals.recv().await.expect("lost SIP INFO response");
-                if reply.from == remote && reply.call == call && reply.sequence == sequence {
+                if reply.method == "INFO"
+                    && reply.from == remote
+                    && reply.call == call
+                    && reply.sequence == sequence
+                {
                     return reply.status;
                 }
             }
@@ -640,6 +648,30 @@ impl Phone {
         .await
         .unwrap_or_else(|_| panic!("missing final response to CSeq {sequence} INFO"));
         assert_eq!(status, 200, "CSeq {sequence} INFO was refused");
+    }
+    /// Require the gateway acknowledgment for this dialog and CSeq.
+    pub async fn acknowledged_hang_up(&self) {
+        let mut finals = self.dialog_finals.subscribe();
+        let (remote, message, sequence, call) = self.in_dialog("BYE", "", None);
+        self.socket
+            .send_to(message.as_bytes(), remote)
+            .await
+            .unwrap();
+        let status = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let reply = finals.recv().await.expect("lost SIP BYE response");
+                if reply.method == "BYE"
+                    && reply.from == remote
+                    && reply.call == call
+                    && reply.sequence == sequence
+                {
+                    return reply.status;
+                }
+            }
+        })
+        .await
+        .expect("the original BYE was not acknowledged");
+        assert_eq!(status, 200, "gateway refused the original BYE");
     }
     /// The person on the phone hangs up.
     pub async fn hang_up(&self) {

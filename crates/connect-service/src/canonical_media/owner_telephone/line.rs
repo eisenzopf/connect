@@ -238,6 +238,13 @@ impl Line {
     pub(crate) fn tone_start(&self) -> CancellationToken {
         self.tone_start.clone()
     }
+    /// Independent of the physical dialog. A peer BYE alone must not be
+    /// mistaken for a withdrawn route credential or a lost send role.
+    pub(in crate::canonical_media) fn takeback_authority_current(&self) -> bool {
+        self.origin.get().is_some_and(|pin| pin.current())
+            && self.membership.telephone_duplex_current()
+    }
+
     pub(in crate::canonical_media) async fn withdrawn(&self) {
         tokio::select! {
             _=self.retired()=>{},

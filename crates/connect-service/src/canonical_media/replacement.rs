@@ -1190,7 +1190,7 @@ impl ReplacementAdoption {
             return Err(StreamControlError::Authority);
         }
         let replacing = usize::from(entries.contains_key(&target.pending.intent().source));
-        if entries.len().saturating_sub(replacing) >= target.base.capacity {
+        if entries.len().saturating_sub(replacing) >= target.base.available_native_capacity() {
             return Err(StreamControlError::Authority);
         }
         let mut writer = self.writer.try_lock().map_err(super::metadata_contention)?;

@@ -348,6 +348,7 @@ enum ReturnStep {
     Confirm,
     Cancel,
     LosePhone,
+    RevokeRoute,
 }
 
 /// Drive the same signed replacement up to the last point before readiness.
@@ -427,7 +428,11 @@ async fn take_back(m: &mut Moved, step: ReturnStep) -> Result<(), String> {
                 "cancelled"
             }
             ReturnStep::LosePhone => {
-                line.hang_up().await;
+                line.acknowledged_hang_up().await;
+                "failed"
+            }
+            ReturnStep::RevokeRoute => {
+                host.revoke(&m.route.route_token).await;
                 "failed"
             }
             ReturnStep::Confirm => unreachable!(),
@@ -436,16 +441,58 @@ async fn take_back(m: &mut Moved, step: ReturnStep) -> Result<(), String> {
         assert_eq!(done.record_id, root.record_id);
         assert_eq!(state_of(&done), expected, "{done:?}");
         assert!(done.result.is_none());
+        if matches!(step, ReturnStep::RevokeRoute) {
+            assert_eq!(
+                done.problem.as_ref().and_then(|p| p["code"].as_str()),
+                Some("credential-revoked"),
+                "{}",
+                shown(&done)
+            );
+            assert!(line.wait_for(Method::Bye, Duration::from_secs(5)).await);
+            assert_eq!(*line.bye_calls.lock().unwrap(), invites);
+        }
         let late = target.confirm_ready().await;
         if let Ok(record) = late {
             assert_eq!(record.record_id, done.record_id);
             assert_eq!(state_of(&record), expected);
         }
-        assert!(
-            !connection_state(&transfer.reader, &call.cid, &target.connection_id())
-                .await
-                .is_some_and(|(state, _)| state == "ready")
-        );
+        let mut reader = CanonicalClient::open(transfer.reader.clone())
+            .await
+            .unwrap();
+        let page = reader
+            .conversation_snapshot(
+                &call.cid,
+                serde_json::from_value(json!({"limit":100})).unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(!page.has_more && page.next_page.is_none());
+        let mut retained = false;
+        let candidate = target.connection_id();
+        for item in page.items {
+            if let SnapshotItem::Connection(c) =
+                serde_json::from_value::<SnapshotItem>(item).unwrap()
+            {
+                if c.session_id == SESSION {
+                    if c.connection_id == candidate {
+                        assert_ne!(
+                            c.state, "ready",
+                            "a late confirmation restored the candidate"
+                        );
+                    }
+                    retained |=
+                        c.connection_id == REMOTE && c.generation == 1 && c.state == "ready";
+                }
+            }
+        }
+        assert!(retained, "missing the unchanged retained peer");
+        reader.shutdown().await.unwrap();
+        if matches!(step, ReturnStep::LosePhone) {
+            assert_eq!(
+                connection_state(&transfer.reader, &call.cid, phone).await,
+                Some(("retired".into(), 2))
+            );
+        }
         if matches!(step, ReturnStep::Cancel) {
             assert_eq!(
                 connection_state(&transfer.reader, &call.cid, phone).await,
@@ -544,6 +591,14 @@ async fn taking_back_a_moved_phone_cancel_before_confirmation_keeps_the_original
 async fn taking_back_a_moved_phone_hangup_before_confirmation_cannot_revive_the_call() {
     let mut m = Moved::new().await;
     let result = take_back(&mut m, ReturnStep::LosePhone).await;
+    m.finish().await;
+    assert_eq!(result, Ok(()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn taking_back_a_moved_phone_route_revocation_fences_the_unconfirmed_candidate() {
+    let mut m = Moved::new().await;
+    let result = take_back(&mut m, ReturnStep::RevokeRoute).await;
     m.finish().await;
     assert_eq!(result, Ok(()));
 }

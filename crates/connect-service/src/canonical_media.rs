@@ -151,6 +151,8 @@ pub(crate) struct Connection {
 pub(crate) struct Policy {
     pub store: Arc<Store>,
     entries: Published<native_roster::Roster<Arc<Connection>>>,
+    // A SIP predecessor has no entry whose capacity the new native can inherit.
+    takeback_slots: std::sync::atomic::AtomicUsize,
     credential_rtp: Published<BTreeMap<ConnectionId, Arc<credential_refresh::RtpCredentialOwner>>>,
     private_rtp: established_native::private_rtp::Groups,
     staged_targets: owner_targets::Targets,
@@ -856,6 +858,7 @@ impl Policy {
         Arc::new(Self {
             store,
             entries: native_roster::new(),
+            takeback_slots: Default::default(),
             credential_rtp: Published::default(),
             private_rtp: established_native::private_rtp::Groups::new(capacity),
             staged_targets: Default::default(),
@@ -928,7 +931,7 @@ impl Policy {
             }
             return Ok(previous.clone());
         }
-        if entries.len() >= self.capacity {
+        if entries.len() >= self.available_native_capacity() {
             return Err(StreamControlError::Authority);
         }
         let negotiated_remote = Published::new(plan.remote_capabilities().clone());

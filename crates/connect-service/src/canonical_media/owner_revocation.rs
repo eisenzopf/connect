@@ -102,6 +102,15 @@ enum Loss {
 }
 
 impl Loss {
+    // The phone listener and the combined target admission both see
+    // revocation. Their wake order cannot select different chart rows.
+    fn with_phone_authority(self, current: Option<bool>) -> Self {
+        match (self, current) {
+            (Self::Refused, Some(false)) => Self::Withdrawn,
+            (loss, _) => loss,
+        }
+    }
+
     fn effects(
         self,
         session: &mut Session,
@@ -269,6 +278,9 @@ impl NativeMove {
                     loss = after_preparation => loss,
                 };
                 let Some(root) = weak.upgrade() else { return };
+                let loss = loss.with_phone_authority(
+                    root.source.phone().map(|line| line.takeback_authority_current())
+                );
                 // Start owns the observation of an already issued action.
                 // A blocked Start cannot delay independent target authority.
                 let _observe = if loss == Loss::Refused && root.native_setup() {
@@ -323,6 +335,13 @@ impl NativeMove {
             ) {
                 return ((), Vec::new());
             }
+            // Revocation may have raced an already issued Start. Recheck
+            // its negative witness at the decision, never the retired dialog.
+            let loss = loss.with_phone_authority(
+                self.source
+                    .phone()
+                    .map(|line| line.takeback_authority_current()),
+            );
             ((), loss.effects(s, &self.original, &target))
         });
     }

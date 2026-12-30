@@ -130,9 +130,11 @@ impl NativeMove {
                 let Some(line) = phone else {
                     return;
                 };
-                // A concurrent Core shutdown can also own this exact BYE.
-                // A retired Session attachment alone is not cleanup proof.
-                if !line.end().await || !line.confirmed_absent().await {
+                // Join the same hangup, even if its first watcher ran between
+                // Core retiring the route and the adapter starting cleanup.
+                // Only the final, exact adapter witness decides absence.
+                let _ = line.end().await;
+                if !line.confirmed_absent().await {
                     host.retirement_failed.store(true, Ordering::Release);
                     return;
                 }
