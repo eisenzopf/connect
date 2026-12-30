@@ -2,7 +2,8 @@
 
 **Current Linux status.** Tones work in both directions under the
 [installed phone rules](telephone-replacement.md#tones-after-the-move).
-The proposed private hold and the return to a native device remain open.
+The proposed private hold remains open. The [native return implementation](../releases/v0.1.1.md#gate-6-phone-return-and-transport-verification)
+is awaiting Linux verification.
 The initial findings below describe the original failures. The consultation
 design also covers a call that began on a phone.
 

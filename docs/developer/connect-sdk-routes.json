@@ -5235,7 +5235,17 @@
         "layer": "service",
         "fn": "Service::submit_replace",
         "ref": "crates/connect-service/src/canonical_transitions.rs:228",
-        "note": "Resolve replay, capture a grant and call the installed Replacer. The SDK receives accepted status before the later cut."
+        "note": "Resolve replay, capture a grant and call the installed Replacer. The SDK receives accepted status before the later cut. For a return from a moved phone, bind the installed SIP line, original member and retained peer. Include the current route owner in admission.",
+        "branch_refs": [
+          "crates/connect-service/src/canonical_media/owner_source.rs:24",
+          "crates/connect-service/src/canonical_media/owner_source.rs:33",
+          "crates/connect-service/src/canonical_media/owner_source.rs:53",
+          "crates/connect-service/src/canonical_media/owner_source.rs:123",
+          "crates/connect-service/src/canonical_media/owner_source.rs:223",
+          "crates/connect-service/src/canonical_media/owner_telephone/line.rs:186",
+          "crates/connect-store/src/peer_authority/runtime_replacement/controller.rs:23",
+          "crates/connect-store/src/transitions/telephone_signals/installed.rs:73"
+        ]
       },
       {
         "layer": "service",
@@ -5271,7 +5281,12 @@
         "layer": "service",
         "fn": "SessionRuntime::runnable",
         "ref": "crates/connect-service/src/session_runtime.rs:666",
-        "note": "Resume on target events. Signed devices confirm preparation, allocation and muted start separately. For a telephone, record the private SIP Call-ID before the INVITE."
+        "note": "Resume on target events. Signed devices confirm preparation, allocation and muted start separately. For a telephone, record the private SIP Call-ID before the INVITE. During return from SIP, match the signed target to the installed predecessor. Distinguish an ended line from withdrawn authority before selecting the YAML decision.",
+        "branch_refs": [
+          "crates/connect-store/src/peer_authority/runtime_replacement/target.rs:73",
+          "crates/connect-service/src/canonical_media/owner_revocation.rs:107",
+          "crates/connect-service/src/canonical_media/owner_telephone/line.rs:243"
+        ]
       },
       {
         "layer": "runtime",
@@ -5294,8 +5309,17 @@
       {
         "layer": "service",
         "fn": "NativeMove::dispatch_cut",
-        "ref": "crates/connect-service/src/canonical_media/owner_execution.rs:373",
-        "note": "Run the signed device completion job for the issued plan. A telephone retains its own settlement ticket."
+        "ref": "crates/connect-service/src/canonical_media/owner_execution.rs:392",
+        "note": "Run the signed device completion job for the issued plan. A telephone retains its own settlement ticket. Join retirement alongside settlement. Confirm the original SIP dialog ended before reporting cleanup of a returned phone.",
+        "branch_refs": [
+          "crates/connect-service/src/canonical_media/owner_retirement.rs:88",
+          "crates/connect-service/src/canonical_media/owner_telephone/line.rs:329",
+          "crates/connect-service/src/canonical_media/owner_telephone/line.rs:398",
+          "crates/connect-service/src/canonical_media/owner_telephone/line.rs:334",
+          "crates/connect-service/src/canonical_media/owner_telephone/line.rs:348",
+          "crates/connect-service/src/canonical_media/owner_telephone/line.rs:452",
+          "crates/connect-service/src/session_runtime/replace_index.rs:269"
+        ]
       },
       {
         "layer": "service",
@@ -5313,16 +5337,22 @@
         "layer": "service",
         "fn": "owner_execution::Completion::run",
         "ref": "crates/connect-service/src/canonical_media/owner_execution.rs:65",
-        "note": "Issue the original cut once. Keep the incumbent through duplex publication. A sealed physical switch releases video and runs the receive drain independently of the final journal write. Only the exact target registration waits for the writer’s answer.",
+        "note": "Issue the original cut once. Keep the incumbent through duplex publication. A sealed physical switch releases video and runs the receive drain independently of the final journal write. Only the exact target registration waits for the writer’s answer. Keep the phone speaking until confirmation and recheck the route at the switch. Reserve a slot before the physical switch. The successor advances the generation and uses the new device credential.",
         "branch_refs": [
-          "crates/connect-service/src/canonical_media/owner_execution.rs:140",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:164",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:250",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:265",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:297",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:308",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:421",
-          "crates/connect-service/src/canonical_media/owner_video/release.rs:312"
+          "crates/connect-store/src/peer_authority/connection_media/runtime_successor.rs:117",
+          "crates/connect-store/src/peer_authority/connection_media/runtime_successor.rs:254",
+          "crates/connect-service/src/canonical_media/owner_adoption.rs:98",
+          "crates/connect-service/src/canonical_media/owner_adoption.rs:37",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:155",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:179",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:269",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:284",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:316",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:327",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:440",
+          "crates/connect-service/src/canonical_media/owner_video/release.rs:312",
+          "crates/connect-service/src/canonical_media/owner_source.rs:249",
+          "crates/connect-service/src/canonical_media/owner_source.rs:272"
         ]
       },
       {
@@ -5348,7 +5378,7 @@
         "note": "On pre-cut cancellation, wait for the original native Start observation before settling. Preserve uncertainty if that observation is lost. A SIP cancellation needs the original INVITE outcome and, after an answer, confirmation of the exact hangup. Invalidate obsolete lifecycle snapshots before a completed cut. Retire the original connection in the matching appearance. Wake only observers waiting for this topology revision.",
         "branch_refs": [
           "crates/connect-service/src/session_runtime/replace/settlement.rs:78",
-          "crates/connect-service/src/canonical_media/owner_revocation.rs:170",
+          "crates/connect-service/src/canonical_media/owner_revocation.rs:179",
           "crates/connect-service/src/session_runtime/replace/telephone/call.rs:244",
           "crates/connect-service/src/canonical_media/owner_telephone/dialog.rs:213",
           "crates/connect-service/src/canonical_media/owner_telephone/invite.rs:201",
@@ -6345,7 +6375,7 @@
           "crates/connect-session-runtime/src/session/retirement.rs:364",
           "crates/connect-service/src/session_runtime/replace/dispatch.rs:204",
           "crates/connect-service/src/session_runtime/replace/settlement.rs:78",
-          "crates/connect-service/src/canonical_media/owner_revocation.rs:170",
+          "crates/connect-service/src/canonical_media/owner_revocation.rs:179",
           "crates/connect-service/src/session_runtime/replace/telephone/call.rs:244",
           "crates/connect-service/src/canonical_media/owner_telephone/dialog.rs:213",
           "crates/connect-service/src/canonical_media/owner_telephone/invite.rs:201",

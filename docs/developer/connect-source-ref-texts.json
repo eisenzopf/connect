@@ -4952,6 +4952,10 @@
   "crates/connect-service/src/canonical_invitations/delivery.rs": {
    "pub(crate) async fn queue_session_invitations(": 1
   },
+  "crates/connect-service/src/canonical_media/owner_adoption.rs": {
+   "pub(super) fn reserve_takeback(": 1,
+   "pub(super) fn successor(&self) -> Result<Successor> {": 1
+  },
   "crates/connect-service/src/canonical_media/owner_execution.rs": {
    ".commit(&self.plan, &successor.entry, &accepted.record_id, &external)": 1,
    ".stopped_after_loss(&runtime, root, &published, true, true)": 1,
@@ -4962,6 +4966,41 @@
    "pub(crate) fn dispatch_cut(self: Arc<Self>, owner: Arc<ServiceReplacer>, plan: CutPlan) {": 1,
    "published.retire_source().await;": 1,
    "self.owner.publish_installed(": 1
+  },
+  "crates/connect-service/src/canonical_media/owner_retirement.rs": {
+   "pub(crate) async fn claim_source_retirement(": 1
+  },
+  "crates/connect-service/src/canonical_media/owner_revocation.rs": {
+   "fn with_phone_authority(self, current: Option<bool>) -> Self {": 1,
+   "pub(crate) fn pending_cancelled_start(": 2
+  },
+  "crates/connect-service/src/canonical_media/owner_source.rs": {
+   "fn published_source(&self, sid: &str, id: &ConnectionId) -> Result<(Arc<Line>, MoveOrigin)> {": 1,
+   "pub(crate) fn move_origin(&self, sid: &str, id: &ConnectionId) -> Result<MoveOrigin> {": 1,
+   "pub(super) fn check_phone(": 1,
+   "pub(super) fn find(": 1,
+   "pub(super) fn native_destination(": 1,
+   "pub(super) fn route_guard(": 1,
+   "pub(super) fn with_route<T>(": 1
+  },
+  "crates/connect-service/src/canonical_media/owner_telephone/dialog.rs": {
+   "pub(crate) fn dial_resolved(&self) -> bool {": 2
+  },
+  "crates/connect-service/src/canonical_media/owner_telephone/invite.rs": {
+   "async fn write(": 2,
+   "fn close(&mut self, confirmed_bye: bool) -> bool {": 2,
+   "fn resolved(status: Option<u16>, confirmed_bye: bool) -> bool {": 2,
+   "fn sending(&mut self, attempt: Option<InviteFinal>) -> Result<()> {": 2,
+   "pub(super) fn close(&self, confirmed_bye: bool) -> bool {": 2
+  },
+  "crates/connect-service/src/canonical_media/owner_telephone/line.rs": {
+   "async fn end_takeback(&self, owner: &SessionRuntime, active: u64) {": 1,
+   "async fn join_end(&self) -> bool {": 1,
+   "pub(crate) async fn end(&self) -> bool {": 1,
+   "pub(in crate::canonical_media) async fn confirmed_absent(&self) -> bool {": 1,
+   "pub(in crate::canonical_media) fn resolve_takeback_loss(": 1,
+   "pub(in crate::canonical_media) fn takeback_authority_current(&self) -> bool {": 1,
+   "pub(in crate::canonical_media) fn takeback_origin(": 1
   },
   "crates/connect-service/src/canonical_media/owner_video/release.rs": {
    "async fn end_signal(": 1
@@ -5239,18 +5278,27 @@
    "read.session_mutation_absent(expected.tenant_k, expected.actor_k, mutation_id)": 1
   },
   "crates/connect-service/src/session_runtime/replace/dispatch.rs": {
+   "Ok(finish) => self.finish(original, finish),": 1,
    "fn cut(&self, slot: SlotRef, plan: CutPlan) {": 1,
    "match self.sink.reserve(&record, &reservation) {": 1
   },
+  "crates/connect-service/src/session_runtime/replace/observation.rs": {
+   "owner.cancel_record(slot, &id, &record, revision);": 1
+  },
   "crates/connect-service/src/session_runtime/replace/operations.rs": {
+   "match session.request_cancel(original) {": 1,
    "pub(crate) fn publish_installed(": 1,
    "pub(crate) fn publish_while_current(": 1,
    "pub(crate) fn settle_unpublished_target(": 1
   },
   "crates/connect-service/src/session_runtime/replace/settlement.rs": {
+   ".and_then(|plan| plan.pending_cancelled_start())": 2,
    "pin.answer(false);": 1,
    "pin.answer(true);": 1,
    "pub(super) fn finish(&self, original: &OriginalId, outcome: Finish) -> DurableOutcome {": 1
+  },
+  "crates/connect-service/src/session_runtime/replace/telephone/call.rs": {
+   "pub(crate) async fn close(mut self) {": 2
   },
   "crates/connect-service/src/session_runtime/replace/telephone/call/worker.rs": {
    "self.owner.publish_while_current(": 1
@@ -5258,6 +5306,9 @@
   "crates/connect-service/src/session_runtime/replace_adapter.rs": {
    "fn cut(&self, slot: SlotRef, plan: CutPlan, _: &ReplaceLive) -> Vec<MediaEffect> {": 1,
    "pub(crate) async fn begin_native(": 1
+  },
+  "crates/connect-service/src/session_runtime/replace_index.rs": {
+   "pub(crate) fn moves_from_installed_phone(": 1
   },
   "crates/connect-session-runtime/src/connection/control.rs": {
    "pub fn control(self, intent: ControlIntent, facts: ControlFacts) -> Result<ControlTurn> {": 4
@@ -5332,6 +5383,11 @@
    "pub fn accepted_offer(": 1,
    "pub fn answer_offer(&mut self, n: &Negotiation, answer: Answer) -> Result<(), ConnectionError> {": 1,
    "pub fn ready_offer(": 1
+  },
+  "crates/connect-session-runtime/src/session/retirement.rs": {
+   "Command::JournalSettleOriginal => effects.push(Effect::Settle {": 1,
+   "let effects = self.abandon(original, Event::MoveCancel);": 1,
+   "pub fn request_cancel(&mut self, original: &OriginalId) -> Result<Vec<Effect>, MoveError> {": 1
   },
   "crates/connect-store/src/artifacts/command.rs": {
    "pub(crate) fn commit(mut self) -> Result<()> {": 4,
@@ -5438,6 +5494,10 @@
   "crates/connect-store/src/peer_authority/binding.rs": {
    "pub fn execute_membership_with_peer(": 3
   },
+  "crates/connect-store/src/peer_authority/connection_media/runtime_successor.rs": {
+   "fn matches_phone(": 1,
+   "pub fn runtime_successor_from_installed(": 1
+  },
   "crates/connect-store/src/peer_authority/connection_media/session_offer/control.rs": {
    "pub fn prepare_session_control(&self, proof: &PeerAuthorityGuard) -> Result<PreparedControl> {": 4
   },
@@ -5446,6 +5506,12 @@
   },
   "crates/connect-store/src/peer_authority/read_receipts.rs": {
    "pub fn execute_read_receipt_with_peer(": 1
+  },
+  "crates/connect-store/src/peer_authority/runtime_replacement/controller.rs": {
+   "fn check(": 1
+  },
+  "crates/connect-store/src/peer_authority/runtime_replacement/target.rs": {
+   "pub(super) fn check(": 1
   },
   "crates/connect-store/src/peer_authority/session_admission.rs": {
    "pub(crate) fn held_runtime_session(": 6,
@@ -5536,6 +5602,9 @@
   },
   "crates/connect-store/src/transitions/rows.rs": {
    "pub(super) fn find(c: &Connection, tenant: &str, owner: &str, id: &str) -> Result<Option<Saved>> {": 3
+  },
+  "crates/connect-store/src/transitions/telephone_signals/installed.rs": {
+   "pub(crate) fn move_authority(": 1
   },
   "sdk/python/connect_sdk/_sdk_helper.py": {
    "async def request(self, action: dict, options: RequestOptions, decode: Callable[[Any], T],": 3

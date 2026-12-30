@@ -4766,9 +4766,9 @@
           "why": "The native completion job returns a sealed observation to the original owner. This is a callback after the cut, not a second dispatch.",
           "guard": "A stale observation cannot advance a newer attempt. Withhold success if publication is uncertain or successor installation fails.",
           "refs": [
-            "crates/connect-service/src/canonical_media/owner_execution.rs:373",
-            "crates/connect-service/src/canonical_media/owner_execution.rs:166",
-            "crates/connect-service/src/canonical_media/owner_execution.rs:205",
+            "crates/connect-service/src/canonical_media/owner_execution.rs:392",
+            "crates/connect-service/src/canonical_media/owner_execution.rs:181",
+            "crates/connect-service/src/canonical_media/owner_execution.rs:220",
             "crates/connect-service/src/session_runtime/replace/operations.rs:567",
             "crates/connect-session-runtime/src/session/cut.rs:239"
           ]
@@ -4820,7 +4820,7 @@
           ]
         }
       ],
-      "route_sha256": "faa583fb664c66541058e7945ca7b751163a30feacd27672cad3ec5e871b301d"
+      "route_sha256": "4050e4eafdd928c8a17b49783aa64b87fe736be31cd7cbd3df57555dc6962689"
     },
     "connection.end": {
       "stages": [
@@ -5611,7 +5611,7 @@
           ]
         }
       ],
-      "route_sha256": "4eb0b9a482f4e0e95b69d683e694b100280194d4ff02ba8afc752ec052724350"
+      "route_sha256": "3b769f905529d2fcfcb928d5988e660c8f08dd27c8c9affe4dbed91bc0895095"
     },
     "operation.reconcile": {
       "stages": [

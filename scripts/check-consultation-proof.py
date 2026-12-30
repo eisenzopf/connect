@@ -70,8 +70,8 @@ _OBSERVATION = "crates/connect-service/src/canonical_media/owner_revocation.rs"
 _FINISH = "crates/connect-service/src/session_runtime/replace/settlement.rs"
 HISTORICAL_HANDOFF = {_LINKED: {_HANDOFF, _BINDING, _SHADOW}, _SETTLED: {_BINDING, _SHADOW, _OBSERVATION, _FINISH}}
 REVIEWED_DRIFT[_SETTLED, _OBSERVATION] = (
-    "5675194aefa3e7ee2b5c2cd722ec5edb675426af20803abd2ad5cacab46a3879",
-    "review_fuzz + version", "Join only the cancelled native preparation's Start observation")
+    "0e7f6c18053ffca1c0c4593746f6878e08fae7b5e10440d490c52b835d021760",
+    "review_fuzz + review_repairs", "Preserve the cancelled native Start join. The native primary has no SIP loss arm or phone authority override.")
 REVIEWED_DRIFT[_SETTLED, _FINISH] = (
     "7703425e685b1d83b529ca3dabaed672390d0d12d40a43c5666e819c19ea7fe6",
     "review_fuzz + version", "Park pre-cut cancellation without blocking the ordered writer")
@@ -85,6 +85,15 @@ for _tested in HISTORICAL_HANDOFF:
     REVIEWED_DRIFT[_tested, _SHADOW] = (
         "060a47ec2bf70781ad367b6b1c9e73892ff181f429ea186f6c67e2cccae6eb7e",
         "review_fuzz + version", "Forward physical lease at publication of a transfer only")
+
+# Only this file on this historical capture. Do not include the binding or
+# shadow changes from either of the older handoff reviews in this scope.
+_REVOKED = "3600d26001ce78c4cf5e2ce9b63492cde25ee736"
+_CREDENTIAL = "crates/connect-store/src/peer_authority/credential_witness.rs"
+HISTORICAL_HANDOFF[_REVOKED] = {_CREDENTIAL}
+REVIEWED_DRIFT[_REVOKED, _CREDENTIAL] = (
+    "97eaee811de98bfbff841cbbec104ed0c2aeaee59fe2449e25d71b1d8f09c72f",
+    "review_fuzz + coordinator", "The added installed_route helper only runs for a SIP predecessor. Both revoked handoffs used native sources.")
 
 CALLERS = {
     "crates/connect-service/src/canonical_consultation.rs",

@@ -178,10 +178,14 @@ def control_review(item, source):
 
 PHONE = 'crates/connect-server/tests/behaviour/telephone.rs'
 PHONE_BEFORE = 'a2b2b049fc5a136c169080a04232d0755f63a12d747a3164fc7a6ba17689ea39'
-PHONE_AFTER = 'f13e934cf27ac49c4bc32e6ef7d84e4aff5c456073112eb87fa7e0c3804f4df3'
+PHONE_BEFORE_LEAVE = 'f13e934cf27ac49c4bc32e6ef7d84e4aff5c456073112eb87fa7e0c3804f4df3'
+PHONE_AFTER = '663e30ddbbae3d533450d6781447b8686e13397b63fdffdeabbc6934442e25bf'
 
 
 def phone_tests(source):
+    if sha(source) == PHONE_AFTER:
+        source = source[:source.index(b'\n/// SDK-014 / ORCH-SESSION-UPDATE/leave.')]
+        require(sha(source) == PHONE_BEFORE_LEAVE, 'Signed leave changed an earlier selector')
     # All five registered TX-009 selectors follow the no-answer and BYE tests.
     _, marker, tests = source.partition(b'async fn a_person_who_may_not_dial_cannot_move_a_call_to_a_phone()')
     require(marker and sha(tests) == '81ff73ab11669aa11296749efb6e4fd8ddf39d7be9d7dbc4579a9c96145a1f04',
@@ -197,18 +201,24 @@ def phone_review(item, source):
     signature = b'async fn ' + item['selector'].split('::')[-1].encode() + b'() {'
     require(tests.count(signature) == 1, 'Missing telephone selector in unchanged section')
     return dict(current_source_sha256=PHONE_AFTER, section_sha256=sha(tests),
-                change='3caa03382', qualification='Historical only')
+                change='3caa03382, 89b4ecb3f', qualification='Historical only')
 
 
 REVOCATION = 'crates/connect-service/src/canonical_media/owner_revocation/tests.rs'
 REVOCATION_BEFORE = 'ac9308e43d71e288771fee50d8b685017eb517c540ec3811674490fd74d2f682'
-REVOCATION_AFTER = '5f432017c0f28f7d1e085887aea6ce58d78753f1cde70038175dbfff1580a572'
+REVOCATION_BEFORE_TAKEBACK = '5f432017c0f28f7d1e085887aea6ce58d78753f1cde70038175dbfff1580a572'
+REVOCATION_AFTER = '74da0c090efef4002cb9729fb412a0752c1da45845a73e3f426d352f8004842a'
 
 
 def revocation_tests(source):
     if sha(source) == REVOCATION_BEFORE:
         return source
     require(sha(source) == REVOCATION_AFTER, 'Review changed revocation tests')
+    start = source.index(b'#[test]\nfn a_revoked_phone_and_a_hangup_select_the_same_loss_regardless_of_wake_order()')
+    detach = source.index(b'#[test]\nfn a_phone_detaching_before_its_move_listener_reports_the_same_preparation_outcome()', start)
+    end = source.index(b'\n}\n\n', detach) + 4
+    source = source[:start] + source[end:]
+    require(sha(source) == REVOCATION_BEFORE_TAKEBACK, 'Takeback changed an earlier revocation test')
     # Removing exactly the newly added cancellation test must reproduce
     # the complete historical file, including all helpers and attributes.
     start = source.index(b'#[tokio::test(start_paused = true)]\nasync fn pre_cut_cancellation_waits_only_for_its_own_issued_start()')
@@ -216,6 +226,22 @@ def revocation_tests(source):
     original = source[:start] + source[end:]
     require(sha(original) == REVOCATION_BEFORE, 'Changed historical revocation test')
     return original
+
+
+MOVED = 'crates/connect-server/tests/behaviour/telephone_after_move.rs'
+MOVED_BEFORE = '55f0eb7fd6143f906301a22cf2e99377d34a0dd01d95c66d136e9cb408ad746d'
+MOVED_AFTER = 'c3d66535eedf7936c293444c0414bf93722cb3f95b7b9716099975cd0eb10d47'
+
+
+def moved_tests(source):
+    # Compare all eleven T2 bodies byte for byte. The tone wait and the
+    # combined ignored consultation/return case outside them changed.
+    require(sha(source) in {MOVED_BEFORE, MOVED_AFTER}, 'Review changed moved-phone tests')
+    section = (source[source.index(b'/// The same tone'):source.index(b'/// The other person can also consult')]
+               + source[source.index(b'/// Core has already moved'):])
+    require(sha(section) == 'c0e259123e0eb57c5de02c11fe831621e30b44f47af36be547f47c525874f4db',
+            'Changed moved-phone test section')
+    return section
 
 
 def ledger(rows):
@@ -251,12 +277,20 @@ def ledger(rows):
             drift = control_review(item, source) if item['path'] == CONTROL else None
             if item['path'] == PHONE:
                 drift = phone_review(item, source)
+            if item['path'] == MOVED:
+                require((program, run, item['sha256']) == ('behaviour_telephone', 'T2', MOVED_BEFORE)
+                        and sha(source) == MOVED_AFTER, 'Review moved-phone binding')
+                section = moved_tests(source)
+                require(section.count(b'async fn ' + name.split('::')[-1].encode() + b'(') == 1,
+                        'Changed moved-phone selector')
+                drift = dict(current_source_sha256=MOVED_AFTER, section_sha256=sha(section),
+                             change='f5ff103d7', qualification='Historical only')
             if item['path'] == REVOCATION:
                 require((tx, program, run, item['sha256']) == ('TX-009', 'connect_service', 'L', REVOCATION_BEFORE)
                         and sha(source) == REVOCATION_AFTER, 'Review revocation binding')
                 drift = dict(current_source_sha256=REVOCATION_AFTER,
                              section_sha256=sha(revocation_tests(source)),
-                             change='bc1a769af', qualification='Historical only')
+                             change='bc1a769af, 40b03d36d, 56225bd54', qualification='Historical only')
             if not failed and not drift:
                 require(sha(source) == item['sha256'], 'Check changed selector source ' + item['path'])
             symbol = name.split('::')[-1]
@@ -409,7 +443,7 @@ def verify_raw(register, raw):
                 blob = subprocess.check_output(['git', 'show', commit + ':' + case['path']], cwd=ROOT)
                 require(sha(blob) == case['source_sha256'], 'Test changed since ' + commit)
                 if 'source_drift' in case:
-                    section = {CONTROL: cancel_test, PHONE: phone_tests, REVOCATION: revocation_tests}[case['path']]
+                    section = {CONTROL: cancel_test, PHONE: phone_tests, MOVED: moved_tests, REVOCATION: revocation_tests}[case['path']]
                     require(section(blob) == section((ROOT / case['path']).read_bytes()),
                             'Historical test section changed for ' + case['selector'])
                 program = case['program']
@@ -512,3 +546,19 @@ def self_test():
             continue
         raise AssertionError('Accepted an unreviewed selector or revision')
     print('Rejected 5 changes to the historical cancellation binding or reviewed source.')
+    for path, check, probes in (
+        (PHONE, phone_tests, (b'a_listener_who_comes_while_the_phone_rings', b'signed_leave_after_a_move')),
+        (MOVED, moved_tests, (b'first_tone_after_move_success', b'taking_back_a_moved_phone')),
+        (REVOCATION, revocation_tests, (b'loss_while_preparing_only', b'a_phone_detaching_before')),
+    ):
+        source = (ROOT / path).read_bytes()
+        section = check(source)
+        require(probes[0] in section and probes[1] not in section, 'Wrong historical section')
+        for probe in probes:
+            require(probe in source, 'Missing selector in revision guard')
+            try:
+                check(source.replace(probe, b'substituted', 1))
+            except ValueError:
+                continue
+            raise AssertionError('Accepted a change inside or outside the historical selector group')
+    print('Rejected six substitutions in the historical and current telephone tests.')
