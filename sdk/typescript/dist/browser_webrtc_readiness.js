@@ -5,17 +5,18 @@ import { ConnectError } from "./errors.js";
  * ICE, DTLS, RTP counters, and an SDP answer cannot satisfy it on their own.
  * The private outputs remain muted; an application owns audible rendering. */
 export async function observeWebRtcDecodedReadiness(peer, audio, video, budget, signal, trackTask, retainMutedDecoderSinks, roleOwner) {
-    const unsupported = () => new ConnectError("unsupported-media-profile", "WebRTC decoded replacement observation is unavailable");
+    // Fixed categories only. Never attach peer, credential or media details.
+    const unsupported = (reason) => new ConnectError("unsupported-media-profile", `WebRTC private readiness ${reason}`);
     if (typeof AudioContext !== "function" ||
         typeof AudioWorkletNode !== "function" ||
         audio.track.kind !== "audio" ||
         (video && video.track.kind !== "video"))
-        throw unsupported();
+        throw unsupported("capability");
     let originalRoles;
     if (roleOwner) {
         const a = roleOwner.binding("audio"), v = roleOwner.binding("preview");
         if (!a || !v || !video || a.streamId !== audio.id || a.track !== audio.track || v.streamId !== video.id || v.track !== video.track)
-            throw unsupported();
+            throw unsupported("initial-binding");
         originalRoles = [a, v];
     }
     const checkRoles = () => {
@@ -27,7 +28,7 @@ export async function observeWebRtcDecodedReadiness(peer, audio, video, budget, 
             if (!current || current.mid !== original.mid || current.receiver !== original.receiver || current.transceiver !== original.transceiver ||
                 current.track !== original.track || actual.filter(tx => tx === current.transceiver).length !== 1 ||
                 current.transceiver.receiver !== current.receiver || current.receiver.track !== current.track)
-                throw unsupported();
+                throw unsupported("changed-binding");
         }
     };
     checkRoles();
@@ -193,7 +194,7 @@ export async function observeWebRtcDecodedReadiness(peer, audio, video, budget, 
             latencyHint: "interactive",
         });
         if (context.sampleRate !== 48000)
-            throw unsupported();
+            throw unsupported("sample-rate");
         await run(() => context.audioWorklet.addModule(new URL("./browser_audio_worklet.js", import.meta.url)));
         check();
         worklet = new AudioWorkletNode(context, "connect-pcm-48k", {
@@ -217,7 +218,7 @@ export async function observeWebRtcDecodedReadiness(peer, audio, video, budget, 
                 sampleCount += data.samples.length;
             }
             catch (error) {
-                failed = error instanceof Error ? error : unsupported();
+                failed = error instanceof Error ? error : unsupported("pcm-callback");
             }
             finally {
                 if (failed || !video || frameCount)
@@ -246,13 +247,23 @@ export async function observeWebRtcDecodedReadiness(peer, audio, video, budget, 
         if (video) {
             picture = document.createElement("video");
             if (typeof picture.requestVideoFrameCallback !== "function")
-                throw unsupported();
+                throw unsupported("video-callback");
             picture.muted = true;
             picture.playsInline = true;
             const originalStream = new MediaStream([video.track]);
             stream = originalStream;
             picture.srcObject = originalStream;
             const originalPicture = picture;
+            const originalTrack = video.track;
+            const assertCurrent = () => {
+                if (signal.aborted)
+                    throw new ConnectError("cancelled", "Private video paint cancelled");
+                check();
+                checkRoles();
+                budget.remaining();
+                if (video.track !== originalTrack || originalPicture.error != null)
+                    throw unsupported("element-state");
+            };
             const decoded = (_now, metadata) => {
                 if (decoderSinksStopped || videoAdopted || picture !== originalPicture)
                     return;
@@ -264,17 +275,25 @@ export async function observeWebRtcDecodedReadiness(peer, audio, video, budget, 
                     if (!stopped) {
                         if (!paintedFrames) {
                             try {
-                                paintPrivateElement(originalPicture, originalStream, video.track, () => {
-                                    if (signal.aborted)
-                                        throw new ConnectError("cancelled", "Private video paint cancelled");
-                                    check();
-                                    checkRoles();
-                                    budget.remaining();
-                                });
+                                assertCurrent();
+                                const { readyState, videoWidth, videoHeight } = originalPicture;
+                                if (!Number.isSafeInteger(readyState) || readyState < 0 || readyState > 4 ||
+                                    !Number.isSafeInteger(videoWidth) || videoWidth < 0 ||
+                                    !Number.isSafeInteger(videoHeight) || videoHeight < 0)
+                                    throw unsupported("element-state");
+                                // A decoded callback can precede usable pixels on this
+                                // very element. Require a newer presentation, without
+                                // crediting this one or restarting the original wait.
+                                if (readyState < 2 || videoWidth === 0 || videoHeight === 0) {
+                                    presented = metadata.presentedFrames;
+                                    frameCallback = originalPicture.requestVideoFrameCallback(decoded);
+                                    return;
+                                }
+                                paintPrivateElement(originalPicture, originalStream, originalTrack, assertCurrent);
                                 paintedFrames++;
                             }
                             catch (error) {
-                                failed = error instanceof Error ? error : unsupported();
+                                failed = error instanceof Error ? error : unsupported("paint-callback");
                                 changed();
                                 return;
                             }
@@ -288,7 +307,7 @@ export async function observeWebRtcDecodedReadiness(peer, audio, video, budget, 
                 else if (stopped) {
                     // An unknown private presentation cannot supply a current
                     // floor later. Never substitute readiness's older counter.
-                    failed = unsupported();
+                    failed = unsupported("presentation");
                     return;
                 }
                 frameCallback = originalPicture.requestVideoFrameCallback(decoded);
@@ -324,17 +343,17 @@ export async function observeWebRtcDecodedReadiness(peer, audio, video, budget, 
                     const matches = actualRoles.filter(tx => tx.mid === value.mid);
                     if (typeof value.mid !== "string" || matches.length !== 1 || matches[0].receiver.track.kind !== kind ||
                         (value.trackIdentifier !== undefined && value.trackIdentifier !== matches[0].receiver.track.id))
-                        throw unsupported();
+                        throw unsupported("stats-binding");
                     if (kind === "video" && value.mid !== originalRoles[1].mid) {
                         // This B is explicitly never-fed before private A/audio
                         // readiness. Another receiver's counters never prove A.
                         if ((Number.isFinite(value.framesDecoded) && value.framesDecoded > 0) ||
                             (Number.isFinite(value.packetsReceived) && value.packetsReceived > 0))
-                            throw unsupported();
+                            throw unsupported("public-input");
                         return;
                     }
                     if (kind === "audio" && value.mid !== originalRoles[0].mid)
-                        throw unsupported();
+                        throw unsupported("audio-mid");
                 }
                 if (kind === "audio" &&
                     (!value.trackIdentifier ||
