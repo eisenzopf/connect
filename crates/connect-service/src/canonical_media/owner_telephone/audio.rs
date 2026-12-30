@@ -88,6 +88,7 @@ impl Dialog {
             line: Arc::new(super::line::Line {
                 policy: Arc::downgrade(&runtime.media).into(),
                 private: weak.clone().into(),
+                controller: OnceLock::new(),
                 routes: Arc::new(Routes::default()),
                 connection: root.candidate.clone(),
                 generation: handle.prepared_binding().generation(),
@@ -127,6 +128,11 @@ impl Dialog {
         let controller = self
             .context
             .prepare_media_controller(runtime.media.clone(), 4, &audio)
+            .map_err(|_| Error::forbidden())?;
+        audio
+            .line
+            .controller
+            .set(Arc::downgrade(&controller).into())
             .map_err(|_| Error::forbidden())?;
         controller
             .change_with_held(

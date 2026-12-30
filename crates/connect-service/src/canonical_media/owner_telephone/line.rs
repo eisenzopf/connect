@@ -16,6 +16,9 @@ pub(crate) struct Line {
     pub(in crate::canonical_media) policy: BackRef<Policy>,
     pub(in crate::canonical_media) routes: Arc<Routes>,
     pub(in crate::canonical_media) private: BackRef<Audio>,
+    // The adapter owns this controller after publication. A later move must
+    // verify its muted audience receipt against this exact SIP incarnation.
+    pub(super) controller: OnceLock<BackRef<rvoip_core::staged_streams::StreamController>>,
     pub(in crate::canonical_media) connection: ConnectionId,
     pub(in crate::canonical_media) generation: u64,
     pub(in crate::canonical_media) projection:
@@ -41,6 +44,12 @@ pub(crate) struct Line {
     pub(super) host: BackRef<crate::canonical_runtime::Runtime>,
 }
 impl Line {
+    pub(in crate::canonical_media) fn installed_controller(
+        &self,
+    ) -> Option<Arc<rvoip_core::staged_streams::StreamController>> {
+        self.controller.get()?.upgrade().filter(|_| self.current())
+    }
+
     pub(crate) fn covers(
         &self,
         slot: SlotRef,

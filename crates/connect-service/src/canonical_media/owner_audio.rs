@@ -18,6 +18,10 @@ struct Host(Weak<Runtime>, Weak<NativeMove>);
 impl ControllerHost for Host {
     fn controller(&self, id: &ConnectionId) -> Option<Arc<StreamController>> {
         let root = self.1.upgrade()?;
+        if let Some(line) = root.source.phone().filter(|line| line.connection() == id) {
+            root.source.active().ok()?;
+            return line.installed_controller();
+        }
         if let Some(sip) = root.sip.as_ref().filter(|leg| leg.names(id)) {
             return sip.controller().filter(|_| sip.current());
         }
@@ -27,6 +31,21 @@ impl ControllerHost for Host {
         let Some(root) = self.1.upgrade() else {
             return false;
         };
+        if root.source.names_phone(id) {
+            // Only the muted candidate may change here. The installed SIP
+            // source must still have the very same speaking revision.
+            let Some(controller) = self.controller(id) else {
+                return false;
+            };
+            return commit
+                .revisions_for(&controller)
+                .is_ok_and(|(before, after)| {
+                    before != 0
+                        && before == after
+                        && controller.revision() == after
+                        && root.source.current_phone()
+                });
+        }
         if let Some(sip) = root.sip.as_ref().filter(|leg| leg.names(id)) {
             return sip.current() && sip.observe_audience(commit).is_some();
         }
