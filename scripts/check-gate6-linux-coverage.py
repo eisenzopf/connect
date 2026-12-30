@@ -100,15 +100,16 @@ SUPPLEMENT = {
 # These links supplement the original plan. Keep development evidence
 # separate from qualification and distinguish unsatisfied conditions.
 CURRENT = {
-    'G6-038': ('Grace and connected presence', 'v0.1.1.md#linux-application-and-takeover-checks'),
+    'G6-038': ('Grace and connected presence', 'v0.1.1.md#linux-supplemental-and-mounted-regressions'),
     'G6-039': ('Moved telephone consultation still open', '../developer/moved-phone-controls.md'),
     'G6-040': ('Measured native switch and audio interruptions', 'v0.1.1.md#linux-application-and-takeover-checks'),
-    'G6-041': ('Movement, lost replies and return to native', 'v0.1.1.md#linux-application-and-takeover-checks'),
+    'G6-041': ('Movement, lost replies and cancellation', 'v0.1.1.md#linux-supplemental-and-mounted-regressions'),
     'G6-047': ('Restart and uncertain submission', 'v0.1.1.md#linux-application-and-takeover-checks'),
     'G6-058': ('Four focused exercises required before the 16 Linux cells',
                '../developer/gate-6-matrix-execution.md#status-after-the-session-runtime-migration'),
     'G6-070': ('Installed package evidence by revision', 'v0.1.1.md#installed-sdk-evidence'),
     'G6-094': ('Independent client component results', 'v0.1.1.md#linux-application-and-takeover-checks'),
+    'G6-096': ('108 Linux supplemental results and changes since the historical checks', 'v0.1.1-supplemental.json'),
     'G6-097': ('Platform exclusions and outstanding Linux requirements',
                '../engineering/gate-6-tests-not-ported.md#linux-arm64-platform-decisions'),
     'G6-103': ('Outstanding master entries', 'v0.1.1-review.md'),
