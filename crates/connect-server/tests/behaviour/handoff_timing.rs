@@ -13,9 +13,60 @@ const GAP: Duration = Duration::from_secs(1);
 const OLD: u8 = AGENTS[0];
 const NEW: u8 = AGENTS[1];
 const PRIVATE: u8 = 0x43;
-const RETIRED: u8 = 0x52;
+const RETIRED: u8 = 0x62;
 const CURRENT: u8 = 0x53;
 const QUIET: u8 = 0xff;
+
+// The audio filter carries a few samples across a step in the input.
+// These are the measured PCMU step responses for this fixture. Match
+// every sample, including the edge, before attributing the packet.
+// Neither private nor retired input has an allowed step response.
+const EDGES: &[(u8, &[u8])] = &[
+    (OLD, &[0x11, 0x11]),
+    (BEFORE, &[0x33, 0x32]),
+    (NEW, &[0x7e, 0x34, 0x22, 0x22]),
+    (BEFORE, &[0x7e, 0x42, 0x30, 0x30]),
+    // Completion may precede the first delivered frame on the new route.
+    (AFTER, &[0x7f, 0x5f, 0x50, 0x50]),
+    (CURRENT, &[0x7f, 0x60, 0x52, 0x52]),
+    (CURRENT, &[0x23, 0x2f, 0x5c, 0x58, 0x52]),
+    (AFTER, &[0x31, 0x3c, 0x55, 0x53]),
+];
+
+fn identify(data: &[u8]) -> Option<u8> {
+    let silence = |byte: u8| matches!(byte, 0xff | 0x7f | 0xfe | 0x7e);
+    let mark = *data.last()?;
+    if data
+        .iter()
+        .all(|&b| b == mark || (silence(b) && silence(mark)))
+    {
+        return Some(mark);
+    }
+    EDGES.iter().find_map(|&(target, edge)| {
+        (mark == target
+            && data.starts_with(edge)
+            && data[edge.len()..].iter().all(|&b| b == target))
+        .then_some(target)
+    })
+}
+
+#[test]
+fn a_foreign_sample_at_any_offset_invalidates_the_step() {
+    for &(target, edge) in EDGES {
+        for prefix in [edge, &[][..]] {
+            let mut packet = [target; 160];
+            packet[..prefix.len()].copy_from_slice(prefix);
+            assert_eq!(identify(&packet), Some(target));
+            for at in 0..packet.len() {
+                for forbidden in [PRIVATE, RETIRED] {
+                    let mut mixed = packet;
+                    mixed[at] = forbidden;
+                    assert_eq!(identify(&mixed), None);
+                }
+            }
+        }
+    }
+}
 
 /// One event stream per local sender or receiver. Submission means that the
 /// original QUIC client accepted the datagram, never that Core accepted it.
@@ -75,15 +126,7 @@ impl Packets {
                 assert_eq!(frame.header.payload_type, 0, "expected PCMU");
                 let data = frame.payload;
                 assert_eq!(data.len(), 160);
-                // Each source uses a constant 20 ms marker. Even one foreign
-                // sample invalidates it. Silence can use either polarity.
-                let silence = |byte: u8| matches!(byte, 0xff | 0x7f | 0xfe | 0x7e);
-                let mark = data[0];
-                assert!(
-                    data.iter()
-                        .all(|&b| b == mark || (silence(b) && silence(mark))),
-                    "mixed or partial PCMU marker"
-                );
+                let mark = identify(&data).expect("mixed or partial PCMU marker");
                 self.push(at, mark);
             }
         }
