@@ -130,7 +130,11 @@ try {
     if (spec.browser === "chrome") {
         // The ESM entry names chromium. Importing Playwright's CommonJS
         // re-export via an explicit path can expose only module.exports.
-        const selected = await import(moduleInput ? pathToFileURL(moduleInput).href : "playwright");
+        // The shared Linux launcher can select the package directory.
+        // ESM needs its file name. Never fall back to a different installation.
+        const entry = moduleInput && (await fs.stat(moduleInput)).isDirectory()
+            ? path.join(moduleInput, "index.mjs") : moduleInput;
+        const selected = await import(entry ? pathToFileURL(entry).href : "playwright");
         chromium = selected.chromium ?? selected.default?.chromium;
         const method = spec.debugPort !== undefined ? "connectOverCDP" : "launch";
         if (typeof chromium?.[method] !== "function")

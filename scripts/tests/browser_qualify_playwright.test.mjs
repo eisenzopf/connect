@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const runner = fileURLToPath(new URL('../video/browser-qualify.mjs', import.meta.url));
 
-function attempt(t, entry, source, debugPort = 9222) {
+function attempt(t, entry, source, debugPort = 9222, directory = false) {
     const local = fileURLToPath(new URL('../../.local/', import.meta.url));
     mkdirSync(local, { recursive: true });
     const root = mkdtempSync(path.join(local, 'playwright-entry-'));
@@ -17,7 +17,7 @@ function attempt(t, entry, source, debugPort = 9222) {
     const selected = path.join(root, entry);
     writeFileSync(selected, source);
     const result = spawnSync(process.execPath, [runner], {
-        env: { CONNECT_PLAYWRIGHT_MODULE: selected },
+        env: { CONNECT_PLAYWRIGHT_MODULE: directory ? root : selected },
         input: JSON.stringify({
             baseURL: 'http://127.0.0.1:8000', participants: [{ url: 'wss://127.0.0.1:8001/connect' }],
             debugPort, seconds: 1, terminal: {},
@@ -51,4 +51,12 @@ test('a launch-only entry cannot replace the selected CDP connection', t => {
     const error = attempt(t, 'index.cjs', 'module.exports = {chromium:{launch(){throw Error("wrong-browser")}}}');
     assert.match(error, /Error: Selected Playwright entry does not provide chromium\.connectOverCDP/);
     assert.doesNotMatch(error, /Error: wrong-browser/);
+});
+
+test('an explicit Playwright directory selects its ESM entry and never a different installation', t => {
+    const error = attempt(t, 'index.mjs', 'export const chromium = ' + chromium, 9222, true);
+    assert.match(error, /selected-cdp .*9222/);
+    const missing = attempt(t, 'other.mjs', 'export const chromium = ' + chromium, 9222, true);
+    assert.match(missing, /ERR_MODULE_NOT_FOUND/);
+    assert.doesNotMatch(missing, /selected-cdp/);
 });
