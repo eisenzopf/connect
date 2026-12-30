@@ -498,7 +498,7 @@ async fn take_back(m: &mut Moved, step: ReturnStep) -> Result<(), String> {
         }
         assert!(retained, "missing the unchanged retained peer");
         reader.shutdown().await.unwrap();
-        if matches!(step, ReturnStep::LosePhone) {
+        if matches!(step, ReturnStep::LosePhone | ReturnStep::RevokeRoute) {
             assert_eq!(
                 connection_state(&transfer.reader, &call.cid, phone).await,
                 Some(("retired".into(), RETIRED_PHONE_GENERATION))
