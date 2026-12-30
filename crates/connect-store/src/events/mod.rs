@@ -1,6 +1,7 @@
 //! Fresh authorized views over the journal, with bounded ephemeral snapshot pages.
 pub(crate) mod admission;
 mod connection_revision;
+mod continuation_slots;
 mod device_inbox;
 pub(crate) use device_inbox::{addressed, delivery_address};
 mod history;
@@ -41,7 +42,7 @@ const MAX_CACHE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_SNAPSHOTS: usize = 32;
 #[derive(Default)]
 pub(crate) struct Runtime {
-    snapshots: Mutex<BTreeMap<String, snapshots::Cached>>,
+    snapshots: continuation_slots::Slots,
     publications: publications::Reader,
     snapshot_sequence: std::sync::atomic::AtomicU64,
     observations: Mutex<observations::Buffer>,

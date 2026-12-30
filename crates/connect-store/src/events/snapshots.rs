@@ -119,7 +119,8 @@ pub(super) fn publish(store: &Store, pending: Option<Continuation>) -> Result<()
             .try_lock()
             .map_err(|error| match error {
                 std::sync::TryLockError::WouldBlock => {
-                    Error::new("unavailable", "Snapshot continuation slots are in use")
+                    admission::refused("continuation slots in use");
+                    Error::new("unavailable", admission::CONTINUATIONS)
                 }
                 std::sync::TryLockError::Poisoned(_) => Error::storage(),
             })?;

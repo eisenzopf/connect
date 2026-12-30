@@ -17,7 +17,7 @@
     },
     "footprints_sha256": "093d02c542052738eafefdcfeb258355f1e62f8495a33f61944f2ab41d07a80b"
   },
-  "modules": 1280,
+  "modules": 1281,
   "transactions": {
     "TX-001": "Invite or reinvite",
     "TX-002": "Accept, reject or cancel an invitation",
@@ -243,23 +243,23 @@
           "symbol": "ordinary"
         },
         {
-          "source": "crates/connect-store/src/events/mod.rs:372",
+          "source": "crates/connect-store/src/events/mod.rs:373",
           "symbol": "Store::conversation_events"
         },
         {
-          "source": "crates/connect-store/src/events/mod.rs:406",
+          "source": "crates/connect-store/src/events/mod.rs:407",
           "symbol": "Store::conversation_events_with_peer"
         },
         {
-          "source": "crates/connect-store/src/events/snapshots.rs:216",
+          "source": "crates/connect-store/src/events/snapshots.rs:217",
           "symbol": "render_page"
         },
         {
-          "source": "crates/connect-store/src/events/mod.rs:205",
+          "source": "crates/connect-store/src/events/mod.rs:206",
           "symbol": "Store::conversation_snapshot"
         },
         {
-          "source": "crates/connect-store/src/events/mod.rs:213",
+          "source": "crates/connect-store/src/events/mod.rs:214",
           "symbol": "Store::conversation_snapshot_with_peer"
         },
         {
@@ -424,7 +424,7 @@
           "symbol": "snapshot_ids"
         },
         {
-          "source": "crates/connect-store/src/events/snapshots.rs:565",
+          "source": "crates/connect-store/src/events/snapshots.rs:566",
           "symbol": "visit_sources"
         },
         {
@@ -736,7 +736,7 @@
           "symbol": "Store::sweep_runtime_history_at"
         },
         {
-          "source": "crates/connect-store/src/events/mod.rs:576",
+          "source": "crates/connect-store/src/events/mod.rs:577",
           "symbol": "Store::prune_conversation_journal"
         }
       ],
@@ -1046,7 +1046,7 @@
           "symbol": "Store::idle_deadlines_after"
         },
         {
-          "source": "crates/connect-store/src/events/snapshots.rs:462",
+          "source": "crates/connect-store/src/events/snapshots.rs:463",
           "symbol": "read_sources"
         },
         {
@@ -1115,7 +1115,7 @@
           "symbol": "project"
         },
         {
-          "source": "crates/connect-store/src/events/snapshots.rs:332",
+          "source": "crates/connect-store/src/events/snapshots.rs:333",
           "symbol": "visible"
         },
         {
@@ -7661,7 +7661,7 @@
         },
         {
           "action": "DELETE",
-          "source": "crates/connect-store/src/events/mod.rs:594",
+          "source": "crates/connect-store/src/events/mod.rs:595",
           "symbol": "Store::prune_journal_before"
         },
         {

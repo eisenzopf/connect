@@ -343,22 +343,22 @@
       {
         "layer": "store",
         "fn": "Store::conversation_snapshot_with_peer",
-        "ref": "crates/connect-store/src/events/mod.rs:213",
+        "ref": "crates/connect-store/src/events/mod.rs:214",
         "note": "Run the bounded snapshot attempt."
       },
       {
         "layer": "store",
         "fn": "Store::snapshot_attempt",
-        "ref": "crates/connect-store/src/events/mod.rs:320",
+        "ref": "crates/connect-store/src/events/mod.rs:321",
         "note": "Capture a fresh authorized view or recheck the retained page under the current membership epoch.",
         "branch_refs": [
-          "crates/connect-store/src/events/snapshots.rs:175"
+          "crates/connect-store/src/events/snapshots.rs:176"
         ]
       },
       {
         "layer": "store",
         "fn": "snapshots::read_sources",
-        "ref": "crates/connect-store/src/events/snapshots.rs:470",
+        "ref": "crates/connect-store/src/events/snapshots.rs:471",
         "note": "Bind the read window and journal high watermarks. The installed view still uses SQL for cursor and retention boundaries.",
         "branch_refs": [
           "crates/connect-store/src/events/order.rs:110",
@@ -374,11 +374,11 @@
       {
         "layer": "store",
         "fn": "snapshots::visit_sources",
-        "ref": "crates/connect-store/src/events/snapshots.rs:565",
+        "ref": "crates/connect-store/src/events/snapshots.rs:566",
         "note": "Combine current roster and topology sources. Legacy connection and participant readers apply only to their fallback paths.",
         "branch_refs": [
-          "crates/connect-store/src/events/snapshots.rs:632",
-          "crates/connect-store/src/events/snapshots.rs:699",
+          "crates/connect-store/src/events/snapshots.rs:633",
+          "crates/connect-store/src/events/snapshots.rs:700",
           "crates/connect-store/src/events/snapshots/connections.rs:62"
         ]
       },
@@ -387,6 +387,27 @@
         "fn": "runtime_membership::Index::snapshot_sessions",
         "ref": "crates/connect-store/src/runtime_membership/snapshots.rs:132",
         "note": "Use the Conversation reverse index and refuse a suspended or stale generation."
+      },
+      {
+        "layer": "store",
+        "fn": "snapshots::publish",
+        "ref": "crates/connect-store/src/events/snapshots.rs:109",
+        "note": "Only a page with a successor needs a slot. Refuse a busy slot immediately after verification and commit."
+      },
+      {
+        "layer": "service",
+        "fn": "ReadWait::again_beside",
+        "ref": "crates/connect-service/src/read_wait.rs:161",
+        "note": "For the exact continuation refusal wait for release within the original budget. Repeat the full checked read only before expiry.",
+        "branch_refs": [
+          "crates/connect-service/src/read_wait.rs:34"
+        ]
+      },
+      {
+        "layer": "store",
+        "fn": "Store::snapshot_slots_available",
+        "ref": "crates/connect-store/src/events/continuation_slots.rs:56",
+        "note": "Listen before probing the in-memory page slots. An unlock grants no authority and reserves no slot."
       }
     ],
     "gap": "Initial capture still joins SQL and Rust data. Continuation pages use a bounded snapshot with renewed authorization.",
@@ -6746,13 +6767,13 @@
       {
         "layer": "store",
         "fn": "Store::conversation_events_with_peer",
-        "ref": "crates/connect-store/src/events/mod.rs:406",
+        "ref": "crates/connect-store/src/events/mod.rs:407",
         "note": "Pass the peer scope and query to events_held."
       },
       {
         "layer": "store",
         "fn": "Store::events_held",
-        "ref": "crates/connect-store/src/events/mod.rs:420",
+        "ref": "crates/connect-store/src/events/mod.rs:421",
         "note": "Check epoch, cursor and lease under an immediate transaction. A missing or expired boundary can return a snapshot."
       },
       {

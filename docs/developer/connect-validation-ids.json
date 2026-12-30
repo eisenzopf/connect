@@ -1422,7 +1422,10 @@
     "operation.cancel/31",
     "operation.cancel/32",
     "operation.cancel/33",
-    "operation.cancel/34"
+    "operation.cancel/34",
+    "conversation.snapshot/18",
+    "conversation.snapshot/19",
+    "conversation.snapshot/20"
   ],
   "ADP": [
     "Adapter/Node managed",
@@ -14085,7 +14088,10 @@
     "crates/connect-service/src/canonical_media/owner_source.rs#with_route",
     "crates/connect-service/src/canonical_media/owner_telephone/line.rs#Line::end_takeback",
     "crates/connect-service/src/canonical_media/owner_telephone/line.rs#resolve_takeback_loss",
-    "crates/connect-service/src/session_runtime/replace_index.rs#crate::session_runtime::replace_wiring::ServiceReplacer::moves_from_installed_phone"
+    "crates/connect-service/src/session_runtime/replace_index.rs#crate::session_runtime::replace_wiring::ServiceReplacer::moves_from_installed_phone",
+    "crates/connect-service/src/read_wait.rs#ReadWait<'a>::again_beside",
+    "crates/connect-service/src/read_wait.rs#before_limit",
+    "crates/connect-store/src/events/continuation_slots.rs#Store::snapshot_slots_available"
   ],
   "TS": [
     "sdk/typescript/src/node_sdk.ts#NodeClient.constructor.create",

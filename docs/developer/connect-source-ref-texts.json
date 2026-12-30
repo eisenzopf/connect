@@ -5122,6 +5122,10 @@
   "crates/connect-service/src/peer_authority/replacement.rs": {
    "return Ok((store.admit_peer_authority(request, wait)?, None))": 6
   },
+  "crates/connect-service/src/read_wait.rs": {
+   "async fn again_beside<S: Settles>(": 1,
+   "async fn before_limit<F: std::future::Future>(limit: Instant, event: F) -> Option<F::Output> {": 1
+  },
   "crates/connect-service/src/session_runtime.rs": {
    "fn runnable(&self, slot: SlotRef, original: &OriginalId) -> Option<CutPlan> {": 1
   },
@@ -5405,6 +5409,9 @@
    "pub(crate) fn execute_runtime_authority(": 1,
    "return self.commit_message(tx, &actor, operation, peer);": 1
   },
+  "crates/connect-store/src/events/continuation_slots.rs": {
+   "pub async fn snapshot_slots_available(&self) -> bool {": 1
+  },
   "crates/connect-store/src/events/journal.rs": {
    "fn ordinary(": 1,
    "pub(super) fn page(": 1
@@ -5428,6 +5435,7 @@
    "if crate::membership::journal::index(c).is_some() {": 1,
    "let room = crate::membership::journal::room(c, cid)?;": 1,
    "pub(super) fn page(": 1,
+   "pub(super) fn publish(store: &Store, pending: Option<Continuation>) -> Result<()> {": 1,
    "pub(super) fn visit_sources(": 1
   },
   "crates/connect-store/src/events/snapshots/connections.rs": {
@@ -6238,6 +6246,9 @@
   "crates/connect-service/src/peer_authority/replacement.rs": {
    "let observed = match runtime.codec_book.route(identity, operation)? {": 2
   },
+  "crates/connect-service/src/read_wait.rs": {
+   "async fn again_beside<S: Settles>(": 1
+  },
   "crates/connect-service/src/session_runtime/durable_admission.rs": {
    "match tx.accept_with_source(": 1
   },
@@ -6537,6 +6548,9 @@
    "let tokens = cursor::EventKey::new(tx);": 1,
    "resource(": 1
   },
+  "crates/connect-store/src/events/continuation_slots.rs": {
+   "pub async fn snapshot_slots_available(&self) -> bool {": 1
+  },
   "crates/connect-store/src/events/journal.rs": {
    "(Some((a, _)), Some((b, _))) if a == b => return Err(Error::storage()),": 1,
    ") -> Result<(Vec<Projection>, Through, bool)> {": 2,
@@ -6565,6 +6579,7 @@
    "let (mut scopes, members) = roster(c, actor, cid, |item| {": 1,
    "let first = render_page(": 1,
    "pub(super) fn create_captured(": 1,
+   "pub(super) fn publish(store: &Store, pending: Option<Continuation>) -> Result<()> {": 1,
    "pub(super) fn read_sources(": 1
   },
   "crates/connect-store/src/journal_append.rs": {

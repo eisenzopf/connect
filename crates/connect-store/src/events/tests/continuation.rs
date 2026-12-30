@@ -63,9 +63,46 @@ fn busy_continuation_storage_refuses_without_waiting_or_recapturing() {
         result
     });
     let (attempt, captures) = result.unwrap();
-    assert_eq!(attempt.unwrap_err().code, "unavailable");
+    let error = attempt.unwrap_err();
+    assert_eq!(error.code, "unavailable");
+    assert_eq!(
+        admission::ReadRefusal::of(&error),
+        Some(admission::ReadRefusal::ContinuationInUse)
+    );
     assert_eq!(captures, 1);
     assert_eq!(slots(&f), [original.snapshot_id]);
+}
+
+#[test]
+fn continuation_wait_survives_an_early_unlock_and_rechecks_the_original_reader() {
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+
+    let f = Fixture::new();
+    let original = f.snapshot(1, 1);
+    let mut cx = Context::from_waker(Waker::noop());
+    let held = f.store.events.snapshots.lock().unwrap();
+    let mut wait = std::pin::pin!(f.store.snapshot_slots_available());
+    assert!(wait.as_mut().poll(&mut cx).is_pending());
+    drop(held);
+    assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(true));
+    // Also recover if a holder released before registration.
+    let mut late = std::pin::pin!(f.store.snapshot_slots_available());
+    assert_eq!(late.as_mut().poll(&mut cx), Poll::Ready(true));
+    assert_eq!(slots(&f), [original.snapshot_id.clone()]);
+    let next = SnapshotQuery {
+        page: original.next,
+        limit: Some(1),
+    };
+    assert!(f
+        .store
+        .conversation_snapshot(&f.keys[2], &f.cid, next.clone())
+        .is_err());
+    let page = f
+        .store
+        .conversation_snapshot(&f.keys[1], &f.cid, next)
+        .unwrap();
+    assert_eq!(page.snapshot_id, original.snapshot_id);
 }
 
 #[test]

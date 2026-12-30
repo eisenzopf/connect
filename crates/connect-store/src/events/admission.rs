@@ -363,6 +363,7 @@ pub(crate) fn unsettled() -> Error {
 }
 
 pub(crate) const READERS: &str = "Snapshot metadata readers are already in use";
+pub(crate) const CONTINUATIONS: &str = "Snapshot continuation slots are in use";
 const CHANGED: &str = "Read sources changed; retry the same cursor under fresh authority";
 
 /// Why a read was refused as busy, for a caller that holds nothing of the
@@ -375,6 +376,8 @@ pub enum ReadRefusal {
     SourcesChanged,
     /// Every metadata reader was in use by other reads.
     ReadersInUse,
+    /// A frozen first page could not publish its continuation.
+    ContinuationInUse,
 }
 
 impl ReadRefusal {
@@ -388,6 +391,7 @@ impl ReadRefusal {
             ("authority-busy", UNSETTLED) => Some(Self::SessionChange),
             ("authority-busy", CHANGED) => Some(Self::SourcesChanged),
             ("authority-busy", READERS) => Some(Self::ReadersInUse),
+            ("unavailable", CONTINUATIONS) => Some(Self::ContinuationInUse),
             _ => None,
         }
     }

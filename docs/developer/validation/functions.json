@@ -9357,7 +9357,7 @@
   }
  },
  "crates/connect-service/src/canonical_subscriptions.rs": {
-  "sha256": "c7769f2c8b5938bc918762d5f3e745155bc76f46eed1b7ed656ee659fe8a14ee",
+  "sha256": "1a425bd95a9e208d87c50e32ca4b68e672d60f00bfa6eac7f357b6259e73152b",
   "sites": {
    "23": [
     [
@@ -9423,7 +9423,7 @@
    "585": [
     [
      585,
-     699,
+     696,
      "crate::CanonicalHandler::subscribe"
     ],
     []
@@ -9694,7 +9694,7 @@
   }
  },
  "crates/connect-service/src/messages.rs": {
-  "sha256": "2f707775878aa99f866a29bb8c399abb6295c8ba838c1d4a8e0c31bc7d3f344c",
+  "sha256": "9b1b0664525d1a227b69a3ed9caa35435805620e14e1dccdc691999d8ec6553c",
   "sites": {
    "16": [
     [
@@ -9726,7 +9726,7 @@
    "129": [
     [
      129,
-     185,
+     180,
      "Service::canonical_snapshot_held"
     ],
     []
@@ -9904,6 +9904,27 @@
      7,
      28,
      "Service::execute_provisioning"
+    ],
+    []
+   ]
+  }
+ },
+ "crates/connect-service/src/read_wait.rs": {
+  "sha256": "57871c7f57068532feea87255cede860fb9ad0e618cf7715cf35da063abd446c",
+  "sites": {
+   "34": [
+    [
+     34,
+     37,
+     "before_limit"
+    ],
+    []
+   ],
+   "161": [
+    [
+     161,
+     243,
+     "ReadWait<'a>::again_beside"
     ],
     []
    ]
@@ -14769,7 +14790,7 @@
   }
  },
  "crates/connect-store/src/events/admission.rs": {
-  "sha256": "00640b1d77aa10dc322168b40cdd74f996f90818daf263da4e4bcbabb26c6c28",
+  "sha256": "1c015e9f1356cf16461c9fd2633693fb7b9b7230f575c95d179701d5d72a6527",
   "sites": {
    "14": [
     [
@@ -14784,6 +14805,19 @@
      242,
      340,
      "event_projection_scopes"
+    ],
+    []
+   ]
+  }
+ },
+ "crates/connect-store/src/events/continuation_slots.rs": {
+  "sha256": "ede765ee06e6e9cee2f061a5d98c265e850bb438159049920420bd3b12285f6a",
+  "sites": {
+   "56": [
+    [
+     56,
+     64,
+     "Store::snapshot_slots_available"
     ],
     []
    ]
@@ -14866,36 +14900,36 @@
   }
  },
  "crates/connect-store/src/events/mod.rs": {
-  "sha256": "0a7e1de034de5c4fca8007dfde650d5a578891c1e2a95f5b15ca6d000ff95814",
+  "sha256": "d5592c4574dc8a832f9f25131a184e039abc583ecbc42575e52b3e826b52e3ed",
   "sites": {
-   "165": [
+   "166": [
     [
-     165,
-     187,
+     166,
+     188,
      "check_page_actor"
     ],
     []
    ],
-   "213": [
+   "214": [
     [
-     213,
-     236,
+     214,
+     237,
      "Store::conversation_snapshot_with_peer"
     ],
     []
    ],
-   "247": [
+   "248": [
     [
-     247,
-     369,
+     248,
+     370,
      "Store::snapshot_attempt"
     ],
     []
    ],
-   "295": [
+   "296": [
     [
-     247,
-     369,
+     248,
+     370,
      "Store::snapshot_attempt"
     ],
     [
@@ -14904,10 +14938,10 @@
      "Through::capture"
     ]
    ],
-   "320": [
+   "321": [
     [
-     247,
-     369,
+     248,
+     370,
      "Store::snapshot_attempt"
     ],
     [
@@ -14915,18 +14949,18 @@
      "cut.ok_or_else"
     ]
    ],
-   "406": [
+   "407": [
     [
-     406,
-     419,
+     407,
+     420,
      "Store::conversation_events_with_peer"
     ],
     []
    ],
-   "420": [
+   "421": [
     [
-     420,
-     431,
+     421,
+     432,
      "Store::events_held"
     ],
     []
@@ -15111,7 +15145,7 @@
   }
  },
  "crates/connect-store/src/events/snapshots.rs": {
-  "sha256": "5b54102c3a3beffde3ca6f8e1b7ff499bcd6eb88326e5eb666f252bb6c20097e",
+  "sha256": "93377bffa47cb0001d3f3477ab06adad68c96ee6bd37d8afda2fc2780e9bfce2",
   "sites": {
    "57": [
     [
@@ -15124,67 +15158,67 @@
    "109": [
     [
      109,
-     174,
+     175,
      "publish"
     ],
     []
    ],
-   "175": [
+   "176": [
     [
-     175,
-     211,
+     176,
+     212,
      "page"
     ],
     []
    ],
-   "462": [
+   "463": [
     [
-     462,
-     560,
+     463,
+     561,
      "read_sources"
     ],
     []
    ],
-   "470": [
+   "471": [
     [
-     462,
-     560,
+     463,
+     561,
      "read_sources"
     ],
     [
      "crate::membership::journal::room"
     ]
    ],
-   "528": [
+   "529": [
     [
-     462,
-     560,
+     463,
+     561,
      "read_sources"
     ],
     [
      "crate::authority_facts::all"
     ]
    ],
-   "565": [
+   "566": [
     [
-     565,
-     612,
+     566,
+     613,
      "visit_sources"
     ],
     []
    ],
-   "622": [
+   "623": [
     [
-     622,
-     689,
+     623,
+     690,
      "roster"
     ],
     []
    ],
-   "632": [
+   "633": [
     [
-     622,
-     689,
+     623,
+     690,
      "roster"
     ],
     [
@@ -15192,28 +15226,28 @@
      "crate::membership::journal::index"
     ]
    ],
-   "691": [
+   "692": [
     [
-     691,
-     728,
+     692,
+     729,
      "read_topology"
     ],
     []
    ],
-   "698": [
+   "699": [
     [
-     691,
-     728,
+     692,
+     729,
      "read_topology"
     ],
     [
      "audience::session_runtime"
     ]
    ],
-   "699": [
+   "700": [
     [
-     691,
-     728,
+     692,
+     729,
      "read_topology"
     ],
     [

@@ -957,9 +957,9 @@
       "refs": [
         "crates/connect-store/src/events/journal.rs:39",
         "crates/connect-store/src/events/journal.rs:88",
-        "crates/connect-store/src/events/mod.rs:448",
-        "crates/connect-store/src/events/mod.rs:499",
-        "crates/connect-store/src/events/mod.rs:532",
+        "crates/connect-store/src/events/mod.rs:449",
+        "crates/connect-store/src/events/mod.rs:500",
+        "crates/connect-store/src/events/mod.rs:533",
         "crates/connect-store/src/events/admission.rs:235",
         "crates/connect-store/src/conversation_queries.rs:76",
         "crates/connect-store/src/messages/journal/read.rs:102",
@@ -1550,6 +1550,14 @@
         [
           17,
           "Collect visible sources"
+        ],
+        [
+          18,
+          "Publish only a continuation"
+        ],
+        [
+          20,
+          "Wait on contention within the original grant"
         ]
       ],
       "moves": [
@@ -1571,8 +1579,8 @@
           "refs": [
             "crates/connect-client/src/sdk/snapshot.rs:32",
             "crates/connect-client/src/sdk/snapshot.rs:92",
-            "crates/connect-store/src/events/mod.rs:311",
-            "crates/connect-store/src/events/mod.rs:320"
+            "crates/connect-store/src/events/mod.rs:312",
+            "crates/connect-store/src/events/mod.rs:321"
           ]
         },
         {
@@ -1581,9 +1589,9 @@
           "why": "The installed observer checks publication after the SQL watermark. Only session_get readers enter the Session index branch. Record discovery is separately authorized.",
           "guard": "A pending Session publication must block capture. record_get alone must reveal no Session topology.",
           "refs": [
-            "crates/connect-store/src/events/snapshots.rs:462",
-            "crates/connect-store/src/events/snapshots.rs:697",
-            "crates/connect-store/src/events/snapshots.rs:711"
+            "crates/connect-store/src/events/snapshots.rs:463",
+            "crates/connect-store/src/events/snapshots.rs:698",
+            "crates/connect-store/src/events/snapshots.rs:712"
           ]
         },
         {
@@ -1592,9 +1600,9 @@
           "why": "Replace the identity scan plus member lookup per participant with one ordered join projecting MemberView fields, then apply the actor recipient ceiling.",
           "guard": "Match active, tenant and revocation filters and participant ID order. Compare a restricted caller’s visible items and page boundaries.",
           "refs": [
-            "crates/connect-store/src/events/snapshots.rs:696",
+            "crates/connect-store/src/events/snapshots.rs:697",
             "crates/connect-store/src/audience.rs:39",
-            "crates/connect-store/src/events/snapshots.rs:572"
+            "crates/connect-store/src/events/snapshots.rs:573"
           ]
         },
         {
@@ -1621,9 +1629,20 @@
             "crates/connect-client/src/sdk/conversations.rs:81",
             "crates/connect-service/src/messages.rs:129"
           ]
+        },
+        {
+          "kind": "conditional",
+          "steps": "18-20",
+          "why": "A complete first page needs no slot. Only a contended continuation publication can enter the slot wait. Listen before probing for release.",
+          "guard": "Keep the Store refusal immediate. Recheck authority on a fresh capture and reject any retry at expiry, including simultaneous release.",
+          "refs": [
+            "crates/connect-store/src/events/snapshots.rs:109",
+            "crates/connect-service/src/read_wait.rs:161",
+            "crates/connect-store/src/events/continuation_slots.rs:56"
+          ]
         }
       ],
-      "route_sha256": "e7452ee7d276525da44bce8fe47aa08b91d9a0aec1f592935b6a4f8fc0e36f16"
+      "route_sha256": "627fdd38ffcb84f2e339ec8de836dadfb981056edf5bfa9609248c3f9a553a23"
     },
     "participant.add": {
       "stages": [
@@ -5832,9 +5851,9 @@
           "why": "Avoid rebuilding the projection twice for event_scopes inside events_held. For catch-up, scope the exact bounded page. For initial capture or resync, validate every frozen snapshot item before passing the capture to create_captured.",
           "guard": "Include source owners, parents, attachments and identity scopes. Keep first-page publication, final scope coverage, actor and peer checks. Refuse revocation during rendering. Preserve lease, byte limits and both cursor positions.",
           "refs": [
-            "crates/connect-store/src/events/mod.rs:448",
-            "crates/connect-store/src/events/mod.rs:499",
-            "crates/connect-store/src/events/mod.rs:532",
+            "crates/connect-store/src/events/mod.rs:449",
+            "crates/connect-store/src/events/mod.rs:500",
+            "crates/connect-store/src/events/mod.rs:533",
             "crates/connect-store/src/events/admission.rs:219",
             "crates/connect-store/src/events/admission.rs:235",
             "crates/connect-store/src/events/admission.rs:221",
@@ -5842,8 +5861,8 @@
             "crates/connect-store/src/events/admission.rs:290",
             "crates/connect-store/src/events/snapshots.rs:57",
             "crates/connect-store/src/events/snapshots.rs:95",
-            "crates/connect-store/src/events/mod.rs:521",
-            "crates/connect-store/src/events/mod.rs:523"
+            "crates/connect-store/src/events/mod.rs:522",
+            "crates/connect-store/src/events/mod.rs:524"
           ]
         },
         {
@@ -5852,7 +5871,7 @@
           "why": "Missing or expired boundaries can return a snapshot. Otherwise steps 17 and 18 feed a two-source merge. Only addressed Session facts require steps 19–20.",
           "guard": "If the byte limit stops the page, advance neither stream beyond its last consumed event. Reject unprojected or wrong-epoch facts.",
           "refs": [
-            "crates/connect-store/src/events/mod.rs:452",
+            "crates/connect-store/src/events/mod.rs:453",
             "crates/connect-store/src/events/journal.rs:39",
             "crates/connect-store/src/events/journal.rs:100",
             "crates/connect-store/src/events/session_inbox.rs:19"
@@ -5883,7 +5902,7 @@
           ]
         }
       ],
-      "route_sha256": "365617d8ad46e01ae988ee495bc7dc3f9f59124bcc9e90abbded31a435a98638"
+      "route_sha256": "1c88c60f69e3f8b0f8b813ecee48d0e9171662af24f3f489a45fe63b71cb7c53"
     },
     "conversation.close": {
       "stages": [

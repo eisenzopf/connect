@@ -614,10 +614,7 @@ impl crate::CanonicalHandler {
         // changed has installed nothing. It waits a short time for the end
         // of that change, beside its caller's admission, and is asked again.
         let lease = authority.peer_guard().ok_or_else(Error::forbidden)?;
-        let left = (lease.expires_at() - chrono::Utc::now().timestamp()).max(0) as u64;
-        let mut read_wait = crate::read_wait::ReadWait::beside_lease(
-            tokio::time::Instant::now() + Duration::from_secs(left),
-        );
+        let mut read_wait = crate::read_wait::ReadWait::signed(lease.expires_at());
         let (page, source) = loop {
             read_wait.before(&self.service.store);
             let store = self.service.store.clone();
