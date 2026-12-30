@@ -15,6 +15,13 @@ The remaining cells keep all their checks: 16 cells, 216 required checks. See th
 
 ### December 30 Linux qualification
 
+The [13:34 UTC run](../evidence/gate-6/g6-058-linux-full-24bb47a48.json)
+at `24bb47a48` passed 215/216 checks and 15/16 configurations. The
+[38 system tests](../evidence/gate-6/g6-058-linux-components-24bb47a48.json)
+passed. One repeated picture in remote Chrome WebTransport ES256 failed
+the original media requirement. [Investigation and follow-up](../releases/v0.1.1.md#webtransport-camera-freshness).
+
+
 The [11:10 UTC run](../evidence/gate-6/g6-058-linux-full-4543b6261.json)
 at `4543b6261` passed 214/216 checks and 14/16 configurations after
 [38 system passes](../evidence/gate-6/g6-058-linux-components-4543b6261.json).
