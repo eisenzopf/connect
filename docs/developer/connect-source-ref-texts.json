@@ -63,6 +63,9 @@
    "The participant model commits both role/departure changes in one revision with": 1,
    "The retained remote and incoming Connection become the speaking pair. The": 2
   },
+  "contracts/device-replacement.md": {
+   "invalidates the old paint. Require `1 <= painted_frames <= decoded_frames`.": 1
+  },
   "contracts/native-codec-profile.md": {
    "Core prepares the complete retained program and the server sends one scoped": 1,
    "Every selected stream must have a compatible preference in the current server": 1,
@@ -91,10 +94,12 @@
    "\"$ref\": \"#/components/schemas/WebRtcPublicVideoBridgeOptIn\"\n},\n\"operation.get\": {": 1,
    "\"$ref\": \"#/components/schemas/WebRtcPublicVideoBridgeReadyMarker\"": 1,
    "\"authority\": \"Current original operation read only. Missing opt-in omits this field; no row grants IO.\"\n},\n\"post-cut-observation\": {": 1,
+   "\"http\": \"Finite conversation.subscribe catch-up emits the original session.started before its conversation.event with subscription correlation, subject to current source and epoch access.\",": 1,
    "\"oneOf\": [\n{\n\"$ref\": \"#/components/schemas/ReplyBatch\"": 1,
    "\"properties\": {\n\"delivery\": {\n\"const\": \"inline\"": 1,
    "\"reference\": \"contracts/webrtc-public-video-precut-bridge.md\"\n},\n\"x-transition-receipt-identity\": {": 1,
-   "\"replay\": \"Every original offer/key/device/credential field is immutable except profile replacement and public_video_readiness. Host matches the whole retained marker including counts before metadata … sha256:c1a5d8b6b7aa0c8c\n},\n\"phases\": \"NegotiatedNeverFed, CutBoundPostF and DecodedReady require their actual opaque original runtime owners. Activated is appended atomically with ready Completed under same installation commit … sha256:640dacc228fbfba1": 1,
+   "\"replay\": \"Every original offer/key/device/credential field is immutable except profile replacement and public_video_readiness. A successful private staging paint on the original receiver is mandatory… sha256:7ebb7dbc6e6bfe14": 1,
+   "\"source\": \"Initial activation waits for current observed public native/SIP readiness covering every accepted Participant. Actual native flow and actual owned SIP connected observations qualify their o… sha256:378f13b5a841a8d2": 1,
    "]\n}\n}": 1,
    "{\n\"$ref\": \"#/components/schemas/ReplyBatch\"\n},": 1
   },
@@ -114,6 +119,10 @@
   },
   "contracts/webrtc-ice-restart.md": {
    "Passive repair of an existing path creates no restart operation. An explicit": 1
+  },
+  "contracts/webrtc-public-video.md": {
+   "target reports decoded readiness and a successful private paint on B, Core drains OLD and records its last exposed": 1,
+   "the SDK verifies the signed release and its final RTP floor, then paints": 1
   }
  },
  "docs/developer/connect-contract-gaps.json": {
@@ -8207,6 +8216,9 @@
    "Reliable data has separate observation points: accepted contextual native data": 1,
    "`connection.ready` is emitted once for the Connection, after the native graph's": 1,
    "`native_lifecycle_registration` seals the exact successful source offer, retained": 1
+  },
+  "contracts/openapi-canonical-http.json": {
+   "\"replay\": \"Every original offer/key/device/credential field is immutable except profile replacement and public_video_readiness. A successful private staging paint on the original receiver is mandatory… sha256:7ebb7dbc6e6bfe14": 1
   }
  },
  "scripts/runtime-edit-plan-template.html": {

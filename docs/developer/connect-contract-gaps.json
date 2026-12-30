@@ -195,7 +195,7 @@
       "crates/connect-service/src/session_runtime/membership_journal/close_journal.rs:1",
       "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close.rs:1",
       "orchestration/connect.yaml:3261",
-      "contracts/openapi-canonical-http.json:6475",
+      "contracts/openapi-canonical-http.json:6485",
       "crates/connect-service/src/session_runtime/membership_journal/close_journal/driver.rs:267",
       "contracts/connect-uctp.md:80",
       "crates/connect-service/src/session_runtime/membership_journal/close_journal/driver.rs:294",
@@ -1879,8 +1879,8 @@
     "review": "Separate bearer command constraints from peer reply constraints. Test the same envelope through schema and both transports.",
     "refs": [
       "contracts/openapi-canonical-http.json:23",
-      "contracts/openapi-canonical-http.json:6523",
-      "contracts/openapi-canonical-http.json:9124",
+      "contracts/openapi-canonical-http.json:6533",
+      "contracts/openapi-canonical-http.json:9140",
       "crates/connect-service/src/canonical_http.rs:45",
       "crates/connect-service/src/canonical_sessions.rs:100",
       "scripts/probe-contract-alignment.py:45"
@@ -2217,8 +2217,8 @@
     "refs": [
       "contracts/webrtc-ice-restart.md:132",
       "contracts/device-replacement.md:276",
-      "contracts/device-replacement.md:526",
-      "contracts/device-replacement.md:573",
+      "contracts/device-replacement.md:530",
+      "contracts/device-replacement.md:577",
       "contracts/connect-transitions.md:264",
       "contracts/connect-operations.md:74",
       "contracts/connect-operations.md:291",

@@ -4371,8 +4371,8 @@ export class BrowserConnection {
             /** For a prepared WebRTC bridge target. Called when its original
              * decoded audio output starts, before the SDK submits public Ready. */
             onReplacementAudio?: (selection: WebRtcAudioHandoffSelection) => void | Promise<void>;
-            /** Synchronous selection of this exact public B output after its
-             * signed physical cut, independently of terminal operation settlement. */
+            /** Called synchronously after the first eligible public B paint
+             * following the signed cut, independently of terminal settlement. */
             onReplacementVideo?: (selection: WebRtcVideoHandoffSelection) => void;
         },
         options: BrowserSdkRequestOptions,

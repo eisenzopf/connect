@@ -5,8 +5,8 @@ import {createHash} from 'node:crypto';
 import {canonicalVectors} from './fixtures/browser_canonical_vectors.mjs';
 import {validateBrowserCanonical} from '../typescript/dist/browser_canonical_validation.js';
 import {FROZEN_ENVELOPE_SCHEMA_JSON,FROZEN_FINITE_KINDS,FROZEN_READ_KINDS} from '../typescript/dist/browser_canonical_schema.js';
-test('fixed browser schema matches all 425 shared Rust vectors including stream epochs and signed handoff receipts',()=>{
- const vectors=canonicalVectors();assert.equal(vectors.length,425);assert.equal(new Set(vectors.map(vector=>vector.id)).size,425);
+test('fixed browser schema matches all 432 shared Rust vectors including stream epochs and signed handoff receipts',()=>{
+ const vectors=canonicalVectors();assert.equal(vectors.length,432);assert.equal(new Set(vectors.map(vector=>vector.id)).size,432);
  const epochs=vectors.filter(vector=>vector.envelope.type==='stream.epoch');
  assert.deepEqual(epochs.map(({id,scope,valid})=>({id,scope,valid})),[
   {id:'schema-stream.epoch',scope:'schema-only',valid:true},
@@ -23,7 +23,7 @@ test('generated browser schema and finite policy remain bound to the frozen repo
  assert.deepEqual(schema.$defs.StreamEpoch.required,epochFields);assert.deepEqual(Object.keys(schema.$defs.StreamEpoch.properties),epochFields);assert.equal(schema.$defs.StreamEpoch.additionalProperties,false);
  assert.equal(schema.$defs.StreamEpoch.properties.profile.const,'rtcp-pli-epoch/1');assert.deepEqual(schema.$defs.StreamEpoch.properties.direction.enum,['publisher','receiver']);
  assert.deepEqual(schema.allOf.filter(rule=>rule.if?.properties?.type?.const==='stream.epoch'),[{if:{properties:{type:{const:'stream.epoch'}}},then:{properties:{payload:{$ref:'#/$defs/StreamEpoch'}},required:['cid','sid','connid']}}]);
- const policy=readFileSync(new URL('../../crates/connect-client/src/sdk/raw.rs',import.meta.url),'utf8').split('fn intent(')[1],reads=policy.match(/let read = matches!\(\s*kind,([\s\S]*?)\);/)[1],finite=policy.match(/if !matches!\(\s*kind,([\s\S]*?)\) \|\| kind/)[1],names=source=>[...source.matchAll(/"([a-z.-]+)"/g)].map(v=>v[1]);assert.deepEqual([...FROZEN_READ_KINDS],names(reads));assert.deepEqual([...FROZEN_FINITE_KINDS],names(finite));assert(Object.isFrozen(FROZEN_READ_KINDS)&&Object.isFrozen(FROZEN_FINITE_KINDS));assert.equal(createHash('sha256').update(readFileSync(new URL('../../contracts/schemas/uctp-envelope-2.schema.json',import.meta.url))).digest('hex'),'e59cb5b9c307ded88dd100abd3166be0d19687919cfe797ee42be5894870abe6');
+ const policy=readFileSync(new URL('../../crates/connect-client/src/sdk/raw.rs',import.meta.url),'utf8').split('fn intent(')[1],reads=policy.match(/let read = matches!\(\s*kind,([\s\S]*?)\);/)[1],finite=policy.match(/if !matches!\(\s*kind,([\s\S]*?)\) \|\| kind/)[1],names=source=>[...source.matchAll(/"([a-z.-]+)"/g)].map(v=>v[1]);assert.deepEqual([...FROZEN_READ_KINDS],names(reads));assert.deepEqual([...FROZEN_FINITE_KINDS],names(finite));assert(Object.isFrozen(FROZEN_READ_KINDS)&&Object.isFrozen(FROZEN_FINITE_KINDS));assert.equal(createHash('sha256').update(readFileSync(new URL('../../contracts/schemas/uctp-envelope-2.schema.json',import.meta.url))).digest('hex'),'4fa90a76bfe1581dfe736c7a47fc92ba56f5d997a9bb28be5287d3f49f2548d1');
 });
 
 test('fixed public-B schema counts all three original roles without ordering them',()=>{

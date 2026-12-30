@@ -56,7 +56,7 @@ async function fixture(dataProfile = false) {
                 private_decoded_readiness:{profile:"connect/native-private-decoded-readiness/1",
                     operation_id:step.operationId,record_id:'record-'+key,native_activation:nativeBoundary({recordId:'record-'+key,operationId:step.operationId,sourceConnectionId:current,targetConnectionId:'candidate-'+key},streams,ordinal+2,3),connection_id:"candidate-"+key,source_generation:ordinal+1,target_generation:ordinal+2,stream_revision:2,
                     readiness_frozen:true,decoder_reset_on_root_completion:false,
-                    frozen_private_observations:{audio_decoded_samples:2880,audio_ssrc:12,video_decoded_frames:1,video_decoded_keyframes:1,video_epoch:null},
+                    frozen_private_observations:{audio_decoded_samples:2880,audio_ssrc:12,video_painted_frames:1,video_decoded_frames:1,video_decoded_keyframes:1,video_epoch:null},
                     decoder_process:{joined:true,clean:true,forced:false,exit_code:0},video_decode_receipts:[]},
                 root_completed_observed_programme_us: MOVE_START_OFFSETS_MS[ordinal] * 1000 + 2_000_000,
                 received: [{ elapsed_us: MOVE_START_OFFSETS_MS[ordinal] * 1000 + 2_000_000, datagram, original_root_completed_observed: true }] };

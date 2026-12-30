@@ -3,6 +3,9 @@
 //! named by the move may never have listened to the device that moves.
 use super::*;
 
+#[path = "../support/canonical_native_connections/consultation/groups/replacement/decoded_readiness/video.rs"]
+mod paint;
+
 #[path = "replace_video_changes.rs"]
 mod changes;
 #[path = "video_call_revoked.rs"]
@@ -84,6 +87,7 @@ struct Got {
     /// The longest time without sound once there was some.
     gap: Duration,
     pictures: BTreeMap<u16, usize>,
+    first: BTreeMap<u16, connect_client::NativeVideoFrame>,
 }
 
 struct Person {
@@ -188,6 +192,7 @@ impl Got {
         if let Ok(Some(frame)) = assemblers.entry(stream).or_default().push(&video) {
             assert_eq!(frame.encoded.as_slice(), PICTURE);
             assert!(frame.keyframe);
+            self.first.entry(stream).or_insert(frame);
             *self.pictures.entry(stream).or_default() += 1;
         }
     }
@@ -833,12 +838,24 @@ impl Next {
             }
         }
         let shown = self.incoming.iter().find(|(who, ..)| *who == self.retained);
-        let pictures = shown.and_then(|(_, _, port)| got.pictures.get(port));
-        let pictures = pictures.copied().unwrap_or(0) as u64;
-        let decoded = watches.then_some(NativeDecodedVideoReadiness {
-            decoded_frames: pictures,
-            decoded_keyframes: pictures,
-        });
+        let decoded = if watches {
+            let (_, _, port) = shown.expect("the retained participant's video stream");
+            let render = paint::decode(&got.first[port], until);
+            tokio::pin!(render);
+            let output = loop {
+                tokio::select! {
+                    _ = tick.tick() => self.send(),
+                    result = &mut render => break result.expect("private video must paint"),
+                }
+            };
+            Some(NativeDecodedVideoReadiness {
+                decoded_frames: 1,
+                painted_frames: output.painted_frames,
+                decoded_keyframes: 1,
+            })
+        } else {
+            None
+        };
         readiness.with_decoded(samples, decoded).unwrap()
     }
 

@@ -1,5 +1,5 @@
 //! Receiver B: anchor the actual source while OLD remains eligible, warm
-//! one new writer, await the signed decoder report, then seal the same plan.
+//! one new writer, await signed decode and paint, then seal the same plan.
 //! No Session guard or Store reader crosses any physical wait.
 use super::{ready::Receipt, NativeMove, Video};
 use crate::{
@@ -60,6 +60,15 @@ impl NativeMove {
 }
 
 impl Video {
+    /// A wakeup or a private/bridge preview is never permission to seal OLD.
+    /// Only the signed paint of this exact public receiver and cut qualifies.
+    fn require_public_paint(&self, root: &NativeMove) -> Result<()> {
+        let ready = self.public.ready.get().ok_or_else(Error::forbidden)?;
+        ready
+            .marker
+            .validate(&self.context(root, false)?, &self.challenge(root)?)
+    }
+
     pub(in crate::canonical_media) fn plan(&self, root: &NativeMove) -> Result<Option<Plan>> {
         if self.reserved.is_none() {
             return Ok(None);
@@ -73,10 +82,7 @@ impl Video {
             return Err(Error::forbidden());
         }
         self.require_submission(true, false)?;
-        let ready = self.public.ready.get().ok_or_else(Error::forbidden)?;
-        ready
-            .marker
-            .validate(&self.context(root, false)?, &self.challenge(root)?)?;
+        self.require_public_paint(root)?;
         Ok(Some(cut.plan.clone()))
     }
 
@@ -242,6 +248,7 @@ impl Video {
             if !root.video_selected() {
                 return Err(Error::forbidden());
             }
+            self.require_public_paint(root)?;
             self.require_submission(false, false)?;
             let (result, excluded) = metadata_release::recording_async(
                 runtime

@@ -68,7 +68,7 @@ The owner approved these runs and the full matrix on December 27, 2026.
 
 ### What the WebRTC handover confirms
 
-The [device contract](../../contracts/device-replacement.md#L439) keeps the
+The [device contract](../../contracts/device-replacement.md#L446) keeps the
 original public audio and video routes active during preparation. A target
 must demonstrate compatible media and sign its readiness. The browser can
 decode a picture before the application is allowed to show it.
@@ -76,9 +76,18 @@ decode a picture before the application is allowed to show it.
 | Boundary | What the application can see | Evidence required |
 | --- | --- | --- |
 | Prepare | The original device still plays. The new device warms privately. | [Real duplex media, decoded samples and current authority](../../contracts/device-replacement.md#L449) |
-| Confirm the receiver | The original still plays. The replacement video receiver has decoded a complete picture. | [Signed proof bound to the requested cut](../../sdk/typescript/src/browser_webrtc_public_video_lifecycle.ts#L343) |
-| Stop the old video writer | The old picture may freeze while the server gets a fresh complete keyframe. | [Record the last old frame](../../crates/connect-service/src/canonical_media/owner_video/public.rs#L249) and [verify the new keyframe is later](../../crates/connect-service/src/canonical_media/owner_video/release.rs#L75) |
-| Publish and display | The SDK can now select the new route. The first visible picture follows the browser's paint callback. | [Release on the committed writer](../../crates/connect-service/src/canonical_media/owner_video/release.rs#L96) and [browser presentation checks](../../sdk/typescript/src/browser_sdk_webrtc.ts#L1349) |
+| Confirm the receiver | The original still plays. The target has decoded and [painted a frame privately](../../sdk/typescript/src/browser_webrtc_public_video_readiness.ts#L214) on the selected receiver. | [Signed proof bound to the requested cut](../../sdk/typescript/src/browser_webrtc_public_video_lifecycle.ts#L343) |
+| Stop the old video writer | The old picture may freeze while the server gets a fresh complete keyframe. | [Record the last old frame](../../crates/connect-service/src/canonical_media/owner_video/public.rs#L251) and [verify the new keyframe is later](../../crates/connect-service/src/canonical_media/owner_video/release.rs#L75) |
+| Publish and display | The SDK draws the first eligible public picture, rechecks the target and only then announces the selection. | [Release on the committed writer](../../crates/connect-service/src/canonical_media/owner_video/release.rs#L96) and [browser presentation checks](../../sdk/typescript/src/browser_sdk_webrtc.ts#L1405) |
+
+The [paint contract](../../contracts/webrtc-public-video.md#paint-before-switching-video)
+is a new requirement after the runs above. The signed count is bound to the
+original challenge. The server can validate this attestation and its own
+writer evidence. It cannot see the physical screen. A browser measurement
+counts the first successful public draw only when the SDK selects the same
+owner in that callback. A gap ending on that exact draw belongs to the
+handover. The following gap is ordinary playback. The private canvas never
+counts for public frame rate, source identity or continuity.
 
 The [video release rule](../../contracts/webrtc-public-video.md#L40)
 prevents replaying a picture older than the last one shown on the old route.

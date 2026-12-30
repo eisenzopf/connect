@@ -4604,6 +4604,11 @@
       "path": "patches/rvoip/connect-sip-audio-receive-cancellation.patch",
       "sha256": "4da943996847da7fa568cbc115a88de347b2b021fc6de80c1df3bae69f6993be",
       "source": "Interrupt the exact SessionHandle receive pump on lifetime cancellation even when the application retains a full receiver. Cover active delivery, blocked send and cancellation with spare capacity."
+    },
+    {
+      "path": "patches/rvoip/connect-confirm-public-video-paint.patch",
+      "sha256": "c3da4d70af47f510c37759442f502e43dfcab1603f2383211c47cd73e67f2234",
+      "source": "Require positive painted frame evidence on the exact signed replacement video receiver before switching. Include missing, zero and unsafe count counterexamples."
     }
   ]
 }

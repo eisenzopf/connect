@@ -623,9 +623,9 @@
     }
   ],
   "inputs": {
-    "contracts/openapi-application-http.json": "1073c55bbacb1659799a7caf08a519e5b377acef32ae9d24153e644e536f7d99",
+    "contracts/openapi-application-http.json": "cc1db98e4fc782b5f5c036edcb8c92901c64d7947e73f8b995fbcdbfc0e44028",
     "contracts/openapi-attachments.json": "d991d68e0b50456928a110ac6dc7b58e9210e9c9d09b657b3be40b969f35c685",
-    "contracts/openapi-canonical-http.json": "c41644b7d3157430ab9696b1b11e35876fa953d023885c53481b4a50944fdd25",
+    "contracts/openapi-canonical-http.json": "33c88d3a668449a8de0a9d4f4db6d6ae838c49bf730cfc5e1a9190a0d0b958e5",
     "contracts/openapi-context.json": "04edd01183d47c3844a0620937e7bfd809b7e0d092261a17ab157ee767edc9e8",
     "contracts/openapi-conversations.json": "0a4aa641eafa68aa6496b4cae057930ad9b5b216df75eb90395f19a156e5b66e",
     "contracts/openapi-enrollment.json": "ad188b86f94575a6f3d9d5b087e645abe7332717604d63c25ac120d35609b268",

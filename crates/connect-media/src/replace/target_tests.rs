@@ -1120,6 +1120,7 @@ fn video_report(frames: u64, keyframes: Option<u64>) -> serde_json::Value {
     serde_json::json!({
         "stream_id": "v1",
         "decoded_frames": frames,
+        "painted_frames": 1,
         "decoded_keyframes": keyframes,
         "decoder_startup": "fresh-peer-first-decoded-frame",
     })
@@ -1245,6 +1246,16 @@ fn an_observation_must_answer_this_challenge_exactly() {
         g.existing(&observation(Some(video_report(3, Some(1))))),
         Ok(false)
     );
+    let mut wrong = observation(Some(video_report(3, Some(1))));
+    wrong["video"]
+        .as_object_mut()
+        .unwrap()
+        .remove("painted_frames");
+    assert!(g.existing(&wrong).is_err());
+    for count in [0, 4] {
+        wrong["video"]["painted_frames"] = count.into();
+        assert!(g.existing(&wrong).is_err());
+    }
     let mut wrong = observation(Some(video_report(3, Some(1))));
     wrong["nonce"] = "n-2".into();
     assert_eq!(g.existing(&wrong), Err(Refusal::forbidden()));

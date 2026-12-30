@@ -178,6 +178,7 @@ pub(super) async fn run(
             privately_decoded.audio_samples,
             Some(NativeDecodedVideoReadiness {
                 decoded_frames: privately_decoded.frames,
+                painted_frames: privately_decoded.frames,
                 decoded_keyframes: privately_decoded.keys,
             }),
         )

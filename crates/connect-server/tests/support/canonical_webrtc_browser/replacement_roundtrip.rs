@@ -236,6 +236,8 @@ async fn canonical_chromium_two_session_av_moves_and_returns_reuse_original_devi
             assert_eq!(candidate.generation,phase as u64+2+u64::from(phase==0));
             assert_eq!((source.participant_id.as_str(),candidate.participant_id.as_str()),(mine.as_str(),mine.as_str()));
             assert_eq!(proof["generation"],phase as u64+2);assert_eq!(proof["readiness"]["video"]["decoder_startup"],"fresh-peer-first-decoded-frame");
+            let private_video = &proof["readiness"]["video"];
+            assert!((1..=private_video["decoded_frames"].as_u64().unwrap()).contains(&private_video["painted_frames"].as_u64().unwrap()));
             assert!(proof["readiness"]["audio"]["decoded_samples"].as_u64().unwrap()>=960);
             let public_ready = &proof["public_video_ready"];
             if public_ready.is_null() {
@@ -244,6 +246,7 @@ async fn canonical_chromium_two_session_av_moves_and_returns_reuse_original_devi
                 assert_eq!(public_ready["operation_record_id"], proof["record_id"]);
                 let decoded = &public_ready["public_video_readiness"];
                 assert_eq!(decoded["decoder_startup"], "fresh-receiver-first-decoded-frame");
+                assert!((1..=decoded["decoded_frames"].as_u64().unwrap()).contains(&decoded["painted_frames"].as_u64().unwrap()));
                 assert!(decoded["decoded_keyframes"].as_u64().unwrap() > 0);
             }
         }}

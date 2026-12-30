@@ -3173,7 +3173,8 @@
     "CSEC-device-replacement-019",
     "CSEC-device-replacement-020",
     "CSEC-device-replacement-021",
-    "Section/device-replacement.md/1229"
+    "Section/device-replacement.md/1229",
+    "Citation/contracts/device-replacement.md:501"
   ],
   "C023": [
     "Fixture/fixtures/artifact_append"
@@ -7523,7 +7524,10 @@
     "Field/openapi-canonical-http/components/schemas/Problem/properties/category/enum/9",
     "Field/openapi-canonical-http/components/schemas/Problem/properties/category/enum/10",
     "Field/openapi-canonical-http/components/schemas/Problem/properties/category/enum/11",
-    "API/openapi-canonical-http/components/schemas/WireOperationRelease"
+    "API/openapi-canonical-http/components/schemas/WireOperationRelease",
+    "Field/openapi-canonical-http/components/schemas/ReplacementReadinessVideoObservation/properties/painted_frames",
+    "Citation/contracts/openapi-canonical-http.json:743",
+    "Citation/contracts/openapi-canonical-http.json:746"
   ],
   "C127": [
     "API/openapi-context/readContextOrDeliveries",
@@ -10471,7 +10475,8 @@
     "Field/replacement-decoder-readiness-1.schema/$defs/ChallengeMarker/properties/readiness",
     "Field/replacement-decoder-readiness-1.schema/$defs/ReadyMarker/properties/profile",
     "Field/replacement-decoder-readiness-1.schema/$defs/ReadyMarker/properties/operation_record_id",
-    "Field/replacement-decoder-readiness-1.schema/$defs/ReadyMarker/properties/readiness"
+    "Field/replacement-decoder-readiness-1.schema/$defs/ReadyMarker/properties/readiness",
+    "Field/replacement-decoder-readiness-1.schema/$defs/VideoObservation/properties/painted_frames"
   ],
   "C145": [
     "Item/schemas/uctp-envelope-2.schema/$schema",
@@ -10816,7 +10821,8 @@
     "Field/webrtc-public-video-1.schema/$defs/DecodedObservation/properties/decoded_keyframes/anyOf/1",
     "Field/webrtc-public-video-1.schema/$defs/ReadyMarker/properties/profile",
     "Field/webrtc-public-video-1.schema/$defs/ReadyMarker/properties/operation_record_id",
-    "Field/webrtc-public-video-1.schema/$defs/ReadyMarker/properties/public_video_readiness"
+    "Field/webrtc-public-video-1.schema/$defs/ReadyMarker/properties/public_video_readiness",
+    "Field/webrtc-public-video-1.schema/$defs/DecodedObservation/properties/painted_frames"
   ],
   "C147": [
     "Item/schemas/webrtc-public-video-bridge-1.schema/$schema",
@@ -11364,7 +11370,14 @@
     "Item/uctp-vectors/gate6-envelope/vectors/336",
     "Item/uctp-vectors/gate6-envelope/vectors/337",
     "Item/uctp-vectors/gate6-envelope/vectors/338",
-    "Item/uctp-vectors/gate6-envelope/vectors/339"
+    "Item/uctp-vectors/gate6-envelope/vectors/339",
+    "Item/uctp-vectors/gate6-envelope/vectors/340",
+    "Item/uctp-vectors/gate6-envelope/vectors/341",
+    "Item/uctp-vectors/gate6-envelope/vectors/342",
+    "Item/uctp-vectors/gate6-envelope/vectors/343",
+    "Item/uctp-vectors/gate6-envelope/vectors/344",
+    "Item/uctp-vectors/gate6-envelope/vectors/345",
+    "Item/uctp-vectors/gate6-envelope/vectors/346"
   ],
   "C164": [
     "Item/uctp-vectors/gate6-sdk-api/schema",
@@ -11434,7 +11447,9 @@
     "CSEC-webrtc-public-video-precut-bridge-000"
   ],
   "C168": [
-    "CSEC-webrtc-public-video-000"
+    "CSEC-webrtc-public-video-000",
+    "Citation/contracts/webrtc-public-video.md:41",
+    "Citation/contracts/webrtc-public-video.md:104"
   ],
   "SQL": [
     "SQL/agent_observation_contracts",

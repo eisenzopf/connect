@@ -464,7 +464,7 @@ mod original_marker_tests {
                 "binding":{"stream_id":"public-b","preview_stream_id":"preview-a","mid":"2","stream_generation":1,
                     "physical_writer_incarnation":"original-writer","connection_generation":1,"primary_ssrc":0,
                     "payload_type":96,"clock_rate_hz":90000,"codec":"vp8"},
-                "decoded_frames":1,"decoded_keyframes":null,"decoder_startup":wire::DECODER_STARTUP}})
+                "decoded_frames":2,"painted_frames":1,"decoded_keyframes":null,"decoder_startup":wire::DECODER_STARTUP}})
     }
     #[test]
     fn historical_public_ready_replay_rejects_changed_counts_and_original_native_tuple_before_store_observation(
@@ -486,6 +486,10 @@ mod original_marker_tests {
             ),
             (
                 vec!["public_video_readiness", "decoded_frames"],
+                serde_json::json!(3),
+            ),
+            (
+                vec!["public_video_readiness", "painted_frames"],
                 serde_json::json!(2),
             ),
             (
@@ -536,7 +540,7 @@ mod original_marker_tests {
     ) {
         let owner = Preparation::new(true);
         let value = marker();
-        for mode in 0..4 {
+        for mode in 0..7 {
             let mut bad = value.clone();
             match mode {
                 0 => {
@@ -545,6 +549,14 @@ mod original_marker_tests {
                 }
                 1 => bad["public_video_readiness"]["decoded_frames"] = serde_json::json!(0),
                 2 => bad["public_video_readiness"]["ready"] = serde_json::json!(true),
+                3 => bad["public_video_readiness"]["painted_frames"] = serde_json::json!(0),
+                4 => bad["public_video_readiness"]["painted_frames"] = serde_json::json!(3),
+                5 => {
+                    bad["public_video_readiness"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("painted_frames");
+                }
                 _ => {
                     bad["public_video_readiness"]
                         .as_object_mut()

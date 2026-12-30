@@ -5,6 +5,8 @@
 //! devices hold a picture back until the server's signed notice says where it
 //! begins, and drop it after 200 ms.
 use super::*;
+#[path = "../canonical_native_connections/consultation/groups/replacement/decoded_readiness/video.rs"]
+mod paint;
 use connect_client::{
     canonical::CanonicalHttpClient,
     session_control::{Action, Request},
@@ -39,6 +41,8 @@ const SOUND: u8 = 0x10;
 struct Got {
     sound: BTreeMap<usize, usize>,
     pictures: BTreeMap<usize, usize>,
+    first: BTreeMap<(u16, usize), connect_client::NativeVideoFrame>,
+    progress: Arc<tokio::sync::Notify>,
     /// The silence and the black picture that the server plays to a new device
     /// until it holds the call.
     silence: BTreeMap<u16, usize>,
@@ -185,7 +189,8 @@ fn talk(
 }
 
 /// Count the pictures that a device can decode.
-fn see(got: &mut Got, body: &[u8]) {
+fn see(got: &mut Got, stream: u16, raw: &[u8]) {
+    let body = &raw[12..];
     match body[1..].strip_prefix(PICTURE).expect("a whole picture") {
         [] => got.black += 1,
         [from] => {
@@ -194,6 +199,20 @@ fn see(got: &mut Got, body: &[u8]) {
                 got.picture_gap = got.picture_gap.max(now - last);
             }
             *got.pictures.entry(usize::from(*from)).or_default() += 1;
+            let key = (stream, usize::from(*from));
+            if !got.first.contains_key(&key) {
+                assert_eq!(body[0], 0x10);
+                let encoded = body[1..body.len() - 1].to_vec();
+                got.first.insert(
+                    key,
+                    connect_client::NativeVideoFrame {
+                        timestamp_rtp: u32::from_be_bytes(raw[4..8].try_into().unwrap()),
+                        keyframe: encoded[0] & 1 == 0,
+                        encoded,
+                    },
+                );
+                got.progress.notify_one();
+            }
         }
         other => panic!("{other:?}"),
     }
@@ -211,7 +230,8 @@ fn listen(
         for picture in sight.shown() {
             see(
                 &mut got.lock().unwrap(),
-                &picture.rtp.packet().serialize().unwrap()[12..],
+                picture.stream_local_id,
+                &picture.rtp.packet().serialize().unwrap(),
             );
         }
     };
@@ -262,9 +282,13 @@ fn listen(
             let mut got = got.lock().unwrap();
             if kind == 96 {
                 assert!(seen.is_none(), "a picture without its epoch");
-                see(&mut got, body);
+                see(&mut got, datagram.stream_local_id, &raw);
             } else if body[0] == 0xff {
-                *got.silence.entry(datagram.stream_local_id).or_default() += 1;
+                let count = got.silence.entry(datagram.stream_local_id).or_default();
+                *count += 1;
+                if *count == 3 {
+                    got.progress.notify_one();
+                }
             } else if (SOUND..SOUND + 16).contains(&body[0]) {
                 let now = Instant::now();
                 if let Some(last) = got.last.replace(now) {
@@ -700,6 +724,7 @@ struct Moving {
     voice: String,
     camera: String,
     incoming: String,
+    incoming_handle: Option<u16>,
     answer: Option<Envelope>,
 }
 
@@ -761,6 +786,7 @@ impl Moving {
             voice,
             camera,
             incoming,
+            incoming_handle: None,
             answer: None,
         }
     }
@@ -869,6 +895,8 @@ impl Coming {
             {
                 moves[at].answer = Some(frame);
             } else if frame.kind() == "connection.offer" {
+                let incoming = handle(&frame, &moves[at].incoming);
+                moves[at].incoming_handle = Some(incoming);
                 let (part, place) = (&moves[at], calls[at].place());
                 assert!(part.answer.is_some(), "the answer comes first");
                 confirm(
@@ -921,7 +949,7 @@ impl Coming {
         // Whom the new device will watch: the one before the first person.
         let last: Vec<_> = calls.iter().map(|c| c.sender(c.size - 1)).collect();
         let until = Instant::now() + Duration::from_secs(5);
-        let decoded: Vec<_> = loop {
+        let mut decoded: Vec<_> = loop {
             let seen = got.lock().unwrap().clone();
             // It is shown the pictures that it will watch, and no sound.
             assert!(
@@ -930,10 +958,10 @@ impl Coming {
             );
             let shown = moves.iter().zip(&last).map(|(part, last)| {
                 let silence = seen.silence.get(&part.handle(&part.voice));
-                let pictures = seen.pictures.get(last);
+                let pictures = seen.first.get(&(part.incoming_handle.unwrap(), *last));
                 (
                     silence.copied().unwrap_or(0),
-                    pictures.copied().unwrap_or(0),
+                    usize::from(pictures.is_some()),
                 )
             });
             let shown: Vec<_> = shown.collect();
@@ -947,12 +975,24 @@ impl Coming {
             );
             // Before the switch the new device hears of nothing but the picture
             // that it is shown.
-            if let Ok(frame) = tokio::time::timeout(Duration::from_millis(5), peer.read()).await {
-                assert_ne!(frame.kind(), "error", "{:?}", frame.original());
-                assert_ne!(frame.kind(), "connection.ready", "{step}: before the move");
-                assert_ne!(frame.kind(), "stream.opened", "{step}: before the move");
+            tokio::select! {
+                _ = seen.progress.notified() => {},
+                _ = tokio::time::sleep_until(until.into()) => panic!("{step}: preview expired"),
+                frame = peer.read() => {
+                    assert_ne!(frame.kind(), "error", "{:?}", frame.original());
+                    assert_ne!(frame.kind(), "connection.ready", "{step}: before the move");
+                    assert_ne!(frame.kind(), "stream.opened", "{step}: before the move");
+                }
             }
         };
+        for ((part, from), (_, pictures)) in moves.iter().zip(&last).zip(&mut decoded) {
+            let key = (part.incoming_handle.unwrap(), *from);
+            let frame = got.lock().unwrap().first[&key].clone();
+            let output = paint::decode(&frame, until.into())
+                .await
+                .expect("private video must paint");
+            *pictures = usize::try_from(output.painted_frames).unwrap();
+        }
         if let Some(sight) = sight {
             let notices = sight.lock().unwrap().notices.clone();
             assert!(
@@ -994,7 +1034,7 @@ impl Coming {
             let mut readiness =
                 answer.original()["payload"]["replacement_preparation"]["readiness"].clone();
             readiness["audio"] = json!({"stream_id":part.voice,"decoded_samples":sound * 160});
-            readiness["video"] = json!({"stream_id":part.incoming,"decoded_frames":pictures,"decoded_keyframes":pictures,"decoder_startup":"fresh-peer-first-decoded-frame"});
+            readiness["video"] = json!({"stream_id":part.incoming,"decoded_frames":pictures,"painted_frames":pictures,"decoded_keyframes":pictures,"decoder_startup":"fresh-peer-first-decoded-frame"});
             let mut ready = part.offer("connect-replacement-ready-v1", feedback);
             ready["replacement_preparation"]["readiness"] = readiness;
             part.send(call, &mut self.peer, ready).await;

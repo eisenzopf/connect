@@ -9,7 +9,7 @@ const binding={stream_id:'public-b',mid:'2',primary_ssrc:0,payload_type:96,clock
 const feeding=()=>({operation_record_id:'record',reservation_id:'reservation',binding,bridge_readiness:{nonce:'nonce',expires_at:Date.now()/1000+60}});
 async function fixture(run){
  const saved=new Map(),track={id:'track-2',kind:'video',readyState:'live'},abort=new AbortController();let picture;
- const values={MediaStream:class{},document:{createElement:()=>picture={play:async()=>{},pause(){},requestVideoFrameCallback(fn){this.callback=fn;return 1;},cancelVideoFrameCallback(){}}}};
+ const values={MediaStream:class{constructor(tracks){this.tracks=tracks;}getVideoTracks(){return this.tracks;}},document:{createElement:kind=>{assert.equal(kind,'video','No pre-cut staging surface');return picture={play:async()=>{},pause(){},requestVideoFrameCallback(fn){this.callback=fn;return 1;},cancelVideoFrameCallback(){}};}}};
  for(const[name,value]of Object.entries(values)){saved.set(name,Object.getOwnPropertyDescriptor(globalThis,name));Object.defineProperty(globalThis,name,{configurable:true,value});}
  const report=new Map([['in',{id:'in',type:'inbound-rtp',kind:'video',ssrc:0,codecId:'codec',framesDecoded:1,keyFramesDecoded:1}],['codec',{id:'codec',type:'codec',mimeType:'video/VP8',clockRate:90000,payloadType:96}]]);
  const role={streamId:'public-b',mid:'2',track,transceiver:{},receiver:{track,getStats:async()=>report}};

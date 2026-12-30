@@ -64,18 +64,21 @@ static int read_frame(int fd, uint32_t index, unsigned char *raw) {
 /* One actual receiver decoder. No PLC, frame fabrication, clock rewrite, or
  * per-frame decoder restart. Complete bounded RTP assembly belongs to caller.
  * stdin: "D8F1", request ordinal, encoded length, actual keyframe bit, bytes.
- * stdout: "V8D1", ordinal, decoded count, key bit, width, height, 16x16 luma
+ * stdout: "V8P1", ordinal, decoded and painted count, key bit, width, height, 16x16 luma
  * sum, actual sampled pixels. Original caller owns deadlines and child join. */
 static int decode_mode(void) {
   vpx_codec_ctx_t decoder;
   vpx_codec_dec_cfg_t cfg = {1, WIDTH, HEIGHT};
   int initialized = 0, result = 1, first = 1;
   uint32_t previous = 0, requests = 0;
+  /* The receiver owns a private I420 surface. No picture is exposed
+   * publicly by staging. Never issue a receipt for a partial plane. */
+  unsigned char *surface = malloc(RAW_BYTES);
   unsigned char *encoded = malloc(MAX_ENCODED);
-  if (!encoded || vpx_codec_dec_init(&decoder, vpx_codec_vp8_dx(), &cfg, 0)) goto done;
+  if (!surface || !encoded || vpx_codec_dec_init(&decoder, vpx_codec_vp8_dx(), &cfg, 0)) goto done;
   initialized = 1;
   for (;;) {
-    unsigned char input[16], output[32] = {'V','8','D','1'};
+    unsigned char input[16], output[32] = {'V','8','P','1'};
     size_t n = fread(input, 1, sizeof(input), stdin);
     if (n == 0 && feof(stdin)) { result = 0; break; }
     if (n != sizeof(input) || memcmp(input, "D8F1", 4)) goto done;
@@ -96,9 +99,20 @@ static int decode_mode(void) {
     vpx_image_t *frame = vpx_codec_get_frame(&decoder, &iterator);
     if (!frame || frame->d_w != WIDTH || frame->d_h != HEIGHT ||
         frame->fmt != VPX_IMG_FMT_I420 || !frame->planes[0] || frame->stride[0] < WIDTH) goto done;
+    size_t written = 0;
+    for (unsigned plane = 0; plane < 3; ++plane) {
+      int width = plane ? WIDTH / 2 : WIDTH;
+      int height = plane ? HEIGHT / 2 : HEIGHT;
+      if (!frame->planes[plane] || frame->stride[plane] < width) goto done;
+      for (int row = 0; row < height; ++row) {
+        memcpy(surface + written, frame->planes[plane] + (size_t)row * frame->stride[plane], width);
+        written += width;
+      }
+    }
+    if (written != RAW_BYTES) goto done;
     uint32_t luma = 0, pixels = 0;
     for (unsigned y = 0; y < 16; ++y) for (unsigned x = 0; x < 16; ++x) {
-      luma += frame->planes[0][y * (unsigned)frame->stride[0] + x]; ++pixels;
+      luma += surface[y * WIDTH + x]; ++pixels;
     }
     if (vpx_codec_get_frame(&decoder, &iterator) != NULL) goto done;
     save32(output + 4, ordinal); save32(output + 8, 1); save32(output + 12, key);
@@ -110,6 +124,7 @@ static int decode_mode(void) {
 done:
   if (result) fputs("live VP8 decoder refused input or decoding\n", stderr);
   if (initialized) vpx_codec_destroy(&decoder);
+  free(surface);
   free(encoded);
   return result;
 }

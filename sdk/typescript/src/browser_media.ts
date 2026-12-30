@@ -1674,7 +1674,7 @@ export class BrowserMediaPeer {
                             key: frame.key,
                             width: decoded.displayWidth,
                             height: decoded.displayHeight,
-                        });
+                        }, decoded);
                 })
             ) {
                 if (frame.key)

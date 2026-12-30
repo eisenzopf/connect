@@ -26,7 +26,7 @@ The binding fields are `stream_id`, `preview_stream_id`, actual ASCII `mid`,
 | --- | --- | --- |
 | `negotiated-never-fed` | none | Actual original reserved B binding, never fed |
 | `cut-bound-post-f` | opaque `source_cut_id`, `public_readiness` | Original warmup anchor and its guarded B receiver |
-| `decoded-ready` | same cut and challenge | Complete keyframe submitted beyond the warmup anchor, signed B decoder readiness, and original lease |
+| `decoded-ready` | same cut and challenge | Complete keyframe submitted beyond the warmup anchor, signed B decoder and private paint readiness, and original lease |
 | `activated` | same cut and challenge | Same writer adopted and final release recorded in the Completed installation transaction |
 | `discarded` | required `source_cut_id` string or null, `reason` | Actual whole original physical/backend/Core joins under exact historical cleanup custody |
 
@@ -38,7 +38,7 @@ realm/u64 F never becomes a JSON number. Phase replay preserves every immutable
 ID/binding/cut/challenge. State/shape alone cannot supply the required owners.
 
 During ordinary replacement, Core continues delivering media to OLD while B warms. Once the
-target reports decoded readiness, Core drains OLD and records its last exposed
+target reports decoded readiness and a successful private paint on B, Core drains OLD and records its last exposed
 original-frame ordinal. The warmed writer must submit an entire keyframe beyond
 that ordinal. After actual Core publication, the original target WSS peer can
 receive a signed, uncorrelated `connection.ready` with one public receive-only B
@@ -77,12 +77,35 @@ SAME original signed `connection.offer`: `profile:
 connect-replacement-public-video-ready-v1`, `operation_record_id`,
 `public_video_readiness`. The latter has original `reservation_id`,
 `source_cut_id`, public `nonce`, exact `binding`, positive `decoded_frames`,
-required `decoded_keyframes` positive or null, and the startup literal above.
+positive `painted_frames`, required `decoded_keyframes` positive or null, and the startup literal above.
 A present key count must not exceed frames; absent native key counters require
 explicit null. Audio/private A evidence is separate. Every other frozen offer,
 signer/key/device/credential/scope field remains identical. Host compares the
 whole original captured marker, including counts, before replay; a Store result
 observation does not reconstruct capture or grant media or renew expiry.
+
+### Paint before switching video
+
+Before stopping OLD, require a signed observation of at least one successful
+full-frame draw from the exact replacement B receiver on its private staging
+surface. Require `1 <= painted_frames <= decoded_frames` in the safe integer
+range. The original reservation, target generation, cut, nonce, binding,
+writer and current authorization still apply. Pre-cut bridge output, the
+private preview A, decoder statistics or receipt of an RTP packet cannot
+supply this proof. A failed paint, stale track or expired grant cannot
+authorize the switch. The same original budget covers the entire preparation.
+
+The browser draws in a video frame callback on the original element and
+checks for pixels on a fresh detached canvas. A black frame is valid.
+Discard the pixels immediately. The signed marker carries only a count.
+A target attests to its local draw. The server cannot see a physical display.
+
+The private draw never qualifies as public delivery. After publication
+the SDK verifies the signed release and its final RTP floor, then paints
+the first eligible picture on the application canvas before signaling
+`onReplacementVideo`. A failed public draw cannot signal selection. The
+receiver receipt and independent public media measurements retain their
+own requirements. A post-publication failure cannot restore OLD by itself.
 
 HTTP exposes current-authorized original status/cancel/recovery only. HTTP
 `connection.offer` is 501 unsupported, and no HTTP payload acquires physical

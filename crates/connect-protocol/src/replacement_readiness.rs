@@ -40,6 +40,10 @@ pub struct AudioObservation {
 pub struct VideoObservation {
     pub stream_id: String,
     pub decoded_frames: u64,
+    /// Actual presentations on the challenged receiver's own staging surface.
+    pub painted_frames: u64,
+    // Browser receivers may explicitly report null. Omission is not evidence.
+    #[serde(deserialize_with = "Option::<u64>::deserialize")]
     pub decoded_keyframes: Option<u64>,
     pub decoder_startup: String,
 }
@@ -70,6 +74,8 @@ impl Observation {
         if let Some(video) = &self.video {
             id(&video.stream_id)?;
             if !(1..=MAX).contains(&video.decoded_frames)
+                || !(1..=MAX).contains(&video.painted_frames)
+                || video.painted_frames > video.decoded_frames
                 || video
                     .decoded_keyframes
                     .is_some_and(|n| n == 0 || n > video.decoded_frames)
@@ -192,11 +198,20 @@ mod tests {
     }
     #[test]
     fn decoder_marker_requires_original_challenge_and_actual_positive_observations() {
-        let marker = json!({"profile":"connect-replacement-ready-v1","operation_record_id":"original","readiness":{"nonce":"nonce","source_generation":1,"target_generation":2,"stream_revision":2,"audio":{"stream_id":"audio","decoded_samples":960},"video":{"stream_id":"video","decoded_frames":1,"decoded_keyframes":1,"decoder_startup":"fresh-peer-first-decoded-frame"}}});
+        let marker = json!({"profile":"connect-replacement-ready-v1","operation_record_id":"original","readiness":{"nonce":"nonce","source_generation":1,"target_generation":2,"stream_revision":2,"audio":{"stream_id":"audio","decoded_samples":960},"video":{"stream_id":"video","decoded_frames":1,"painted_frames":1,"decoded_keyframes":1,"decoder_startup":"fresh-peer-first-decoded-frame"}}});
         assert!(validate_marker(&marker).is_ok());
         for (path, value) in [
             (vec!["audio", "decoded_samples"], json!(0)),
             (vec!["video", "decoded_frames"], json!(0)),
+            (vec!["video", "painted_frames"], json!(0)),
+            (vec!["video", "painted_frames"], json!(2)),
+            (vec!["video", "painted_frames"], json!(-1)),
+            (vec!["video", "painted_frames"], json!(1.5)),
+            (vec!["video", "painted_frames"], json!(null)),
+            (
+                vec!["video", "painted_frames"],
+                json!(9_007_199_254_740_992_u64),
+            ),
             (vec!["video", "decoded_keyframes"], json!(0)),
             (vec!["video", "decoded_keyframes"], json!(2)),
             (vec!["target_generation"], json!(3)),
@@ -214,9 +229,20 @@ mod tests {
         let mut forged = marker.clone();
         forged["readiness"]["ready"] = json!(true);
         assert!(validate_marker(&forged).is_err());
+        let mut omitted = marker.clone();
+        omitted["readiness"]["video"]
+            .as_object_mut()
+            .unwrap()
+            .remove("painted_frames");
+        assert!(validate_marker(&omitted).is_err());
         let mut browser = marker;
         browser["readiness"]["video"]["decoded_keyframes"] = Value::Null;
         assert!(validate_marker(&browser).is_ok()); // Native policy requires its actual counter separately.
+        browser["readiness"]["video"]
+            .as_object_mut()
+            .unwrap()
+            .remove("decoded_keyframes");
+        assert!(validate_marker(&browser).is_err());
     }
     #[test]
     fn generated_challenge_is_bounded_metadata_and_never_an_observation() {
@@ -239,7 +265,31 @@ mod public_video_marker_tests {
                 "binding":{"stream_id":"public-b","preview_stream_id":"preview-a","mid":"2","stream_generation":1,
                     "physical_writer_incarnation":"writer-original","connection_generation":1,"primary_ssrc":0,
                     "payload_type":96,"clock_rate_hz":90000,"codec":"vp8"},
-                "decoded_frames":1,"decoded_keyframes":null,"decoder_startup":"fresh-receiver-first-decoded-frame"}})
+                "decoded_frames":1,"painted_frames":1,"decoded_keyframes":null,"decoder_startup":"fresh-receiver-first-decoded-frame"}})
+    }
+    #[test]
+    fn public_paint_is_required_and_counts_only_decoded_frames() {
+        let mut value = marker();
+        value["public_video_readiness"]["decoded_frames"] = json!(3);
+        validate_marker(&value).unwrap();
+        for bad in [
+            json!(0),
+            json!(-1),
+            json!(4),
+            json!(1.5),
+            json!(null),
+            json!(true),
+            json!("1"),
+            json!(9_007_199_254_740_992u64),
+        ] {
+            value["public_video_readiness"]["painted_frames"] = bad;
+            assert!(validate_marker(&value).is_err());
+        }
+        value["public_video_readiness"]
+            .as_object_mut()
+            .unwrap()
+            .remove("painted_frames");
+        assert!(validate_marker(&value).is_err());
     }
     #[test]
     fn original_public_ready_marker_enters_protocol_only_as_a_closed_positive_observation() {

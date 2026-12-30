@@ -1434,6 +1434,20 @@ ARM checks and old-SDK counterexample are recorded in
 these checks do not qualify a real browser/network matrix cell.
 
 
+### Video handover and the first paint
+
+Keep the incumbent playing during preparation. The SDK draws a full frame on a
+detached canvas from the actual target decoder, verifies that it produced
+pixels, then discards the bitmap. The signed video readiness observation
+includes `painted_frames`. Each selected receiver must supply its own proof.
+The WebRTC preview cannot satisfy the [public receiver requirement](../../contracts/webrtc-public-video.md#paint-before-switching-video).
+
+For an early WebRTC render, keep displaying the old surface until
+`onReplacementVideo`. The SDK calls it after successfully drawing the first
+eligible public frame for the signed release. A private draw, an operation
+status or an audio selection cannot cause this callback. Public timing
+still includes any gap between the old and new displayed frames.
+
 ### Native replacement decoder readiness
 
 The WebTransport/native-datagram replacement path keeps its original source
@@ -1444,7 +1458,7 @@ revision 2 are different phases.
 
 The SDK now waits for three actual 960-sample WebCodecs Opus outputs and, for
 an explicitly mapped incoming video stream, a complete keyframe that actually
-produces a 640×360 WebCodecs output. Decoded silence is eligible. Mapped native
+produces a 640×360 WebCodecs output and paints to a private staging surface. Decoded silence is eligible. Mapped native
 video requires `nativeVideoFeedback: true` so the actual output is bound to its
 current signed source epoch. A socket, packet, keyframe input, sender counter or
 completed operation cannot substitute for decoded output. Decoder input/output

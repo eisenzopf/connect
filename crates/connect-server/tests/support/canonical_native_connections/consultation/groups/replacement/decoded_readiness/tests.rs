@@ -104,7 +104,8 @@ async fn actual_received_keyframe_decodes_and_corrupt_output_is_not_readiness() 
         .unwrap();
     assert!(!output.forced);
     assert!(output.pid > 0);
-    assert_eq!(output.pixels, 384);
+    assert_eq!(output.painted_frames, 1);
+    assert_eq!(output.pixels, 640 * 360 * 3 / 2);
     let corrupt = connect_client::NativeVideoFrame {
         encoded: vec![0; 16],
         ..frame

@@ -238,6 +238,7 @@ try{
    const actual=peer.getTransceivers().filter(t=>t.mid===phase.binding.mid);check(actual.length===1,'exact original B native MID');const transceiver=actual[0],track=transceiver.receiver.track,value=decoded.get(track);
    const others=peer.getTransceivers().filter(t=>t!==transceiver);check(others.length===2&&others.some(t=>t.receiver.track.kind==='audio')&&others.some(t=>t.receiver.track.kind==='video')&&others.every(t=>t.direction==='sendrecv'&&t.currentDirection==='sendrecv'&&t.sender.track?.readyState==='live'),'actual audio and camera/preview A remain original duplex roles');
    check(transceiver.direction==='recvonly'&&transceiver.currentDirection==='recvonly'&&transceiver.sender.track===null&&value?.callbacks>0&&value.transceiver===transceiver,'real never-replaced B receiver decoded before Ready');
+   check(Number.isSafeInteger(marker.public_video_readiness.painted_frames)&&marker.public_video_readiness.painted_frames>0&&marker.public_video_readiness.painted_frames<=marker.public_video_readiness.decoded_frames,'signed private paint on B');
    check(marker.public_video_readiness.binding.mid===transceiver.mid&&marker.public_video_readiness.binding.stream_id===phase.binding.stream_id,'same native B binding in actual marker');
    warm.set(scope.connid,value);publicMarkers.set(scope.operation_id,{bytes:snapshot,marker:structuredClone(marker),phase:structuredClone(phase)});
    const match=new RegExp('^'+spec.operationId+'-([01])-([01])$').exec(scope.operation_id);check(match,'one original test Root');

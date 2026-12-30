@@ -61,6 +61,7 @@ UNUSED_IN_SERVER = {
 
 # Current place of a cited contract line, and the line its number was issued for.
 CITED_AS = {
+    'contracts/openapi-canonical-http.json:603': 604,
     'contracts/connect-audiences.md:33': 23,
     'contracts/connect-audiences.md:44': 34,
     'contracts/connect-audiences.md:52': 42,

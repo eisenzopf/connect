@@ -9,7 +9,7 @@ const scope={cid:'room',sid:'session',connid:'target',operation_id:'move',expect
 const payload=()=>({by_participant:'participant',substrate:'websocket+webrtc',substrate_setup:{kind:'websocket+webrtc',sdp:'v=0\r\n'},capabilities:{},streams_offered:[{id:'audio',kind:'audio',direction:'sendrecv',codec_preferences:['opus']},{id:'send',kind:'video',direction:'sendonly',codec_preferences:['vp8']},{id:'receive',kind:'video',direction:'recvonly',codec_preferences:['vp8']}]});
 const challenge=()=>({nonce:'nonce',source_generation:1,target_generation:2,stream_revision:2});
 const answer=()=>({replacement_preparation:{profile:'connect-replacement-media-v1',operation_record_id:'record',readiness:challenge()}});
-const evidence=()=>({audio:{stream_id:'audio',decoded_samples:1920},video:{stream_id:'receive',decoded_frames:2,decoded_keyframes:1,decoder_startup:'fresh-peer-first-decoded-frame'}});
+const evidence=()=>({audio:{stream_id:'audio',decoded_samples:1920},video:{stream_id:'receive',decoded_frames:2,painted_frames:1,decoded_keyframes:1,decoder_startup:'fresh-peer-first-decoded-frame'}});
 const ready={stream_revision:6,streams:['audio','send','receive'],participant_revision:2};
 const result=()=>({activation_state:'ready',connection_id:'target',replaces:'source',generation:2,endpoint_id:'endpoint',device_id:'device',retained_connection_ids:['retained'],admitted_connection_ids:['target'],retired_connection_ids:['source'],readiness:structuredClone(ready),physical_readiness:structuredClone(ready)});
 function fixture({loseReady=false,terminal='completed',changeResult,beforeReady,pendingState='preparing',pendingPrepared=true,statusFailure}={}) {
@@ -53,7 +53,7 @@ for (const [field, alter] of [
 for(const alter of [a=>a.replacement_preparation.operation_record_id='foreign',a=>a.replacement_preparation.readiness.target_generation=3,a=>a.replacement_preparation.readiness.nonce='',a=>a.replacement_preparation.readiness.stream_revision=0])test('RTC replacement refuses a foreign or malformed decoder challenge before readiness submission',async()=>{
  const f=fixture();await f.owner.allocate(payload(),scope,{timeoutMs:200});const changed=answer();alter(changed);assert.throws(()=>f.owner.answer(changed),{code:'protocol'});assert.equal(f.requests.filter(v=>v.type==='connection.offer').length,1);
 });
-for(const alter of [e=>e.audio.decoded_samples=0,e=>e.video.decoded_keyframes=0,e=>e.video.decoded_keyframes=3,e=>e.video.stream_id='send',e=>e.video=null])test('RTC readiness cannot use socket success or wrong/undecoded streams',async()=>{
+for(const alter of [e=>e.audio.decoded_samples=0,e=>delete e.video.painted_frames,e=>e.video.painted_frames=0,e=>e.video.painted_frames=3,e=>e.video.painted_frames=1.5,e=>e.video.painted_frames=Number.MAX_SAFE_INTEGER+1,e=>e.video.decoded_keyframes=0,e=>e.video.decoded_keyframes=3,e=>e.video.stream_id='send',e=>e.video=null])test('RTC readiness cannot use socket success or wrong/undecoded streams',async()=>{
  const f=fixture();await prepared(f);const changed=evidence();alter(changed);await assert.rejects(f.owner.complete(changed,{timeoutMs:200}),{code:'protocol'});assert.equal(f.owner.mayHaveCommitted,false);assert.equal(f.requests.filter(v=>v.type==='connection.offer').length,1);
 });
 test('RTC lost ready response recovers original status without another mutation',async()=>{

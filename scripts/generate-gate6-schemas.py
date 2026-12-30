@@ -577,9 +577,23 @@ def main():
  item=copy.deepcopy(base);item['payload']['webrtc_public_video_phase']=copy.deepcopy(phase_values['discarded']);item['payload']['webrtc_public_video_phase'].pop('source_cut_id')
  vectors.append(dict(id='public-video-discard-requires-explicit-cut-or-null',scope='schema-only',valid=False,envelope=item))
  ready=next(copy.deepcopy(v['envelope']) for v in vectors if v['id']=='schema-connection.offer')
- ready['payload'].update(substrate='websocket+webrtc',webrtc_video_receive_reservation=copy.deepcopy(intent),streams_offered=[{'id':'audio','kind':'audio','direction':'sendrecv','codec_preferences':['pcmu']},{'id':'camera-a','kind':'video','direction':'sendrecv','codec_preferences':['vp8']},{'id':'public-b','kind':'video','direction':'recvonly','codec_preferences':['vp8']}],replacement_preparation={'profile':'connect-replacement-public-video-ready-v1','operation_record_id':'record-original','public_video_readiness':{'reservation_id':'original-reservation','source_cut_id':'cut-original','nonce':'public-original','binding':copy.deepcopy(binding),'decoded_frames':1,'decoded_keyframes':None,'decoder_startup':'fresh-receiver-first-decoded-frame'}})
+ ready['payload'].update(substrate='websocket+webrtc',webrtc_video_receive_reservation=copy.deepcopy(intent),streams_offered=[{'id':'audio','kind':'audio','direction':'sendrecv','codec_preferences':['pcmu']},{'id':'camera-a','kind':'video','direction':'sendrecv','codec_preferences':['vp8']},{'id':'public-b','kind':'video','direction':'recvonly','codec_preferences':['vp8']}],replacement_preparation={'profile':'connect-replacement-public-video-ready-v1','operation_record_id':'record-original','public_video_readiness':{'reservation_id':'original-reservation','source_cut_id':'cut-original','nonce':'public-original','binding':copy.deepcopy(binding),'painted_frames':1,'decoded_frames':1,'decoded_keyframes':None,'decoder_startup':'fresh-receiver-first-decoded-frame'}})
  vectors.append(dict(id='public-video-ready-original-three-roles-null-native-keycounter',scope='schema-only',valid=True,envelope=copy.deepcopy(ready)))
  receipt_tracks=json.loads((ROOT/'docs/developer/orchestration-readiness/profile-vectors.json').read_text())['vectors']
+ private_ready=copy.deepcopy(ready)
+ private_ready['payload']['replacement_preparation']={
+  'profile':'connect-replacement-ready-v1','operation_record_id':'record-original',
+  'readiness':{'nonce':'private-ready','source_generation':1,'target_generation':2,'stream_revision':2,
+               'audio':{'stream_id':'audio','decoded_samples':2880},
+               'video':{'stream_id':'camera-a','decoded_frames':1,'painted_frames':1,
+                        'decoded_keyframes':1,'decoder_startup':'fresh-peer-first-decoded-frame'}}}
+ vectors.append(dict(id='private-ready-painted-original-video',scope='schema-only',valid=True,envelope=private_ready))
+ for label,count in [('missing',None),('zero',0),('unsafe',SAFE_INTEGER+1)]:
+  bad=copy.deepcopy(private_ready)
+  video=bad['payload']['replacement_preparation']['readiness']['video']
+  if count is None:video.pop('painted_frames')
+  else:video['painted_frames']=count
+  vectors.append(dict(id='private-ready-refuses-'+label+'-paint',scope='schema-only',valid=False,envelope=bad))
  signed_ready=copy.deepcopy(ready)
  signed_ready['payload']['handoff_receipt_track']=copy.deepcopy(next(v['payload']['tracks'][1] for v in receipt_tracks if v['id']=='handoff.readiness'))
  track=signed_ready['payload']['handoff_receipt_track']
@@ -592,9 +606,12 @@ def main():
  invalid=copy.deepcopy(signed_ready)
  invalid['payload'].pop('replacement_preparation')
  vectors.append(dict(id='receipt-track-without-ready',scope='schema-only',valid=False,envelope=invalid))
- for label in ['missing-keycounter','zero-frames','audio','authority','extra-marker','missing-intent','wrong-role','numeric-cut']:
+ for label in ['missing-keycounter','missing-paint','zero-paint','unsafe-paint','zero-frames','audio','authority','extra-marker','missing-intent','wrong-role','numeric-cut']:
   item=copy.deepcopy(ready);marker=item['payload']['replacement_preparation'];observation=marker['public_video_readiness']
   if label=='missing-keycounter':observation.pop('decoded_keyframes')
+  elif label=='missing-paint':observation.pop('painted_frames')
+  elif label=='zero-paint':observation['painted_frames']=0
+  elif label=='unsafe-paint':observation['painted_frames']=SAFE_INTEGER+1
   elif label=='zero-frames':observation['decoded_frames']=0
   elif label=='audio':observation['audio']={'decoded_samples':1}
   elif label=='authority':observation['binding']['source_exclusion_enforced']=True

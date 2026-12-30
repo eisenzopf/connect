@@ -33,7 +33,7 @@ function fixture(received) {
             operation_id:expected.operationId,record_id:"record",native_activation:boundary,connection_id: expected.connectionId, source_generation: 1, target_generation: 2, stream_revision: 2,
             readiness_frozen: true, decoder_reset_on_root_completion: false,
             frozen_private_observations: { audio_decoded_samples: 2880, audio_ssrc: 12,
-                video_decoded_frames: 1, video_decoded_keyframes: 1, video_epoch: null },
+                video_painted_frames:1,video_decoded_frames: 1, video_decoded_keyframes: 1, video_epoch: null },
             decoder_process: { joined: true, clean: true, forced: false, exit_code: 0 }, video_decode_receipts: [] },
         root_completed_observed_programme_us: received.find(row => row.original_root_completed_observed)?.elapsed_us ?? 0,
         negotiated_streams: streams, received };
@@ -86,6 +86,11 @@ test("private packets without actual original decoder evidence cannot initialize
     ]), original = structuredClone(capture);
     const result = physicalAvSegment(capture, expected);
     assert.deepEqual(capture, original);
+    for(const count of [undefined,0,2,1.25]){
+        const invalid=structuredClone(original);
+        invalid.private_decoded_readiness.frozen_private_observations.video_painted_frames=count;
+        assert.throws(()=>physicalAvSegment(invalid,expected),/receiver surface/);
+    }
     assert.deepEqual(result.quarantined_precompletion_rows, [0, 1, 2, 3]);
     assert.equal(result.audio[0].rows.length, 1);
     assert.equal(result.audio[0].rows[0].elapsed_ms, .5);

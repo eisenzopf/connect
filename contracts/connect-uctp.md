@@ -559,7 +559,7 @@ sequence-cut `native_activation` boundary. The original signed offer and
 current-authorized operation status retain the same logical IDs; no client JSON
 can manufacture a native resource/cut/lease from a matching shape. The closed
 public Ready marker is `connect-replacement-public-video-ready-v1` and contains
-B-only decoded video evidence, not audio readiness. See
+B-only decoded video and private paint evidence. Audio readiness is independent. See
 [the normative public video contract](webrtc-public-video.md), including
 omitted prebinding terminal phase, required nullable key counts, opaque cut IDs,
 independent generations and atomic Activated publication. HTTP has no native

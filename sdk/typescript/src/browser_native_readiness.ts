@@ -17,6 +17,7 @@ import {
 import { identifier, type Envelope, type Scope } from "./uctp_wire.js";
 import { readReadinessStatus, ReadinessReplay } from "./browser_readiness_replay.js";
 import { OperationWatch } from "./operation_watch.js";
+import { paintPrivateVideo } from "./browser_video_paint.js";
 import {
     replacementFrame,
     replacementReceipt,
@@ -87,6 +88,9 @@ export class BrowserNativeReadiness {
     private video?: VideoOutput;
     private videoFrames = 0;
     private videoKeys = 0;
+    private paintedFrames = 0;
+    private paintedArrival?: number;
+    private paintFailure?: Error;
     private frozen?: JsonObject;
     private frozenAudio?: NativeDecodeIdentity;
     private frozenVideo?: Readonly<{
@@ -280,8 +284,8 @@ export class BrowserNativeReadiness {
         this.audioSamples += value.samples;
         this.decoded();
     }
-    videoDecoded(value: VideoOutput): void {
-        if (!this.observing || !this.videoStreamId) return;
+    videoDecoded(value: VideoOutput, frame: VideoFrame): void {
+        if (!this.observing || !this.videoStreamId || this.paintFailure) return;
         const now = performance.now();
         if (
             !this.accepts(value.identity, this.videoStreamId) ||
@@ -301,10 +305,30 @@ export class BrowserNativeReadiness {
         ) {
             this.videoFrames = 0;
             this.videoKeys = 0;
+            this.paintedFrames = 0;
+            this.paintedArrival = undefined;
         }
         this.video = { ...value, identity: { ...value.identity } };
         this.videoFrames++;
         if (value.key) this.videoKeys++;
+        if (this.videoKeys && (this.paintedArrival === undefined || now - this.paintedArrival >= maxOutputAgeMs)) {
+            // The codec still owns this exact decoded frame. Never retain it,
+            // or let a paint failure retire unrelated routes on the same peer.
+            const observed = this.video;
+            try {
+                paintPrivateVideo(frame, () => {
+                    if (!this.observing || this.video !== observed ||
+                        frame?.displayWidth !== observed.width || frame.displayHeight !== observed.height)
+                        throw new ConnectError("unsupported-media-profile", "Native video paint source changed");
+                });
+                this.paintedFrames++;
+                this.paintedArrival = observed.arrived;
+            } catch (error) {
+                this.paintFailure = error instanceof Error ? error : new ConnectError("media", "Native video paint failed");
+                this.decoder?.notify();
+                return;
+            }
+        }
         this.decoded();
     }
     private decoded(): void {
@@ -358,6 +382,7 @@ export class BrowserNativeReadiness {
         );
     }
     private freeze(current: CurrentNativePreparation): boolean {
+        if (this.paintFailure) throw this.paintFailure;
         if (this.frozen) {
             if (!this.sameCurrent(current))
                 bad("Frozen native readiness physical source changed");
@@ -372,6 +397,8 @@ export class BrowserNativeReadiness {
             (this.videoStreamId &&
                 (!this.video ||
                     !this.videoKeys ||
+                    !positive(this.paintedFrames) || this.paintedFrames > this.videoFrames ||
+                    this.paintedArrival === undefined || now - this.paintedArrival >= maxOutputAgeMs ||
                     now - this.video.arrived >= maxOutputAgeMs))
         )
             return false;
@@ -394,6 +421,7 @@ export class BrowserNativeReadiness {
                         ? {
                               stream_id: this.videoStreamId,
                               decoded_frames: this.videoFrames,
+                              painted_frames: this.paintedFrames,
                               decoded_keyframes: this.videoKeys,
                               decoder_startup: "fresh-peer-first-decoded-frame",
                           }

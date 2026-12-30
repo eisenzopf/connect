@@ -1289,7 +1289,7 @@
           "contracts/connect-operations.md:70",
           "contracts/connect-operations.md:171",
           "contracts/connect-operations.md:186",
-          "contracts/device-replacement.md:504",
+          "contracts/device-replacement.md:508",
           "contracts/connect-operations.md:291"
         ],
         "yaml": "ORCH-OPERATION/restart-interrupted, ORCH-OPERATION/restart-unknown and ORCH-OPERATION/restart-effect-lost cover selected restart outcomes. Startup scan limits and index reconstruction sit outside those decisions."

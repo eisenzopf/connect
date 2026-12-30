@@ -5588,13 +5588,13 @@
     {
       "group": "WR-020",
       "method": "append_phase",
-      "source": "crates/connect-store/src/transitions/native_replacements/public_video/runtime_observation.rs:215",
+      "source": "crates/connect-store/src/transitions/native_replacements/public_video/runtime_observation.rs:216",
       "symbol": "Store::record_public_video_phase_in"
     },
     {
       "group": "WR-020",
       "method": "append_phase",
-      "source": "crates/connect-store/src/transitions/native_replacements/public_video/runtime_observation.rs:470",
+      "source": "crates/connect-store/src/transitions/native_replacements/public_video/runtime_observation.rs:473",
       "symbol": "append_activated_in_publication"
     },
     {

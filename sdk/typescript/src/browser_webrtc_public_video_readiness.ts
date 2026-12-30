@@ -1,3 +1,4 @@
+import { ownsVideoTrack, paintPrivateElement } from "./browser_video_paint.js";
 import { OperationWatch } from "./operation_watch.js";
 import { postCutRtpEligible, type WebRtcBridgeFeeding, type WebRtcBridgeReadyMarker, type WebRtcReceiverPostCut } from "./browser_webrtc_public_video_bridge.js";
 import { BrowserDeadline } from "./browser_deadline.js";
@@ -19,6 +20,7 @@ export interface WebRtcPublicVideoReadyMarker {
         nonce: string;
         binding: Readonly<WebRtcPublicVideoBinding>;
         decoded_frames: number;
+        painted_frames: number;
         decoded_keyframes: number | null;
         decoder_startup: "fresh-receiver-first-decoded-frame";
     }>;
@@ -99,6 +101,7 @@ export function observeWebRtcPublicVideoReadiness(
 
 class OriginalVideoObservation implements WebRtcPreCutPublicVideo {
     private picture?: HTMLVideoElement;
+    private stream?: MediaStream;
     private callback?: number;
     private original?: Readonly<WebRtcReceiveRoleBinding>;
     private marker?: WebRtcPublicVideoReadyMarker;
@@ -120,6 +123,7 @@ class OriginalVideoObservation implements WebRtcPreCutPublicVideo {
     private presented = 0;
     private rtpOutput?: Readonly<ReceiverRtpOutput>;
     private frameCount = 0;
+    private paintedFrames = 0;
     private detachOwner?: () => void;
     constructor(
         private owner: WebRtcPublicVideoPhaseOwner | undefined,
@@ -159,6 +163,10 @@ class OriginalVideoObservation implements WebRtcPreCutPublicVideo {
         if (!current || current.streamId !== this.phase.binding.stream_id || current.mid !== this.phase.binding.mid || current.track.kind !== "video" || current.track.readyState !== "live" || (this.original && (current.transceiver !== this.original.transceiver || current.receiver !== this.original.receiver || current.track !== this.original.track))) throw changed();
         this.original ??= current;
         if (typeof current.receiver.getStats !== "function") throw unsupported();
+        if (this.picture) {
+            if (!this.stream || !ownsVideoTrack(this.picture, this.stream, current.track) ||
+                current.receiver.track !== current.track) throw changed();
+        }
     }
     private run<T>(work: () => Promise<T>): Promise<T> {
         this.check();
@@ -181,7 +189,10 @@ class OriginalVideoObservation implements WebRtcPreCutPublicVideo {
         if (this.stopped || this.adopted || !this.picture) return;
         try {
             this.check();
-            if (metadata.width > 0 && metadata.height > 0 && Number.isFinite(metadata.mediaTime) && Number.isSafeInteger(metadata.presentedFrames) && metadata.presentedFrames > this.presented) {
+            if (Number.isSafeInteger(metadata.width) && metadata.width > 0 &&
+                Number.isSafeInteger(metadata.height) && metadata.height > 0 &&
+                Number.isFinite(metadata.mediaTime) && Number.isSafeInteger(metadata.presentedFrames) &&
+                metadata.presentedFrames > this.presented) {
                 this.presented = metadata.presentedFrames;
                 // VideoFrameCallbackMetadata.rtpTimestamp is optional across
                 // engines. The release profile MUST fail closed when absent;
@@ -196,6 +207,13 @@ class OriginalVideoObservation implements WebRtcPreCutPublicVideo {
                     }
                 }
                 if (!this.marker) {
+                    // A retained pre-cut callback cannot prove readiness. Only
+                    // a new draw on the warm element inside an eligible rVFC can.
+                    if (!this.preCut && !this.paintedFrames &&
+                        (!this.witness || postCutRtpEligible(this.witness, this.rtpOutput))) {
+                        paintPrivateElement(this.picture, this.stream!, this.original!.track, () => this.check());
+                        this.paintedFrames++;
+                    }
                     this.frameCount++;
                     this.output.notify();
                 }
@@ -258,7 +276,8 @@ class OriginalVideoObservation implements WebRtcPreCutPublicVideo {
             if (typeof this.picture.requestVideoFrameCallback !== "function" || typeof this.picture.cancelVideoFrameCallback !== "function") throw unsupported();
             this.picture.muted = true;
             this.picture.playsInline = true;
-            this.picture.srcObject = new MediaStream([this.original!.track]);
+            this.stream = new MediaStream([this.original!.track]);
+            this.picture.srcObject = this.stream;
             this.callback = this.picture.requestVideoFrameCallback(this.frame);
             const playing=this.run(() => this.picture!.play());
             if(waitForPlay)await playing;
@@ -343,16 +362,18 @@ class OriginalVideoObservation implements WebRtcPreCutPublicVideo {
                 // Take the current frame before inspecting the receiver. A
                 // frame during the read is retained for another exact check.
                 this.output.take();
-                const presented = this.presented;
+                const painted = this.paintedFrames;
                 const report = await this.run(() => this.original!.receiver.getStats());
                 this.check();
-                const output = presented ? this.decoded(report) : undefined;
-                if (output&&(!this.witness||postCutRtpEligible(this.witness,this.rtpOutput))) {
+                const output = painted ? this.decoded(report) : undefined;
+                if (output && painted <= output.frames &&
+                    (!this.witness || postCutRtpEligible(this.witness, this.rtpOutput))) {
                     this.marker = Object.freeze({profile: "connect-replacement-public-video-ready-v1",
                         operation_record_id: this.phase.operation_record_id,
                         public_video_readiness: Object.freeze({reservation_id: this.phase.reservation_id,
                             source_cut_id: this.phase.source_cut_id!, nonce: this.phase.public_readiness!.nonce,
-                            binding: this.phase.binding, decoded_frames: output.frames, decoded_keyframes: output.keys,
+                            binding: this.phase.binding, decoded_frames: output.frames, painted_frames: painted,
+                            decoded_keyframes: output.keys,
                             decoder_startup: "fresh-receiver-first-decoded-frame"}),
                     });
                     return this;
@@ -399,7 +420,7 @@ class OriginalVideoObservation implements WebRtcPreCutPublicVideo {
         this.peer?.removeEventListener?.("connectionstatechange", this.peerChanged);
         this.detachOwner?.();this.detachOwner = undefined;
         this.signal?.removeEventListener("abort", this.cancel);
-        const element = this.picture;this.picture = undefined;
+        const element = this.picture;this.picture = undefined;this.stream = undefined;
         let failure: unknown;
         if (element && this.callback !== undefined) try { element.cancelVideoFrameCallback(this.callback); } catch (error) { failure ??= error; }
         this.callback = undefined;

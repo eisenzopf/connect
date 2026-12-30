@@ -1,3 +1,4 @@
+import {stagedVideo} from './fixtures/browser_staged_video.mjs';
 import {OperationWatch} from '../typescript/dist/operation_watch.js';
 import {nativeIdentity,bindNativeStreams,nativeBoundary} from './native_activation_fixture.mjs';
 import {test} from 'node:test';
@@ -24,10 +25,11 @@ function fixture({video=true,beforeReady,status='completed',changed,expire=false
   if(type==='connection.offer'){attempts++;const error=beforeReady?.(attempts,{owner,setCommitted(){committed=true;}});if(error)throw error;committed=true;}
   const state=committed?status:'preparing';return [envelope('operation.updated',{record_id:'record',operation_id:'move',command_type:'connection.replace',revision:++revision,state,native_replacement_prepared:true,...(type==='operation.get'&&state==='completed'?{result}: {})},sentScope)];
  }};
- return {owner,original,calls,client,video,vi,audio,setCurrent:v=>{current=v;},get attempts(){return attempts;},get currentReads(){return currentReads;},
-  observe({key=true,at=performance.now(),wrongAudio=false,wrongVideo=false}={}){
+ const stage=stagedVideo();
+ return {owner,original,calls,client,video,vi,audio,stage,setCurrent:v=>{current=v;},get attempts(){return attempts;},get currentReads(){return currentReads;},
+  observe({key=true,at=performance.now(),wrongAudio=false,wrongVideo=false,canvas=stage,frame={displayWidth:640,displayHeight:360}}={}){
    for(let i=0;i<3;i++)owner.audioDecoded({identity:wrongAudio?{...audio,streamId:'foreign'}:audio,sequence:i,timestamp:i*960,arrived:at,samples:960});
-   if(video)owner.videoDecoded({identity:wrongVideo?{...vi,generation:2}:vi,epoch:'signed-epoch',arrived:at,key,width:640,height:360});
+   if(video)canvas.withDocument(()=>owner.videoDecoded({identity:wrongVideo?{...vi,generation:2}:vi,epoch:'signed-epoch',arrived:at,key,width:640,height:360},frame));
   }, finish:(timeout=200,signal)=>owner.finish(client,performance.now()+(expire?-1:timeout),()=>{currentReads++;return current;},signal)};
 }
 // Fixed terminal metadata only; model observations never qualify a matrix cell.

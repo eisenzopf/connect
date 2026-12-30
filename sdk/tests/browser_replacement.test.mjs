@@ -1,3 +1,4 @@
+import {stagedVideo} from './fixtures/browser_staged_video.mjs';
 import {OperationWatch} from '../typescript/dist/operation_watch.js';
 import {nativeIdentity,bindNativeStreams,nativeBoundary} from './native_activation_fixture.mjs';
 import assert from 'node:assert/strict';
@@ -11,7 +12,7 @@ import {envelope} from '../typescript/dist/uctp_wire.js';
 const root=()=>({recordId:'record',operationId:'original-move',conversationId:'room',sessionId:'session',sourceConnectionId:'old',retainedConnectionId:'remote',targetConnectionId:'replacement_record',endpointId:'endpoint',deviceId:'device'});
 const input=()=>({conversationId:'room',sessionId:'session',connectionId:'replacement_record',operationId:'original-move',audio:'audio',video:'camera',receiveVideo:'incoming-camera',nativeVideoFeedback:true});
 async function fixture(run,{mode,generation=2,callbacks={},outerSequenceOffset=0,holdReady=false,floors={}}={}) {
- const names=['AudioEncoder','AudioDecoder','AudioData','EncodedAudioChunk','VideoEncoder','VideoDecoder','VideoFrame','EncodedVideoChunk'];
+ const names=['AudioEncoder','AudioDecoder','AudioData','EncodedAudioChunk','VideoEncoder','VideoDecoder','VideoFrame','EncodedVideoChunk','document'];
  const originals=names.map(name=>[name,Object.getOwnPropertyDescriptor(globalThis,name)]);
  const decoderOwners=[],encoderOwners=[],audioOwners=[],queuedVideo=[];let holdVideo=false,queuedResolve;
  class Frame {constructor(value){Object.assign(this,value);this.sampleRate=48000;this.numberOfChannels=1;this.numberOfFrames=960;this.displayWidth=640;this.displayHeight=360;}clone(){return new Frame(this);}close(){this.closed=true;}}
@@ -21,7 +22,8 @@ async function fixture(run,{mode,generation=2,callbacks={},outerSequenceOffset=0
  class VideoEncode extends Encoder {constructor(c){super(c);encoderOwners.push(this);}}
  class AudioDecode extends Decoder {constructor(c){super(c);audioOwners.push(this);}}
  class VideoDecode extends Decoder {constructor(c){super(c);decoderOwners.push(this);}decode(chunk){if(!holdVideo)return super.decode(chunk);queuedVideo.push(()=>this.callbacks.output(new Frame({timestamp:chunk.timestamp})));queuedResolve?.();queuedResolve=undefined;}}
- const values=[Encoder,AudioDecode,Frame,Frame,VideoEncode,VideoDecode,Frame,Frame];
+ const stage=stagedVideo({onDraw:source=>assert.ok(source instanceof Frame)});
+ const values=[Encoder,AudioDecode,Frame,Frame,VideoEncode,VideoDecode,Frame,Frame,{...globalThis.document,createElement:stage.createElement}];
  names.forEach((name,i)=>Object.defineProperty(globalThis,name,{configurable:true,value:values[i]}));
  const sent=[],events=new Set(),lifetimes=new Set();let complete=false,reads=0,parameters,reader;
  let releaseReady,markReady;const readyGate=new Promise(resolve=>releaseReady=resolve),readyRequested=new Promise(resolve=>markReady=resolve);
@@ -38,7 +40,10 @@ async function fixture(run,{mode,generation=2,callbacks={},outerSequenceOffset=0
    if(type==='operation.get'){reads++;const value=status();if(mode==='changed-root'&&reads>1)value.record_id='foreign';if(mode==='private'&&value.result)value.result.native_activation.audience={scope:'private-consultation',original_operation:'private-parent'};return [envelope('operation.updated',value,scope),envelope('ack',{},scope)];}
    assert.equal(type,'connection.offer');const phase=payload.replacement_preparation.profile;
    if(phase==='connect-replacement-preparation-v1') {if(mode==='lost-allocation')throw new ConnectError('timeout','allocation response lost');}
-   else {assert.equal(phase,'connect-replacement-ready-v1');assert.equal(payload.replacement_preparation.readiness.audio.decoded_samples,2880);assert.equal(payload.replacement_preparation.readiness.video.decoded_keyframes,1);markReady();if(holdReady)await readyGate;if(mode!=='uncertain')complete=true;}
+   else {assert.equal(phase,'connect-replacement-ready-v1');assert.equal(payload.replacement_preparation.readiness.audio.decoded_samples,2880);assert.equal(payload.replacement_preparation.readiness.video.decoded_keyframes,1);
+    assert.equal(payload.replacement_preparation.readiness.video.painted_frames,1);
+    assert.equal(stage.draws.length,1);assert.equal(stage.readbacks.length,1);assert.equal(stage.surfaces[0].width,0);
+    markReady();if(holdReady)await readyGate;if(mode!=='uncertain')complete=true;}
    const value=status();delete value.result;return [envelope('operation.updated',value,scope),envelope('ack',{},scope)];
   },
   begin(type,payload,scope){sent.push({type,payload:structuredClone(payload),scope:{...scope}});const id='media-request';

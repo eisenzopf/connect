@@ -35,6 +35,7 @@ pub(in super::super) async fn audit(
                 samples,
                 Some(NativeDecodedVideoReadiness {
                     decoded_frames: 1,
+                    painted_frames: u64::from(decoder.outputs),
                     decoded_keyframes: 1,
                 }),
             )

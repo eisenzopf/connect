@@ -1,3 +1,4 @@
+import {stagedVideo} from './fixtures/browser_staged_video.mjs';
 import {OperationWatch} from '../typescript/dist/operation_watch.js';
 import {nativeIdentity,bindNativeStreams,nativeBoundary} from './native_activation_fixture.mjs';
 import {test} from 'node:test';
@@ -27,17 +28,19 @@ function fixture({video=true,beforeReady,status='completed',pendingState='prepar
   if(type==='operation.get'){const failure=statusFailure?.();if(failure)throw failure;}
   const state=committed?status:pendingState;return [envelope('operation.updated',{record_id:'record',operation_id:'move',command_type:'connection.replace',revision:++revision,state,native_replacement_prepared:committed||pendingPrepared,...(type==='operation.get'&&state==='completed'?{result}: {})},sentScope)];
  }};
- return {owner,original,calls,client,video,vi,audio,setCurrent:v=>{current=v;},get attempts(){return attempts;},
-  observe({key=true,at=performance.now(),wrongAudio=false,wrongVideo=false}={}){
+ const stage=stagedVideo();
+ return {owner,original,calls,client,video,vi,audio,stage,setCurrent:v=>{current=v;},get attempts(){return attempts;},
+  observe({key=true,at=performance.now(),wrongAudio=false,wrongVideo=false,canvas=stage,frame={displayWidth:640,displayHeight:360}}={}){
    for(let i=0;i<3;i++)owner.audioDecoded({identity:wrongAudio?{...audio,streamId:'foreign'}:audio,sequence:i,timestamp:i*960,arrived:at,samples:960});
-   if(video)owner.videoDecoded({identity:wrongVideo?{...vi,generation:2}:vi,epoch:'signed-epoch',arrived:at,key,width:640,height:360});
+   if(video)canvas.withDocument(()=>owner.videoDecoded({identity:wrongVideo?{...vi,generation:2}:vi,epoch:'signed-epoch',arrived:at,key,width:640,height:360},frame));
   }, finish:(timeout=200,signal)=>owner.finish(client,performance.now()+(expire?-1:timeout),()=>current,signal)};
 }
 const readyCalls=f=>f.calls.filter(v=>v.type==='connection.offer');
 const temporary=()=>new ConnectError('refused','temporary',{code:503,category:'storage',reason:'storage_unavailable'});
 test('native proof requires actual eligible outputs and preserves immutable original offer/root',async()=>{
  const f=fixture();f.observe();const result=await f.finish();assert.equal(result.state,'completed');assert.equal(f.attempts,1);
- const ready=readyCalls(f)[0];assert.deepEqual(ready.scope,scope);assert.deepEqual(ready.payload.replacement_preparation.readiness,{...challenge,audio:{stream_id:'audio',decoded_samples:2880},video:{stream_id:'receive',decoded_frames:1,decoded_keyframes:1,decoder_startup:'fresh-peer-first-decoded-frame'}});
+ assert.equal(f.stage.draws.length,1);assert.equal(f.stage.readbacks.length,1);assert.equal(f.stage.surfaces[0].width,0);
+ const ready=readyCalls(f)[0];assert.deepEqual(ready.scope,scope);assert.deepEqual(ready.payload.replacement_preparation.readiness,{...challenge,audio:{stream_id:'audio',decoded_samples:2880},video:{stream_id:'receive',decoded_frames:1,painted_frames:1,decoded_keyframes:1,decoder_startup:'fresh-peer-first-decoded-frame'}});
  const original=structuredClone(ready.payload);original.replacement_preparation={profile:'connect-replacement-media-v1',operation_record_id:'record'};assert.deepEqual(original,f.original);
  assert.equal(f.calls.at(-1).type,'operation.get');assert.equal(f.calls.at(-1).scope.connid,'source');
 });
@@ -229,4 +232,33 @@ test('native decoder status wait stops immediately on retirement without replayi
  await assert.rejects(pending,{code:'closed'});
  assert.equal(f.attempts,1);
  assert.equal(f.owner.mayHaveCommitted,true);
+});
+
+for(const [failure,code] of [
+ ['context','unsupported-media-profile'],['missing','unsupported-media-profile'],['dimension','unsupported-media-profile'],
+ ['draw','media'],['tainted','media'],['empty','media'],
+])test(`WebTransport decoder cannot submit private readiness after failed paint: ${failure}`,async()=>{
+ const f=fixture(),canvas=stagedVideo({failure});
+ const pending=f.finish();
+ const frame=failure==='missing'?null:{displayWidth:failure==='dimension'?320:640,displayHeight:360};
+ assert.doesNotThrow(()=>f.observe({canvas,frame}));
+ await assert.rejects(pending,{code});
+ assert.equal(f.attempts,0);assert.equal(f.owner.readinessSubmissionAttempted,false);
+ assert.equal(canvas.surfaces.length,1);assert.equal(canvas.surfaces[0].width,0);
+});
+test('WebTransport requires a new draw on an epoch change and never uses old painted pixels',async()=>{
+ const f=fixture();f.observe();
+ const value={identity:f.vi,epoch:'new-epoch',arrived:performance.now(),width:640,height:360};
+ const frame={displayWidth:640,displayHeight:360};
+ f.setCurrent({audio:f.audio,video:{identity:f.vi,epoch:value.epoch}});
+ f.stage.withDocument(()=>f.owner.videoDecoded({...value,key:false},frame));
+ assert.equal(f.stage.draws.length,1);
+ const pending=f.finish();
+ assert.equal(f.attempts,0);
+ f.stage.withDocument(()=>f.owner.videoDecoded({...value,key:true},frame));
+ await pending;
+ assert.equal(f.stage.draws.length,2);assert.equal(f.stage.draws[1],frame);
+ assert.equal(f.stage.readbacks.length,2);
+ const proof=readyCalls(f)[0].payload.replacement_preparation.readiness.video;
+ assert.equal(proof.painted_frames,1);assert.equal(proof.decoded_frames,2);
 });

@@ -130,7 +130,7 @@ impl NativeReplacementReadiness {
         Ok(b)
     }
     /// Freeze actual non-concealed decoded PCM and, if selected, a decoded
-    /// keyframe on this fresh decoder. Keep this value unchanged on recovery.
+    /// keyframe painted to a private surface on this fresh decoder. Keep this value unchanged on recovery.
     /// The SDK cannot inspect a caller-owned codec: do not use packet counts,
     /// PLC, FEC, negotiation or operation completion as these observations.
     pub fn with_decoded(
@@ -144,12 +144,14 @@ impl NativeReplacementReadiness {
         let video = match (&self.video, video) {
             (None, None) => Value::Null,
             (Some(stream), Some(v))
-                if v.decoded_keyframes > 0
+                if v.painted_frames > 0
+                    && v.painted_frames <= v.decoded_frames
+                    && v.decoded_keyframes > 0
                     && v.decoded_keyframes <= v.decoded_frames
                     && v.decoded_frames <= MAX_INTEGER =>
             {
                 json!({"stream_id":stream.stream_id,"decoded_frames":v.decoded_frames,
-                    "decoded_keyframes":v.decoded_keyframes,"decoder_startup":"fresh-peer-first-decoded-frame"})
+                    "painted_frames":v.painted_frames,"decoded_keyframes":v.decoded_keyframes,"decoder_startup":"fresh-peer-first-decoded-frame"})
             }
             _ => return Err(ClientError::Protocol),
         };
@@ -169,6 +171,9 @@ impl NativeReplacementReadiness {
 /// required; this interface has no browser-counter fallback or inferred count.
 #[derive(Clone, Copy, Debug)]
 pub struct NativeDecodedVideoReadiness {
+    /// Successful full-frame draws on the selected receiver before handover.
+    /// Never count a decoded frame that has not reached the staging surface.
+    pub painted_frames: u64,
     pub decoded_frames: u64,
     pub decoded_keyframes: u64,
 }

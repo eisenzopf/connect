@@ -175,6 +175,7 @@ impl ReadyGate {
                 (Some(expected), Some(video)) => {
                     video.stream_id != *expected
                         || video.decoded_frames == 0
+                        || !(1..=video.decoded_frames).contains(&video.painted_frames)
                         || (self.counted_video_required && video.decoded_keyframes.is_none())
                         || video.decoder_startup != "fresh-peer-first-decoded-frame"
                         || video
@@ -602,9 +603,38 @@ mod decoder_contract_tests {
         let mut v = serde_json::json!({"nonce":"original-challenge","source_generation":1,"target_generation":2,"stream_revision":2,
             "audio":{"stream_id":"original-audio","decoded_samples":160}});
         if video {
-            v["video"] = serde_json::json!({"stream_id":"original-video","decoded_frames":1,"decoded_keyframes":1,"decoder_startup":"fresh-peer-first-decoded-frame"});
+            v["video"] = serde_json::json!({"stream_id":"original-video","decoded_frames":1,"painted_frames":1,"decoded_keyframes":1,"decoder_startup":"fresh-peer-first-decoded-frame"});
         }
         v
+    }
+    #[tokio::test]
+    async fn private_paint_is_challenge_bound_and_frozen_with_the_original_report() {
+        for native in [false, true] {
+            let gate = gate(native, true);
+            let mut original = observation(true);
+            original["video"]["decoded_frames"] = 2.into();
+            let mut omitted = original.clone();
+            omitted["video"]
+                .as_object_mut()
+                .unwrap()
+                .remove("painted_frames");
+            assert!(gate.existing(&omitted).is_err());
+            for count in [0, 3] {
+                let mut bad = original.clone();
+                bad["video"]["painted_frames"] = count.into();
+                assert!(gate.existing(&bad).is_err());
+            }
+            let mut stale = original.clone();
+            stale["nonce"] = "another-challenge".into();
+            assert!(gate.existing(&stale).is_err());
+            assert!(!gate.existing(&original).unwrap());
+            gate.freeze_observation(gate.parse(&original).unwrap())
+                .unwrap();
+            assert!(gate.existing(&original).unwrap());
+            original["video"]["painted_frames"] = 2.into();
+            assert_eq!(gate.existing(&original).unwrap_err().code, "conflict");
+            assert!(!gate.observed(), "history alone cannot grant a cut");
+        }
     }
     #[tokio::test]
     async fn historical_identical_ready_keeps_its_own_request_bound_after_private_expiry_without_new_capture(

@@ -51,8 +51,30 @@ test('public video phase refuses foreign Root binding nonce premature cut and te
 });
 async function fixture(run){
  const f=model(),saved=new Map(),elements=[],tasks=new Set(),pendingResolvers=[];let audioTouches=0,playHook;
- class Stream{constructor(tracks){this.tracks=tracks;}}
- const values={MediaStream:Stream,document:{createElement(kind){assert.equal(kind,'video');const element={muted:false,srcObject:null,pauses:0,cancels:0,next:0,callback:null,play(){playHook?.();return Promise.resolve();},pause(){this.pauses++;},requestVideoFrameCallback(fn){this.callback=fn;return++this.next;},cancelVideoFrameCallback(){this.callback=null;this.cancels++;}};elements.push(element);return element;}}};
+ class Stream{constructor(tracks){this.tracks=tracks;}getVideoTracks(){return this.tracks;}}
+ const stages=[],paints=[];
+ let paintHook,missingContext=false,readback=()=>new Uint8ClampedArray([0,0,0,255]);
+ function stagingSurface(){
+  const surface={width:0,height:0,getContext(kind){
+   assert.equal(kind,'2d');
+   if(missingContext)return null;
+   return {drawImage(source,...args){
+    assert.equal(source,elements[0]);
+    assert.equal(source.srcObject.getVideoTracks()[0],receiver.track);
+    assert.deepEqual([surface.width,surface.height],[640,360]);
+    assert.deepEqual(args,[0,0,640,360]);
+    paintHook?.();
+    paints.push(source);
+   },getImageData(...args){
+    assert.deepEqual(args,[320,180,1,1]);
+    assert.equal(paints.length,1);
+    return {data:readback()};
+   }};
+  }};
+  stages.push(surface);
+  return surface;
+ }
+ const values={MediaStream:Stream,document:{createElement(kind){if(kind==='canvas')return stagingSurface();assert.equal(kind,'video');const element={readyState:2,videoWidth:640,videoHeight:360,muted:false,srcObject:null,pauses:0,cancels:0,next:0,callback:null,play(){playHook?.();return Promise.resolve();},pause(){this.pauses++;},requestVideoFrameCallback(fn){this.callback=fn;return++this.next;},cancelVideoFrameCallback(){this.callback=null;this.cancels++;}};elements.push(element);return element;}}};
  for(const[name,value]of Object.entries(values)){saved.set(name,Object.getOwnPropertyDescriptor(globalThis,name));Object.defineProperty(globalThis,name,{configurable:true,value});}
  for(const name of ['AudioContext','AudioWorkletNode']){saved.set(name,Object.getOwnPropertyDescriptor(globalThis,name));Object.defineProperty(globalThis,name,{configurable:true,get(){audioTouches++;assert.fail('Video-only B observation cannot touch audio');}});}
  const stats={rtp:{id:'inbound',type:'inbound-rtp',kind:'video',ssrc:0,trackIdentifier:'track-2',mid:'2',codecId:'codec',framesDecoded:1,keyFramesDecoded:1},codec:{id:'codec',type:'codec',mimeType:'video/VP8',clockRate:90000,payloadType:96}};
@@ -65,7 +87,7 @@ async function fixture(run){
  const tick=()=>new Promise(resolve=>setImmediate(resolve));
  try{await run({...f,stats,report,elements,abort,budget,track,begin,cut,tasks,calls:()=>calls,
   behavior(value){behavior=value;},pending(){return new Promise(resolve=>pendingResolvers.push(resolve));},
-  onPlay(fn){playHook=fn;},
+  onPlay(fn){playHook=fn;},paints,stages,onPaint(fn){paintHook=fn;},withoutContext(){missingContext=true;},readback(fn){readback=fn;},
   async started(){const until=Date.now()+300;while(!elements[0]?.callback){assert.ok(Date.now()<until);await tick();}},
   frame(n=1,extra={}){const element=elements[0],callback=element.callback;element.callback=null;assert.equal(typeof callback,'function');callback(0,{width:640,height:360,mediaTime:0,presentedFrames:n,...extra});},
  });}finally{
@@ -77,12 +99,13 @@ async function fixture(run){
 }
 test('B readiness needs actual exact receiver output and retains one immutable lease through Activated without audio rerun',()=>fixture(async f=>{
  let reentered;f.onPlay(()=>{reentered=f.begin();});const pending=f.begin();assert.strictEqual(reentered,pending);assert.strictEqual(f.begin(),pending);await f.started();await new Promise(resolve=>setImmediate(resolve));let ready=false;void pending.then(()=>ready=true);
- assert.equal(ready,false,'RTP/codec counters alone are not decoded output');assert.equal(f.elements.length,1);assert.equal(f.elements[0].srcObject.tracks[0],f.transceivers[2].receiver.track);
+ assert.equal(f.paints.length,0);assert.equal(ready,false,'RTP/codec counters alone are not decoded output');assert.equal(f.elements.length,1);assert.equal(f.elements[0].srcObject.tracks[0],f.transceivers[2].receiver.track);
  f.frame();const lease=await pending,marker=lease.readiness;assert.equal(marker.profile,'connect-replacement-public-video-ready-v1');assert.equal(marker.operation_record_id,'record');
- assert.deepEqual(marker.public_video_readiness,{reservation_id:'reservation',source_cut_id:'opaque-source-cut',nonce:'public-nonce',binding:binding(),decoded_frames:1,decoded_keyframes:1,decoder_startup:'fresh-receiver-first-decoded-frame'});
+ assert.deepEqual(marker.public_video_readiness,{reservation_id:'reservation',source_cut_id:'opaque-source-cut',nonce:'public-nonce',binding:binding(),decoded_frames:1,painted_frames:1,decoded_keyframes:1,decoder_startup:'fresh-receiver-first-decoded-frame'});
+ assert.deepEqual(f.paints,[f.elements[0]]);assert.equal(f.stages[0].width,0,'Stage pixels must be released before readiness');
  assert.ok(Object.isFrozen(marker)&&Object.isFrozen(marker.public_video_readiness));assert.strictEqual(f.begin(),pending);
  assert.equal(lease.take(f.cut,f.transceivers[2].receiver.track),undefined);
- f.frame(2);assert.equal(marker.public_video_readiness.decoded_frames,1,'Retained callback high-water cannot rewrite original ready evidence');
+ f.frame(2);assert.equal(f.paints.length,1);assert.equal(marker.public_video_readiness.decoded_frames,1,'Retained callback high-water cannot rewrite original ready evidence');
  f.observe(wire('decoded-ready'));const active=f.observe(wire('activated'));
  assert.equal(lease.take(active,f.transceivers[1].receiver.track),undefined,'A can never substitute for B');
  const late=f.elements[0].callback,output=lease.take(active,f.transceivers[2].receiver.track);assert.equal(output.element,f.elements[0]);assert.equal(output.presentedFloor,2);
@@ -170,4 +193,54 @@ test('B receiver retains output delivered during an incomplete stats read',()=>f
  assert.equal(lease.readiness.public_video_readiness.decoded_frames,1);
  assert.equal(f.calls(),2);
  await lease.release();
+}));
+
+
+for(const [failure,code] of [
+ ['missing canvas context','unsupported-media-profile'],
+ ['draw failure','media'],
+ ['transparent frame','media'],
+ ['short readback','media'],
+ ['tainted canvas','media'],
+ ['abort during paint','cancelled'],
+ ['track changed during paint','protocol'],
+]){
+ test(`private B paint fails closed on ${failure} and releases the staged pixels`,()=>fixture(async f=>{
+  if(failure==='missing canvas context')f.withoutContext();
+  if(failure==='transparent frame')f.readback(()=>new Uint8ClampedArray([255,255,255,0]));
+  if(failure==='short readback')f.readback(()=>new Uint8ClampedArray([255,255,255]));
+  if(failure==='tainted canvas')f.readback(()=>{throw new DOMException('Private stage tainted','SecurityError');});
+  let attempted=false;
+  f.onPaint(()=>{
+   attempted=true;
+   if(failure==='draw failure')throw Error('controlled draw failure');
+   if(failure==='abort during paint')f.abort.abort();
+   if(failure==='track changed during paint')f.elements[0].srcObject.tracks=[f.transceivers[1].receiver.track];
+  });
+  const pending=f.begin();
+  const refused=assert.rejects(pending,{code});
+  await f.started();f.frame();
+  await refused;
+  assert.equal(attempted,failure!=='missing canvas context');
+  assert.equal(f.stages.length,1);
+  assert.equal(f.stages[0].width,0);
+  assert.equal(f.elements[0].srcObject,null);
+  assert.equal(f.elements[0].callback,null);
+  assert.strictEqual(f.begin(),pending,'A failed first paint cannot acquire a fresh decoder');
+ }));
+}
+
+test('B disabled during the post-paint stats read cannot publish its prior proof',()=>fixture(async f=>{
+ let reading,release;
+ const started=new Promise(resolve=>reading=resolve);
+ f.behavior(()=>f.paints.length===0?Promise.resolve(f.report()):new Promise(resolve=>{release=resolve;reading();}));
+ const pending=f.begin();
+ await f.started();f.frame();
+ await Promise.race([started,pending.then(()=>assert.fail('Ready cannot precede its own stats read'))]);
+ assert.equal(f.paints.length,1);assert.equal(f.stages[0].width,0);
+ const refused=assert.rejects(pending,{code:'protocol'});
+ f.transceivers[2].receiver.track.enabled=false;
+ release(f.report());await refused;
+ assert.equal(f.elements[0].srcObject,null);
+ assert.equal(f.elements[0].callback,null);
 }));

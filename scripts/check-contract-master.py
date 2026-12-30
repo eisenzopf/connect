@@ -638,7 +638,8 @@ def graph():
                 old=prior.get(h,{})
                 # Preserve allocated IDs when an earlier section grows.
                 # Source locations below always use the actual heading position.
-                anchors={('contracts/connect-operations.md','Runtime ownership and journal checkpoints'):166,
+                anchors={('contracts/device-replacement.md','What viewers of a moving person see'):1229,
+                         ('contracts/connect-operations.md','Runtime ownership and journal checkpoints'):166,
                          ('contracts/connect-events.md','Returning during reconnect grace'):131,
                          ('contracts/connect-events.md','Who is alone'):29,
                          ('contracts/private-consultation.md','When someone is gone'):103,

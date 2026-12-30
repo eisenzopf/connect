@@ -1,4 +1,5 @@
 import { OperationWatch } from "./operation_watch.js";
+import { ownsVideoTrack, paintPrivateElement } from "./browser_video_paint.js";
 import { BrowserDeadline } from "./browser_deadline.js";
 import { ConnectError } from "./errors.js";
 import type { WebRtcDecodedReadiness } from "./browser_webrtc_replacement.js";
@@ -72,6 +73,7 @@ export async function observeWebRtcDecodedReadiness(
         gain: GainNode | undefined,
         playout: HTMLAudioElement | undefined,
         picture: HTMLVideoElement | undefined,
+        stream: MediaStream | undefined,
         frameCallback: number | undefined,
         stopped = false,
         decoderSinksStopped = false,
@@ -80,6 +82,7 @@ export async function observeWebRtcDecodedReadiness(
         videoAdopted = false,
         sampleCount = 0,
         frameCount = 0,
+        paintedFrames = 0,
         presented = 0,
         failed: Error | undefined;
     // A local wake is retained across an in-flight stats read. It never
@@ -95,6 +98,7 @@ export async function observeWebRtcDecodedReadiness(
             stopped ||
             audio.track.readyState !== "live" ||
             (video && video.track.readyState !== "live") ||
+            (video && picture && (!stream || !ownsVideoTrack(picture, stream, video.track))) ||
             ["closed", "failed"].includes(peer.connectionState)
         )
             throw new ConnectError(
@@ -111,6 +115,7 @@ export async function observeWebRtcDecodedReadiness(
         const originalPicture = picture;
         const elements = [picture, playout];
         picture = undefined;
+        stream = undefined;
         playout = undefined;
         let failure: { error: unknown } | undefined;
         if (originalPicture && frameCallback !== undefined) {
@@ -175,7 +180,8 @@ export async function observeWebRtcDecodedReadiness(
         !videoAdopted && !decoderSinksStopped && !signal.aborted && !failed &&
         !!video && track === video.track && track.readyState === "live" &&
         !["closed", "failed"].includes(peer.connectionState) &&
-        !!picture && Number.isSafeInteger(presented) && presented > 0;
+        !!picture && !!stream && ownsVideoTrack(picture, stream, track) &&
+        paintedFrames > 0 && Number.isSafeInteger(presented) && presented > 0;
     const decoder: WebRtcPreparedDecoder = Object.freeze({
         canTakeVideo,
         takeVideo(track: MediaStreamTrack): WebRtcPreparedVideo | undefined {
@@ -189,6 +195,7 @@ export async function observeWebRtcDecodedReadiness(
             frameCallback = undefined;
             videoAdopted = true;
             picture = undefined;
+            stream = undefined;
             if (audioAdopted) signal.removeEventListener("abort", cancelDecoderSinks);
             return Object.freeze({element, presentedFloor: presented});
         },
@@ -298,17 +305,35 @@ export async function observeWebRtcDecodedReadiness(
                 throw unsupported();
             picture.muted = true;
             picture.playsInline = true;
-            picture.srcObject = new MediaStream([video.track]);
+            const originalStream = new MediaStream([video.track]);
+            stream = originalStream;
+            picture.srcObject = originalStream;
             const originalPicture = picture;
             const decoded: VideoFrameRequestCallback = (_now, metadata) => {
                 if (decoderSinksStopped || videoAdopted || picture !== originalPicture) return;
                 if (
-                    metadata.width > 0 && metadata.height > 0 &&
+                    Number.isSafeInteger(metadata.width) && metadata.width > 0 &&
+                    Number.isSafeInteger(metadata.height) && metadata.height > 0 &&
                     Number.isFinite(metadata.mediaTime) &&
                     Number.isSafeInteger(metadata.presentedFrames) &&
                     metadata.presentedFrames > presented
                 ) {
                     if (!stopped) {
+                        if (!paintedFrames) {
+                            try {
+                                paintPrivateElement(originalPicture, originalStream, video.track, () => {
+                                    if (signal.aborted) throw new ConnectError("cancelled", "Private video paint cancelled");
+                                    check();
+                                    checkRoles();
+                                    budget.remaining();
+                                });
+                                paintedFrames++;
+                            } catch (error) {
+                                failed = error instanceof Error ? error : unsupported();
+                                changed();
+                                return;
+                            }
+                        }
                         frameCount++;
                         if (sampleCount) changed();
                     }
@@ -391,7 +416,7 @@ export async function observeWebRtcDecodedReadiness(
                 sampleCount >= 960 &&
                 decodedAudio >= 960 &&
                 (!video ||
-                    (frameCount > 0 &&
+                    (frameCount > 0 && paintedFrames > 0 &&
                         (decodedKeyframes === null ||
                             (decodedKeyframes > 0 &&
                                 decodedKeyframes <=
@@ -418,6 +443,7 @@ export async function observeWebRtcDecodedReadiness(
                               stream_id: video.id,
                               decoded_frames:
                                   decodedVideo > 0 ? decodedVideo : frameCount,
+                              painted_frames: paintedFrames,
                               decoded_keyframes: decodedKeyframes,
                               decoder_startup:
                                   "fresh-peer-first-decoded-frame" as const,

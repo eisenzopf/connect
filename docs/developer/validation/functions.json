@@ -540,12 +540,12 @@
   }
  },
  "crates/connect-client/src/canonical/native_readiness.rs": {
-  "sha256": "96ba630d343e74ce943aa869421fec64697ad86ca29232d5032e094f2075dc75",
+  "sha256": "53fb7a025b61e8dcc05ee400c124a7469bb20e6391e03cef1141f5ff0091ae9b",
   "sites": {
-   "540": [
+   "545": [
     [
-     540,
-     566,
+     545,
+     571,
      "CanonicalClient::confirm_native_replacement_ready"
     ],
     []
@@ -7594,7 +7594,7 @@
   }
  },
  "crates/connect-service/src/canonical_media/owner_video/public.rs": {
-  "sha256": "f383c1367518a41bd60e37b5ce24dbe11aaa717caf3420ff78c252ccd76d8bb8",
+  "sha256": "527f3656914fc74f1ed23645425fa83d9ab0c6d2e2dba773ecc4e45dc06f55ad",
   "sites": {
    "47": [
     [
@@ -21900,7 +21900,7 @@
   }
  },
  "sdk/typescript/src/browser_media.ts": {
-  "sha256": "85fcc937f0d95c8e1aadc67fc0abc8428fd085ae8eddd44bf8571ce560c36c78",
+  "sha256": "f66f2f38e732b5a76b2fe588743e58cf09cf4ccebe7076489a1e5a57ba0ff1d2",
   "sites": {
    "1797": [
     [
@@ -21913,12 +21913,12 @@
   }
  },
  "sdk/typescript/src/browser_native_readiness.ts": {
-  "sha256": "be4f7ec3d9a58f8faa9dc2a6e4a188f0d1bdf7893466b9703aaf8a15c77648df",
+  "sha256": "5d669a880b779e09a497ffa9ac64ea3924a674c901f5906a33d7aababde6a49e",
   "sites": {
-   "502": [
+   "530": [
     [
-     502,
-     745,
+     530,
+     773,
      "BrowserNativeReadiness.finish"
     ],
     []
@@ -21926,7 +21926,7 @@
   }
  },
  "sdk/typescript/src/browser_sdk.ts": {
-  "sha256": "cdeb8a0ee1787976da890cb08adb9e4a76defafaed5d3e27abc492158a84a812",
+  "sha256": "57af9ad6b0a7e5863e6d6bfe00c8e52f3adcf77e51bec4f63746c05c65f4d993",
   "sites": {
    "323": [
     null,
@@ -22547,7 +22547,7 @@
   }
  },
  "sdk/typescript/src/browser_webrtc_replacement.ts": {
-  "sha256": "e5946d302be055d868f74c85b27e4fd61af4869ff2c72b5bde838d4b7049f0fa",
+  "sha256": "3eebc26daf6635684e7bb0574e2455bed2386927bb3051670e7a95d6ae3b5e96",
   "sites": {
    "150": [
     [
@@ -22581,34 +22581,34 @@
     ],
     []
    ],
-   "422": [
+   "425": [
     [
-     422,
-     443,
+     425,
+     447,
      "BrowserWebRtcReplacement.reservedPrivateReady"
     ],
     []
    ],
-   "444": [
+   "448": [
     [
-     444,
-     453,
+     448,
+     457,
      "BrowserWebRtcReplacement.reservedBridgeReady"
     ],
     []
    ],
-   "493": [
+   "497": [
     [
-     493,
-     514,
+     497,
+     521,
      "BrowserWebRtcReplacement.reservedPublicReady"
     ],
     []
    ],
-   "536": [
+   "543": [
     [
-     536,
-     697,
+     543,
+     706,
      "BrowserWebRtcReplacement.complete"
     ],
     []

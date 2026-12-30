@@ -1,4 +1,4 @@
-import { bridgeClosed, bridgeCanonical, parseWebRtcBridgeOptIn, type WebRtcBridgeOptIn, type WebRtcBridgeReadyMarker } from "./browser_webrtc_public_video_bridge.js";
+import { bridgeClosed, bridgeCanonical, parseWebRtcBridgeOptIn, receiverScope, type WebRtcBridgeOptIn, type WebRtcBridgeReadyMarker } from "./browser_webrtc_public_video_bridge.js";
 import { BrowserClient, rememberAcceptedVideoRelease, type RequestOptions } from "./browser_client.js";
 import { receiptTrackDigest, reserveReceipt } from "./browser_handoff_receipts.js";
 import { BrowserDeadline } from "./browser_deadline.js";
@@ -23,7 +23,6 @@ import type { OperationWatch } from "./operation_watch.js";
 import type { OriginalWebRtcReceiveReservation } from "./browser_webrtc_receive_reservation.js";
 import type { WebRtcPublicVideoReadyMarker } from "./browser_webrtc_public_video_readiness.js";
 import type { WebRtcPublicVideoPhase } from "./browser_webrtc_public_video_phase.js";
-import { receiverScope } from "./browser_webrtc_public_video_bridge.js";
 import { parseReceiverVideoRelease } from "./browser_receiver_video_release.js";
 
 export interface WebRtcReplacementChallenge {
@@ -40,6 +39,7 @@ export interface WebRtcDecodedReadiness {
     readonly video: null | {
         readonly stream_id: string;
         readonly decoded_frames: number;
+        readonly painted_frames: number;
         readonly decoded_keyframes: number | null;
         readonly decoder_startup: "fresh-peer-first-decoded-frame";
     };
@@ -400,6 +400,9 @@ export class BrowserWebRtcReplacement {
             throw protocol("Original public video publication is unproved");
         const marker = this.publicReadyOffer.replacement_preparation;
         if (!jsonObject(marker) || !jsonObject(marker.public_video_readiness) ||
+            !positive(marker.public_video_readiness.painted_frames) ||
+            !positive(marker.public_video_readiness.decoded_frames) ||
+            marker.public_video_readiness.painted_frames > marker.public_video_readiness.decoded_frames ||
             marker.public_video_readiness.source_cut_id !== phase.source_cut_id ||
             canonicalJson(marker.public_video_readiness.binding) !== canonicalJson(phase.binding as unknown as JsonObject))
             throw protocol("Published public video changed the original decoded binding");
@@ -432,6 +435,7 @@ export class BrowserWebRtcReplacement {
             if (audio.length!==1 || !jsonObject(audio[0]) || evidence.audio.stream_id!==audio[0].id || !positive(evidence.audio.decoded_samples) ||
                 preview.length!==1 || !evidence.video || evidence.video.stream_id!==context.reservation.intent.preview_stream_id ||
                 !positive(evidence.video.decoded_frames) || evidence.video.decoder_startup!=="fresh-peer-first-decoded-frame" ||
+                !positive(evidence.video.painted_frames) || evidence.video.painted_frames > evidence.video.decoded_frames ||
                 (evidence.video.decoded_keyframes!==null && (!positive(evidence.video.decoded_keyframes)||evidence.video.decoded_keyframes>evidence.video.decoded_frames)))
                 throw protocol("Private readiness does not name original audio and A preview");
             this.readyOffer={...copy(this.original!),replacement_preparation:{profile:"connect-replacement-ready-v1",operation_record_id:this.root.recordId,
@@ -496,8 +500,11 @@ export class BrowserWebRtcReplacement {
             public_video_readiness:{reservation_id:marker.public_video_readiness.reservation_id,
                 source_cut_id:marker.public_video_readiness.source_cut_id,nonce:marker.public_video_readiness.nonce,
                 binding:{...marker.public_video_readiness.binding},decoded_frames:marker.public_video_readiness.decoded_frames,
+                painted_frames:marker.public_video_readiness.painted_frames,
                 decoded_keyframes:marker.public_video_readiness.decoded_keyframes,decoder_startup:marker.public_video_readiness.decoder_startup}};
         if (!this.readyAttempted || marker.profile!=="connect-replacement-public-video-ready-v1" || marker.operation_record_id!==this.root.recordId ||
+            !positive(marker.public_video_readiness.painted_frames) || !positive(marker.public_video_readiness.decoded_frames) ||
+            marker.public_video_readiness.painted_frames > marker.public_video_readiness.decoded_frames ||
             marker.public_video_readiness.reservation_id!==context.reservation.intent.reservation_id)
             throw protocol("Original public video marker differs");
         if (this.publicReadyOffer) {
@@ -573,6 +580,8 @@ export class BrowserWebRtcReplacement {
                   !evidence.video ||
                   evidence.video.stream_id !== video[0].id ||
                   !positive(evidence.video.decoded_frames) ||
+                  !positive(evidence.video.painted_frames) ||
+                  evidence.video.painted_frames > evidence.video.decoded_frames ||
                   evidence.video.decoder_startup !==
                       "fresh-peer-first-decoded-frame" ||
                   (evidence.video.decoded_keyframes !== null &&

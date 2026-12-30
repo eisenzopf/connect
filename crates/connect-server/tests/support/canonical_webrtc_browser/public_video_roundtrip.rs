@@ -223,6 +223,8 @@ async fn canonical_chromium_public_b_two_session_moves_and_returns_adopt_same_wa
                         let coordination=tokio::time::Instant::now()+Duration::from_millis(750);
                         tokio::time::timeout_at(coordination,probe.capture_entered()).await.expect("actual first signed Ready capture retains originating Readers");
                         let original=probe.captured_ready().expect("actual SAME immutable signed B Ready");
+                        let observation=&original.public_video_readiness;
+                        assert!((1..=observation.decoded_frames).contains(&observation.painted_frames));
                         assert!(probe.ready_present());assert_eq!(probe.readers_released(),Some(false));
                         assert_eq!(probe.observed(),(0,0,0,0),"Ready value alone must not enter phase metadata while originating Readers remain");
                         let capture_until=coordination.min(probe.capture_deadline().unwrap()).min(probe.original_deadline().unwrap());
@@ -305,6 +307,8 @@ async fn canonical_chromium_public_b_two_session_moves_and_returns_adopt_same_wa
             assert_eq!(endpoint,if phase==0 {target_endpoint.clone()}else{original_endpoint.clone()});
             assert_eq!(device,if phase==0 {target.device_id.clone()}else{f.client.device_id.clone()});
             assert_eq!(proof["generation"],phase as u64+2);assert_eq!(proof["readiness"]["video"]["decoder_startup"],"fresh-peer-first-decoded-frame");
+            let private_video = &proof["readiness"]["video"];
+            assert!((1..=private_video["decoded_frames"].as_u64().unwrap()).contains(&private_video["painted_frames"].as_u64().unwrap()));
             assert!(proof["readiness"]["audio"]["decoded_samples"].as_u64().unwrap()>=960);
             assert!(proof["readiness"]["video"]["decoded_keyframes"].is_null() || proof["readiness"]["video"]["decoded_keyframes"].as_u64().unwrap()>0);
             let mut statement=db.prepare("SELECT phase,phase_json FROM native_replacement_public_video_phases WHERE operation_record_id=?1 ORDER BY ordinal").unwrap();
@@ -313,6 +317,8 @@ async fn canonical_chromium_public_b_two_session_moves_and_returns_adopt_same_wa
             let activated:Value=serde_json::from_str(&phases[3].1).unwrap();
             assert_eq!(activated,proof["activated"]);assert_eq!(activated["target_generation"],phase as u64+2);
             assert_eq!(activated["binding"],proof["public_ready"]["public_video_readiness"]["binding"]);
+            let painted=&proof["public_ready"]["public_video_readiness"];
+            assert!((1..=painted["decoded_frames"].as_u64().unwrap()).contains(&painted["painted_frames"].as_u64().unwrap()));
             assert_eq!(activated["source_cut_id"],proof["public_ready"]["public_video_readiness"]["source_cut_id"]);
             assert!(reservations.insert(activated["reservation_id"].as_str().unwrap().to_owned()),"new original Root cannot borrow another Root's B reservation");
             assert_eq!(proof["same_warmed_element"],true);assert_eq!(proof["same_native_receiver"],true);
