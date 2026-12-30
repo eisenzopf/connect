@@ -81,9 +81,14 @@ def check_run(text, revision, tree, expected):
                 for line in lines[3:first]), "Unexpected preamble")
     commands_seen = [line for line in lines if line.startswith("cargo test ")]
     require(commands_seen == [args for _, _, args in expected], "Wrong selector, feature or target")
-    runs = re.split(r"^[ \t]*Running +", text, flags=re.M)[1:]
-    require(len(runs) == len(expected), "Unexpected test program count")
-    for (binary, names, args), run in zip(expected, runs):
+    sections = re.split(r"^cargo test ", text, flags=re.M)[1:]
+    require(len(sections) == len(expected), "Unexpected command count")
+    for (binary, names, args), section in zip(expected, sections):
+        parts = re.split(r"^[ \t]*Running +", section, flags=re.M)
+        require(len(parts) == 2, "Expected one execution per command")
+        build, run = parts
+        require(not re.search(r"^(?:test |error[:\[]|failures:|successes:)", build, re.M),
+                "Unexpected build result for " + binary)
         profile = "release" if "--release" in args.split() else "debug"
         target = "unittests src/lib" if binary == "connect_store" else "tests/" + binary
         require(re.match(re.escape(target) + r"\.rs \((?:[^\n]*/)?" + profile + r"/deps/"

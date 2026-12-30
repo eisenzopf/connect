@@ -39,4 +39,8 @@ class SupplementalTests(unittest.TestCase):
             with self.subTest(extra=extra), self.assertRaises(ValueError):
                 check(data.replace(program, extra + "\n" + program), "source", "tree", expected)
         with self.assertRaises(ValueError):
+            check(data.replace(" Running", "test result: FAILED\n Running"), "source", "tree", expected)
+        with self.assertRaises(ValueError):
+            check(data.replace(" Running", " Running fake\n Running"), "source", "tree", expected)
+        with self.assertRaises(ValueError):
             check(data + data, "source", "tree", expected)
