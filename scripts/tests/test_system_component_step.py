@@ -65,6 +65,55 @@ def run(guest, fixture='/fixture/vp8', ffmpeg='/usr/bin/ffmpeg'):
 
 
 class ComponentStepTests(unittest.TestCase):
+    def test_component_staging_preserves_exclusive_worker_and_storage_directories(self):
+        worker = Path('/workspace/.local') / ('g6-058-' + '1' * 32)
+        control = worker.with_name(worker.name + '-storage-control')
+        env = {'CONNECT_MATRIX_STORAGE_CONTROL': str(control),
+               'CONNECT_MATRIX_STORAGE_TOKEN': 'test-token'}
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            (root / control.name).mkdir()
+            marker = root / control.name / 'config.json'
+            marker.write_bytes(b'original-coordinator-storage')
+            # Include a red run: the coordinator still starts its worker.
+            for ok in (False, True):
+                guest = Guest(receipt(), summary(passed=ok), run=int(not ok))
+
+                def staged(arguments, timeout):
+                    if '--output' in arguments:
+                        archive = Path(arguments[arguments.index('--output') + 1])
+                        local = root / archive.relative_to(worker.parent)
+                        # The real sealer creates missing parents as well.
+                        local.mkdir(parents=True, exist_ok=False)
+                    return guest(arguments, timeout)
+
+                record = step.run_step(REVISION, worker, '/fixture/vp8', '/usr/bin/ffmpeg',
+                                       environment=env, guest=staged, say=lambda *a, **kw: None)
+                self.assertEqual(record['status'], 'passed' if ok else 'failed')
+                seal, read, verify, _ = guest.commands
+                archive = Path(seal[seal.index('--output') + 1])
+                self.assertEqual(archive.parent, worker.parent)
+                self.assertNotIn(archive, (worker, control))
+                self.assertIn(worker.name, archive.name)
+                expected = str(archive / 'receipt.json')
+                self.assertEqual(read, ['cat', expected])
+                self.assertEqual(verify[verify.index('--sealed') + 1], expected)
+                for command in (seal, verify):
+                    for key, value in env.items():
+                        self.assertIn(f'{key}={value}', command)
+                self.assertEqual(marker.read_bytes(), b'original-coordinator-storage')
+                self.assertFalse((root / worker.name).exists())
+            self.assertEqual(len(list(root.glob('system-components-*'))), 2)
+            (root / worker.name).mkdir(parents=True, exist_ok=False)
+
+    def test_staging_cannot_escape_the_guest_run_parent(self):
+        for path in ('/tmp/run', '/workspace/.local', '/workspace/.local/..',
+                     '/workspace/.local/../run', 'relative/run'):
+            guest = Guest(receipt(), summary())
+            record = step.run_step(REVISION, path, '/fixture/vp8', '/usr/bin/ffmpeg', guest=guest)
+            self.assertEqual(record['reason'], 'component-output-outside-run-parent')
+            self.assertEqual(guest.commands, [])
+
     def test_green_step_records_both_digests_and_prints_each_case(self):
         guest = Guest(receipt(), summary())
         record, lines = run(guest)

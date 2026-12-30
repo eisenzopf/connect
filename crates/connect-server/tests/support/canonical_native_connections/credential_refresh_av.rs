@@ -262,9 +262,12 @@ impl Route {
         }
         if let Some(frame) = captured.decoded.as_ref() {
             let result = decoder::decode(frame, Instant::now() + Duration::from_secs(1)).await?;
-            assert!(
-                result.pid > 0 && !result.forced && result.pixels == 384 && result.luma_sum > 0
-            );
+            // Paint consumes the full I420 surface. The independent marker
+            // occupies only the top-left 16 by 16 luma samples.
+            assert!(result.pid > 0 && !result.forced);
+            assert_eq!(result.pixels, 640 * 360 * 3 / 2);
+            assert_eq!(result.painted_frames, 1);
+            assert!((15 * 256..=17 * 256).contains(&result.luma_sum));
         }
         eprintln!(
             "native-credential-refresh phase={} ssrc={} decoded_pcmu_samples={} genuine_vp8_frames={} absent={absent}",
