@@ -506,6 +506,20 @@ class ReviewedConsultationProof(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Stale"):
             check(dict(evidence, sources={path: "0" * 64}))
 
+    def test_settlement_roster_review_never_covers_fresh_or_other_captures(self):
+        check = self.checker["sources_current"]
+        old = self.proof["settled"]["linux"]
+        path = self.checker["_ROSTER"]
+        evidence = dict(old, sources={path: old["sources"][path]})
+        check(evidence)
+        with self.assertRaisesRegex(ValueError, "Stale"):
+            check(evidence, historical=False)
+        for key in ("_LINKED", "_REVOKED", "_BASE", "_SUPPLEMENT"):
+            with self.assertRaisesRegex(ValueError, "Stale"):
+                check(dict(evidence, commit=self.checker[key]))
+        with self.assertRaisesRegex(ValueError, "Stale"):
+            check(dict(evidence, sources={path: "0" * 64}))
+
     def test_reviewed_drift_is_historical_per_revision_file_and_reviewer_only(self):
         check = self.checker["sources_current"]
         prior = self.proof["supplement"]["linux"]

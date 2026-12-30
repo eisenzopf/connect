@@ -1649,7 +1649,7 @@
           "symbol": "recover"
         },
         {
-          "source": "crates/connect-store/src/runtime_membership/snapshots.rs:415",
+          "source": "crates/connect-store/src/runtime_membership/snapshots.rs:418",
           "symbol": "Index::original_epochs"
         },
         {

@@ -69,6 +69,14 @@ _SHADOW = "crates/connect-service/src/session_runtime/shadow_replace.rs"
 _OBSERVATION = "crates/connect-service/src/canonical_media/owner_revocation.rs"
 _FINISH = "crates/connect-service/src/session_runtime/replace/settlement.rs"
 HISTORICAL_HANDOFF = {_LINKED: {_HANDOFF, _BINDING, _SHADOW}, _SETTLED: {_BINDING, _SHADOW, _OBSERVATION, _FINISH}}
+# The original settlement capture predates the signed snapshot replan.
+# Keep its decision evidence only. It cannot demonstrate a fresh read retry.
+_ROSTER = "crates/connect-store/src/runtime_membership/snapshots.rs"
+HISTORICAL_HANDOFF[_SETTLED].add(_ROSTER)
+REVIEWED_DRIFT[_SETTLED, _ROSTER] = (
+    "93056695965410d4c99a001298fbe882af50d81d9a065c31f754c44e9c19d3b6",
+    "review_repairs + review_fuzz", "Classify drift at final roster verification. "
+    "The original capture covers terminal settlement and the remaining member's view.")
 REVIEWED_DRIFT[_SETTLED, _OBSERVATION] = (
     "0e7f6c18053ffca1c0c4593746f6878e08fae7b5e10440d490c52b835d021760",
     "review_fuzz + review_repairs", "Preserve the cancelled native Start join. The native primary has no SIP loss arm or phone authority override.")

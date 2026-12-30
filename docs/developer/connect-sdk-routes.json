@@ -385,7 +385,7 @@
       {
         "layer": "runtime",
         "fn": "runtime_membership::Index::snapshot_sessions",
-        "ref": "crates/connect-store/src/runtime_membership/snapshots.rs:132",
+        "ref": "crates/connect-store/src/runtime_membership/snapshots.rs:135",
         "note": "Use the Conversation reverse index and refuse a suspended or stale generation."
       },
       {

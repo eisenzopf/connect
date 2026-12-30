@@ -1645,7 +1645,7 @@
           ]
         }
       ],
-      "route_sha256": "627fdd38ffcb84f2e339ec8de836dadfb981056edf5bfa9609248c3f9a553a23"
+      "route_sha256": "66dacce3fbf187d4f87efe8d53261513927a49c65a5cb312c95222a49b330c9f"
     },
     "participant.add": {
       "stages": [

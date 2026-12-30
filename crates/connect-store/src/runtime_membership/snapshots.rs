@@ -54,17 +54,20 @@ impl EventRead<'_> {
             }
             let installed = self.index.0.get().ok_or_else(unavailable)?;
             let live = installed.directory.read().map_err(|_| Error::storage())?;
+            // A captured roster changed before publication. Discard the
+            // entire page. The signed reader can replan under its original
+            // lease and deadline after this capture and its reader drop.
             if let Some((cid, size)) = &seen.snapshot {
                 let room = Key::new("conversation", cid, None);
                 if live.dependents.get(&room).map_or(0, BTreeSet::len) != *size {
-                    return Err(unavailable());
+                    return Err(crate::events::admission::changed());
                 }
             }
             for (id, before) in &seen.sessions {
                 if live.suspended.contains_key(id.as_ref())
                     || !same_source(before, live.sessions.get(id))
                 {
-                    return Err(unavailable());
+                    return Err(crate::events::admission::changed());
                 }
             }
             Ok(())

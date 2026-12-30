@@ -18271,36 +18271,36 @@
   }
  },
  "crates/connect-store/src/runtime_membership/snapshots.rs": {
-  "sha256": "287461fae862256a6f215a7d5ccf4f75bf05d74a03e711c41a724e4db8b01942",
+  "sha256": "93056695965410d4c99a001298fbe882af50d81d9a065c31f754c44e9c19d3b6",
   "sites": {
    "48": [
     [
      48,
-     72,
+     75,
      "EventRead<'_>::verify"
     ],
     []
    ],
-   "76": [
+   "79": [
     [
-     76,
-     92,
+     79,
+     95,
      "Index::event_read"
     ],
     []
    ],
-   "96": [
+   "99": [
     [
-     96,
-     128,
+     99,
+     131,
      "Index::observe_event_source"
     ],
     []
    ],
-   "132": [
+   "135": [
     [
-     132,
-     175,
+     135,
+     178,
      "Index::snapshot_sessions"
     ],
     []
