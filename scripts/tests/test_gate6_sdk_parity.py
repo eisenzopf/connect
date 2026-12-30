@@ -19,6 +19,16 @@ def results(failed=()):
 
 
 class Table(unittest.TestCase):
+    def test_clean_wss_call_has_the_observer_to_itself_without_losing_any_case(self):
+        chosen = list(parity.functions())
+        isolated, remaining = runner.execution_batches(chosen, 3)
+        self.assertEqual(len(isolated), 1)
+        self.assertEqual(isolated[0][0], "browser-media-wss")
+        self.assertCountEqual(isolated + remaining, chosen)
+        self.assertEqual(runner.execution_batches(chosen, 1), [chosen])
+        for selection in (isolated, remaining):
+            self.assertEqual(runner.execution_batches(selection, 2), [selection])
+
     def test_the_table_agrees_with_the_contract_and_the_sources(self):
         self.assertEqual(parity.problems(ROOT), [])
 

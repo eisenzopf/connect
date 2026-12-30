@@ -240,6 +240,20 @@ def verify_evidence(directory):
     return len(tests)
 
 
+def execution_batches(chosen, jobs):
+    """Keep the signed WSS audio observer out of concurrent browser workloads.
+
+    The clean-call profile invalidates missed sampling intervals. Preserve
+    the exact inventory and run once with the same packages and thresholds.
+    """
+    if jobs <= 1:
+        return [chosen]
+    measured, remaining = [], []
+    for test in chosen:
+        (measured if test[0] == 'browser-media-wss' else remaining).append(test)
+    return [batch for batch in (measured, remaining) if batch]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check', action='store_true', help='only compare the table with the contract and the sources')
@@ -276,12 +290,13 @@ def main():
     environment.setdefault('CONNECT_GATE6_NODE', shutil.which('node') or 'node')
     chosen = [(key, function) for key, function in parity.functions() if not arguments.lane or key in arguments.lane]
     paths = inventory(programs)
-    with concurrent.futures.ThreadPoolExecutor(arguments.jobs) as pool:
-        jobs = [pool.submit(run_one, programs, paths, environment, output, *test) for test in chosen]
-        results = []
-        for job in concurrent.futures.as_completed(jobs):
-            results.append(job.result())
-            print('passed' if results[-1]['passed'] else 'FAILED', results[-1]['function'], flush=True)
+    results = []
+    for batch in execution_batches(chosen, arguments.jobs):
+        with concurrent.futures.ThreadPoolExecutor(arguments.jobs) as pool:
+            jobs = [pool.submit(run_one, programs, paths, environment, output, *test) for test in batch]
+            for job in concurrent.futures.as_completed(jobs):
+                results.append(job.result())
+                print('passed' if results[-1]['passed'] else 'FAILED', results[-1]['function'], flush=True)
     # A concurrent Cargo build can replace a path without touching our retained inode.
     for name, expected in program_hashes.items():
         if digest(programs[name]) != expected:
