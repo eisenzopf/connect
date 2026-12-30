@@ -48,8 +48,19 @@ impl AudioOwner {
         let mut live = owner.carriers.snapshot(Some(&root.original));
         let target = live.start.clone()?;
         let source = &target.source;
-        let SourceMedia::Native(incumbent) = &source.source else {
-            return None;
+        let incumbent = match &source.source {
+            SourceMedia::Native(active) if root.source.origin.device().is_some() => active,
+            SourceMedia::Installed(active)
+                if root.source.origin.installed().is_some()
+                    && active.target.endpoint_transport
+                        == connect_protocol::provisioning::EndpointTransport::Telephone
+                    && active.target.runtime_connection_id
+                        == root.source.origin.runtime_connection_id()
+                    && active.target.connection.generation == root.source.origin.generation() =>
+            {
+                active
+            }
+            _ => return None,
         };
         let mut existing = std::collections::BTreeMap::new();
         for active in [incumbent.as_ref(), &source.retained] {

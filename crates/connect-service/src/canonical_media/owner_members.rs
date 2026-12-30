@@ -110,7 +110,10 @@ impl NativeMove {
     /// The native pair and a captured, unchanged duplex SIP publisher are
     /// the only eligible endpoints. A held controller is not a port.
     pub(super) fn native_media_member(&self, id: &ConnectionId) -> bool {
-        id == &self.candidate || self.incumbent(id).is_ok() || self.phone(id).is_some()
+        id == &self.candidate
+            || self.incumbent(id).is_ok()
+            || self.source.names_phone(id)
+            || self.phone(id).is_some()
     }
 
     /// Somebody whose own current subscription [`Self::hears`] may confirm.
@@ -122,7 +125,10 @@ impl NativeMove {
 
     /// The moved device or the person it is talking to.
     pub(super) fn incumbent(&self, id: &ConnectionId) -> ControlResult<&Arc<Connection>> {
-        std::iter::once(&self.source)
+        self.source
+            .device()
+            .ok()
+            .into_iter()
             .chain(self.retained.device().ok())
             .find(|c| c.origin.runtime_connection_id() == id.as_str())
             .ok_or(StreamControlError::Authority)
@@ -209,9 +215,9 @@ impl NativeMove {
                 .ok_or(StreamControlError::Authority);
             }
         }
-        let pair = [from, to]
-            .into_iter()
-            .all(|id| id == &self.candidate || self.incumbent(id).is_ok());
+        let pair = [from, to].into_iter().all(|id| {
+            id == &self.candidate || self.incumbent(id).is_ok() || self.source.names_phone(id)
+        });
         let from = Attachment::new(from.as_str()).map_err(denied)?;
         let to = Attachment::new(to.as_str()).map_err(denied)?;
         let track = TrackId::new(kind(medium)).map_err(denied)?;

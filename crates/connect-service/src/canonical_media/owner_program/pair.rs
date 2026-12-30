@@ -159,7 +159,7 @@ impl Pair {
                 Err(denied())
             };
         };
-        let view = root.source.owner_view.get().ok_or_else(denied)?;
+        let view = root.source.view().ok_or_else(denied)?;
         let saved = root.edges.others().saved();
         edges
             .iter()
@@ -543,7 +543,7 @@ impl Pair {
             owner.may_route_source = true;
             let sip = match (&root.sip, entry) {
                 (Some(phone), Some(candidate)) if this == target => Some(phone.stage(
-                    &root.source,
+                    root.source.device()?,
                     sip_installed::Successor::Device(candidate),
                     &owner,
                     edges,

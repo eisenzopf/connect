@@ -169,7 +169,7 @@ impl Next {
         drop(proof);
         let pair = RuntimeController {
             candidate: None,
-            source,
+            source: source.into(),
             retained: scene.retained.clone().into(),
             target: store
                 .endpoint_directory()
@@ -301,7 +301,12 @@ fn a_revoked_device_is_refused_as_the_target_of_a_move() {
 fn a_running_call_a_new_call_and_an_accepted_move_outlive_the_operator_but_not_the_person() {
     let (scene, operator, endpoint) = scene(Some(EndpointTransport::Webrtc), false);
     let store = &scene.f.store;
-    let running = Next::new(&scene, &endpoint).pair.source;
+    let running = Next::new(&scene, &endpoint)
+        .pair
+        .source
+        .device()
+        .unwrap()
+        .clone();
     let target = scene.original.target.as_ref().unwrap();
     let person = member(&scene.f, 0);
     let directory = store.endpoint_directory().unwrap();

@@ -71,6 +71,27 @@ impl Sender {
             && visible(&self.retained.routes).is_some_and(|p| Arc::ptr_eq(&p, &self.remote))
     }
 
+    pub(in crate::canonical_media) fn beside(&self, entry: &Arc<Connection>) -> bool {
+        Arc::ptr_eq(&self.retained, entry)
+    }
+
+    pub(in crate::canonical_media) fn view(&self) -> Option<&Arc<RouteView>> {
+        self.retained.owner_view.get()
+    }
+
+    pub(in crate::canonical_media) fn matches_source(&self, source: &MediaSource) -> bool {
+        let owner = &self.phone.owner;
+        source.conversation == *owner.member.conversation()
+            && source.session == *owner.presence.session()
+            && source.participant == *owner.member.participant()
+            && source.membership_epoch == owner.member.epoch()
+            && self
+                .phone
+                .outgoing
+                .iter()
+                .any(|port| !port.is_retired() && port.matches_source(source))
+    }
+
     pub(in crate::canonical_media) fn principal(&self) -> &AuthenticatedPrincipal {
         &self.source().principal
     }

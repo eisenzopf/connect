@@ -65,7 +65,7 @@ impl crate::Service {
     ) -> NativeMediaRead {
         let runtime = self.canonical_runtime.get().unwrap();
         let plan = runtime.replacer.get().unwrap().native_plan(record).unwrap();
-        let first = &plan.source.origin;
+        let first = plan.source.origin.device().unwrap();
         assert_eq!(first.connection_id(), source);
         assert_eq!(plan.retained.origin.connection_id(), retained);
         assert_ne!(

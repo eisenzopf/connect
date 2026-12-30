@@ -200,7 +200,7 @@ impl NativeMove {
                 if let Ok(kept) = self.retained.device() {
                     established_native::private_rtp::PrivateMove::public_handoff(
                         &runtime,
-                        &self.source,
+                        self.source.device().map_err(|_| Error::forbidden())?,
                         kept,
                     )?;
                 }
@@ -227,23 +227,31 @@ impl NativeMove {
             root: self.clone(),
             phase: HeldPhase::Commit(plan.clone()),
         };
+        let attempt =
+            crate::session_runtime::durable_sink::ExternalAttempt::takeover(&issued.attempt);
+        let route = self
+            .source
+            .route_guard(&preparation.intent().operation_id, &attempt)?;
         let (facts, active) = self
             .when_available(&cancel, || {
-                // This is the actual activated resource. The pending model
-                // binding still has no right to publish.
-                let active = held
-                    .owner(&self.candidate)
-                    .map_err(ParticipantControlError::Media)?
-                    .connection;
-                let facts = runtime.core.capture_staged_replacement_cut_facts(
-                    &plan,
-                    self.deadline,
-                    cancel.clone(),
-                    &held,
-                )?;
-                Ok((facts, active))
+                super::owner_source::with_route(route.as_ref(), |_| {
+                    // This is the actual activated resource. The pending model
+                    // binding still has no right to publish.
+                    let active = held
+                        .owner(&self.candidate)
+                        .map_err(ParticipantControlError::Media)?
+                        .connection;
+                    let facts = runtime.core.capture_staged_replacement_cut_facts(
+                        &plan,
+                        self.deadline,
+                        cancel.clone(),
+                        &held,
+                    )?;
+                    Ok((facts, active))
+                })
             })
             .await?;
+        drop(route);
         let token = tokio::select! {
             _ = self.cancel.cancelled() => return Err(Unprepared::Refused),
             _ = cancel.cancelled() => return Err(Unprepared::Refused),

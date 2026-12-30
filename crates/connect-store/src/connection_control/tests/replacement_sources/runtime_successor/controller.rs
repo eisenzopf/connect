@@ -27,7 +27,7 @@ fn the_next_signed_command_uses_the_installed_successor_and_current_session_with
     drop(proof);
     let mut pair = RuntimeController {
         candidate: None,
-        source: source.clone(),
+        source: source.clone().into(),
         retained: scene.retained.clone().into(),
         target: store
             .endpoint_directory()
@@ -92,11 +92,11 @@ fn the_next_signed_command_uses_the_installed_successor_and_current_session_with
                 let signed = admit(&pair).unwrap();
                 assert!(signed.current());
                 let original = signed.replacement_pair().unwrap();
-                assert!(Arc::ptr_eq(&pair.source, &original.source));
+                assert!(pair.source.same(&original.source));
                 assert!(pair.retained.same(&original.retained));
                 drop(signed);
                 let mut wrong = pair.clone();
-                wrong.retained = pair.source.clone().into();
+                wrong.retained = pair.source.device().unwrap().clone().into();
                 assert!(admit(&wrong).is_err_and(|e| e.code == "forbidden"));
             })
             .unwrap();
@@ -121,10 +121,10 @@ fn the_next_signed_command_uses_the_installed_successor_and_current_session_with
         .is_err());
     drop(signed);
     let incorrect = |pair: &RuntimeController| assert!(admit(pair).is_err());
-    pair.source = scene.source.clone();
+    pair.source = scene.source.clone().into();
     incorrect(&pair);
-    pair.source = source;
-    pair.retained = pair.source.clone().into();
+    pair.source = source.into();
+    pair.retained = pair.source.device().unwrap().clone().into();
     incorrect(&pair);
     pair.retained = scene.retained.clone().into();
     pair.retained_owner = actor.identity_id.clone();
@@ -138,7 +138,10 @@ fn the_next_signed_command_uses_the_installed_successor_and_current_session_with
     assert_eq!(counts, before());
     scene.revoke(credential);
     assert!(!pin.current());
-    assert_eq!(pair.source.runtime_successor_current(), Some(false));
+    assert_eq!(
+        pair.source.device().unwrap().runtime_successor_current(),
+        Some(false)
+    );
     incorrect(&pair);
 }
 
@@ -221,7 +224,7 @@ fn a_called_phone_is_kept_only_as_the_present_person_of_this_very_session() {
     let target = endpoint(&scene.f, vec!["audio".into()], "beside-a-phone");
     let mut pair = RuntimeController {
         candidate: None,
-        source: scene.source.clone(),
+        source: scene.source.clone().into(),
         retained: phone(store, called.clone()),
         target: store
             .endpoint_directory()

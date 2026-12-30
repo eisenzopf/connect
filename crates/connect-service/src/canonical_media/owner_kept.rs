@@ -263,7 +263,11 @@ impl owner_move::NativeMove {
         }
         // The mover may have taken this phone over from somebody. The private
         // invitation that began it is spent: both current directions prove so.
-        let source = self.source.project_beside_phone(source, deadline)?;
+        let source = self
+            .source
+            .device()
+            .map_err(|_| Refusal::forbidden())?
+            .project_beside_phone(source, deadline)?;
         let phone = self.retained.project_phone(retained, &source, deadline)?;
         Ok((source, phone))
     }

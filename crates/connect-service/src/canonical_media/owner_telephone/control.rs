@@ -73,7 +73,7 @@ impl ParticipantReplacementLease for Invocation {
         let id = connect_session_runtime::ConnectionId::new(&ctx.source_runtime_connection_id)
             .map_err(|_| deny())?;
         let role = owner.role_of(&id).ok_or_else(deny)?;
-        let old = active(&pair.source).map_err(|_| deny())?;
+        let old = active(pair.source.device().map_err(|_| deny())?).map_err(|_| deny())?;
         pair.kept_owner().map_err(|_| deny())?;
         if self.phase != scope.phase
             || role.as_ref() != ctx.role

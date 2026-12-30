@@ -191,9 +191,9 @@ pub use peer_authority::{
 mod control_origin;
 pub use control_origin::{ControlBinding, ControlOrigin};
 pub use peer_authority::{
-    RetainedOrigin, RuntimeConnectionCommand, RuntimeController, RuntimeControllerMembership,
-    RuntimeCredentialWitness, RuntimeEndRecord, RuntimeOffer, RuntimeOperationGuard,
-    RuntimeReplacement, RuntimeSessionWitness, RuntimeTarget,
+    MoveOrigin, RetainedOrigin, RuntimeConnectionCommand, RuntimeController,
+    RuntimeControllerMembership, RuntimeCredentialWitness, RuntimeEndRecord, RuntimeOffer,
+    RuntimeOperationGuard, RuntimeReplacement, RuntimeSessionWitness, RuntimeTarget,
 };
 pub use user_delegation::{IssuedUserDelegation, UserAuthorization};
 mod private_provider;

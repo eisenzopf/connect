@@ -435,6 +435,7 @@ fn a_receipt_does_not_grant_target_membership_even_with_a_stale_present_role() {
             .is_ok_and(|v| v.is_some())
     };
     original.target = Some(RuntimeTarget {
+        source_phone: None,
         runtime_connection_id: "target".into(),
         endpoint: "endpoint".into(),
         endpoint_revision: 1,

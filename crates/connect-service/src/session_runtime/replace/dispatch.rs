@@ -2,7 +2,7 @@
 use super::*;
 
 impl ExternalAttempt {
-    pub(super) fn takeover(stamp: &CutAttempt) -> Self {
+    pub(crate) fn takeover(stamp: &CutAttempt) -> Self {
         let original = &stamp.original;
         Self {
             // Unlike the private idempotency key, this exact attempt ID is

@@ -154,6 +154,7 @@ impl PrivateAudio {
                         .is_some_and(|p| !p.lifetime.is_cancelled())
             })
             && root.prepared.get().is_some_and(|p| !p.is_committed())
+            && root.source.current_phone()
             && !root.source.physical_retirement.peer_ended()
             && !root.retained.peer_ended()
     }

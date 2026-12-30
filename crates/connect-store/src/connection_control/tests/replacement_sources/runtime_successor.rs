@@ -105,6 +105,7 @@ impl Scene {
             initiator: owner,
             retained_owner: other,
             target: Some(RuntimeTarget {
+                source_phone: None,
                 endpoint: endpoint.clone(),
                 runtime_connection_id: CORE.into(),
                 endpoint_revision: generation.revision,

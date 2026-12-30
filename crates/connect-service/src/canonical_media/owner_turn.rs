@@ -210,6 +210,16 @@ fn resources(
                 generation: start.pending.generation(),
             });
         }
+        if let Some(line) = held
+            .root
+            .source
+            .phone()
+            .filter(|line| line.connection() == id)
+        {
+            return Ok(FinalResourceOwner::Sip {
+                generation: line.generation,
+            });
+        }
         if let Some(sip) = held.root.phone(id) {
             return Ok(FinalResourceOwner::RetainedSip(sip.phone.clone()));
         }
@@ -254,6 +264,7 @@ impl Prepared {
         // Tries that Core refused only because the new device's packet had
         // grown too old. Each waits for one further packet, and the move's own
         // deadline and its cancellation, awaited first below, end them all.
+        let route = root.source.route_guard(record, attempt)?;
         let mut too_old_rounds = 0_u32;
         loop {
             let claim = tokio::select! {
@@ -307,27 +318,29 @@ impl Prepared {
             // token. A temporary refusal here used to end a ready move.
             let mut entering = Some(token);
             let (result, refused) = metadata_release::recording(|| {
-                let scope = ParticipantReplacementScope {
-                    conversation: &conversation,
-                    session: &session,
-                    principal: root.credential.principal(),
-                    intent: start.pending.intent(),
-                    phase: ReplacementPhase::Commit,
-                    plan: Some(plan.media()),
-                };
-                let current = Current::capture(&held, binding, &bank, &pair, &proofs)?;
-                let authority = held.current(&scope)?;
-                Ok::<_, ParticipantControlError>(runtime.core.try_commit_prepared_managed_cut(
-                    entering.take().ok_or(ParticipantControlError::Authority)?,
-                    FinalControlGrant::Replacement {
-                        authority: &authority,
-                        attempt: binding,
-                        held: &held,
-                        current: &current,
-                        cancellation: &cancel,
-                        deadline: until,
-                    },
-                ))
+                super::owner_source::with_route(route.as_ref(), |proof| {
+                    let scope = ParticipantReplacementScope {
+                        conversation: &conversation,
+                        session: &session,
+                        principal: root.credential.principal(),
+                        intent: start.pending.intent(),
+                        phase: ReplacementPhase::Commit,
+                        plan: Some(plan.media()),
+                    };
+                    let current = Current::capture(&held, binding, &bank, &pair, &proofs, proof)?;
+                    let authority = held.current(&scope)?;
+                    Ok::<_, ParticipantControlError>(runtime.core.try_commit_prepared_managed_cut(
+                        entering.take().ok_or(ParticipantControlError::Authority)?,
+                        FinalControlGrant::Replacement {
+                            authority: &authority,
+                            attempt: binding,
+                            held: &held,
+                            current: &current,
+                            cancellation: &cancel,
+                            deadline: until,
+                        },
+                    ))
+                })
             });
             drop(bank);
             drop(proofs);

@@ -113,7 +113,7 @@ impl Pair {
             return Err(denied());
         }
         let publication = PeerCutPublication::default();
-        let view = root.source.owner_view.get().ok_or_else(denied)?.clone();
+        let view = root.source.view().ok_or_else(denied)?.clone();
         let mut owner = owner_of(&root.candidate)?;
         owner.may_route_source = true;
         let programme = Arc::new(BesidePhone {
@@ -129,7 +129,13 @@ impl Pair {
                 &owner_of,
                 &entry_of,
             )?,
-            sip: phone.stage(&root.source, line, &owner, edges, publication.clone())?,
+            sip: phone.stage(
+                root.source.device()?,
+                line,
+                &owner,
+                edges,
+                publication.clone(),
+            )?,
             publication: publication.clone(),
             view,
             attempt: attempt.clone(),

@@ -97,7 +97,7 @@ async fn exercise(wire_first: bool) {
         command: PeerCommand::Transition(command.clone()),
     };
     let pair = RuntimeController {
-        source: store.held_origin_for_test(SESSION, OLD).unwrap(),
+        source: store.held_origin_for_test(SESSION, OLD).unwrap().into(),
         retained: store.held_origin_for_test(SESSION, REMOTE).unwrap().into(),
         target: store
             .endpoint_directory()

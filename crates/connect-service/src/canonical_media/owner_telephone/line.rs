@@ -17,8 +17,13 @@ pub(crate) struct Line {
     pub(in crate::canonical_media) routes: Arc<Routes>,
     pub(in crate::canonical_media) private: BackRef<Audio>,
     pub(in crate::canonical_media) connection: ConnectionId,
-    pub(super) generation: u64,
-    pub(super) context: Arc<SipDeviceReplacementContext>,
+    pub(in crate::canonical_media) generation: u64,
+    pub(in crate::canonical_media) projection:
+        OnceLock<Arc<connect_store::PeerConnectionProjection>>,
+    pub(super) origin: OnceLock<Arc<connect_store::InstalledTelephoneOrigin>>,
+    pub(in crate::canonical_media) retirement: Arc<crate::canonical_media::PhysicalRetirement>,
+    pub(super) release: tokio::sync::OnceCell<bool>,
+    pub(in crate::canonical_media) context: Arc<SipDeviceReplacementContext>,
     pub(super) attachment: AttachmentId,
     pub(super) slot: SlotRef,
     pub(super) issued: u64,
@@ -31,6 +36,7 @@ pub(crate) struct Line {
     // A latched acknowledgement, independent of audio and signalling permissions.
     pub(super) tone_start: CancellationToken,
     pub(super) endpoint: Arc<VerifiedEndpoint>,
+    pub(in crate::canonical_media) codec: rvoip_core::capability::CodecInfo,
     pub(super) membership: Arc<RuntimeControllerMembership>,
     pub(super) host: BackRef<crate::canonical_runtime::Runtime>,
 }
@@ -170,6 +176,48 @@ impl Line {
             self.endpoint.clone(),
         )
     }
+    pub(in crate::canonical_media) fn in_slot(&self, slot: SlotRef, generation: u64) -> bool {
+        self.slot == slot && self.active.get() == Some(&generation)
+    }
+
+    /// The receipt comes only from SessionRuntime::published_telephones.
+    /// Pin the same provenance for the controller, target and cut. The
+    /// credential and endpoint are live vetoes, never cached permissions.
+    pub(in crate::canonical_media) fn takeback_origin(
+        &self,
+        store: &connect_store::Store,
+        p: &crate::session_runtime::publications::PublishedTelephone,
+        account: &crate::telephone_replacement::account::Account,
+    ) -> connect_protocol::Result<Arc<connect_store::InstalledTelephoneOrigin>> {
+        let deny = connect_protocol::Error::forbidden;
+        if self.origin.get().is_none() {
+            let value = self.signal_origin(
+                store,
+                &p.conversation,
+                &p.identity,
+                &p.target,
+                &account.route.credential_id,
+            )?;
+            let _ = self.origin.set(value);
+        }
+        let origin = self.origin.get().ok_or_else(deny)?;
+        let f = origin.facts();
+        if !origin.current()
+            || !self.current()
+            || f.route_credential_id != account.route.credential_id
+            || f.connection_id != p.target.connection_id
+            || f.generation != p.target.generation
+            || f.session_id != p.target.session_id
+            || f.participant_id != p.target.participant_id
+            || f.membership_epoch != p.target.membership_epoch
+            || f.conversation_id != p.conversation
+            || f.identity_id != p.identity.as_ref()
+        {
+            return Err(deny());
+        }
+        Ok(origin.clone())
+    }
+
     pub(crate) fn connection(&self) -> &ConnectionId {
         &self.connection
     }
@@ -190,7 +238,7 @@ impl Line {
     pub(crate) fn tone_start(&self) -> CancellationToken {
         self.tone_start.clone()
     }
-    pub(super) async fn withdrawn(&self) {
+    pub(in crate::canonical_media) async fn withdrawn(&self) {
         tokio::select! {
             _=self.retired()=>{},
             _=self.membership.telephone_role_changed()=>{},
@@ -273,6 +321,23 @@ impl Line {
     /// an adapter acknowledgement.
     pub(crate) async fn end(&self) -> bool {
         self.retire();
+        *self.release.get_or_init(|| self.join_end()).await
+    }
+
+    pub(in crate::canonical_media) async fn confirmed_absent(&self) -> bool {
+        matches!(
+            self.context.route_ended().await,
+            rvoip_sip::SipReplacementRouteEnd::Released
+        ) && self.context.confirmed_bye()
+            && !self
+                .context
+                .route_attached(&self.connection, self.generation)
+    }
+
+    async fn join_end(&self) -> bool {
+        if let Some(host) = self.host.upgrade() {
+            self.retirement.before_detach(&host.stop).await;
+        }
         if let (Some(owner), Some(&active)) = (self.session.upgrade(), self.active.get()) {
             if owner
                 .project_disconnect(self.slot, &self.attachment, active)
@@ -313,6 +378,11 @@ impl Line {
                 return joined;
             }
         }
-        false
+        // Core can already have retired this exact route during a
+        // replacement. A vanished lookup alone is never confirmation.
+        matches!(
+            self.context.route_ended().await,
+            rvoip_sip::SipReplacementRouteEnd::Released
+        )
     }
 }

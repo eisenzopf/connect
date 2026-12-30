@@ -16,6 +16,7 @@ enum Adapter<'a> {
     Native {
         invocation: &'a Invocation,
         start: &'a Start,
+        source: Option<&'a SipCurrentMediaRoute<'a>>,
     },
     Telephone {
         invocation: &'a Commit,
@@ -41,8 +42,22 @@ impl<'a> Current<'a> {
         resources: &'a FinalResourceBank,
         pair: &'a Pair,
         proofs: &'a [NativeMediaRead],
+        source: Option<&'a SipCurrentMediaRoute<'a>>,
     ) -> ControlResult<Self> {
         let start = &invocation.started()?.start;
+        match (invocation.root.source.phone(), source) {
+            (Some(line), Some(proof))
+                if proof.is_current()
+                    && proof.scope().attempt_binding()
+                        == (attempt.record, attempt.attempt_id, attempt.effect_id)
+                    && proof.scope().role()
+                        == rvoip_sip::adapter::SipManagedRouteRole::ReplacementSource
+                    && proof.scope().connection() == line.connection()
+                    && proof.scope().generation() == line.generation
+                    && proof.codec() == &line.codec => {}
+            (None, None) => {}
+            _ => return Err(StreamControlError::Authority),
+        }
         if attempt.record != start.record
             || !matches!(invocation.phase, HeldPhase::Commit(_))
             || !pair.pending()
@@ -54,6 +69,8 @@ impl<'a> Current<'a> {
         for id in resources.connections() {
             let principal = if id == &invocation.root.candidate {
                 start.principal.clone()
+            } else if invocation.root.source.names_phone(id) {
+                invocation.root.source.principal.clone()
             } else if let Some(sip) = invocation.root.phone(id) {
                 sip.phone.principal.clone()
             } else {
@@ -69,7 +86,11 @@ impl<'a> Current<'a> {
             .ok_or(StreamControlError::Authority)?
             .cancellation();
         Ok(Self {
-            adapter: Adapter::Native { invocation, start },
+            adapter: Adapter::Native {
+                invocation,
+                start,
+                source,
+            },
             attempt,
             resources,
             pair,
@@ -121,14 +142,14 @@ impl<'a> Current<'a> {
     fn sip(&self) -> Option<&'a SipCurrentMediaRoute<'a>> {
         match self.adapter {
             Adapter::Telephone { route, .. } => Some(route),
-            _ => None,
+            Adapter::Native { source, .. } => source,
         }
     }
     fn current(&self, attempt: ManagedAttemptBinding<'_>) -> bool {
         let (root, observer) = match self.adapter {
-            Adapter::Native { invocation, start } => {
-                (&invocation.root, start.target.presence_role == "observer")
-            }
+            Adapter::Native {
+                invocation, start, ..
+            } => (&invocation.root, start.target.presence_role == "observer"),
             Adapter::Telephone { invocation, route } => {
                 let now = chrono::Utc::now();
                 return attempt.record == self.attempt.record
@@ -167,6 +188,8 @@ impl<'a> Current<'a> {
             && self.proofs.iter().all(NativeMediaRead::current)
             && (if observer { !root.publishes_video() } else { root.mover_heard() })
             && root.video_selected()
+            && self.sip().is_none_or(SipCurrentMediaRoute::is_current)
+            && root.source.current_phone()
             && !root.source.physical_retirement.peer_ended()
             && !root.retained.peer_ended()
             && root.allocated.get().is_some_and(|target| {
@@ -226,7 +249,9 @@ impl ReplacementFinalCurrent for Current<'_> {
     ) -> bool {
         self.current(attempt)
             && match self.adapter {
-                Adapter::Native { invocation, start } => invocation.matches_role(scope, start),
+                Adapter::Native {
+                    invocation, start, ..
+                } => invocation.matches_role(scope, start),
                 Adapter::Telephone { invocation, .. } => invocation.matches_role(scope),
             }
     }
@@ -301,7 +326,8 @@ impl ReplacementFinalCurrent for Current<'_> {
                         // The installed SIP route principal and logical
                         // participant are deliberately distinct.
                         Adapter::Native { invocation, .. }
-                            if invocation.root.phone(&source.connection).is_some() =>
+                            if invocation.root.phone(&source.connection).is_some()
+                                || invocation.root.source.names_phone(&source.connection) =>
                         {
                             source.medium == Medium::Audio
                                 && self

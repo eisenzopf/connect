@@ -189,6 +189,7 @@ impl NativeMove {
         let controller = self.controller.clone();
         let membership = self.membership.clone();
         let private = self.private.as_ref().map(|p| p.grant.clone());
+        let old_phone = self.source.phone().cloned();
         let endpoint = self.endpoint.clone();
         let allocated = self.watch.allocation.clone();
         let done = self.watch.done.clone();
@@ -238,6 +239,13 @@ impl NativeMove {
                     _ = withdrawn(&controller) => Loss::Withdrawn,
                     _ = membership.invalidated() => Loss::Withdrawn,
                     _ = private_loss => Loss::Withdrawn,
+                    _ = async {
+                        if let Some(phone) = old_phone {
+                            phone.withdrawn().await;
+                        } else {
+                            std::future::pending::<()>().await;
+                        }
+                    } => Loss::Refused,
                     loss = target => loss,
                     _ = candidate.cancelled() => Loss::Refused,
                 }

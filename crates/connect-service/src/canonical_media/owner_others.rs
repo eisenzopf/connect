@@ -210,7 +210,7 @@ impl NativeMove {
             EndpointTransport::Webrtc => false,
             _ => return false,
         };
-        self.private.is_none()
+        self.source.phone().is_none() && self.private.is_none()
             // Beside a called phone only sound comes along, and only native.
             && (self.sip.is_none()
                 || (self.retained.is_phone() && native && self.video.is_none()))
@@ -239,7 +239,8 @@ impl NativeMove {
     /// because somebody may begin to listen or to speak while it rings.
     pub(super) fn phone_moves_alone(&self, runtime: &Runtime) -> Result<()> {
         use connect_protocol::provisioning::EndpointTransport;
-        if self.endpoint.transport != EndpointTransport::Telephone {
+        if self.source.phone().is_none() && self.endpoint.transport != EndpointTransport::Telephone
+        {
             return Ok(());
         }
         let owner = runtime.session_owner.get().ok_or_else(Error::forbidden)?;
@@ -884,7 +885,7 @@ impl NativeMove {
                 let mut wake = NativeRecoveryWait::default();
                 let read = wake.recording(|| {
                     runtime.media.store.try_prepared_successor_read(
-                        &self.source.origin,
+                        self.source.origin.device().ok_or_else(Error::forbidden)?,
                         target,
                         source,
                     )

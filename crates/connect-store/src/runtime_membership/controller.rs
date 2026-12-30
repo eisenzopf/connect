@@ -16,7 +16,16 @@ pub struct RuntimeControllerMembership {
     /// Both outlive the Session revision that this very move publishes.
     parties: [Arc<Presence>; 2],
     telephone: Option<[Endpoint; 2]>,
+    telephone_move: Option<TelephoneMove>,
     retained_native: Option<(std::sync::Weak<crate::NativeMediaOrigin>, Endpoint)>,
+}
+
+/// What the original move could install. No reference to the retired
+/// device, its credential or the old operator grant survives on the line.
+struct TelephoneMove {
+    endpoint: std::sync::Weak<crate::VerifiedEndpoint>,
+    predecessor_generation: u64,
+    retained: String,
 }
 
 struct Endpoint {
@@ -89,6 +98,21 @@ impl Index {
                 pair.retained.membership_epoch(),
                 &pair.retained_owner,
             )?;
+            let parties = [
+                source.presence(session, local_role),
+                retained.presence(session, remote_role),
+            ];
+            // A moved line belongs to two specific physical appearances, in
+            // this order. The earlier move itself advanced Session generation.
+            if let Some(phone) = pair.source.installed() {
+                let line = phone.move_membership();
+                if !line.telephone_present()
+                    || !Arc::ptr_eq(&parties[0], &line.parties[0])
+                    || !Arc::ptr_eq(&parties[1], &line.parties[1])
+                {
+                    return Err(Error::forbidden());
+                }
+            }
             let telephone = (pair.target.transport == EndpointTransport::Telephone).then(|| {
                 [
                     source.line_endpoint(session, local_role),
@@ -98,10 +122,7 @@ impl Index {
             Ok(RuntimeControllerMembership {
                 generation: session.generation.clone(),
                 view: session.view.clone(),
-                parties: [
-                    source.presence(session, local_role),
-                    retained.presence(session, remote_role),
-                ],
+                parties,
                 retained_native: matches!(
                     pair.target.transport,
                     EndpointTransport::Quic | EndpointTransport::Webtransport
@@ -113,6 +134,11 @@ impl Index {
                         Arc::downgrade(origin),
                         retained.line_endpoint(session, remote_role),
                     )
+                }),
+                telephone_move: telephone.as_ref().map(|_| TelephoneMove {
+                    endpoint: Arc::downgrade(&pair.target),
+                    predecessor_generation: pair.source.generation(),
+                    retained: pair.retained.connection_id().to_owned(),
                 }),
                 telephone,
             })
@@ -161,6 +187,19 @@ impl RuntimeControllerMembership {
                     && end.physical.active()
                     && (!publishing || (end.sender && end.role.current()))
             })
+    }
+
+    pub(crate) fn matches_telephone_move(
+        &self,
+        endpoint: &Arc<crate::VerifiedEndpoint>,
+        generation: u64,
+        retained: &str,
+    ) -> bool {
+        self.telephone_move.as_ref().is_some_and(|issued| {
+            issued.endpoint.as_ptr() == Arc::as_ptr(endpoint)
+                && issued.predecessor_generation.checked_add(1) == Some(generation)
+                && issued.retained == retained
+        })
     }
 
     /// A physical observation can veto a line. It grants no packet rights.

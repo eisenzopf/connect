@@ -150,22 +150,33 @@ async fn tone(host: &Host, call: &mut Call, id: &str) -> Result<(), String> {
         .send_native_dtmf(scope.clone(), "5", 100, "info")
         .await
         .map_err(failed("send"))?;
-    let mut http = CanonicalHttpClient::open(host.http_config(&call.remote_config.credential))
-        .await
-        .unwrap();
-    let until = Instant::now() + Duration::from_secs(5);
-    while !terminal(&state_of(&current)) && Instant::now() < until {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        current = http
-            .operation_get(
-                id,
-                CommandScope {
-                    operation_id: None,
-                    ..scope.clone()
-                },
-            )
+    if !terminal(&state_of(&current)) {
+        let progress = host.server().store.signal_progress_for_test();
+        let mut http = CanonicalHttpClient::open(host.http_config(&call.remote_config.credential))
             .await
-            .map_err(failed("status"))?;
+            .unwrap();
+        // Capture the writer generation before each authorized read. An
+        // unrelated commit can wake us but cannot decide this tone's outcome.
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            let before = progress.generation();
+            current = http
+                .operation_get(
+                    id,
+                    CommandScope {
+                        operation_id: None,
+                        ..scope.clone()
+                    },
+                )
+                .await
+                .map_err(failed("status"))?;
+            if terminal(&state_of(&current)) {
+                break;
+            }
+            tokio::time::timeout_at(until, progress.after(before))
+                .await
+                .map_err(|_| format!("tone {id} did not settle: {}", shown(&current)))?;
+        }
     }
     if state_of(&current) == "completed" {
         Ok(())
@@ -333,14 +344,21 @@ impl<'a> PrivateVoice<'a> {
     }
 }
 
-/// The owner takes the call from `phone` onto a new device.
-async fn take_back(
-    host: &Host,
-    transfer: &mut Transfer,
-    call: &mut Call,
-    phone: &str,
-    line: &Phone,
-) -> Result<(), String> {
+enum ReturnStep {
+    Confirm,
+    Cancel,
+    LosePhone,
+}
+
+/// Drive the same signed replacement up to the last point before readiness.
+async fn take_back(m: &mut Moved, step: ReturnStep) -> Result<(), String> {
+    let host = &m.host;
+    let transfer = &mut m.transfer;
+    let call = &mut m.call;
+    let phone = m.phone.as_str();
+    let line = &m.route.phone;
+    let invites = line.invites.lock().unwrap().clone();
+    assert_eq!(invites.len(), 1);
     let (config, endpoint) = host.device(
         &host.owner.identity_id,
         "taking-back",
@@ -388,6 +406,59 @@ async fn take_back(
         state_of(&controller.status(&command).await.unwrap()),
         "preparing"
     );
+    if !matches!(step, ReturnStep::Confirm) {
+        let expected = match step {
+            ReturnStep::Cancel => {
+                controller
+                    .http
+                    .request_value(
+                        "operation.cancel",
+                        json!({"operation_id":command.operation_id}),
+                        CommandScope {
+                            connection_id: command.connection_id.clone(),
+                            operation_id: Some("cancel-take-back".into()),
+                            ..source_scope(&call.cid)
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .ack()
+                    .unwrap();
+                "cancelled"
+            }
+            ReturnStep::LosePhone => {
+                line.hang_up().await;
+                "failed"
+            }
+            ReturnStep::Confirm => unreachable!(),
+        };
+        let done = wait_terminal(controller, &command).await;
+        assert_eq!(done.record_id, root.record_id);
+        assert_eq!(state_of(&done), expected, "{done:?}");
+        assert!(done.result.is_none());
+        let late = target.confirm_ready().await;
+        if let Ok(record) = late {
+            assert_eq!(record.record_id, done.record_id);
+            assert_eq!(state_of(&record), expected);
+        }
+        assert!(
+            !connection_state(&transfer.reader, &call.cid, &target.connection_id())
+                .await
+                .is_some_and(|(state, _)| state == "ready")
+        );
+        if matches!(step, ReturnStep::Cancel) {
+            assert_eq!(
+                connection_state(&transfer.reader, &call.cid, phone).await,
+                Some(("ready".into(), 2))
+            );
+            assert!(phone_hears(&mut call.remote, line).await > 30);
+            assert!(hears_phone(line, &mut call.remote).await > 30);
+            assert!(!line.received(Method::Bye));
+        }
+        assert_eq!(*line.invites.lock().unwrap(), invites);
+        let _ = target.client.shutdown().await;
+        return Ok(());
+    }
     let done = {
         let deciding = async {
             target.confirm_ready().await.map_err(failed("readiness"))?;
@@ -422,6 +493,8 @@ async fn take_back(
             "{id}"
         );
     }
+    both_heard(&mut call.remote, &mut returned, "after return").await;
+    host.revoke(&m.route.route_token).await;
     let replay = controller
         .http
         .transition(command)
@@ -430,10 +503,22 @@ async fn take_back(
     assert_eq!(replay.record_id, done.record_id);
     assert_eq!(state_of(&replay), "completed");
     assert_eq!(replay.result, done.result);
-    assert!(hears(&mut call.remote, &mut returned).await);
-    assert!(hears(&mut returned, &mut call.remote).await);
-    assert_eq!(line.calls(), 1, "replay redialed the original phone");
-    assert_eq!(line.count(Method::Bye), 1, "the old phone was ended twice");
+    both_heard(
+        &mut call.remote,
+        &mut returned,
+        "after route revocation and replay",
+    )
+    .await;
+    assert_eq!(
+        *line.invites.lock().unwrap(),
+        invites,
+        "replay redialed the original phone"
+    );
+    assert_eq!(
+        *line.bye_calls.lock().unwrap(),
+        invites,
+        "expected exactly one BYE on the original dialog"
+    );
     let _ = returned.client.shutdown().await;
     Ok(())
 }
@@ -442,14 +527,23 @@ async fn take_back(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn taking_back_a_moved_phone_keeps_duplex_until_confirmation_and_does_not_redial() {
     let mut m = Moved::new().await;
-    let result = take_back(
-        &m.host,
-        &mut m.transfer,
-        &mut m.call,
-        &m.phone,
-        &m.route.phone,
-    )
-    .await;
+    let result = take_back(&mut m, ReturnStep::Confirm).await;
+    m.finish().await;
+    assert_eq!(result, Ok(()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn taking_back_a_moved_phone_cancel_before_confirmation_keeps_the_original_line() {
+    let mut m = Moved::new().await;
+    let result = take_back(&mut m, ReturnStep::Cancel).await;
+    m.finish().await;
+    assert_eq!(result, Ok(()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn taking_back_a_moved_phone_hangup_before_confirmation_cannot_revive_the_call() {
+    let mut m = Moved::new().await;
+    let result = take_back(&mut m, ReturnStep::LosePhone).await;
     m.finish().await;
     assert_eq!(result, Ok(()));
 }
@@ -954,14 +1048,7 @@ async fn a_private_consultation_and_taking_the_call_back_work_after_it_moved_to_
             )
             .await
         } else {
-            take_back(
-                &m.host,
-                &mut m.transfer,
-                &mut m.call,
-                &m.phone,
-                &m.route.phone,
-            )
-            .await
+            take_back(&mut m, ReturnStep::Confirm).await
         };
         observe(&format!("{case} after the move"), format!("{result:?}"));
         results.push((case, result));

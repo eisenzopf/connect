@@ -2,7 +2,8 @@
 //! Its custody is the live line: the original pair of members, the route's
 //! credential and the verified endpoint. Losing any one of them ends it. The
 //! names below only select current rows and grant nothing on their own. This
-//! origin serves named signals only and is never a media or publication origin.
+//! origin can also identify the predecessor of a move back to a device. It
+//! never grants media, publication or the right to dial.
 use super::*;
 use crate::transitions::native_replacements::{ProjectionPurpose, TelephoneRoute};
 use crate::{
@@ -60,6 +61,65 @@ impl InstalledTelephoneOrigin {
             && self.membership.telephone_present()
             && self.credential.current()
             && !self.endpoint.withdrawn()
+    }
+    pub(crate) fn move_endpoint(&self) -> &VerifiedEndpoint {
+        &self.endpoint
+    }
+    pub(crate) fn move_membership(&self) -> &RuntimeControllerMembership {
+        &self.membership
+    }
+    /// A mounted move reads the independent outbound account from the
+    /// installed directory. Never open a second authority interval for it.
+    pub(crate) fn move_authority(
+        &self,
+        store: &Store,
+        tenant: &str,
+        identity: &str,
+        retained: &str,
+        retained_connection: &str,
+    ) -> Result<&RuntimeCredentialWitness> {
+        let owner = store.require_runtime_owner()?;
+        let f = &self.facts;
+        let e = &self.endpoint;
+        if self.owner.as_ptr() != Arc::as_ptr(&owner)
+            || f.record_id.is_empty()
+            || f.sip_call_id.is_empty()
+            || f.runtime_connection_id.is_empty()
+            || !self
+                .membership
+                .matches_telephone_move(e, f.generation, retained_connection)
+            || f.identity_id != identity
+            || e.tenant != tenant
+            || e.transport != connect_protocol::provisioning::EndpointTransport::Telephone
+            || e.secret_ref.is_none()
+            || !self.credential.current_in(store)
+            || !store.endpoint_directory()?.current(e)
+            || crate::runtime_membership::topology::withdrawn(
+                &owner,
+                &f.connection_id,
+                f.generation,
+            )?
+        {
+            return Err(Error::forbidden());
+        }
+        let mounted = owner.session_writer.get().ok_or_else(Error::forbidden)?;
+        let (route, pin) = mounted
+            .direct
+            .session_caller(store, &f.route_credential_id)?;
+        let actor = &route.actor;
+        actor.require("sip_dial")?;
+        actor.require("stream.subscribe")?;
+        if route.tenant_id != tenant
+            || actor.identity_id != e.route_owner
+            || actor.credential_id != f.route_credential_id
+            || !actor.permits_recipient(identity)
+            || !actor.permits_recipient(retained)
+            || !pin.current_in(store)
+            || !self.current()
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(&self.credential)
     }
     fn route(&self) -> Result<TelephoneRoute<'_>> {
         let (f, e) = (&self.facts, &self.endpoint);

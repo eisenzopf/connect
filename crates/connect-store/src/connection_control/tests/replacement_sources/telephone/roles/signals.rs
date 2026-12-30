@@ -94,6 +94,64 @@ fn a_moved_phone_exchanges_named_signals_with_the_other_member() {
     }
 }
 
+/// Controller admission sees the moved phone and its pair in the mounted
+/// runtime. This is an authority check only, not a claim of physical cutover.
+#[test]
+fn taking_back_a_moved_phone_requires_its_exact_pair_and_live_route() {
+    let p = Phone::new();
+    let store = &p.f.store;
+    let installed = p.install(p.facts()).unwrap();
+    let source = crate::MoveOrigin::Installed(installed.clone());
+    assert!(source.same(&source.clone()));
+    assert!(!source.same(&crate::MoveOrigin::Installed(p.install(p.facts()).unwrap())));
+    let id = endpoint(&p.f, vec!["audio".into()], "takeback");
+    let actor = store.revalidate(&key(&p.f)).unwrap();
+    let target = store.endpoint_directory().unwrap().verified(&id).unwrap();
+    let pair = RuntimeController {
+        source,
+        retained: p.sources[1].clone().into(),
+        tenant: target.tenant.clone(),
+        durable_keys: (1, 2),
+        initiator: actor.identity_id.clone(),
+        retained_owner: store.revalidate(&p.f.keys[1]).unwrap().identity_id,
+        candidate: None,
+        target,
+    };
+    let command = TransitionCommand {
+        operation_id: "move-from-phone".into(),
+        conversation_id: p.f.cid.clone(),
+        session_id: pair.source.session_id().into(),
+        connection_id: Some(pair.source.connection_id().into()),
+        expected_revision: view(&p.f).topology_revision,
+        intent: TransitionIntent::Replace {
+            endpoint_id: Some(id),
+            candidate_connid: None,
+            retained_connid: pair.retained.connection_id().into(),
+            video: None,
+        },
+        payload_extensions: Default::default(),
+    };
+    let mut wrong = pair.clone();
+    let mut facts = p.facts();
+    facts.membership_epoch += 1;
+    wrong.source = crate::MoveOrigin::Installed(p.install(facts).unwrap());
+    let mut stale = pair.clone();
+    let mut facts = p.facts();
+    facts.generation += 1;
+    stale.source = crate::MoveOrigin::Installed(p.install(facts).unwrap());
+    let check = |pair| store.runtime_controller_membership(&actor, &command, pair);
+    {
+        let _held = store.connection().unwrap();
+        assert!(check(&pair).unwrap().current());
+        refused(check(&wrong));
+        refused(check(&stale));
+    }
+    let admin = store.revalidate(&p.f.admin).unwrap();
+    store.revoke(&admin, &p.route).unwrap();
+    assert!(!installed.current());
+    refused(check(&pair));
+}
+
 /// The names in an origin select rows. They never lend one member's phone to
 /// another, or a phone in one Session to a sender in a different one.
 #[test]

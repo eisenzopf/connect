@@ -57,12 +57,7 @@ impl Start {
     pub(super) fn owners(&self) -> ControlResult<(MediaOwner, MediaOwner)> {
         let root = self.root.upgrade().ok_or(StreamControlError::Authority)?;
         root.current().map_err(denied)?;
-        let source = &root.source;
-        let old = source.owner(&source.original_view, &source.principal, false)?;
-        let old = source
-            .activation()?
-            .ok_or(StreamControlError::NotReady)?
-            .current(old)?;
+        let old = root.source.active()?;
         let target = crate::canonical_replacement::pending_owner(
             &self.principal,
             &self.pending,

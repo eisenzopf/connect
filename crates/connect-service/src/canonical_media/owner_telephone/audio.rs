@@ -102,6 +102,11 @@ impl Dialog {
                 endpoint: root.endpoint.clone(),
                 issued: permit.generation,
                 active: OnceLock::new(),
+                codec: negotiated.clone(),
+                projection: OnceLock::new(),
+                origin: OnceLock::new(),
+                retirement: Default::default(),
+                release: Default::default(),
                 context: self.context.clone(),
                 membership: permit.leg.membership.clone(),
                 host: Arc::downgrade(&runtime).into(),
@@ -114,6 +119,7 @@ impl Dialog {
             binding: OnceLock::new(),
             activating: Mutex::new(()),
         });
+        audio.line.retirement.bind(&audio.line.stop);
         audio
             .line
             .register(&runtime.media)
@@ -210,7 +216,13 @@ impl Audio {
             .map_err(|_| StreamControlError::Authority)?;
         let leg = &self.control.permit.leg;
         let target = &self.control.target;
-        let old = active(&leg.pair.source).map_err(|_| StreamControlError::Authority)?;
+        let old = active(
+            leg.pair
+                .source
+                .device()
+                .map_err(|_| StreamControlError::Authority)?,
+        )
+        .map_err(|_| StreamControlError::Authority)?;
         if target.principal.is_expired()
             || target.principal.subject != leg.route.identity_id
             || target.member.identity() != old.member.identity()

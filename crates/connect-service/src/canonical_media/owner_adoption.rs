@@ -72,14 +72,27 @@ impl Prepared {
         {
             return Err(Error::forbidden());
         }
-        let origin = runtime.media.store.runtime_successor_with_scope(
-            &root.source.origin,
-            &allocated.credentials,
-            &allocated.session,
-            &start.target.connection,
-            root.candidate.as_str(),
-            root.private.as_ref().map(|p| p.grant.clone()),
-        )?;
+        let origin = match &root.source.origin {
+            connect_store::MoveOrigin::Installed(phone) => {
+                runtime.media.store.runtime_successor_from_installed(
+                    phone,
+                    &allocated.credentials,
+                    &allocated.session,
+                    &start.target.connection,
+                    root.candidate.as_str(),
+                )
+            }
+            connect_store::MoveOrigin::Device(previous) => {
+                runtime.media.store.runtime_successor_with_scope(
+                    previous,
+                    &allocated.credentials,
+                    &allocated.session,
+                    &start.target.connection,
+                    root.candidate.as_str(),
+                    root.private.as_ref().map(|p| p.grant.clone()),
+                )
+            }
+        }?;
         if origin.offer_record_id() != start.record
             || origin.runtime_successor_current() != Some(true)
             || start.target.session.conversation_k != root.conversation_k
@@ -154,7 +167,7 @@ impl Prepared {
             renewed: Default::default(),
         });
         entry.physical_retirement.bind(&physical.lifetime);
-        let view = root.source.owner_view.get().ok_or_else(Error::forbidden)?;
+        let view = root.source.view().ok_or_else(Error::forbidden)?;
         if root
             .retained
             .device()
@@ -382,15 +395,22 @@ impl Successor {
             let mut entries = runtime.media.entries.lock().map_err(|_| Error::storage())?;
             let source = &publication.observed.replaced;
             let retained = &publication.observed.retained;
-            if !entries
-                .get(source)
-                .is_some_and(|e| Arc::ptr_eq(e, &root.source))
+            let (same_source, freed) = match root.source.device() {
+                Ok(old) => (entries.get(source).is_some_and(|e| Arc::ptr_eq(e, old)), 1),
+                // The physical cut may already have closed the old phone.
+                // Never revalidate that retired line as a native credential.
+                Err(_) => (
+                    root.source.names_phone(source) && !entries.contains_key(source),
+                    0,
+                ),
+            };
+            if !same_source
                 || (!root.retained.is_phone()
                     && !entries
                         .get(retained)
                         .is_some_and(|e| root.retained.is_device(e)))
                 || entries.contains_key(&root.candidate)
-                || entries.len().saturating_sub(1) >= runtime.media.capacity
+                || entries.len().saturating_sub(freed) >= runtime.media.capacity
             {
                 return Err(Error::forbidden());
             }
