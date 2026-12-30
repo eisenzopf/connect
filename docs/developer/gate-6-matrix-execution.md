@@ -66,6 +66,35 @@ Before a full run, repeat single configurations in the ARM guest for native
 QUIC, both Chrome transports and Firefox with `scripts/run-g6-058-focused.py`.
 The owner approved these runs and the full matrix on December 27, 2026.
 
+### What the WebRTC handover confirms
+
+The [device contract](../../contracts/device-replacement.md#L439) keeps the
+original public audio and video routes active during preparation. A target
+must demonstrate compatible media and sign its readiness. The browser can
+decode a picture before the application is allowed to show it.
+
+| Boundary | What the application can see | Evidence required |
+| --- | --- | --- |
+| Prepare | The original device still plays. The new device warms privately. | [Real duplex media, decoded samples and current authority](../../contracts/device-replacement.md#L449) |
+| Confirm the receiver | The original still plays. The replacement video receiver has decoded a complete picture. | [Signed proof bound to the requested cut](../../sdk/typescript/src/browser_webrtc_public_video_lifecycle.ts#L343) |
+| Stop the old video writer | The old picture may freeze while the server gets a fresh complete keyframe. | [Record the last old frame](../../crates/connect-service/src/canonical_media/owner_video/public.rs#L249) and [verify the new keyframe is later](../../crates/connect-service/src/canonical_media/owner_video/release.rs#L75) |
+| Publish and display | The SDK can now select the new route. The first visible picture follows the browser's paint callback. | [Release on the committed writer](../../crates/connect-service/src/canonical_media/owner_video/release.rs#L96) and [browser presentation checks](../../sdk/typescript/src/browser_sdk_webrtc.ts#L1349) |
+
+The [video release rule](../../contracts/webrtc-public-video.md#L40)
+prevents replaying a picture older than the last one shown on the old route.
+It creates a window between the last old frame and the first visible new one.
+A signed readiness message alone cannot measure this window. Measure audio
+and video separately under the [media limits](../../contracts/connect-media-v2.md#L61).
+The current ceiling is one second. A stricter seamless handover would need a
+defined playout gap for each medium and evidence at the receiving devices.
+
+At `7690b440c` an opted-in bridge waits out the remaining encoder request
+interval before stopping the old video. Decoding time counts toward that
+interval. If Core skips a recovery request because it already has the
+keyframe, the original clock keeps running. The change keeps the same
+authorization, frame ordering, readiness and expiry checks. It needs a
+repeat of the original failing workload.
+
 ## Status before the migration
 
 The entries in this section describe the old runtime.
