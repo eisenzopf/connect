@@ -22,7 +22,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, OnceLock,
 };
-use tokio::sync::Notify;
+use tokio::{sync::Notify, time::Instant};
 
 #[derive(Default)]
 pub(super) struct Public {
@@ -178,8 +178,10 @@ impl Video {
             .map_err(|_| Error::forbidden())?;
         // The anchor and guarded writer are now fixed. This publishes
         // only the challenge. No decoder proof is inferred from it.
-        invoke(root, &source, warm.start()).await?;
-        invoke(root, &source, warm.request_initial_picture()).await?;
+        let _ = invoke(root, &source, warm.start()).await?;
+        let mut last_picture_request = invoke(root, &source, warm.request_initial_picture())
+            .await?
+            .ok_or_else(Error::forbidden)?;
         root.current()?;
         // A bridge reader needs both the cut and the first complete frame.
         // The latter may already be recorded or may need the recovery picture.
@@ -212,13 +214,35 @@ impl Video {
                 }
                 _=tokio::time::sleep_until(recovery.unwrap_or(root.deadline)),if recovery.is_some()=>{
                     recovery=None;
-                    invoke(root, &source, warm.request_recovery_picture()).await?;
+                    // A complete keyframe may have arrived during metadata
+                    // contention. A skipped hint consumes no encoder turn.
+                    last_picture_request = invoke(root, &source, warm.request_recovery_picture())
+                        .await?.unwrap_or(last_picture_request);
                 }
             }
         }
-        self.require_submission(false, false)?;
+        // Keep the incumbent feeding through the encoder's request window.
+        // Otherwise a coalesced final keyframe request can leave the sealed
+        // route silent until the next periodic keyframe. Time spent decoding
+        // already counts. Only the opted-in WebRTC bridge needs this guard.
+        if withdrawal.is_some() {
+            crate::canonical_replacement::wait_for_post_cut_picture_turn(
+                last_picture_request,
+                scopes[0]
+                    .deadline()
+                    .ok_or_else(Error::forbidden)?
+                    .min(root.deadline),
+                &runtime.stop,
+                &cancel,
+            )
+            .await?;
+        }
         loop {
             root.current()?;
+            if !root.video_selected() {
+                return Err(Error::forbidden());
+            }
+            self.require_submission(false, false)?;
             let (result, excluded) = metadata_release::recording_async(
                 runtime
                     .core
@@ -230,12 +254,21 @@ impl Video {
             }
             root.wait_release(&cancel, excluded).await?;
         }
-        invoke(root, &source, warm.request_final_picture()).await?;
+        let sealed_at = tokio::time::Instant::now();
+        tracing::debug!(target: "connect_service::session_runtime::replacement",
+            record = %handle.intent().operation_id,
+            since_request_ms = last_picture_request.elapsed().as_millis() as u64,
+            bridge = withdrawal.is_some(), "Incumbent video sealed");
+        let _ = invoke(root, &source, warm.request_final_picture()).await?;
         scopes[0]
             .wait_final_keyframe_submission()
             .await
             .map_err(|_| Error::forbidden())?;
         self.require_submission(true, false)?;
+        tracing::debug!(target: "connect_service::session_runtime::replacement",
+            record = %handle.intent().operation_id,
+            since_seal_ms = sealed_at.elapsed().as_millis() as u64,
+            "Final replacement keyframe submitted");
         root.current()?;
         self.public.sealed.store(true, Ordering::Release);
         Ok(())
@@ -248,13 +281,14 @@ impl Video {
 /// Core asks for the picture under the source's own ordinary publication. The
 /// source's setup leaves that publication out while the Store is busy, and
 /// its established packets never need it, so it is made current here first.
+/// Return a timestamp only for a real callback, including after a linear retry.
 async fn invoke<'a>(
     root: &NativeMove,
     source: &Arc<Connection>,
     action: std::pin::Pin<
         Box<dyn std::future::Future<Output = ControlResult<Attempt<'a>>> + Send + 'a>,
     >,
-) -> Result<()> {
+) -> Result<Option<Instant>> {
     let runtime = root.current()?;
     let store = &runtime.media.store;
     crate::canonical_consultation::retry_metadata(store, &root.cancel, || async {
@@ -264,7 +298,9 @@ async fn invoke<'a>(
     let (mut result, mut excluded) = metadata_release::recording_async(action).await;
     loop {
         match result.map_err(|_| Error::forbidden())? {
-            Attempt::Complete | Attempt::AlreadySubmitted => return Ok(()),
+            done @ (Attempt::Complete | Attempt::AlreadySubmitted) => {
+                return Ok(callback_time(&done))
+            }
             Attempt::DefinitelyUnstarted(retry) => {
                 let deadline = retry.deadline();
                 tokio::select! {
@@ -275,6 +311,36 @@ async fn invoke<'a>(
             }
         }
     }
+}
+
+fn callback_time(attempt: &Attempt<'_>) -> Option<Instant> {
+    matches!(attempt, Attempt::Complete).then(Instant::now)
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn a_skipped_recovery_preserves_the_initial_picture_turn() {
+    use std::time::Duration;
+    use tokio_util::sync::CancellationToken;
+    let initial = callback_time(&Attempt::Complete).unwrap();
+    let until = initial + Duration::from_millis(500);
+    tokio::time::advance(Duration::from_millis(350)).await;
+    let ready = Instant::now();
+    let last = callback_time(&Attempt::AlreadySubmitted).unwrap_or(initial);
+    let stop = CancellationToken::new();
+    let cancel = CancellationToken::new();
+    crate::canonical_replacement::wait_for_post_cut_picture_turn(last, until, &stop, &cancel)
+        .await
+        .unwrap();
+    assert_eq!(Instant::now(), ready);
+    let recovery = callback_time(&Attempt::Complete).unwrap();
+    assert!(
+        crate::canonical_replacement::wait_for_post_cut_picture_turn(
+            recovery, until, &stop, &cancel
+        )
+        .await
+        .is_err()
+    );
 }
 
 // Read-only observation of the existing Core seal. This cannot prepare,

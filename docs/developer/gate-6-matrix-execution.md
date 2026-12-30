@@ -13,10 +13,48 @@ The remaining cells keep all their checks: 16 cells, 216 required checks. See th
 
 ## Status after the Session runtime migration
 
-No matrix run has exercised the migrated runtime, which merged to main on
-December 26, 2026. Every earlier result keeps its original source scope and
-qualifies nothing on the new code. The last run that finished (`98753311`)
-recorded 6 configurations passed, 5 failed and 21 blocked.
+The [focused Linux runs](../evidence/gate-6/g6-058-linux-focused-52de535bc.json) used
+`52de535bc` on both machines. Each row below is one independent attempt.
+The retained ARM64 archives on D2 were checked against the recorded SHA-256
+digests. The receipt links the run, cell, exact check names, evidence sections
+and component digests. These attempts predate the current SIP return changes.
+
+| Transport | Signing | Checks passed | Result | Run suffix |
+| --- | --- | ---: | --- | --- |
+| chrome-webtransport | ES256 | 13/14 | failed | `ae86fc4907` |
+| chrome-wss-webrtc | ES256 | 14/14 | passed | `c2022c6e48` |
+| firefox-wss-webrtc | ES256 | 12/14 | failed | `b33ae2448b` |
+| native-quic | EdDSA | 9/12 | failed | `997c6e340a` |
+| native-quic | EdDSA | 12/12 | passed | `ff5d027c8e` |
+
+**Native QUIC.** The first attempt completed two cycles. The live VP8 encoder
+missed its frame deadline in cycle three before the first move. Movement,
+independent media decoding and the full resource window failed. All three
+cleanup windows completed. Background Rust builds were active during that
+attempt. An isolated repeat with the builds paused passed all 12 checks.
+This does not establish the cause of the original timeout.
+
+**Chrome WebTransport.** The component completed all three cycles but the
+original concurrent workload check failed. Three readers opening the event
+feed received `session_unavailable`. Successful later reads leave the original
+refusals in the count. A concurrent first-page publication can return that
+error. The component report alone cannot identify which internal refusal
+occurred.
+
+**Firefox WebRTC.** Two event readers were initially refused. In cycles
+one and three, receiver 0 watching source 3 had three changing frames where
+four were required in the 42–43 second window. The 902 and 901 ms interruptions
+were within the one-second ceiling. The remaining visible time still needs
+24 changing frames per second, rounded up for the partial interval. Audio
+and synchronization passed across all 18 routes. The collector stopped
+before the independent source comparison, leaving a repeat in cycle two
+unadjudicated.
+
+**Full qualification remains open.** A complete run must check the same
+frozen source across all 16 configurations and all 216 checks. No results
+from separate attempts are combined. The last full historical run
+(`98753311`) exercised the previous runtime and recorded 6 passed, 5 failed
+and 21 blocked under its original platform scope.
 
 The resource check binds the server's thread capacity to exact copies of
 `crates/connect-server/src/main.rs` and `Cargo.lock`. Its reviewed digests are in
