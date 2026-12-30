@@ -1,0 +1,552 @@
+{
+  "scope": "A6-22 Linux ARM64 component. Local EdDSA QUIC PCMU direct Session Leave. RTP arrival only. No attribution of exact Core cut, impairment or resource recovery.",
+  "master": "TX-011",
+  "base_revision": "4809c395dcff61974b505a6f30914b5ff243330f",
+  "patched_test": "crates/connect-server/tests/behaviour/handoff_timing.rs",
+  "test_revision": "aa5332e2ef7ae7a00896aed9e4a7a5023cbc54b2",
+  "test_sha256": "33d268d49bda193564e973bb7de3c274ff392b0b0f1117400858e693efaef74c",
+  "patch_sha256": "f792511e1e635a16f91885ab820f2edfbccfdb984e9bb877182ac5a71dfa9d82",
+  "log_sha256": "c34f47e15c9c606b9621a0ea6dd3cd6d211b174ee1c0277c56db6f44d46dcb94",
+  "rows": [
+    {
+      "command_ns": 716224257,
+      "command_to_terminal_ns": 67626635,
+      "exact_route_check": true,
+      "from_caller": {
+        "first_new_ns": 779079270,
+        "gap_ns": 16329675,
+        "last_old_ns": 762749595,
+        "max_gap_ns": 45393953
+      },
+      "observed_until_ns": 1524394636,
+      "operation": "handoff-8ce50f5a7520436c80c953b3d50fe0c7-1",
+      "private_queued_before_request": 25,
+      "profile": "local-quic-eddsa-pcmu-direct-session-leave",
+      "record_id_sha256": "7bf15f498e6a8ee279f89860dbc756125064c1a83833dc7b54274ca360bc2227",
+      "retired_queued_after_replay": 26,
+      "run": "8ce50f5a7520436c80c953b3d50fe0c7",
+      "step": 1,
+      "terminal_ns": 783850892,
+      "terminal_to_shutdown_ns": 910661464,
+      "to_caller": {
+        "first_new_ns": 779111062,
+        "gap_ns": 16410551,
+        "last_old_ns": 762700511,
+        "max_gap_ns": 43265269
+      }
+    },
+    {
+      "command_ns": 715879036,
+      "command_to_terminal_ns": 66837544,
+      "exact_route_check": true,
+      "from_caller": {
+        "first_new_ns": 814646173,
+        "gap_ns": 62651635,
+        "last_old_ns": 751994538,
+        "max_gap_ns": 62651635
+      },
+      "observed_until_ns": 1497212394,
+      "operation": "handoff-8ce50f5a7520436c80c953b3d50fe0c7-2",
+      "private_queued_before_request": 25,
+      "profile": "local-quic-eddsa-pcmu-direct-session-leave",
+      "record_id_sha256": "e6ed79d23ec8f42099f8d1510b4e9f93d515ae6486e9974a98997525a71f49bd",
+      "retired_queued_after_replay": 26,
+      "run": "8ce50f5a7520436c80c953b3d50fe0c7",
+      "step": 2,
+      "terminal_ns": 782716580,
+      "terminal_to_shutdown_ns": 977525870,
+      "to_caller": {
+        "first_new_ns": 814681798,
+        "gap_ns": 62759261,
+        "last_old_ns": 751922537,
+        "max_gap_ns": 62759261
+      }
+    },
+    {
+      "command_ns": 696282073,
+      "command_to_terminal_ns": 63952187,
+      "exact_route_check": true,
+      "from_caller": {
+        "first_new_ns": 796095468,
+        "gap_ns": 62616884,
+        "last_old_ns": 733478584,
+        "max_gap_ns": 62616884
+      },
+      "observed_until_ns": 1499783850,
+      "operation": "handoff-8ce50f5a7520436c80c953b3d50fe0c7-3",
+      "private_queued_before_request": 25,
+      "profile": "local-quic-eddsa-pcmu-direct-session-leave",
+      "record_id_sha256": "4c918ff69af3e9f8c23c91fb52273de4722802cb26bdfc1aca046d33467eae12",
+      "retired_queued_after_replay": 26,
+      "run": "8ce50f5a7520436c80c953b3d50fe0c7",
+      "step": 3,
+      "terminal_ns": 760234260,
+      "terminal_to_shutdown_ns": 906287235,
+      "to_caller": {
+        "first_new_ns": 796017092,
+        "gap_ns": 62608259,
+        "last_old_ns": 733408833,
+        "max_gap_ns": 62608259
+      }
+    },
+    {
+      "command_ns": 701549316,
+      "command_to_terminal_ns": 63558391,
+      "exact_route_check": true,
+      "from_caller": {
+        "first_new_ns": 796662713,
+        "gap_ns": 60903161,
+        "last_old_ns": 735759552,
+        "max_gap_ns": 60903161
+      },
+      "observed_until_ns": 1482463815,
+      "operation": "handoff-8ce50f5a7520436c80c953b3d50fe0c7-4",
+      "private_queued_before_request": 25,
+      "profile": "local-quic-eddsa-pcmu-direct-session-leave",
+      "record_id_sha256": "1a705b289772f7c61104ed86a484dfdd20bb2215c68e59187db4e38a23977a15",
+      "retired_queued_after_replay": 26,
+      "run": "8ce50f5a7520436c80c953b3d50fe0c7",
+      "step": 4,
+      "terminal_ns": 765107707,
+      "terminal_to_shutdown_ns": 883086451,
+      "to_caller": {
+        "first_new_ns": 796561670,
+        "gap_ns": 60768826,
+        "last_old_ns": 735792844,
+        "max_gap_ns": 60768826
+      }
+    },
+    {
+      "command_ns": 700126378,
+      "command_to_terminal_ns": 61130995,
+      "exact_route_check": true,
+      "from_caller": {
+        "first_new_ns": 803489215,
+        "gap_ns": 67670131,
+        "last_old_ns": 735819084,
+        "max_gap_ns": 67670131
+      },
+      "observed_until_ns": 1502898502,
+      "operation": "handoff-8ce50f5a7520436c80c953b3d50fe0c7-5",
+      "private_queued_before_request": 25,
+      "profile": "local-quic-eddsa-pcmu-direct-session-leave",
+      "record_id_sha256": "2ae512e1a8d62da9862abd2fae96812a24daa278660f386f1d10b88907444e82",
+      "retired_queued_after_replay": 26,
+      "run": "8ce50f5a7520436c80c953b3d50fe0c7",
+      "step": 5,
+      "terminal_ns": 761257373,
+      "terminal_to_shutdown_ns": 908397229,
+      "to_caller": {
+        "first_new_ns": 803574758,
+        "gap_ns": 67744466,
+        "last_old_ns": 735830292,
+        "max_gap_ns": 67744466
+      }
+    },
+    {
+      "command_ns": 717915263,
+      "command_to_terminal_ns": 64748940,
+      "exact_route_check": true,
+      "from_caller": {
+        "first_new_ns": 812659278,
+        "gap_ns": 42032631,
+        "last_old_ns": 770626647,
+        "max_gap_ns": 42032631
+      },
+      "observed_until_ns": 1514158906,
+      "operation": "handoff-8ce50f5a7520436c80c953b3d50fe0c7-6",
+      "private_queued_before_request": 25,
+      "profile": "local-quic-eddsa-pcmu-direct-session-leave",
+      "record_id_sha256": "73fe8de921c3602e611105165f0100104d95ccdd80b264d15113517a18ec7c50",
+      "retired_queued_after_replay": 26,
+      "run": "8ce50f5a7520436c80c953b3d50fe0c7",
+      "step": 6,
+      "terminal_ns": 782664203,
+      "terminal_to_shutdown_ns": 896543162,
+      "to_caller": {
+        "first_new_ns": 812766404,
+        "gap_ns": 42052631,
+        "last_old_ns": 770713773,
+        "max_gap_ns": 42052631
+      }
+    },
+    {
+      "command_ns": 715521192,
+      "command_to_terminal_ns": 63216927,
+      "exact_route_check": true,
+      "from_caller": {
+        "first_new_ns": 817638766,
+        "gap_ns": 62713506,
+        "last_old_ns": 754925260,
+        "max_gap_ns": 62713506
+      },
+      "observed_until_ns": 1519288594,
+      "operation": "handoff-8ce50f5a7520436c80c953b3d50fe0c7-7",
+      "private_queued_before_request": 25,
+      "profile": "local-quic-eddsa-pcmu-direct-session-leave",
+      "record_id_sha256": "a3bc727b9875766e10d9605a87e6a12b4712df2d0c53ca5dca2aa723df8d43ad",
+      "retired_queued_after_replay": 26,
+      "run": "8ce50f5a7520436c80c953b3d50fe0c7",
+      "step": 7,
+      "terminal_ns": 778738119,
+      "terminal_to_shutdown_ns": 896225939,
+      "to_caller": {
+        "first_new_ns": 817520140,
+        "gap_ns": 62388295,
+        "last_old_ns": 755131845,
+        "max_gap_ns": 62388295
+      }
+    },
+    {
+      "command_ns": 714728009,
+      "command_to_terminal_ns": 63889598,
+      "exact_route_check": true,
+      "from_caller": {
+        "first_new_ns": 815114193,
+        "gap_ns": 61691205,
+        "last_old_ns": 753422988,
+        "max_gap_ns": 61691205
+      },
+      "observed_until_ns": 1496655766,
+      "operation": "handoff-8ce50f5a7520436c80c953b3d50fe0c7-8",
+      "private_queued_before_request": 25,
+      "profile": "local-quic-eddsa-pcmu-direct-session-leave",
+      "record_id_sha256": "e17618ee18e22c03dfa94af28f9d1750697687f4d7fa450ce7357d0bfa980304",
+      "retired_queued_after_replay": 26,
+      "run": "8ce50f5a7520436c80c953b3d50fe0c7",
+      "step": 8,
+      "terminal_ns": 778617607,
+      "terminal_to_shutdown_ns": 876250100,
+      "to_caller": {
+        "first_new_ns": 815002525,
+        "gap_ns": 61520454,
+        "last_old_ns": 753482071,
+        "max_gap_ns": 61520454
+      }
+    },
+    {
+      "command_ns": 718586782,
+      "command_to_terminal_ns": 63053965,
+      "exact_route_check": true,
+      "from_caller": {
+        "first_new_ns": 808367129,
+        "gap_ns": 40626452,
+        "last_old_ns": 767740677,
+        "max_gap_ns": 40626452
+      },
+      "observed_until_ns": 1496770707,
+      "operation": "handoff-8ce50f5a7520436c80c953b3d50fe0c7-9",
+      "private_queued_before_request": 25,
+      "profile": "local-quic-eddsa-pcmu-direct-session-leave",
+      "record_id_sha256": "9c5b7b0f27567507b78ecbd50bc8b7ab1cdd3f21c5fae3beafeb9e33cdb21257",
+      "retired_queued_after_replay": 25,
+      "run": "8ce50f5a7520436c80c953b3d50fe0c7",
+      "step": 9,
+      "terminal_ns": 781640747,
+      "terminal_to_shutdown_ns": 880686124,
+      "to_caller": {
+        "first_new_ns": 808300962,
+        "gap_ns": 40548785,
+        "last_old_ns": 767752177,
+        "max_gap_ns": 40548785
+      }
+    },
+    {
+      "command_ns": 696972016,
+      "command_to_terminal_ns": 63829596,
+      "exact_route_check": true,
+      "from_caller": {
+        "first_new_ns": 791352815,
+        "gap_ns": 43829727,
+        "last_old_ns": 747523088,
+        "max_gap_ns": 43829727
+      },
+      "observed_until_ns": 1473191457,
+      "operation": "handoff-8ce50f5a7520436c80c953b3d50fe0c7-10",
+      "private_queued_before_request": 25,
+      "profile": "local-quic-eddsa-pcmu-direct-session-leave",
+      "record_id_sha256": "57a809c951fd9aa2d1c6c03dcda0223a32534868dc291cadb52bd5ab8bb66595",
+      "retired_queued_after_replay": 25,
+      "run": "8ce50f5a7520436c80c953b3d50fe0c7",
+      "step": 10,
+      "terminal_ns": 760801612,
+      "terminal_to_shutdown_ns": 870593573,
+      "to_caller": {
+        "first_new_ns": 791448524,
+        "gap_ns": 43942353,
+        "last_old_ns": 747506171,
+        "max_gap_ns": 43942353
+      }
+    },
+    {
+      "command_ns": 714914567,
+      "command_to_terminal_ns": 59160599,
+      "exact_route_check": true,
+      "from_caller": {
+        "first_new_ns": 795674631,
+        "gap_ns": 44976736,
+        "last_old_ns": 750697895,
+        "max_gap_ns": 44976736
+      },
+      "observed_until_ns": 1521302948,
+      "operation": "handoff-8ce50f5a7520436c80c953b3d50fe0c7-11",
+      "private_queued_before_request": 25,
+      "profile": "local-quic-eddsa-pcmu-direct-session-leave",
+      "record_id_sha256": "a85e67c797ea06bd9bfd8a5b4f64fb9bbe21bf2763330845dab2363e6d57e0fb",
+      "retired_queued_after_replay": 26,
+      "run": "8ce50f5a7520436c80c953b3d50fe0c7",
+      "step": 11,
+      "terminal_ns": 774075166,
+      "terminal_to_shutdown_ns": 919900833,
+      "to_caller": {
+        "first_new_ns": 795568838,
+        "gap_ns": 44972444,
+        "last_old_ns": 750596394,
+        "max_gap_ns": 44972444
+      }
+    },
+    {
+      "command_ns": 699475309,
+      "command_to_terminal_ns": 63791969,
+      "exact_route_check": true,
+      "from_caller": {
+        "first_new_ns": 789397612,
+        "gap_ns": 40418990,
+        "last_old_ns": 748978622,
+        "max_gap_ns": 40418990
+      },
+      "observed_until_ns": 1474202093,
+      "operation": "handoff-8ce50f5a7520436c80c953b3d50fe0c7-12",
+      "private_queued_before_request": 25,
+      "profile": "local-quic-eddsa-pcmu-direct-session-leave",
+      "record_id_sha256": "38ce5d5af916d3d1edac1e34b2676bc2de1490fa68a471244eb17f5a61885df8",
+      "retired_queued_after_replay": 25,
+      "run": "8ce50f5a7520436c80c953b3d50fe0c7",
+      "step": 12,
+      "terminal_ns": 763267278,
+      "terminal_to_shutdown_ns": 878157653,
+      "to_caller": {
+        "first_new_ns": 789527613,
+        "gap_ns": 40509574,
+        "last_old_ns": 749018039,
+        "max_gap_ns": 40509574
+      }
+    },
+    {
+      "command_ns": 715728679,
+      "command_to_terminal_ns": 62248956,
+      "exact_route_check": true,
+      "from_caller": {
+        "first_new_ns": 823314331,
+        "gap_ns": 61409324,
+        "last_old_ns": 761905007,
+        "max_gap_ns": 61409324
+      },
+      "observed_until_ns": 1522115457,
+      "operation": "handoff-8ce50f5a7520436c80c953b3d50fe0c7-13",
+      "private_queued_before_request": 25,
+      "profile": "local-quic-eddsa-pcmu-direct-session-leave",
+      "record_id_sha256": "df95dbe13d4bb2d70fd0d44fc93779e5e64122c95c4ed9bb57c4672cb80cd34a",
+      "retired_queued_after_replay": 26,
+      "run": "8ce50f5a7520436c80c953b3d50fe0c7",
+      "step": 13,
+      "terminal_ns": 777977635,
+      "terminal_to_shutdown_ns": 904157142,
+      "to_caller": {
+        "first_new_ns": 823438707,
+        "gap_ns": 64256847,
+        "last_old_ns": 759181860,
+        "max_gap_ns": 64256847
+      }
+    },
+    {
+      "command_ns": 701774976,
+      "command_to_terminal_ns": 65005311,
+      "exact_route_check": true,
+      "from_caller": {
+        "first_new_ns": 790174057,
+        "gap_ns": 43387013,
+        "last_old_ns": 746787044,
+        "max_gap_ns": 47920007
+      },
+      "observed_until_ns": 1494847054,
+      "operation": "handoff-8ce50f5a7520436c80c953b3d50fe0c7-14",
+      "private_queued_before_request": 25,
+      "profile": "local-quic-eddsa-pcmu-direct-session-leave",
+      "record_id_sha256": "8f2970108e855256aae4285fd19d04e65f5da32432aca48e8d3df3e00b6e73f8",
+      "retired_queued_after_replay": 26,
+      "run": "8ce50f5a7520436c80c953b3d50fe0c7",
+      "step": 14,
+      "terminal_ns": 766780287,
+      "terminal_to_shutdown_ns": 893420919,
+      "to_caller": {
+        "first_new_ns": 790069056,
+        "gap_ns": 43323512,
+        "last_old_ns": 746745544,
+        "max_gap_ns": 47737589
+      }
+    },
+    {
+      "command_ns": 715226033,
+      "command_to_terminal_ns": 65411646,
+      "exact_route_check": true,
+      "from_caller": {
+        "first_new_ns": 776489229,
+        "gap_ns": 16975343,
+        "last_old_ns": 759513886,
+        "max_gap_ns": 42155294
+      },
+      "observed_until_ns": 1500794041,
+      "operation": "handoff-8ce50f5a7520436c80c953b3d50fe0c7-15",
+      "private_queued_before_request": 25,
+      "profile": "local-quic-eddsa-pcmu-direct-session-leave",
+      "record_id_sha256": "92b4b4b95d16132dcb314e3b59758fde9b448d5c70b6cbbd5e723dc407c7768d",
+      "retired_queued_after_replay": 26,
+      "run": "8ce50f5a7520436c80c953b3d50fe0c7",
+      "step": 15,
+      "terminal_ns": 780637679,
+      "terminal_to_shutdown_ns": 890428218,
+      "to_caller": {
+        "first_new_ns": 776502729,
+        "gap_ns": 16979135,
+        "last_old_ns": 759523594,
+        "max_gap_ns": 42167336
+      }
+    },
+    {
+      "command_ns": 719350765,
+      "command_to_terminal_ns": 64255970,
+      "exact_route_check": true,
+      "from_caller": {
+        "first_new_ns": 790073411,
+        "gap_ns": 19983617,
+        "last_old_ns": 770089794,
+        "max_gap_ns": 25133616
+      },
+      "observed_until_ns": 1496394696,
+      "operation": "handoff-8ce50f5a7520436c80c953b3d50fe0c7-16",
+      "private_queued_before_request": 25,
+      "profile": "local-quic-eddsa-pcmu-direct-session-leave",
+      "record_id_sha256": "a74d3866abe3c145895552f1a562bf4c2e03940034dfa2ac44edce527742a0b7",
+      "retired_queued_after_replay": 25,
+      "run": "8ce50f5a7520436c80c953b3d50fe0c7",
+      "step": 16,
+      "terminal_ns": 783606735,
+      "terminal_to_shutdown_ns": 927075414,
+      "to_caller": {
+        "first_new_ns": 790064369,
+        "gap_ns": 19961033,
+        "last_old_ns": 770103336,
+        "max_gap_ns": 25970998
+      }
+    },
+    {
+      "command_ns": 694533684,
+      "command_to_terminal_ns": 64875223,
+      "exact_route_check": true,
+      "from_caller": {
+        "first_new_ns": 780060447,
+        "gap_ns": 39745816,
+        "last_old_ns": 740314631,
+        "max_gap_ns": 42732547
+      },
+      "observed_until_ns": 1501709302,
+      "operation": "handoff-8ce50f5a7520436c80c953b3d50fe0c7-17",
+      "private_queued_before_request": 25,
+      "profile": "local-quic-eddsa-pcmu-direct-session-leave",
+      "record_id_sha256": "e5bfdf981c86f8d07587d58002cf6015bf61fdecf193d590b7a918680c8be01b",
+      "retired_queued_after_replay": 26,
+      "run": "8ce50f5a7520436c80c953b3d50fe0c7",
+      "step": 17,
+      "terminal_ns": 759408907,
+      "terminal_to_shutdown_ns": 908764591,
+      "to_caller": {
+        "first_new_ns": 783347431,
+        "gap_ns": 43012383,
+        "last_old_ns": 740335048,
+        "max_gap_ns": 43012383
+      }
+    },
+    {
+      "command_ns": 716664184,
+      "command_to_terminal_ns": 59226220,
+      "exact_route_check": true,
+      "from_caller": {
+        "first_new_ns": 817828445,
+        "gap_ns": 64496553,
+        "last_old_ns": 753331892,
+        "max_gap_ns": 64496553
+      },
+      "observed_until_ns": 1519083296,
+      "operation": "handoff-8ce50f5a7520436c80c953b3d50fe0c7-18",
+      "private_queued_before_request": 25,
+      "profile": "local-quic-eddsa-pcmu-direct-session-leave",
+      "record_id_sha256": "1189fe385f77a06056b7821e16821848038c4ce3d5cacc528a21412d9daa25c2",
+      "retired_queued_after_replay": 26,
+      "run": "8ce50f5a7520436c80c953b3d50fe0c7",
+      "step": 18,
+      "terminal_ns": 775890404,
+      "terminal_to_shutdown_ns": 909692670,
+      "to_caller": {
+        "first_new_ns": 817941237,
+        "gap_ns": 64497803,
+        "last_old_ns": 753443434,
+        "max_gap_ns": 64497803
+      }
+    },
+    {
+      "command_ns": 697782526,
+      "command_to_terminal_ns": 63832755,
+      "exact_route_check": true,
+      "from_caller": {
+        "first_new_ns": 802839941,
+        "gap_ns": 63324585,
+        "last_old_ns": 739515356,
+        "max_gap_ns": 63324585
+      },
+      "observed_until_ns": 1502797065,
+      "operation": "handoff-8ce50f5a7520436c80c953b3d50fe0c7-19",
+      "private_queued_before_request": 25,
+      "profile": "local-quic-eddsa-pcmu-direct-session-leave",
+      "record_id_sha256": "76ceaec61951159ee036d58f6310c9ca36b8aa55c392b0ee36d6855fd9e067ef",
+      "retired_queued_after_replay": 26,
+      "run": "8ce50f5a7520436c80c953b3d50fe0c7",
+      "step": 19,
+      "terminal_ns": 761615281,
+      "terminal_to_shutdown_ns": 907620268,
+      "to_caller": {
+        "first_new_ns": 802966442,
+        "gap_ns": 63440419,
+        "last_old_ns": 739526023,
+        "max_gap_ns": 63440419
+      }
+    },
+    {
+      "command_ns": 717810718,
+      "command_to_terminal_ns": 65347058,
+      "exact_route_check": true,
+      "from_caller": {
+        "first_new_ns": 825427860,
+        "gap_ns": 60638729,
+        "last_old_ns": 764789131,
+        "max_gap_ns": 60638729
+      },
+      "observed_until_ns": 1505703029,
+      "operation": "handoff-8ce50f5a7520436c80c953b3d50fe0c7-20",
+      "private_queued_before_request": 25,
+      "profile": "local-quic-eddsa-pcmu-direct-session-leave",
+      "record_id_sha256": "a32aa2708a876a67bedec09dff66f6445e1c68c6db832b58c7450d73b26cbd44",
+      "retired_queued_after_replay": 26,
+      "run": "8ce50f5a7520436c80c953b3d50fe0c7",
+      "step": 20,
+      "terminal_ns": 783157776,
+      "terminal_to_shutdown_ns": 890644372,
+      "to_caller": {
+        "first_new_ns": 825542069,
+        "gap_ns": 60741813,
+        "last_old_ns": 764800256,
+        "max_gap_ns": 60741813
+      }
+    }
+  ]
+}
