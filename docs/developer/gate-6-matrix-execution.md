@@ -13,6 +13,14 @@ The remaining cells keep all their checks: 16 cells, 216 required checks. See th
 
 ## Status after the Session runtime migration
 
+### December 30 Linux qualification
+
+The [11:10 UTC run](../evidence/gate-6/g6-058-linux-full-4543b6261.json)
+at `4543b6261` passed 214/216 checks and 14/16 configurations after
+[38 system passes](../evidence/gate-6/g6-058-linux-components-4543b6261.json).
+Two remote fixture failures remain in this result. See the
+[roster and audio analysis](../releases/v0.1.1.md#december-30-linux-candidate).
+
 ### December 30 full Linux run
 
 On `aa5332e2e`, [38 system checks](../evidence/gate-6/g6-058-linux-components-aa5332e2e.json)
