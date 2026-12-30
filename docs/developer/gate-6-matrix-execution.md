@@ -16,28 +16,52 @@ The remaining cells keep all their checks: 16 cells, 216 required checks. See th
 ### Paint confirmation on Linux ARM64
 
 The [per-check receipts](../evidence/gate-6/g6-058-linux-focused-98c1f44a3.json)
-bind each result to the producer report and retained archive on D2. The
+bind each completed attempt to its producer report and retained archive on D2. The
 controller and guest both ran `98c1f44a3`. These focused diagnostics predate
 the separate SIP controller and Node shutdown changes.
 
-| Transport | Signing | Checks passed | Run suffix | Longest video interval | Longest audio interval |
+| Transport | Signing | Checks passed | Run suffix | Longest attributed video interval | Longest attributed audio interval |
 | --- | --- | ---: | --- | ---: | ---: |
 | Firefox WebRTC | ES256 | 14/14 | `f7ba02b9e2` | 121 ms | 58 ms |
 | Chrome WebTransport | ES256 | 14/14 | `7092430b17` | 154.8 ms | 59.1 ms |
+| Chrome WebRTC | ES256 | 14/14 | `1a529f4f83` | 143.1 ms | None attributed |
+| Native QUIC | EdDSA | 12 blocked | `4b48f91123` | — | — |
+| Native QUIC | EdDSA | 12/12 | `938b732537` | — | — |
 
 Each browser completed three cycles with six routes and four moves per
 cycle. Each passed all 1,080 one-second receiver windows and the audio and
 synchronization checks. No concurrent read was refused. The lowest changing
-frame count in any window was 27 for Firefox and 25 for WebTransport.
+frame count in any window was 27 for Firefox, 26 for Chrome WebRTC and 25
+for Chrome WebTransport. The Chrome WebRTC observer attributed no audio
+interruption to a cut. This does not establish zero audio loss.
 
 The intervals measure the time between media observations around the public
 cut, including normal sample spacing. They do not measure physical screen
-latency. Firefox observes the selected public canvas. WebTransport uses
+latency. Firefox measures render callbacks. Chrome WebRTC uses decoded
+pixels from the received track, with the public canvas selection marking the
+cut and separate rendered markers for synchronization. WebTransport uses
 the native public cut and independent decoded observations. The original
 one-second limit and partial-window frame rate calculation still apply.
 Private paints never count toward public continuity. The runs include
 both the paint rule and the earlier timing and concurrency changes, so the
 observed improvement cannot be attributed to any one change alone.
+
+The total time from starting a move command to completion includes private
+preparation. The measured range was 2,195–2,784 ms for Firefox, 1,747–2,351.5 ms
+for Chrome WebRTC and 119.6–172.4 ms for Chrome WebTransport. The [media
+contract](../../contracts/connect-media-v2.md#L72) requires at least 20
+transitions per topology. Each focused browser workload contains 12 commands.
+Several receiving routes can observe the same move. Their observations
+cannot be counted as extra moves. The reports exercise a build enforcing
+signed paint. They do not independently count the private draws.
+
+The first native run lost its worker connection. The guest reported the
+year 2122 while the host and virtual hardware clock agreed on 2026. The
+partial guest report recorded a timeout analyzing the first cycle and a
+packet capture failure. The receipt preserves all twelve blocked checks
+and the digest of the partial archive. After restarting the dedicated VM
+and confirming its clock, the original native workload passed independently.
+Browser intervals above do not apply to native QUIC.
 
 ### Before paint confirmation
 
@@ -109,7 +133,7 @@ decode a picture before the application is allowed to show it.
 | Publish and display | The SDK draws the first eligible public picture, rechecks the target and only then announces the selection. | [Release on the committed writer](../../crates/connect-service/src/canonical_media/owner_video/release.rs#L96) and [browser presentation checks](../../sdk/typescript/src/browser_sdk_webrtc.ts#L1405) |
 
 The [paint contract](../../contracts/webrtc-public-video.md#paint-before-switching-video)
-is a new requirement after the runs above. The signed count is bound to the
+was introduced after `52de535bc` and exercised at `98c1f44a3`. The signed count is bound to the
 original challenge. The server can validate this attestation and its own
 writer evidence. It cannot see the physical screen. A browser measurement
 counts the first successful public draw only when the SDK selects the same
@@ -129,8 +153,9 @@ At `7690b440c` an opted-in bridge waits out the remaining encoder request
 interval before stopping the old video. Decoding time counts toward that
 interval. If Core skips a recovery request because it already has the
 keyframe, the original clock keeps running. The change keeps the same
-authorization, frame ordering, readiness and expiry checks. It needs a
-repeat of the original failing workload.
+authorization, frame ordering, readiness and expiry checks. The original
+Firefox ES256 workload passed on the combined build at `98c1f44a3`.
+The final candidate still needs full qualification.
 
 ## Status before the migration
 

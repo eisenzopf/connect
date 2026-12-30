@@ -81,7 +81,13 @@
             "maximum_measured_transition_interval_ms": {
               "video": 123,
               "audio": 57.4
-            }
+            },
+            "move_duration_ms": [
+              142.4,
+              144.0,
+              136.4,
+              139.6
+            ]
           },
           {
             "moves": 4,
@@ -91,7 +97,13 @@
             "maximum_measured_transition_interval_ms": {
               "video": 154.8,
               "audio": null
-            }
+            },
+            "move_duration_ms": [
+              133.5,
+              153.9,
+              171.8,
+              172.4
+            ]
           },
           {
             "moves": 4,
@@ -101,7 +113,134 @@
             "maximum_measured_transition_interval_ms": {
               "video": 142.8,
               "audio": 59.1
-            }
+            },
+            "move_duration_ms": [
+              135.6,
+              163.2,
+              119.6,
+              131.6
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "run_id": "g6-058-b99a5f5a7a1c4cb3bba45f1a529f4f83",
+      "cell": "G6-058/ubuntu24-arm64/local/chrome-wss-webrtc/ES256",
+      "source_revision": "98c1f44a3971f19782a4d9d8c20f50d32ccf0cbe",
+      "matrix_sha256": "05a0c6fa868b647ebc97fe6d260d3100b6c94bf3f616ee5815fee15e285ad7ae",
+      "archive_sha256": "255a61aad48edc5a27f3fdcf281880a90d9012b9a849cea6bfcd87cb86a206dc",
+      "component_sha256": "574cb7fee0f4a31289b0d53c0da64652a5840cb35ecb671a3b7434572da4a31e",
+      "result": "passed",
+      "checks": {
+        "identified-candidate-client-server-versions": [
+          "passed",
+          "runtime_versions"
+        ],
+        "normal-tls-and-current-device-key-authority": [
+          "passed",
+          "browser_observation.tls_trust"
+        ],
+        "selected-transport-and-authenticated-discovery": [
+          "passed",
+          "browser_observation.admission.checks"
+        ],
+        "one-service-contract-and-original-operation-recovery": [
+          "passed",
+          "browser_observation.admission.checks"
+        ],
+        "participant-add-update-remove-and-current-audiences": [
+          "passed",
+          "admission.checks"
+        ],
+        "session-upgrade-and-current-capability-refusal": [
+          "passed",
+          "admission.checks"
+        ],
+        "device-replacement-and-old-owner-retirement": [
+          "passed",
+          "browser_observation.programme"
+        ],
+        "declared-concurrent-workload": [
+          "passed",
+          "browser_observation"
+        ],
+        "actual-private-packet-capture": [
+          "passed",
+          "packet_capture"
+        ],
+        "independently-decoded-duplex-media-and-profile-budgets": [
+          "passed",
+          "browser_observation.decoded_media"
+        ],
+        "current-revocation-expiry-and-conflicting-operation-refusals": [
+          "passed",
+          "current_authority"
+        ],
+        "owned-drain-and-resource-reclamation": [
+          "passed",
+          "idle_resources"
+        ],
+        "wt-unavailable-selects-documented-wss-fallback-with-reason": [
+          "passed",
+          "browser_observation.selection"
+        ],
+        "neither-path-usable-refuses-without-mutation-resubmission": [
+          "passed",
+          "browser_observation.selection"
+        ]
+      },
+      "browser_measurements": {
+        "section": "cycle_observations[].programme.decoded_media.routes",
+        "refused_reads": 0,
+        "cycles": [
+          {
+            "moves": 4,
+            "routes": 6,
+            "one_second_windows": 360,
+            "minimum_changing_frames": 26,
+            "maximum_measured_transition_interval_ms": {
+              "video": 143.1,
+              "audio": null
+            },
+            "move_duration_ms": [
+              1826.2,
+              2287.6,
+              2024.6,
+              2251.2
+            ]
+          },
+          {
+            "moves": 4,
+            "routes": 6,
+            "one_second_windows": 360,
+            "minimum_changing_frames": 26,
+            "maximum_measured_transition_interval_ms": {
+              "video": 141.1,
+              "audio": null
+            },
+            "move_duration_ms": [
+              1817.7,
+              2351.5,
+              1747.0,
+              2329.2
+            ]
+          },
+          {
+            "moves": 4,
+            "routes": 6,
+            "one_second_windows": 360,
+            "minimum_changing_frames": 27,
+            "maximum_measured_transition_interval_ms": {
+              "video": 140.4,
+              "audio": null
+            },
+            "move_duration_ms": [
+              1782.1,
+              2258.9,
+              1780.4,
+              2253.8
+            ]
           }
         ]
       }
@@ -184,7 +323,13 @@
             "maximum_measured_transition_interval_ms": {
               "video": 121,
               "audio": 58
-            }
+            },
+            "move_duration_ms": [
+              2356.0,
+              2784.0,
+              2322.0,
+              2730.0
+            ]
           },
           {
             "moves": 4,
@@ -194,7 +339,13 @@
             "maximum_measured_transition_interval_ms": {
               "video": 99,
               "audio": 57
-            }
+            },
+            "move_duration_ms": [
+              2195.0,
+              2689.0,
+              2303.0,
+              2300.0
+            ]
           },
           {
             "moves": 4,
@@ -204,8 +355,132 @@
             "maximum_measured_transition_interval_ms": {
               "video": 102,
               "audio": 58
-            }
+            },
+            "move_duration_ms": [
+              2314.0,
+              2709.0,
+              2385.0,
+              2784.0
+            ]
           }
+        ]
+      }
+    },
+    {
+      "run_id": "g6-058-2da6a32b94a244fdb18a314b48f91123",
+      "cell": "G6-058/ubuntu24-arm64/local/native-quic/EdDSA",
+      "source_revision": "98c1f44a3971f19782a4d9d8c20f50d32ccf0cbe",
+      "matrix_sha256": "2f5d36532af89b3b0916c33a304296054c42ebe937859599fe5db3b97d52b81c",
+      "partial_guest_tar_sha256": "120e9145f374f8bf91555520fa21762070efb28782d19c99e8a0b7fd3d312110",
+      "result": "blocked",
+      "reason": "host-worker-exited-without-terminal-cell-evidence",
+      "checks": {
+        "identified-candidate-client-server-versions": [
+          "blocked",
+          null
+        ],
+        "normal-tls-and-current-device-key-authority": [
+          "blocked",
+          null
+        ],
+        "selected-transport-and-authenticated-discovery": [
+          "blocked",
+          null
+        ],
+        "one-service-contract-and-original-operation-recovery": [
+          "blocked",
+          null
+        ],
+        "participant-add-update-remove-and-current-audiences": [
+          "blocked",
+          null
+        ],
+        "session-upgrade-and-current-capability-refusal": [
+          "blocked",
+          null
+        ],
+        "device-replacement-and-old-owner-retirement": [
+          "blocked",
+          null
+        ],
+        "declared-concurrent-workload": [
+          "blocked",
+          null
+        ],
+        "actual-private-packet-capture": [
+          "blocked",
+          null
+        ],
+        "independently-decoded-duplex-media-and-profile-budgets": [
+          "blocked",
+          null
+        ],
+        "current-revocation-expiry-and-conflicting-operation-refusals": [
+          "blocked",
+          null
+        ],
+        "owned-drain-and-resource-reclamation": [
+          "blocked",
+          null
+        ]
+      }
+    },
+    {
+      "run_id": "g6-058-1884315f3f234c6fb08d89938b732537",
+      "cell": "G6-058/ubuntu24-arm64/local/native-quic/EdDSA",
+      "source_revision": "98c1f44a3971f19782a4d9d8c20f50d32ccf0cbe",
+      "matrix_sha256": "9d558a59007dc875408add6afb9d864dd8154e91ffacb903dfce91aaf247d92e",
+      "archive_sha256": "45862778328837d88246f7bc55ca0926940b13ce71de6c7e7184214d294ebc65",
+      "component_sha256": "5a8891f6dcd856457619c16492925a3a1538c1fb3ac8c4abaa555511c41750d8",
+      "result": "passed",
+      "checks": {
+        "identified-candidate-client-server-versions": [
+          "passed",
+          "runtime_versions"
+        ],
+        "normal-tls-and-current-device-key-authority": [
+          "passed",
+          "current_trust_verified"
+        ],
+        "selected-transport-and-authenticated-discovery": [
+          "passed",
+          "checks"
+        ],
+        "one-service-contract-and-original-operation-recovery": [
+          "passed",
+          "conversation_control.checks"
+        ],
+        "participant-add-update-remove-and-current-audiences": [
+          "passed",
+          "admission.checks"
+        ],
+        "session-upgrade-and-current-capability-refusal": [
+          "passed",
+          "admission.checks"
+        ],
+        "device-replacement-and-old-owner-retirement": [
+          "passed",
+          "movement"
+        ],
+        "declared-concurrent-workload": [
+          "passed",
+          "conversation_control"
+        ],
+        "actual-private-packet-capture": [
+          "passed",
+          "packet_capture"
+        ],
+        "independently-decoded-duplex-media-and-profile-budgets": [
+          "passed",
+          "native_av_decoded"
+        ],
+        "current-revocation-expiry-and-conflicting-operation-refusals": [
+          "passed",
+          "current_authority+late_native_controls"
+        ],
+        "owned-drain-and-resource-reclamation": [
+          "passed",
+          "idle_resources"
         ]
       }
     }
