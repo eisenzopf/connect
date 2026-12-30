@@ -2,19 +2,25 @@
 
 Use the dedicated native ARM64 Colima VM on the Mac Studio. This is a local
 component profile with the complete native workload and unchanged quality and
-deadline checks. The owner selected ARM64 as the active Linux target on November2; the32
-required cells now use MacARM64 and UbuntuARM64, with x86 deferred. Do not dispatch media qualification to GitHub-hosted runners.
+deadline checks. The [December 27 Linux scope](../../../docs/evidence/gate-6/owner-linux-only-matrix.json)
+retains 16 configurations and 216 checks. The Mac hosts the guest. Do not dispatch
+media qualification to GitHub-hosted runners.
 
-The existing profile was created with:
+The owner requested additional memory and build space on December 29. The
+`connect-gate6` guest now uses six CPUs, 20 GiB RAM, a 176 GiB root disk
+for Linux builds and a separate 60 GiB disk for Docker. Use the following
+settings when creating the local profile. Start an existing configured guest
+with `colima start connect-gate6 --activate=false`. Keep the checkout and
+exported evidence on D2 and use the guest filesystem for active Linux work.
 
 ```sh
-colima start connect-gate6 --arch aarch64 --cpus 6 --memory 12 --disk 60 \
+colima start connect-gate6 --arch aarch64 --cpus 6 --memory 20 --root-disk 176 --disk 60 \
   --vm-type vz --activate=false --mount none --binfmt=false
 docker --context colima-connect-gate6 build --platform linux/arm64 \
   -t connect-gate6-local-arm64:1 scripts/fixtures/local-linux
 ```
 
-Keep the current Docker context and existing database VM intact. Use the explicit
+Keep the current Docker context intact. Use the explicit
 context for every command. Copy a clean source checkout into an owned container's
 guest storage, including its Git source identity; exclude host `.local`, account
 credentials and browser profiles. Prepare dependencies inside that checkout with
