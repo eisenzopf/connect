@@ -1,6 +1,7 @@
 import {
     videoPublication,
     completeVideoPublication,
+    refreshVideoPublication,
     closeVideoPublication,
     publicationLookup,
     publicationConnection,
@@ -2367,6 +2368,14 @@ export class BrowserMediaPeer {
                             return current;
                         },
                         options.signal,
+                        (at) => {
+                            for (const route of state.routes.values())
+                                if (route.publication)
+                                    route.publication = refreshVideoPublication(
+                                        route.publication,
+                                        at,
+                                    );
+                        },
                     );
                     awaitingNativeReadiness = false;
                     const receipt = replacementReceipt(

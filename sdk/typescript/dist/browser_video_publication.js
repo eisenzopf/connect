@@ -7,6 +7,19 @@ const packets = new WeakMap();
 export function videoPublication() {
     return { active: true, epoch: 0, needed: false, boundaryMs: Infinity };
 }
+// Retire callbacks, encoder output and queued fragments from before the
+// first readiness submission. The new token still denotes private epoch 0.
+// Start with a fresh key immediately, even if the durable reply never comes.
+// Only Core selects the public writer. No capture gains permission here.
+export function refreshVideoPublication(value, at) {
+    if (!value.active ||
+        value.epoch !== 0 ||
+        !Number.isFinite(at) ||
+        value.boundaryMs !== Infinity)
+        throw new Error("Original replacement submission changed");
+    closeVideoPublication(value);
+    return { active: true, epoch: 0, needed: true, boundaryMs: at };
+}
 export function completeVideoPublication(value, at = performance.now()) {
     if (!value.active || value.epoch !== 0 || !Number.isFinite(at))
         throw new Error("Original replacement publication boundary changed");
@@ -67,14 +80,18 @@ export function publicationInput(publication, frame) {
         (stamp?.publication !== publication ||
             stamp.epoch !== publication.epoch))
         return false;
-    if (publication.epoch === 1 &&
+    if (Number.isFinite(publication.boundaryMs) &&
         original &&
         (stamp.registeredMs < publication.boundaryMs ||
             original.deliveredMs < publication.boundaryMs ||
             (original.captureTimeMs !== undefined &&
                 original.captureTimeMs < publication.boundaryMs) ||
             (original.captureTimeMs === undefined &&
-                (original.presentationTimeMs === undefined ||
+                // A new callback can still present older mapped media.
+                // This timestamp can veto a frame, never prove a paint.
+                (!Number.isSafeInteger(frame.timestamp) ||
+                    frame.timestamp < publication.boundaryMs * 1000 ||
+                    original.presentationTimeMs === undefined ||
                     original.presentationTimeMs < publication.boundaryMs))))
         return false;
     const value = {
@@ -118,7 +135,7 @@ export function currentPublicationOutput(publication, input, timestampUs, key) {
         publication.active &&
         input.epoch === publication.epoch &&
         input.timestampUs === timestampUs &&
-        !(publication.epoch === 1 && publication.needed && !key));
+        !(publication.needed && !key));
 }
 export function publicationPackets(input, key, bytes, createdMs) {
     const group = {
@@ -164,7 +181,6 @@ export function settlePublicationPacket(bytes, sent, at = performance.now()) {
         at < group.deadlineMs &&
         publication.active &&
         input.accepted &&
-        input.epoch === 1 &&
-        publication.epoch === 1)
+        input.epoch === publication.epoch)
         publication.needed = false;
 }

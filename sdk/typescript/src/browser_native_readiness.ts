@@ -532,6 +532,7 @@ export class BrowserNativeReadiness {
         until: number,
         current: () => CurrentNativePreparation,
         signal?: AbortSignal,
+        firstSubmission?: (at: number) => void,
     ): Promise<JsonObject> {
         let observedCurrent: CurrentNativePreparation | undefined,
             currentObservedAt: number | undefined;
@@ -592,7 +593,10 @@ export class BrowserNativeReadiness {
             }
             // The first proof keeps its full current decoder identity check.
             // Later attempts send identical saved bytes, never a refreshed proof.
-            if (!this.attempted) this.freeze(physical);
+            if (!this.attempted) {
+                this.freeze(physical);
+                firstSubmission?.(performance.now());
+            }
             this.attempted = true;
             replay.sending();
             try {

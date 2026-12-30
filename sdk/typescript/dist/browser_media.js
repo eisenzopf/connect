@@ -1,4 +1,4 @@
-import { videoPublication, completeVideoPublication, closeVideoPublication, publicationLookup, publicationConnection, publicationInput, takeEncodedPublication, currentPublicationOutput, publicationPackets, currentPublicationPacket, settlePublicationPacket, } from "./browser_video_publication.js";
+import { videoPublication, completeVideoPublication, refreshVideoPublication, closeVideoPublication, publicationLookup, publicationConnection, publicationInput, takeEncodedPublication, currentPublicationOutput, publicationPackets, currentPublicationPacket, settlePublicationPacket, } from "./browser_video_publication.js";
 import { nativeEgressIdentity, currentNativeOutput, sameNativeIdentity, } from "./browser_native_activation.js";
 import { BrowserNativeReadiness, } from "./browser_native_readiness.js";
 import { BrowserVideoOrder, } from "./browser_video_order.js";
@@ -1650,7 +1650,11 @@ export class BrowserMediaPeer {
                                 : undefined,
                         };
                         return current;
-                    }, options.signal);
+                    }, options.signal, (at) => {
+                        for (const route of state.routes.values())
+                            if (route.publication)
+                                route.publication = refreshVideoPublication(route.publication, at);
+                    });
                     awaitingNativeReadiness = false;
                     const receipt = replacementReceipt(replacement.root, completed);
                     if (state.connectionGeneration !== 0 &&

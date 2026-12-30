@@ -33,7 +33,7 @@ function fixture({video=true,beforeReady,status='completed',pendingState='prepar
   observe({key=true,at=performance.now(),wrongAudio=false,wrongVideo=false,canvas=stage,frame={displayWidth:640,displayHeight:360}}={}){
    for(let i=0;i<3;i++)owner.audioDecoded({identity:wrongAudio?{...audio,streamId:'foreign'}:audio,sequence:i,timestamp:i*960,arrived:at,samples:960});
    if(video)canvas.withDocument(()=>owner.videoDecoded({identity:wrongVideo?{...vi,generation:2}:vi,epoch:'signed-epoch',arrived:at,key,width:640,height:360},frame));
-  }, finish:(timeout=200,signal)=>owner.finish(client,performance.now()+(expire?-1:timeout),()=>current,signal)};
+  }, finish:(timeout=200,signal,first)=>owner.finish(client,performance.now()+(expire?-1:timeout),()=>current,signal,first)};
 }
 const readyCalls=f=>f.calls.filter(v=>v.type==='connection.offer');
 const temporary=()=>new ConnectError('refused','temporary',{code:503,category:'storage',reason:'storage_unavailable'});
@@ -261,4 +261,13 @@ test('WebTransport requires a new draw on an epoch change and never uses old pai
  assert.equal(f.stage.readbacks.length,2);
  const proof=readyCalls(f)[0].payload.replacement_preparation.readiness.video;
  assert.equal(proof.painted_frames,1);assert.equal(proof.decoded_frames,2);
+});
+
+test('first readiness submission refreshes the camera exactly once before any send even on replay',async()=>{
+ const events=[];
+ const f=fixture({beforeReady:attempt=>{events.push('send');return attempt===1?temporary():undefined;}});
+ f.observe();await f.finish(500,undefined,at=>{assert.ok(Number.isFinite(at));events.push('refresh');});
+ assert.deepEqual(events,['refresh','send','send']);
+ const dry=fixture();await assert.rejects(dry.finish(30,undefined,()=>events.push('unpainted')),{code:'timeout'});
+ assert.equal(events.length,3);
 });

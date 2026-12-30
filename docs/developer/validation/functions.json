@@ -21971,12 +21971,12 @@
   }
  },
  "sdk/typescript/src/browser_media.ts": {
-  "sha256": "f66f2f38e732b5a76b2fe588743e58cf09cf4ccebe7076489a1e5a57ba0ff1d2",
+  "sha256": "157fa1ded9fbe426d6585db976ce5e7551bc9dbac3381935a0fc8d7625365ffd",
   "sites": {
-   "1797": [
+   "1798": [
     [
-     1797,
-     1804,
+     1798,
+     1805,
      "BrowserMediaPeer.offerConnection"
     ],
     []
@@ -21984,12 +21984,12 @@
   }
  },
  "sdk/typescript/src/browser_native_readiness.ts": {
-  "sha256": "5d669a880b779e09a497ffa9ac64ea3924a674c901f5906a33d7aababde6a49e",
+  "sha256": "585b641658ad8c955392a7087d9b817e3ed017742a3fc63f3ace513b1b70d849",
   "sites": {
    "530": [
     [
      530,
-     773,
+     777,
      "BrowserNativeReadiness.finish"
     ],
     []

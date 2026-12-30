@@ -84,6 +84,6 @@ export declare class BrowserNativeReadiness {
     /** One terminal metadata row, before caller cleanup; never an eligibility input. */
     private logTerminal;
     /** The original caller supplies one absolute deadline and actual route check. */
-    finish(client: BrowserClient, until: number, current: () => CurrentNativePreparation, signal?: AbortSignal): Promise<JsonObject>;
+    finish(client: BrowserClient, until: number, current: () => CurrentNativePreparation, signal?: AbortSignal, firstSubmission?: (at: number) => void): Promise<JsonObject>;
 }
 export {};

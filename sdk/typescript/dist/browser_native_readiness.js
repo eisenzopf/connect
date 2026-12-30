@@ -396,7 +396,7 @@ export class BrowserNativeReadiness {
         }
     }
     /** The original caller supplies one absolute deadline and actual route check. */
-    async finish(client, until, current, signal) {
+    async finish(client, until, current, signal, firstSubmission) {
         let observedCurrent, currentObservedAt;
         const check = () => {
             if (this.stopped || client.closed)
@@ -440,8 +440,10 @@ export class BrowserNativeReadiness {
             }
             // The first proof keeps its full current decoder identity check.
             // Later attempts send identical saved bytes, never a refreshed proof.
-            if (!this.attempted)
+            if (!this.attempted) {
                 this.freeze(physical);
+                firstSubmission?.(performance.now());
+            }
             this.attempted = true;
             replay.sending();
             try {

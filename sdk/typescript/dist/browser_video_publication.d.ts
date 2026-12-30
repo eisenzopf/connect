@@ -19,6 +19,7 @@ export interface VideoPublicationInput {
     output: boolean;
 }
 export declare function videoPublication(): VideoPublication;
+export declare function refreshVideoPublication(value: VideoPublication, at: number): VideoPublication;
 export declare function completeVideoPublication(value: VideoPublication, at?: number): void;
 export declare function closeVideoPublication(value: VideoPublication | undefined): void;
 export declare function publicationLookup(peer: object, lookup: (id: string, stream: string) => VideoPublication | undefined): void;
