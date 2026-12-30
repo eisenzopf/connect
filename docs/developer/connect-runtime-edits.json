@@ -218,7 +218,7 @@
       "area": "Managed incoming and cancellation",
       "sources": [
         "crates/connect-client/src/sdk/helper/managed.rs:250",
-        "sdk/typescript/src/sdk_helper.ts:301",
+        "sdk/typescript/src/sdk_helper.ts:302",
         "sdk/python/connect_sdk/_sdk_helper.py:190"
       ],
       "edit": "Replace IncomingPoll and its repeated capability refresh with one owned wait. Multiplex reader events and cancellation by request ID over a bounded control channel. Eliminate the Python 10 ms cancellation loop. Leave the command queue available to close, submit and revoke while a reader is parked."

@@ -449,35 +449,35 @@
     },
     "message.private": {
       "rust": "crates/connect-client/src/sdk/conversations.rs:16",
-      "ts": "sdk/typescript/src/node_sdk.ts:1767",
+      "ts": "sdk/typescript/src/node_sdk.ts:1772",
       "python": "sdk/python/connect_sdk/client.py:591",
       "assessment": "Typed send methods require a message ID and nonempty participant audience and return an operation tracking local message acceptance.",
       "browser": "sdk/typescript/src/browser_sdk.ts:2763"
     },
     "conversation.snapshot": {
       "rust": "crates/connect-client/src/sdk/conversations.rs:81",
-      "ts": "sdk/typescript/src/node_sdk.ts:1713",
+      "ts": "sdk/typescript/src/node_sdk.ts:1718",
       "python": "sdk/python/connect_sdk/client.py:559",
       "assessment": "Initial capture still joins SQL and Rust data. Continuation pages use a bounded snapshot with renewed authorization.",
       "browser": "sdk/typescript/src/browser_sdk.ts:2830"
     },
     "participant.add": {
       "rust": "crates/connect-client/src/sdk/participants.rs:90",
-      "ts": "sdk/typescript/src/node_sdk.ts:1672",
+      "ts": "sdk/typescript/src/node_sdk.ts:1677",
       "python": "sdk/python/connect_sdk/client.py:510",
       "assessment": "The add methods take identity, kind, role and expected conversation revision and return a participant operation.",
       "browser": "sdk/typescript/src/browser_sdk.ts:2622"
     },
     "participant.update": {
       "rust": "crates/connect-client/src/sdk/participants.rs:44",
-      "ts": "sdk/typescript/src/node_sdk.ts:1789",
+      "ts": "sdk/typescript/src/node_sdk.ts:1794",
       "python": "sdk/python/connect_sdk/client.py:493",
       "assessment": "Each participant handle submits a role change with its participant ID and the expected conversation revision.",
       "browser": "sdk/typescript/src/browser_sdk.ts:2562"
     },
     "participant.remove": {
       "rust": "crates/connect-client/src/sdk/participants.rs:65",
-      "ts": "sdk/typescript/src/node_sdk.ts:1810",
+      "ts": "sdk/typescript/src/node_sdk.ts:1815",
       "python": "sdk/python/connect_sdk/client.py:498",
       "assessment": "Removal uses the participant handle and expected conversation revision and returns an operation for the removed participant.",
       "browser": "sdk/typescript/src/browser_sdk.ts:2586"
@@ -519,7 +519,7 @@
     },
     "session.consult.return": {
       "rust": "crates/connect-client/src/sdk/consultations.rs:409",
-      "ts": "sdk/typescript/src/node_sdk.ts:1902",
+      "ts": "sdk/typescript/src/node_sdk.ts:1907",
       "python": "sdk/python/connect_sdk/client.py:227",
       "assessment": "Return uses the saved consultation operation and expected topology revision to submit a separate operation for the retained session.",
       "browser": "sdk/typescript/src/browser_sdk.ts:1687"
@@ -589,28 +589,28 @@
     },
     "operation.status": {
       "rust": "crates/connect-client/src/sdk/operation.rs:557",
-      "ts": "sdk/typescript/src/node_sdk.ts:1919",
+      "ts": "sdk/typescript/src/node_sdk.ts:1924",
       "python": "sdk/python/connect_sdk/client.py:201",
       "assessment": "Signed status uses the saved scope. Rust and browser waits arm per-operation notices before the read and use the caller or authority deadline. Verify the original under current access after a wake.",
       "browser": "sdk/typescript/src/browser_sdk.ts:1604"
     },
     "operation.cancel": {
       "rust": "crates/connect-client/src/sdk/decisions.rs:61",
-      "ts": "sdk/typescript/src/node_sdk.ts:1968",
+      "ts": "sdk/typescript/src/node_sdk.ts:1973",
       "python": "sdk/python/connect_sdk/client.py:243",
       "assessment": "A new runtime cancellation records its own decision ID, the observed disposition and the target record. Replay requires current access to that original target. Verify cancellation through the live replacement adapter across restart.",
       "browser": "sdk/typescript/src/browser_sdk.ts:1764"
     },
     "operation.reconcile": {
       "rust": "crates/connect-client/src/sdk/decisions.rs:70",
-      "ts": "sdk/typescript/src/node_sdk.ts:1977",
+      "ts": "sdk/typescript/src/node_sdk.ts:1982",
       "python": "sdk/python/connect_sdk/client.py:246",
       "assessment": "Reconciliation submits an outcome and evidence ID through a distinct decision operation and returns a decision receipt.",
       "browser": "sdk/typescript/src/browser_sdk.ts:1773"
     },
     "events": {
       "rust": "crates/connect-client/src/sdk/events.rs:476",
-      "ts": "sdk/typescript/src/node_sdk.ts:1707",
+      "ts": "sdk/typescript/src/node_sdk.ts:1712",
       "python": "sdk/python/connect_sdk/client.py:555",
       "assessment": "Rust subscribes at the admitted cursor. Node and Python wait on the managed helper’s EventsWait request. Browser readers park on a shared notification and resume from each reader’s last delivered cursor under current authority.",
       "browser": "sdk/typescript/src/browser_sdk.ts:2798"
@@ -620,21 +620,21 @@
       "rust": "crates/connect-client/src/sdk/conversation_commands.rs:185",
       "python": "sdk/python/connect_sdk/client.py:575",
       "browser": "sdk/typescript/src/browser_sdk.ts:2707",
-      "ts": "sdk/typescript/src/node_sdk.ts:1724"
+      "ts": "sdk/typescript/src/node_sdk.ts:1729"
     },
     "message.history": {
       "assessment": "Request a bounded page under current authority and the original message audience. The Store still supplies history.",
       "rust": "crates/connect-client/src/sdk/conversation_commands.rs:261",
       "python": "sdk/python/connect_sdk/client.py:579",
       "browser": "sdk/typescript/src/browser_sdk.ts:2724",
-      "ts": "sdk/typescript/src/node_sdk.ts:1735"
+      "ts": "sdk/typescript/src/node_sdk.ts:1740"
     },
     "message.read": {
       "assessment": "The Rust message owner applies a read for the authenticated participant and membership epoch. A fresh decision appends a signed fact and eligible deliveries. Authorized replay adds no write.",
       "rust": "crates/connect-client/src/sdk/conversation_commands.rs:278",
       "python": "sdk/python/connect_sdk/client.py:583",
       "browser": "sdk/typescript/src/browser_sdk.ts:2751",
-      "ts": "sdk/typescript/src/node_sdk.ts:1745"
+      "ts": "sdk/typescript/src/node_sdk.ts:1750"
     }
   },
   "transactions": {
@@ -1609,7 +1609,7 @@
         "crates/connect-client/src/sdk/operation.rs:249",
         "crates/connect-client/src/sdk/operation.rs:378",
         "crates/connect-client/src/sdk/movements.rs:552",
-        "sdk/typescript/src/node_sdk.ts:1868",
+        "sdk/typescript/src/node_sdk.ts:1873",
         "sdk/typescript/src/browser_sdk.ts:1489",
         "sdk/typescript/src/browser_sdk.ts:1668",
         "sdk/python/connect_sdk/client.py:401",
@@ -1873,7 +1873,7 @@
         "crates/connect-client/src/sdk/operation.rs:249",
         "crates/connect-client/src/sdk/operation.rs:378",
         "crates/connect-client/src/sdk/movements.rs:552",
-        "sdk/typescript/src/node_sdk.ts:1868",
+        "sdk/typescript/src/node_sdk.ts:1873",
         "sdk/typescript/src/browser_sdk.ts:1489",
         "sdk/typescript/src/browser_sdk.ts:1668",
         "sdk/python/connect_sdk/client.py:401",
@@ -1960,7 +1960,7 @@
         "crates/connect-client/src/sdk/operation.rs:249",
         "crates/connect-client/src/sdk/operation.rs:378",
         "crates/connect-client/src/sdk/movements.rs:552",
-        "sdk/typescript/src/node_sdk.ts:1868",
+        "sdk/typescript/src/node_sdk.ts:1873",
         "sdk/typescript/src/browser_sdk.ts:1489",
         "sdk/typescript/src/browser_sdk.ts:1668",
         "sdk/python/connect_sdk/client.py:401",
@@ -2602,7 +2602,7 @@
         "crates/connect-client/src/sdk/operation.rs:249",
         "crates/connect-client/src/sdk/operation.rs:378",
         "crates/connect-client/src/sdk/movements.rs:552",
-        "sdk/typescript/src/node_sdk.ts:1868",
+        "sdk/typescript/src/node_sdk.ts:1873",
         "sdk/typescript/src/browser_sdk.ts:1489",
         "sdk/typescript/src/browser_sdk.ts:1668",
         "sdk/python/connect_sdk/client.py:401",
@@ -2688,7 +2688,7 @@
         "crates/connect-client/src/sdk/helper/managed/events.rs:84",
         "sdk/python/connect_sdk/_sdk_helper.py:306",
         "sdk/python/connect_sdk/sdk_types.py:85",
-        "sdk/typescript/src/sdk_helper.ts:211",
+        "sdk/typescript/src/sdk_helper.ts:212",
         "crates/connect-client/src/sdk/helper/managed/events.rs:41",
         "crates/connect-server/src/cli/sdk_stdio.rs:116",
         "crates/connect-service/src/session_runtime/replace_recovery_lifetimes.rs:9",
@@ -2983,7 +2983,7 @@
         "crates/connect-client/src/sdk/helper/managed/events.rs:84",
         "sdk/python/connect_sdk/_sdk_helper.py:306",
         "sdk/python/connect_sdk/sdk_types.py:85",
-        "sdk/typescript/src/sdk_helper.ts:211",
+        "sdk/typescript/src/sdk_helper.ts:212",
         "scripts/check-runtime-writer-inventory.py:1",
         "docs/developer/connect-writer-inventory.html:1",
         "crates/connect-client/src/sdk/helper/managed/events.rs:41",

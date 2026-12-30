@@ -309,7 +309,7 @@ def graph():
             add(f'{key}/{i:02d}','Call · '+x['layer'],x['fn'],x['ref'],[key],[flow],
                 'Source',x['note'],[x['ref'], *x.get('branch_refs', [])])
     for label,refs in [
-        ('Node managed',['sdk/typescript/src/node_sdk.ts:961','sdk/typescript/src/sdk_helper.ts:116']),
+        ('Node managed',['sdk/typescript/src/node_sdk.ts:961','sdk/typescript/src/sdk_helper.ts:117']),
         ('Python managed',['sdk/python/connect_sdk/client.py:657','sdk/python/connect_sdk/_sdk_helper.py:145']),
         ('Managed IPC',['crates/connect-server/src/cli/sdk_stdio.rs:139',SDK+'helper/managed.rs:82',SDK+'helper/managed.rs:350',SDK+'helper.rs:274']),
         ('Browser peer',['sdk/typescript/src/browser_sdk.ts:2313','sdk/typescript/src/browser_sdk.ts:2338','sdk/typescript/src/browser_sdk.ts:1260']),
@@ -508,7 +508,7 @@ def graph():
         if alias in ('Operation.wait', 'Operation.wait_until_ready'):
             ready = alias == 'Operation.wait_until_ready'
             if lang == 'typescript':
-                refs = [*refs, 'sdk/typescript/src/node_sdk.ts:' + ('1929' if ready else '1948'),
+                refs = [*refs, 'sdk/typescript/src/node_sdk.ts:' + ('1934' if ready else '1953'),
                         'sdk/typescript/src/browser_sdk.ts:' + ('1651' if ready else '1620')]
             elif lang == 'python':
                 refs = [*refs, 'sdk/python/connect_sdk/client.py:' + ('204' if ready else '212')]

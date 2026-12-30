@@ -13,6 +13,7 @@ export declare class SdkHelper {
     private readonly administrative;
     private readonly exited;
     private joined;
+    private interruptedDetach?;
     private terminating;
     private terminationTimer?;
     private closed;
@@ -34,6 +35,7 @@ export declare class SdkHelper {
     private next;
     private send;
     fence(kind: CanonicalErrorKind): void;
+    joinedAfterDetachLoss(failure: unknown): boolean;
     private terminate;
     private receive;
     private reply;

@@ -5263,7 +5263,7 @@
           "crates/connect-service/src/canonical_media/owner_source.rs:53",
           "crates/connect-service/src/canonical_media/owner_source.rs:123",
           "crates/connect-service/src/canonical_media/owner_source.rs:223",
-          "crates/connect-service/src/canonical_media/owner_telephone/line.rs:186",
+          "crates/connect-service/src/canonical_media/owner_telephone/line.rs:195",
           "crates/connect-store/src/peer_authority/runtime_replacement/controller.rs:23",
           "crates/connect-store/src/transitions/telephone_signals/installed.rs:73"
         ]
@@ -5302,11 +5302,14 @@
         "layer": "service",
         "fn": "SessionRuntime::runnable",
         "ref": "crates/connect-service/src/session_runtime.rs:666",
-        "note": "Resume on target events. Signed devices confirm preparation, allocation and muted start separately. For a telephone, record the private SIP Call-ID before the INVITE. During return from SIP, match the signed target to the installed predecessor. Distinguish an ended line from withdrawn authority before selecting the YAML decision.",
+        "note": "Resume on target events. Signed devices confirm preparation, allocation and muted start separately. For a telephone, record the private SIP Call-ID before the INVITE. During return from SIP, match the signed target to the installed predecessor. Confirm the muted audience receipt names its live SIP controller with unchanged speaking revision. Distinguish an ended line from withdrawn authority before selecting the YAML decision.",
         "branch_refs": [
           "crates/connect-store/src/peer_authority/runtime_replacement/target.rs:73",
           "crates/connect-service/src/canonical_media/owner_revocation.rs:107",
-          "crates/connect-service/src/canonical_media/owner_telephone/line.rs:243"
+          "crates/connect-service/src/canonical_media/owner_telephone/line.rs:47",
+          "crates/connect-service/src/canonical_media/owner_audio.rs:19",
+          "crates/connect-service/src/canonical_media/owner_audio.rs:30",
+          "crates/connect-service/src/canonical_media/owner_telephone/line.rs:252"
         ]
       },
       {
@@ -5334,11 +5337,11 @@
         "note": "Run the signed device completion job for the issued plan. A telephone retains its own settlement ticket. Join retirement alongside settlement. Confirm the original SIP dialog ended before reporting cleanup of a returned phone.",
         "branch_refs": [
           "crates/connect-service/src/canonical_media/owner_retirement.rs:88",
-          "crates/connect-service/src/canonical_media/owner_telephone/line.rs:329",
-          "crates/connect-service/src/canonical_media/owner_telephone/line.rs:398",
-          "crates/connect-service/src/canonical_media/owner_telephone/line.rs:334",
-          "crates/connect-service/src/canonical_media/owner_telephone/line.rs:348",
-          "crates/connect-service/src/canonical_media/owner_telephone/line.rs:452",
+          "crates/connect-service/src/canonical_media/owner_telephone/line.rs:338",
+          "crates/connect-service/src/canonical_media/owner_telephone/line.rs:407",
+          "crates/connect-service/src/canonical_media/owner_telephone/line.rs:343",
+          "crates/connect-service/src/canonical_media/owner_telephone/line.rs:357",
+          "crates/connect-service/src/canonical_media/owner_telephone/line.rs:461",
           "crates/connect-service/src/session_runtime/replace_index.rs:269"
         ]
       },
@@ -6837,7 +6840,7 @@
       {
         "layer": "client",
         "fn": "SdkConversation.close",
-        "ref": "sdk/typescript/src/node_sdk.ts:1724",
+        "ref": "sdk/typescript/src/node_sdk.ts:1729",
         "note": "Choose one managed binding. Both submit the same action through the helper."
       },
       {
@@ -6849,7 +6852,7 @@
       {
         "layer": "client",
         "fn": "SdkHelper.request",
-        "ref": "sdk/typescript/src/sdk_helper.ts:148",
+        "ref": "sdk/typescript/src/sdk_helper.ts:149",
         "note": "Choose one managed binding. Both submit the same action through the helper."
       },
       {
@@ -7189,7 +7192,7 @@
       {
         "layer": "client",
         "fn": "SdkConversation.history",
-        "ref": "sdk/typescript/src/node_sdk.ts:1735",
+        "ref": "sdk/typescript/src/node_sdk.ts:1740",
         "note": "Choose one managed binding. Both submit the same action through the helper."
       },
       {
@@ -7201,7 +7204,7 @@
       {
         "layer": "client",
         "fn": "SdkHelper.request",
-        "ref": "sdk/typescript/src/sdk_helper.ts:148",
+        "ref": "sdk/typescript/src/sdk_helper.ts:149",
         "note": "Choose one managed binding. Both submit the same action through the helper."
       },
       {
@@ -7401,7 +7404,7 @@
       {
         "layer": "client",
         "fn": "SdkConversation.reportRead",
-        "ref": "sdk/typescript/src/node_sdk.ts:1745",
+        "ref": "sdk/typescript/src/node_sdk.ts:1750",
         "note": "Choose one managed binding. Both submit the same action through the helper."
       },
       {
@@ -7413,7 +7416,7 @@
       {
         "layer": "client",
         "fn": "SdkHelper.request",
-        "ref": "sdk/typescript/src/sdk_helper.ts:148",
+        "ref": "sdk/typescript/src/sdk_helper.ts:149",
         "note": "Choose one managed binding. Both submit the same action through the helper."
       },
       {

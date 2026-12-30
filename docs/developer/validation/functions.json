@@ -7032,6 +7032,27 @@
    ]
   }
  },
+ "crates/connect-service/src/canonical_media/owner_audio.rs": {
+  "sha256": "1c23a59db84fecc8251021417fabd8ec5b67bf31da3a90a53e38a13f80f5e326",
+  "sites": {
+   "19": [
+    [
+     19,
+     29,
+     "Host::controller"
+    ],
+    []
+   ],
+   "30": [
+    [
+     30,
+     55,
+     "Host::observe_audience"
+    ],
+    []
+   ]
+  }
+ },
  "crates/connect-service/src/canonical_media/owner_execution.rs": {
   "sha256": "5ea571eee18b165e0394baeb6ec9b3d68885b4d8d695141f2d8aca07115ad365",
   "sites": {
@@ -7491,68 +7512,76 @@
   }
  },
  "crates/connect-service/src/canonical_media/owner_telephone/line.rs": {
-  "sha256": "bfddf152ad55cfae51b63d127f4d2a2ac3b4e09b0043ac553246e0bac142a7aa",
+  "sha256": "299d46968a7a82cc277bb2df240047e2b5145f8efe22458a3ea1ea76d364e38b",
   "sites": {
-   "186": [
+   "47": [
     [
-     186,
-     219,
+     47,
+     51,
+     "Line::installed_controller"
+    ],
+    []
+   ],
+   "195": [
+    [
+     195,
+     228,
      "Line::takeback_origin"
     ],
     []
    ],
-   "243": [
+   "252": [
     [
-     243,
-     246,
+     252,
+     255,
      "Line::takeback_authority_current"
     ],
     []
    ],
-   "265": [
+   "274": [
     [
-     265,
-     306,
+     274,
+     315,
      "Line::receive_tones"
     ],
     []
    ],
-   "329": [
+   "338": [
     [
-     329,
-     332,
+     338,
+     341,
      "Line::end"
     ],
     []
    ],
-   "334": [
+   "343": [
     [
-     334,
-     342,
+     343,
+     351,
      "Line::confirmed_absent"
     ],
     []
    ],
-   "348": [
+   "357": [
     [
-     348,
-     396,
+     357,
+     405,
      "Line::end_takeback"
     ],
     []
    ],
-   "398": [
+   "407": [
     [
-     398,
-     449,
+     407,
+     458,
      "Line::join_end"
     ],
     []
    ],
-   "452": [
+   "461": [
     [
-     452,
-     472,
+     461,
+     481,
      "resolve_takeback_loss"
     ],
     []
@@ -22951,7 +22980,7 @@
   }
  },
  "sdk/typescript/src/node_sdk.ts": {
-  "sha256": "0937bcfd49875c194314bd8cd43c3668bd23ff953724570b21098cdc732d17f5",
+  "sha256": "b387ccdd228b72cd7441d9949cdee61bcad2cf9f3aff51d7619cb6af6ffc738a",
   "sites": {
    "799": [
     null,
@@ -23027,132 +23056,132 @@
     ],
     []
    ],
-   "1672": [
+   "1677": [
     [
-     1672,
-     1703,
+     1677,
+     1708,
      "SdkConversation.constructor.add"
     ],
     []
    ],
-   "1707": [
+   "1712": [
     [
-     1707,
      1712,
+     1717,
      "SdkConversation.events"
     ],
     []
    ],
-   "1713": [
+   "1718": [
     [
-     1713,
-     1717,
+     1718,
+     1722,
      "SdkConversation.refresh"
     ],
     []
    ],
-   "1724": [
+   "1729": [
     [
-     1724,
-     1734,
+     1729,
+     1739,
      "SdkConversation.close"
     ],
     []
    ],
-   "1735": [
+   "1740": [
     [
-     1735,
-     1744,
+     1740,
+     1749,
      "SdkConversation.history"
     ],
     []
    ],
-   "1745": [
+   "1750": [
     [
-     1745,
-     1766,
+     1750,
+     1771,
      "SdkConversation.reportRead"
     ],
     []
    ],
-   "1767": [
+   "1772": [
     [
-     1767,
      1772,
+     1777,
      "SdkConversation.send"
     ],
     []
    ],
-   "1789": [
+   "1794": [
     [
-     1789,
-     1809,
+     1794,
+     1814,
      "SdkParticipant.update"
     ],
     []
    ],
-   "1810": [
+   "1815": [
     [
-     1810,
-     1828,
+     1815,
+     1833,
      "SdkParticipant.remove"
     ],
     []
    ],
-   "1868": [
+   "1873": [
     [
-     1849,
-     1879,
+     1854,
+     1884,
      "SdkOperation.observe"
     ],
     [
      "freeze"
     ]
    ],
-   "1902": [
+   "1907": [
     [
-     1902,
-     1915,
+     1907,
+     1920,
      "SdkOperation.returnToRetained"
     ],
     []
    ],
-   "1919": [
+   "1924": [
     [
-     1919,
-     1928,
+     1924,
+     1933,
      "SdkOperation.status"
     ],
     []
    ],
-   "1929": [
+   "1934": [
     [
-     1929,
-     1947,
+     1934,
+     1952,
      "SdkOperation.waitUntilReady"
     ],
     []
    ],
-   "1948": [
+   "1953": [
     [
-     1948,
-     1967,
+     1953,
+     1972,
      "SdkOperation.wait"
     ],
     []
    ],
-   "1968": [
+   "1973": [
     [
-     1968,
-     1976,
+     1973,
+     1981,
      "SdkOperation.cancel"
     ],
     []
    ],
-   "1977": [
+   "1982": [
     [
-     1977,
-     2002,
+     1982,
+     2007,
      "SdkOperation.reconcile"
     ],
     []
@@ -23661,28 +23690,28 @@
   }
  },
  "sdk/typescript/src/sdk_helper.ts": {
-  "sha256": "06571bf6aa047f7237a2e664e0b4cf2d8c8123d8af22e305994b48ae4796c781",
+  "sha256": "229cd56104bfc34859691d1d3c412b18ada6608643437892516d3ae1680ed462",
   "sites": {
-   "116": [
+   "117": [
     [
-     87,
-     144,
+     88,
+     145,
      "SdkHelper.constructor"
     ],
     []
    ],
-   "148": [
+   "149": [
     [
-     148,
-     250,
+     149,
+     251,
      "SdkHelper.request"
     ],
     []
    ],
-   "211": [
+   "212": [
     [
-     148,
-     250,
+     149,
+     251,
      "SdkHelper.request"
     ],
     []

@@ -33,6 +33,7 @@ export class SdkHelper {
     administrative;
     exited;
     joined = false;
+    interruptedDetach;
     terminating = false;
     terminationTimer;
     closed = false;
@@ -251,9 +252,21 @@ export class SdkHelper {
         for (const job of jobs) {
             this.timing.record("fenced", job, this.child.pid, this.queue.length, kind);
             this.release(job);
-            job.reject(this.error(job, kind));
+            const failure = this.error(job, kind);
+            // Only local loss of the detach reply can be settled by joining
+            // this helper. An explicit helper refusal has its own error.
+            if (kind === "transport-uncertain" &&
+                job.action.type === "media_detach" &&
+                job.sent &&
+                !job.options.signal?.aborted &&
+                performance.now() < job.expires)
+                this.interruptedDetach = failure;
+            job.reject(failure);
         }
         this.terminate(false);
+    }
+    joinedAfterDetachLoss(failure) {
+        return this.joined && !!this.interruptedDetach && failure === this.interruptedDetach;
     }
     terminate(force) {
         if (!this.joined &&

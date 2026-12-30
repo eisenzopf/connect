@@ -14106,7 +14106,10 @@
     "crates/connect-service/src/session_runtime/replace_index.rs#crate::session_runtime::replace_wiring::ServiceReplacer::moves_from_installed_phone",
     "crates/connect-service/src/read_wait.rs#ReadWait<'a>::again_beside",
     "crates/connect-service/src/read_wait.rs#before_limit",
-    "crates/connect-store/src/events/continuation_slots.rs#Store::snapshot_slots_available"
+    "crates/connect-store/src/events/continuation_slots.rs#Store::snapshot_slots_available",
+    "crates/connect-service/src/canonical_media/owner_telephone/line.rs#Line::installed_controller",
+    "crates/connect-service/src/canonical_media/owner_audio.rs#Host::controller",
+    "crates/connect-service/src/canonical_media/owner_audio.rs#Host::observe_audience"
   ],
   "TS": [
     "sdk/typescript/src/node_sdk.ts#NodeClient.constructor.create",

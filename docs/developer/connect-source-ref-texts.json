@@ -4965,6 +4965,10 @@
    "pub(super) fn reserve_takeback(": 1,
    "pub(super) fn successor(&self) -> Result<Successor> {": 1
   },
+  "crates/connect-service/src/canonical_media/owner_audio.rs": {
+   "fn controller(&self, id: &ConnectionId) -> Option<Arc<StreamController>> {": 1,
+   "fn observe_audience(&self, id: &ConnectionId, commit: &AudioAudienceCommit) -> bool {": 1
+  },
   "crates/connect-service/src/canonical_media/owner_execution.rs": {
    ".commit(&self.plan, &successor.entry, &accepted.record_id, &external)": 1,
    ".stopped_after_loss(&runtime, root, &published, true, true)": 1,
@@ -5007,6 +5011,7 @@
    "async fn join_end(&self) -> bool {": 1,
    "pub(crate) async fn end(&self) -> bool {": 1,
    "pub(in crate::canonical_media) async fn confirmed_absent(&self) -> bool {": 1,
+   "pub(in crate::canonical_media) fn installed_controller(": 1,
    "pub(in crate::canonical_media) fn resolve_takeback_loss(": 1,
    "pub(in crate::canonical_media) fn takeback_authority_current(&self) -> bool {": 1,
    "pub(in crate::canonical_media) fn takeback_origin(": 1

@@ -923,7 +923,7 @@ export class NodeClient {
         if (options.signal !== undefined &&
             !(options.signal instanceof AbortSignal))
             throw new NodeSdkError("validation", "read-only");
-        const started = performance.now();
+        const expires = performance.now() + options.timeoutMs;
         let mediaFailure;
         try {
             await this.media.close(options);
@@ -931,11 +931,18 @@ export class NodeClient {
         catch (e) {
             mediaFailure = e;
         }
+        const remaining = expires - performance.now();
         await this.helper.close({
-            timeoutMs: Math.max(1, Math.floor(options.timeoutMs - (performance.now() - started))),
-            signal: options.signal,
+            timeoutMs: Math.max(1, Math.floor(remaining)),
+            signal: remaining <= 0 ? AbortSignal.abort() : options.signal,
         });
-        if (mediaFailure)
+        // Child exit and promise callbacks may run before a queued timer.
+        // A joined child cannot extend this caller's original close budget.
+        if (options.signal?.aborted || performance.now() >= expires)
+            throw new NodeSdkError("cleanup-incomplete", "read-only");
+        // Media EOF can arrive before control EOF. The local media owners
+        // have joined and helper.close just confirmed the original child exit.
+        if (mediaFailure && !this.helper.joinedAfterDetachLoss(mediaFailure))
             throw mediaFailure;
     }
 }

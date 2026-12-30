@@ -12,7 +12,7 @@ const options={timeoutMs:1000};
 const scope={conversationId:'room',sessionId:'session',connectionId:'connection'};
 const error=(kind,certainty,id)=>e=>{assert(e instanceof NodeSdkError);assert.equal(e.kind,kind);assert.equal(e.certainty,certainty);if(id)assert.equal(e.operation.operationId,id);return true;};
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-async function fixture(mode,body){
+async function fixture(mode,body,closeError){
  await mkdir(privateBase,{recursive:true,mode:0o700});
  const dir=await mkdtemp(join(privateBase,'unit-')),path=join(dir,'config.json'),release=join(dir,'release');
  await writeFile(path,JSON.stringify({mode,pids:join(dir,'pids'),capture:join(dir,'capture'),release}));
@@ -28,7 +28,9 @@ async function fixture(mode,body){
   await body(client,{dir,calls,seen,seenControl,completed,release:()=>writeFile(release,'ready')});
  }
  finally{
-  await writeFile(release,'ready');await client.close({timeoutMs:2000});
+  await writeFile(release,'ready');
+  const closing=client.close({timeoutMs:2000});
+  if(closeError)await assert.rejects(closing,closeError);else await closing;
   const pids=(await readFile(join(dir,'pids'),'utf8')).trim().split('\n');
   for(const pid of pids)assert.throws(()=>process.kill(Number(pid),0),{code:'ESRCH'});
   await rm(dir,{recursive:true,force:true});
@@ -154,6 +156,54 @@ test('Node channel window refuses seventeenth mutation and close settles origina
 });
 test('Node helper death wakes a sent original data mutation and owned close joins its process',async()=>{
  await fixture('die-media',async client=>{await assert.rejects(send(client),error('transport-uncertain','uncertain','original'));});
+});
+for(const mode of ['exit-on-detach','refuse-detach'])test(`Node media EOF before control preserves original intent and distinguishes detach loss from refusal: ${mode}`,async()=>{
+ const refusal=mode==='refuse-detach'?error('transport-uncertain','read-only'):undefined;
+ await fixture(mode,async(client,{calls,dir})=>{
+  await assert.rejects(send(client),error('transport-uncertain','uncertain','original'));
+  const closing=client.close({timeoutMs:2000});
+  if(refusal)await assert.rejects(closing,refusal);else await closing;
+  const captured=await calls();
+  const sends=captured.filter(r=>r.channel==='media'&&r.request.command.action==='send_data');
+  assert.deepEqual(sends.map(r=>r.request.command.mutation.operation_id),['original']);
+  assert.equal(captured.filter(r=>r.channel==='control'&&r.action.type==='media_detach').length,1);
+  assert.equal((await readFile(join(dir,'pids'),'utf8')).trim().split('\n').length,1);
+ },refusal);
+});
+test('Node never treats a queued media detach as a lost reply',async()=>{
+ const refused=error('transport-uncertain','read-only');
+ await fixture('exit-before-detach',async(client,{calls})=>{
+  await assert.rejects(send(client),error('transport-uncertain','uncertain','original'));
+  // Both calls enter the same FIFO before the control EOF can be delivered.
+  const control=assert.rejects(client.capabilities.refresh(options),refused);
+  const closing=assert.rejects(client.close({timeoutMs:2000}),refused);
+  await Promise.all([control,closing]);
+  const captured=await calls();
+  assert.equal(captured.filter(r=>r.channel==='control'&&r.action.type==='media_detach').length,0);
+  assert.equal(captured.filter(r=>r.channel==='media'&&r.request.command.action==='send_data').length,1);
+ },refused);
+});
+test('Node joined detach loss cannot override the deadline or abort of a close waiter',async()=>{
+ await fixture('exit-on-detach',async(client,{calls})=>{
+  await assert.rejects(send(client),error('transport-uncertain','uncertain','original'));
+  await client.close({timeoutMs:2000});
+  // Rejoin the original completion. Advance only the caller's clock before
+  // timer delivery, with no process scheduling or real timeout dependency.
+  const previous=Object.getOwnPropertyDescriptor(globalThis,'performance');
+  let now=0;
+  Object.defineProperty(globalThis,'performance',{configurable:true,value:{now:()=>now}});
+  try{
+   const closing=client.close({timeoutMs:100});
+   now=100;
+   await assert.rejects(closing,error('cleanup-incomplete','read-only'));
+  }finally{Object.defineProperty(globalThis,'performance',previous);}
+  const abort=new AbortController();
+  const closing=client.close({timeoutMs:2000,signal:abort.signal});
+  // The media wait already settled, but this close has not yet completed.
+  queueMicrotask(()=>abort.abort());
+  await assert.rejects(closing,error('cleanup-incomplete','read-only'));
+  assert.equal((await calls()).filter(r=>r.channel==='control'&&r.action.type==='media_detach').length,1);
+ });
 });
 test('Node fragmented packet response preserves original bytes and closes its listener with the socket owner',async()=>{
  await fixture('fragmented',async client=>{const packet=await stream(client).receivePacket(options);assert.equal(Buffer.from(packet.payload).toString(),'synthetic-packet');});
