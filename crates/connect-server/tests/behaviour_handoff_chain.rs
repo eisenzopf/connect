@@ -413,3 +413,6 @@ async fn an_agent_who_took_over_directly_can_ask_in_private_beside_an_observer()
 async fn an_agent_who_took_over_directly_can_ask_in_private() {
     private_part(Before::DirectLeave).await;
 }
+
+#[path = "behaviour/handoff_timing.rs"]
+mod handoff_timing;
