@@ -475,8 +475,8 @@
       "crates/connect-service/src/canonical_native_dtmf.rs:89",
       "crates/connect-service/src/canonical_native_dtmf/wait.rs:24",
       "crates/connect-service/src/canonical_native_dtmf/wait.rs:51",
-      "crates/connect-store/src/installation_ownership/native_work.rs:447",
-      "crates/connect-store/src/installation_ownership/native_work.rs:527"
+      "crates/connect-store/src/installation_ownership/native_work.rs:490",
+      "crates/connect-store/src/installation_ownership/native_work.rs:570"
     ],
     "first": "Contract",
     "alignment": "Set a tone retention and replay rule before changing the intent, persistence and exposed result.",
@@ -1327,7 +1327,7 @@
       "crates/connect-store/src/peer_authority/connection_media/assistant/ready.rs:35",
       "crates/connect-store/src/peer_authority/connection_media/assistant/provider.rs:488",
       "crates/connect-store/migrations/159_assistant_device_ready.sql:1",
-      "crates/connect-durable/src/worker.rs:984",
+      "crates/connect-durable/src/worker.rs:990",
       "crates/connect-store/src/peer_authority/connection_media/assistant/admission.rs:28",
       "crates/connect-session-runtime/src/membership/lifecycle/staging/media.rs:51",
       "crates/connect-session-runtime/src/membership/lifecycle/state.rs:279",

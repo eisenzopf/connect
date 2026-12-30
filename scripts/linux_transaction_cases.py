@@ -228,6 +228,19 @@ def revocation_tests(source):
     return original
 
 
+WORKER = 'crates/connect-durable/src/worker.rs'
+WORKER_BEFORE = '61babe4825661d8d291a6f26b0277e9a3f6f1ead489a042990c6cb0ccb5dd0a8'
+WORKER_AFTER = '84087898a340d39e1b49949011793df50446eb93476bba9fefb14b4d2901706d'
+
+
+def progress_tests(source):
+    require(sha(source) in {WORKER_BEFORE, WORKER_AFTER}, 'Review changed journal worker')
+    section = source[source.index(b'#[cfg(test)]\nmod progress_tests'):]
+    require(sha(section) == '449a25803333edc239a07796e9ca58004c2e3f586dcb5e9cecc1934ae4d3d3ba',
+            'Changed historical progress tests')
+    return section
+
+
 MOVED = 'crates/connect-server/tests/behaviour/telephone_after_move.rs'
 MOVED_BEFORE = '55f0eb7fd6143f906301a22cf2e99377d34a0dd01d95c66d136e9cb408ad746d'
 MOVED_AFTER = '21fdb09e1d06e29f10ad1dd5d7037df6243fff521ba1c748810d485f52dddf3e'
@@ -291,6 +304,14 @@ def ledger(rows):
                 drift = dict(current_source_sha256=REVOCATION_AFTER,
                              section_sha256=sha(revocation_tests(source)),
                              change='bc1a769af, 40b03d36d, 56225bd54', qualification='Historical only')
+            if item['path'] == WORKER:
+                require((tx, program, run, item['sha256']) == ('TX-022', 'connect_durable', 'D', WORKER_BEFORE)
+                        and sha(source) == WORKER_AFTER, 'Review journal worker binding')
+                section = progress_tests(source)
+                require(section.count(b'async fn ' + name.split('::')[-1].encode() + b'(') == 1,
+                        'Changed progress selector')
+                drift = dict(current_source_sha256=WORKER_AFTER, section_sha256=sha(section),
+                             change='TX-011 journal release', qualification='Historical only')
             if not failed and not drift:
                 require(sha(source) == item['sha256'], 'Check changed selector source ' + item['path'])
             symbol = name.split('::')[-1]
@@ -443,7 +464,7 @@ def verify_raw(register, raw):
                 blob = subprocess.check_output(['git', 'show', commit + ':' + case['path']], cwd=ROOT)
                 require(sha(blob) == case['source_sha256'], 'Test changed since ' + commit)
                 if 'source_drift' in case:
-                    section = {CONTROL: cancel_test, PHONE: phone_tests, MOVED: moved_tests, REVOCATION: revocation_tests}[case['path']]
+                    section = {CONTROL: cancel_test, PHONE: phone_tests, MOVED: moved_tests, REVOCATION: revocation_tests, WORKER: progress_tests}[case['path']]
                     require(section(blob) == section((ROOT / case['path']).read_bytes()),
                             'Historical test section changed for ' + case['selector'])
                 program = case['program']

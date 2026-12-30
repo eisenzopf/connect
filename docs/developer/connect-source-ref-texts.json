@@ -4903,7 +4903,8 @@
   },
   "crates/connect-durable/src/worker.rs": {
    "pub async fn write_published<R, F, P>(&self, pin: P, body: F) -> Result<Done<R>>": 1,
-   "pub fn committed_session_operation(": 1
+   "pub fn committed_session_operation(": 1,
+   "pub fn has_released(&self) -> bool {": 1
   },
   "crates/connect-durable/src/worker_commit.rs": {
    "(job.reply)(Ok((cost, group)));": 6,
@@ -5510,6 +5511,10 @@
   "crates/connect-store/src/events/snapshots/connections.rs": {
    "pub(super) fn capture(": 1
   },
+  "crates/connect-store/src/installation_ownership/native_work.rs": {
+   "async fn handoff_begin_waits_for_its_exact_journal_turn_including_release_before_arm() {": 1,
+   "pub(crate) fn try_handoff_transaction(": 1
+  },
   "crates/connect-store/src/membership/journal.rs": {
    "fn fact(&self, body: Vec<u8>) -> Result<Fact> {": 3,
    "fn install(": 3
@@ -5598,6 +5603,10 @@
    "let mut page = self.conversation_events_with_peer(credential, &command, &proof)?;": 1,
    "pub fn start_peer_subscription(": 1
   },
+  "crates/connect-store/src/release_wait.rs": {
+   "pub fn busy(&self) -> StoreReleaseWait {": 1,
+   "pub(crate) fn journal_busy(&self, activity: connect_durable::worker::WriterActivity) {": 1
+  },
   "crates/connect-store/src/runtime_membership/load.rs": {
    "pub fn publish_runtime_roster(&self, roster: RuntimeRoster) -> Result<()> {": 6
   },
@@ -5659,6 +5668,7 @@
    "|| row.generation >= 9_007_199_254_740_990\n{\nreturn Err(conflict());": 1
   },
   "crates/connect-store/src/transitions/native_handoffs.rs": {
+   "fn begin_selected_native_handoff(": 1,
    "let pending = self.stage_confirmed_topology(": 1,
    "pending.commit(tx, || {})?;": 1,
    "pub fn prepare_native_handoff(": 1

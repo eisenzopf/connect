@@ -269,6 +269,11 @@ writes per append including trigger work. Exact replay and transient operations 
                                f'<a href="../../{case["path"]}">telephone.rs</a> changed at '
                                f'<code>{drift["change"]}</code>. The five recorded tests are in an unchanged '
                                f'section. Their earlier results do not verify the revised unanswered call or signed leave checks.</p>')
+            elif drift and case['path'] == evidence.WORKER:
+                if case == next(c for c in row['linux_cases'] if c['path'] == evidence.WORKER):
+                    out.append(f'<p><strong>Historical results only.</strong> The two original '
+                               f'<a href="../../{case["path"]}">journal progress tests</a> are unchanged. '
+                               'Their prior results give no credit for the new TX-011 handoff wakeup.</p>')
             elif drift and case['path'] == evidence.MOVED:
                 if case == next(c for c in row['linux_cases'] if c['path'] == evidence.MOVED):
                     out.append(f'<p><strong>Historical results only.</strong> The '

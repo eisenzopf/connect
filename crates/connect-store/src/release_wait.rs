@@ -114,6 +114,7 @@ impl Capture {
             #[cfg(test)]
             tests::between_listen_and_compare();
             return StoreReleaseWait {
+                journal: None,
                 released: self.attempt.changed.load(Ordering::Acquire)
                     || exact
                         .iter()
@@ -128,6 +129,7 @@ impl Capture {
         tests::between_listen_and_compare();
         let changed = self.total().wrapping_sub(self.seen);
         StoreReleaseWait {
+            journal: None,
             released: changed > self.attempt.own.load(Ordering::Acquire),
             _signals: signals,
             listeners,
@@ -233,6 +235,7 @@ pub struct StoreRelease {
 /// An armed wait for another holder's release.
 pub struct StoreReleaseWait {
     released: bool,
+    journal: Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + Sync>>>,
     /// Keeps a lock's own signal registered while this wait is armed.
     _signals: Vec<Arc<Signal>>,
     listeners: Vec<event_listener::EventListener>,
@@ -279,6 +282,7 @@ impl Drop for StoreRelease {
 pub struct ReleaseScope(Arc<ScopeState>);
 struct ScopeState {
     capture: Capture,
+    journal: std::sync::OnceLock<Arc<connect_durable::worker::WriterActivity>>,
     entered: AtomicBool,
     /// What a refused writer of this attempt asked of media readers. They
     /// stay asked while the scope lives. They hold no lock and no SQL handle.
@@ -331,14 +335,29 @@ impl ReleaseScope {
     pub fn entered(&self) -> bool {
         self.0.entered.load(Ordering::Acquire)
     }
-    /// Whether one of this Store's own locks refused the attempt, so that
-    /// its holder's release is the event to wait for. Any other refusal
-    /// (SQLite busy, journal capacity) has no in-process release owner.
+    /// Bind a refused BEGIN to the overlapping Session journal turn. Only
+    /// that turn can wake this attempt, including release before first poll.
+    pub(crate) fn journal_busy(&self, activity: connect_durable::worker::WriterActivity) {
+        if activity.overlapped() {
+            let _ = self.0.journal.set(Arc::new(activity));
+        }
+    }
+
+    /// An in-process lock or journal turn refused this attempt. An unrelated
+    /// SQLite writer provides no such event.
     pub fn refused(&self) -> bool {
-        self.0.capture.attempt.refused.load(Ordering::Acquire)
+        self.0.journal.get().is_some() || self.0.capture.attempt.refused.load(Ordering::Acquire)
     }
     /// Arm after the busy refusal returned and its guards were dropped.
     pub fn busy(&self) -> StoreReleaseWait {
+        if let Some(turn) = self.0.journal.get().cloned() {
+            return StoreReleaseWait {
+                released: turn.has_released(),
+                journal: Some(Box::pin(async move { turn.released().await })),
+                _signals: Vec::new(),
+                listeners: Vec::new(),
+            };
+        }
         self.0.capture.arm()
     }
     /// Keep what the attempt's refused writer asked of media readers. Keep
@@ -444,6 +463,10 @@ impl std::future::Future for StoreReleaseWait {
         let this = &mut *self;
         if this.released
             || this
+                .journal
+                .as_mut()
+                .is_some_and(|f| f.as_mut().poll(cx).is_ready())
+            || this
                 .listeners
                 .iter_mut()
                 .any(|listener| Pin::new(listener).poll(cx).is_ready())
@@ -465,6 +488,7 @@ impl crate::Store {
     pub fn release_scope(&self) -> ReleaseScope {
         ReleaseScope(Arc::new(ScopeState {
             capture: Capture::store(self),
+            journal: Default::default(),
             entered: AtomicBool::new(false),
             asked: Mutex::default(),
             admitted: AtomicBool::new(false),

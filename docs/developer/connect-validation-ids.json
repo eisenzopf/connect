@@ -14127,7 +14127,13 @@
     "crates/connect-service/src/canonical_media/owner_video/warm.rs#QueuedReceiver::queued_public_video_pending",
     "crates/connect-service/src/canonical_media/owner_program.rs#Routes::receiver_generation",
     "crates/connect-service/src/canonical_media/owner_program.rs#Routes::original_receiver",
-    "crates/connect-service/src/canonical_media/owner_program.rs#Routes::video_binding"
+    "crates/connect-service/src/canonical_media/owner_program.rs#Routes::video_binding",
+    "crates/connect-store/src/transitions/native_handoffs.rs#Store::begin_selected_native_handoff",
+    "crates/connect-store/src/installation_ownership/native_work.rs#super::ConnectionGuard<'_>::try_handoff_transaction",
+    "crates/connect-store/src/release_wait.rs#ReleaseScope::journal_busy",
+    "crates/connect-store/src/release_wait.rs#ReleaseScope::busy",
+    "crates/connect-durable/src/worker.rs#WriterActivity::has_released",
+    "crates/connect-store/src/installation_ownership/native_work.rs#handoff_begin_waits_for_its_exact_journal_turn_including_release_before_arm"
   ],
   "TS": [
     "sdk/typescript/src/node_sdk.ts#NodeClient.constructor.create",

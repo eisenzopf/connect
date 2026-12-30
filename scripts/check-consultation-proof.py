@@ -109,8 +109,8 @@ for _tested in (_LINKED, _REVOKED):
         "8a449f178b71cf294ca1aacdbdd3e2122df08c1a1b77318d1b516faa8a966f64",
         "review_fuzz + version", "Report phase and original binding for pre-Begin errors. No change to cut eligibility.")
     REVIEWED_DRIFT[_tested, _STORE_HANDOFF] = (
-        "e81dac6f2e5a1abdc015931cdfdabdfb78c7914cf087e46862c28a49ddcba406",
-        "review_fuzz + version", "Declare a separate unlinked refusal module. These traces give it no credit.")
+        "534bdbadb1f4a1743810b252518cbaf7f7eb24fe0c8c2c9a41d63671cb0fba0f",
+        "review_fuzz + review_repairs", "Historical linked evidence only. Neither trace exercises the unlinked refusal or the event after a busy pre-dispatch BEGIN.")
 REVIEWED_DRIFT[_REVOKED, _DECISIONS] = (
     "3ed21131e02fa10a5a6f12a5b49af5223156f6f9a1ea4dfeb90134ee8df5a549",
     "review_repairs + version", "TX-018 rejects unattributed application reconciliation. "

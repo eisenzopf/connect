@@ -3557,13 +3557,19 @@
         "layer": "service",
         "fn": "Runtime::apply_handoff",
         "ref": "crates/connect-service/src/canonical_handoff.rs:638",
-        "note": "Plan the takeover. A Session owner selects the owned reservation path. If the sole unlinked worker returns before Begin, verify the exact unsent reservation before recording failure. A possible dispatch keeps its original custody.",
+        "note": "Plan the takeover. A Session owner selects the owned reservation path. If the sole unlinked worker returns before Begin, verify the exact unsent reservation before recording failure. A possible dispatch keeps its original custody. Before dispatch, a busy BEGIN that overlaps a Session journal turn waits for that turn to end. The next attempt checks the same lease and authority again.",
         "branch_refs": [
           "crates/connect-store/src/transitions/native_handoffs.rs:799",
           "crates/connect-service/src/canonical_handoff.rs:209",
           "crates/connect-store/src/transitions/native_handoffs/unstarted.rs:9",
           "crates/connect-store/src/connection_control/tests/handoff_lifetimes.rs:495",
-          "crates/connect-store/src/connection_control/tests/handoff_custody/unstarted.rs:39"
+          "crates/connect-store/src/connection_control/tests/handoff_custody/unstarted.rs:39",
+          "crates/connect-store/src/transitions/native_handoffs.rs:1187",
+          "crates/connect-store/src/installation_ownership/native_work.rs:421",
+          "crates/connect-store/src/release_wait.rs:340",
+          "crates/connect-store/src/release_wait.rs:352",
+          "crates/connect-durable/src/worker.rs:945",
+          "crates/connect-store/src/installation_ownership/native_work.rs:806"
         ]
       },
       {

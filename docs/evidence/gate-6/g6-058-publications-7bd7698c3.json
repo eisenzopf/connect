@@ -1,0 +1,50 @@
+{
+  "scope": "Closed metadata links for all replacement senders. No media regrade or additional frame credit.",
+  "run_id": "g6-058-0fe80f5f4754437eb31fbc81351ae7e8",
+  "cells": [
+    {
+      "cell": "G6-058/ubuntu24-arm64/local/firefox-wss-webrtc/EdDSA",
+      "checked_moves": 12,
+      "component_sha256": "4134bba2c289dd658484d59ae745e14da3527e1f587a58396c031ba280ba0a22",
+      "publications": {
+        "initial-ready": 18,
+        "replacement-published": 12
+      },
+      "server_log_sha256": "18d382048fb57c0586852fa6ac3b4b33d815869186858b238156bc086fe73770",
+      "source": "7bd7698c3467db989844bf9fae883b5abe007df2"
+    },
+    {
+      "cell": "G6-058/ubuntu24-arm64/local/firefox-wss-webrtc/ES256",
+      "checked_moves": 12,
+      "component_sha256": "a15ded4af8cc6fb7fd999772eb35b9d40cb5fecbabdcf20bf28f2e7fddfcb29a",
+      "publications": {
+        "initial-ready": 18,
+        "replacement-published": 12
+      },
+      "server_log_sha256": "c348517dcabe22d037fe8e0e5342a2e1870cbfcf35ea7112b18fdcf36d142cc5",
+      "source": "7bd7698c3467db989844bf9fae883b5abe007df2"
+    },
+    {
+      "cell": "G6-058/ubuntu24-arm64/remote-profile-fixture/firefox-wss-webrtc/EdDSA",
+      "checked_moves": 12,
+      "component_sha256": "dfe583703573e0bb7836319069f625f670d0a56847e1361dfeb5f6fabdea7f35",
+      "publications": {
+        "initial-ready": 18,
+        "replacement-published": 12
+      },
+      "server_log_sha256": "29ac76bcdf4c12593c0e2dd94058ce80c8a725bcfe2de74cf5fbb3fb5d655eee",
+      "source": "7bd7698c3467db989844bf9fae883b5abe007df2"
+    },
+    {
+      "cell": "G6-058/ubuntu24-arm64/remote-profile-fixture/firefox-wss-webrtc/ES256",
+      "checked_moves": 12,
+      "component_sha256": "1e145e87e046e460ab0f2cdd7d1d4a43bfb8220bfe5bbba763618531f4783b14",
+      "publications": {
+        "initial-ready": 18,
+        "replacement-published": 12
+      },
+      "server_log_sha256": "344acb61a8a900974f6ef5a55e2c97c50377c505b8099feb8ee68c47f0b95822",
+      "source": "7bd7698c3467db989844bf9fae883b5abe007df2"
+    }
+  ]
+}

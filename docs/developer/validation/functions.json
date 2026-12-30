@@ -4841,7 +4841,7 @@
   }
  },
  "crates/connect-durable/src/worker.rs": {
-  "sha256": "61babe4825661d8d291a6f26b0277e9a3f6f1ead489a042990c6cb0ccb5dd0a8",
+  "sha256": "84087898a340d39e1b49949011793df50446eb93476bba9fefb14b4d2901706d",
   "sites": {
    "178": [
     [
@@ -4907,18 +4907,26 @@
     ],
     []
    ],
-   "967": [
+   "945": [
     [
-     967,
-     969,
+     945,
+     947,
+     "WriterActivity::has_released"
+    ],
+    []
+   ],
+   "973": [
+    [
+     973,
+     975,
      "Durable::write_progress"
     ],
     []
    ],
-   "984": [
+   "990": [
     [
-     984,
-     989,
+     990,
+     995,
      "WriteProgress::watch_turn"
     ],
     []
@@ -15634,21 +15642,37 @@
   }
  },
  "crates/connect-store/src/installation_ownership/native_work.rs": {
-  "sha256": "1cfee73474aa0031b565143656e0ed2824d9d35cad8c90c50d1ab63587bf73ef",
+  "sha256": "2684fcadc7a8bcc6e9f196f5315e535c473e155d7f9e09de256f06595cc85697",
   "sites": {
-   "447": [
+   "421": [
     [
-     447,
-     462,
+     421,
+     458,
+     "super::ConnectionGuard<'_>::try_handoff_transaction"
+    ],
+    []
+   ],
+   "490": [
+    [
+     490,
+     505,
      "NativeRecoveryWait::acquire"
     ],
     []
    ],
-   "527": [
+   "570": [
     [
-     527,
-     529,
+     570,
+     572,
      "NativeRecoveryWait::blocked"
+    ],
+    []
+   ],
+   "806": [
+    [
+     806,
+     870,
+     "handoff_begin_waits_for_its_exact_journal_turn_including_release_before_arm"
     ],
     []
    ]
@@ -18183,6 +18207,27 @@
    ]
   }
  },
+ "crates/connect-store/src/release_wait.rs": {
+  "sha256": "8ff911f64732919a3b8daf5898b4c6baa162e47e44c5c996ef5b381e3e240f48",
+  "sites": {
+   "340": [
+    [
+     340,
+     344,
+     "ReleaseScope::journal_busy"
+    ],
+    []
+   ],
+   "352": [
+    [
+     352,
+     362,
+     "ReleaseScope::busy"
+    ],
+    []
+   ]
+  }
+ },
  "crates/connect-store/src/runtime_journal.rs": {
   "sha256": "cc11b20180fda7c9181f983cd12eea4358eb36c65ce6bcc6b9e86a95c5bfde09",
   "sites": {
@@ -20294,7 +20339,7 @@
   }
  },
  "crates/connect-store/src/transitions/native_handoffs.rs": {
-  "sha256": "e81dac6f2e5a1abdc015931cdfdabdfb78c7914cf087e46862c28a49ddcba406",
+  "sha256": "534bdbadb1f4a1743810b252518cbaf7f7eb24fe0c8c2c9a41d63671cb0fba0f",
   "sites": {
    "563": [
     [
@@ -20367,6 +20412,14 @@
      1163,
      1185,
      "Store::begin_native_handoff_in"
+    ],
+    []
+   ],
+   "1187": [
+    [
+     1187,
+     1364,
+     "Store::begin_selected_native_handoff"
     ],
     []
    ]

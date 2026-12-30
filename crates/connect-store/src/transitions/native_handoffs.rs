@@ -1249,20 +1249,8 @@ impl Store {
         if let Some(scope) = crate::ReleaseScope::current() {
             scope.writer_admitted();
         }
-        let tx = match c.transaction_with_behavior(TransactionBehavior::Immediate) {
-            Ok(tx) => tx,
-            Err(error)
-                if control_wait.is_some()
-                    && matches!(
-                        error.sqlite_error_code(),
-                        Some(
-                            rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
-                        )
-                    ) =>
-            {
-                return Ok(None)
-            }
-            Err(_) => return Err(Error::storage()),
+        let Some(tx) = c.try_handoff_transaction(control_wait.is_some())? else {
+            return Ok(None);
         };
         let row = bound(&tx, self, &lease)?;
         let live_owner = lease.session_owner_reservation();

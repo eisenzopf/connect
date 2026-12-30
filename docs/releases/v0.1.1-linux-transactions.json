@@ -5422,7 +5422,13 @@
           "result": "Passed",
           "source_sha256": "61babe4825661d8d291a6f26b0277e9a3f6f1ead489a042990c6cb0ccb5dd0a8",
           "run": "D",
-          "command": "cargo test --locked --offline -p connect-durable --features test-support --lib -- --exact worker::progress_tests::release_is_latched_even_on_rollback_and_does_not_imply_a_commit --include-ignored --test-threads=1 --show-output --color=never"
+          "command": "cargo test --locked --offline -p connect-durable --features test-support --lib -- --exact worker::progress_tests::release_is_latched_even_on_rollback_and_does_not_imply_a_commit --include-ignored --test-threads=1 --show-output --color=never",
+          "source_drift": {
+            "current_source_sha256": "84087898a340d39e1b49949011793df50446eb93476bba9fefb14b4d2901706d",
+            "section_sha256": "449a25803333edc239a07796e9ca58004c2e3f586dcb5e9cecc1934ae4d3d3ba",
+            "change": "TX-011 journal release",
+            "qualification": "Historical only"
+          }
         },
         {
           "role": "supplemental",
@@ -5432,7 +5438,13 @@
           "result": "Passed",
           "source_sha256": "61babe4825661d8d291a6f26b0277e9a3f6f1ead489a042990c6cb0ccb5dd0a8",
           "run": "D",
-          "command": "cargo test --locked --offline -p connect-durable --features test-support --lib -- --exact worker::progress_tests::progress_is_latched_before_and_after_subscribing --include-ignored --test-threads=1 --show-output --color=never"
+          "command": "cargo test --locked --offline -p connect-durable --features test-support --lib -- --exact worker::progress_tests::progress_is_latched_before_and_after_subscribing --include-ignored --test-threads=1 --show-output --color=never",
+          "source_drift": {
+            "current_source_sha256": "84087898a340d39e1b49949011793df50446eb93476bba9fefb14b4d2901706d",
+            "section_sha256": "449a25803333edc239a07796e9ca58004c2e3f586dcb5e9cecc1934ae4d3d3ba",
+            "change": "TX-011 journal release",
+            "qualification": "Historical only"
+          }
         }
       ],
       "linux_scope": "A grace fence woke delivery before join and duplicate fences stayed quiet. Still meter idle clients, lost hints and reconnect through the actual SDK."

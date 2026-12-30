@@ -15,6 +15,11 @@ The remaining cells keep all their checks: 16 cells, 216 required checks. See th
 
 ### December 30 Linux qualification
 
+The 19:12 UTC run at `7bd7698c3` passed [37 of 38 prerequisites](../evidence/gate-6/g6-058-linux-components-7bd7698c3.json)
+and [215 of 216 transport checks](../evidence/gate-6/g6-058-linux-full-7bd7698c3.json).
+The [second handoff and local Firefox ES256 video](../releases/v0.1.1.md#integrated-result-at-1912-utc)
+failed. The closed archive audit independently verified [all 48 Firefox sender replacements](../evidence/gate-6/g6-058-publications-7bd7698c3.json).
+
 The 16:02 UTC run at `88a0ddb75` passed [37 of 38 prerequisites](../evidence/gate-6/g6-058-linux-components-88a0ddb75.json).
 The [second handoff](../releases/v0.1.1.md#tx-011-chained-handoff)
 stayed in preparation. [13/16 configurations and 213/216 checks passed](../evidence/gate-6/g6-058-linux-full-88a0ddb75.json).
