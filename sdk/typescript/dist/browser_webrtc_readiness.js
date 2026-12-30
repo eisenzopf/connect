@@ -1,4 +1,5 @@
 import { OperationWatch } from "./operation_watch.js";
+import { ownsVideoTrack, paintPrivateElement } from "./browser_video_paint.js";
 import { ConnectError } from "./errors.js";
 /** Readiness comes from this new RTC receiver's decoded PCM and video output.
  * ICE, DTLS, RTP counters, and an SDP answer cannot satisfy it on their own.
@@ -30,7 +31,7 @@ export async function observeWebRtcDecodedReadiness(peer, audio, video, budget, 
         }
     };
     checkRoles();
-    let context, source, worklet, gain, playout, picture, frameCallback, stopped = false, decoderSinksStopped = false, decoderSinksRetained = false, audioAdopted = false, videoAdopted = false, sampleCount = 0, frameCount = 0, presented = 0, failed;
+    let context, source, worklet, gain, playout, picture, stream, frameCallback, stopped = false, decoderSinksStopped = false, decoderSinksRetained = false, audioAdopted = false, videoAdopted = false, sampleCount = 0, frameCount = 0, paintedFrames = 0, presented = 0, failed;
     // A local wake is retained across an in-flight stats read. It never
     // supplies sample credit or changes the negotiated receiver identities.
     const output = new OperationWatch(() => { });
@@ -43,6 +44,7 @@ export async function observeWebRtcDecodedReadiness(peer, audio, video, budget, 
             stopped ||
             audio.track.readyState !== "live" ||
             (video && video.track.readyState !== "live") ||
+            (video && picture && (!stream || !ownsVideoTrack(picture, stream, video.track))) ||
             ["closed", "failed"].includes(peer.connectionState))
             throw new ConnectError("closed", "Replacement decoder owner retired");
     };
@@ -56,6 +58,7 @@ export async function observeWebRtcDecodedReadiness(peer, audio, video, budget, 
         const originalPicture = picture;
         const elements = [picture, playout];
         picture = undefined;
+        stream = undefined;
         playout = undefined;
         let failure;
         if (originalPicture && frameCallback !== undefined) {
@@ -127,7 +130,8 @@ export async function observeWebRtcDecodedReadiness(peer, audio, video, budget, 
     const canTakeVideo = (track) => !videoAdopted && !decoderSinksStopped && !signal.aborted && !failed &&
         !!video && track === video.track && track.readyState === "live" &&
         !["closed", "failed"].includes(peer.connectionState) &&
-        !!picture && Number.isSafeInteger(presented) && presented > 0;
+        !!picture && !!stream && ownsVideoTrack(picture, stream, track) &&
+        paintedFrames > 0 && Number.isSafeInteger(presented) && presented > 0;
     const decoder = Object.freeze({
         canTakeVideo,
         takeVideo(track) {
@@ -143,6 +147,7 @@ export async function observeWebRtcDecodedReadiness(peer, audio, video, budget, 
             frameCallback = undefined;
             videoAdopted = true;
             picture = undefined;
+            stream = undefined;
             if (audioAdopted)
                 signal.removeEventListener("abort", cancelDecoderSinks);
             return Object.freeze({ element, presentedFloor: presented });
@@ -244,16 +249,36 @@ export async function observeWebRtcDecodedReadiness(peer, audio, video, budget, 
                 throw unsupported();
             picture.muted = true;
             picture.playsInline = true;
-            picture.srcObject = new MediaStream([video.track]);
+            const originalStream = new MediaStream([video.track]);
+            stream = originalStream;
+            picture.srcObject = originalStream;
             const originalPicture = picture;
             const decoded = (_now, metadata) => {
                 if (decoderSinksStopped || videoAdopted || picture !== originalPicture)
                     return;
-                if (metadata.width > 0 && metadata.height > 0 &&
+                if (Number.isSafeInteger(metadata.width) && metadata.width > 0 &&
+                    Number.isSafeInteger(metadata.height) && metadata.height > 0 &&
                     Number.isFinite(metadata.mediaTime) &&
                     Number.isSafeInteger(metadata.presentedFrames) &&
                     metadata.presentedFrames > presented) {
                     if (!stopped) {
+                        if (!paintedFrames) {
+                            try {
+                                paintPrivateElement(originalPicture, originalStream, video.track, () => {
+                                    if (signal.aborted)
+                                        throw new ConnectError("cancelled", "Private video paint cancelled");
+                                    check();
+                                    checkRoles();
+                                    budget.remaining();
+                                });
+                                paintedFrames++;
+                            }
+                            catch (error) {
+                                failed = error instanceof Error ? error : unsupported();
+                                changed();
+                                return;
+                            }
+                        }
                         frameCount++;
                         if (sampleCount)
                             changed();
@@ -331,7 +356,7 @@ export async function observeWebRtcDecodedReadiness(peer, audio, video, budget, 
             if (sampleCount >= 960 &&
                 decodedAudio >= 960 &&
                 (!video ||
-                    (frameCount > 0 &&
+                    (frameCount > 0 && paintedFrames > 0 &&
                         (decodedKeyframes === null ||
                             (decodedKeyframes > 0 &&
                                 decodedKeyframes <=
@@ -356,6 +381,7 @@ export async function observeWebRtcDecodedReadiness(peer, audio, video, budget, 
                         ? Object.freeze({
                             stream_id: video.id,
                             decoded_frames: decodedVideo > 0 ? decodedVideo : frameCount,
+                            painted_frames: paintedFrames,
                             decoded_keyframes: decodedKeyframes,
                             decoder_startup: "fresh-peer-first-decoded-frame",
                         })

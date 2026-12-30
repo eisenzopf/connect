@@ -49,6 +49,9 @@ export declare class BrowserNativeReadiness {
     private video?;
     private videoFrames;
     private videoKeys;
+    private paintedFrames;
+    private paintedArrival?;
+    private paintFailure?;
     private frozen?;
     private frozenAudio?;
     private frozenVideo?;
@@ -70,7 +73,7 @@ export declare class BrowserNativeReadiness {
     get savedReadiness(): JsonObject | undefined;
     private accepts;
     audioDecoded(value: AudioOutput): void;
-    videoDecoded(value: VideoOutput): void;
+    videoDecoded(value: VideoOutput, frame: VideoFrame): void;
     private decoded;
     /** Re-evaluate the installed route without granting decoder credit. */
     routeChanged(): void;

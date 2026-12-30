@@ -80,7 +80,7 @@ function publicVideoReadyOffer(payload, scope, bridge = false) {
         !id(intent.reservation_id) || !id(intent.nonce) || !id(intent.preview_stream_id) || !id(intent.public_stream_id) || intent.preview_stream_id === intent.public_stream_id)
         return false;
     const ready = bridge ? marker.bridge_readiness : marker.public_video_readiness;
-    if (!closed(ready, bridge ? ["reservation_id", "nonce", "binding", "decoded_rtp_timestamp", "decoded_frames", "decoder_startup"] : ["reservation_id", "source_cut_id", "nonce", "binding", "decoded_frames", "decoded_keyframes", "decoder_startup"]) ||
+    if (!closed(ready, bridge ? ["reservation_id", "nonce", "binding", "decoded_rtp_timestamp", "decoded_frames", "decoder_startup"] : ["reservation_id", "source_cut_id", "nonce", "binding", "decoded_frames", "painted_frames", "decoded_keyframes", "decoder_startup"]) ||
         ready.reservation_id !== intent.reservation_id || !id(ready.nonce) || ready.nonce === intent.nonce || !positive(ready.decoded_frames))
         return false;
     if (bridge) {
@@ -88,7 +88,7 @@ function publicVideoReadyOffer(payload, scope, bridge = false) {
         if (!closed(opt, ["profile", "carrier", "presentation", "feed"]) || opt.profile !== "connect/webrtc-public-video-precut-bridge/1" || opt.carrier !== "webrtc-rtp" || opt.presentation !== "exclusive-public" || opt.feed !== "public-programme-private-decode" || !uint(ready.decoded_rtp_timestamp, 0xffffffff) || ready.decoder_startup !== "fresh-b-receiver-precut-keyframe")
             return false;
     }
-    else if (!opaque(ready.source_cut_id) || (ready.decoded_keyframes !== null && (!positive(ready.decoded_keyframes) || ready.decoded_keyframes > ready.decoded_frames)) || ready.decoder_startup !== "fresh-receiver-first-decoded-frame")
+    else if (!opaque(ready.source_cut_id) || !positive(ready.painted_frames) || ready.painted_frames > ready.decoded_frames || (ready.decoded_keyframes !== null && (!positive(ready.decoded_keyframes) || ready.decoded_keyframes > ready.decoded_frames)) || ready.decoder_startup !== "fresh-receiver-first-decoded-frame")
         return false;
     const binding = ready.binding;
     if (!closed(binding, ["stream_id", "preview_stream_id", "mid", "stream_generation", "physical_writer_incarnation", "connection_generation", "primary_ssrc", "payload_type", "clock_rate_hz", "codec"]) ||
@@ -673,7 +673,7 @@ export class BrowserClient {
                     typeof marker.operation_record_id !== "string" ||
                     !identifier(marker.operation_record_id) ||
                     (marker.profile === "connect-replacement-ready-v1" &&
-                        !jsonObject(marker.readiness)) ||
+                        !validVideoPaint(marker)) ||
                     (marker.profile === "connect-replacement-public-video-ready-v1" &&
                         (this.controlTransport !== "websocket" || !publicVideoReadyOffer(payload, scope) ||
                             this.negotiatedPublicationReceipts !== (payload.handoff_receipt_track !== undefined))) ||
@@ -773,6 +773,11 @@ export class BrowserClient {
     }
     write(frame, signed, shouldSubmit) {
         this.check();
+        if (signed && frame.type === "connection.offer") {
+            const marker = frame.payload.replacement_preparation;
+            if (jsonObject(marker) && !validVideoPaint(marker))
+                throw new ConnectError("invalid-request", "Invalid replacement video paint evidence");
+        }
         if (this.queuedWrites >= 16)
             throw new ConnectError("backpressure", "Control write queue exhausted");
         this.queuedWrites++;
@@ -1007,4 +1012,26 @@ export class BrowserClient {
             this.writer?.releaseLock();
         })());
     }
+}
+// Enforce the count relation on the frozen offer before signing. Audio-only
+// readiness and the distinct pre-cut bridge decoder observation need no paint.
+function validVideoPaint(marker) {
+    let video;
+    if (marker.profile === "connect-replacement-ready-v1") {
+        if (!jsonObject(marker.readiness))
+            return false;
+        video = marker.readiness.video;
+        if (video === undefined || video === null)
+            return true;
+    }
+    else if (marker.profile === "connect-replacement-public-video-ready-v1") {
+        video = marker.public_video_readiness;
+    }
+    else
+        return true;
+    if (!jsonObject(video))
+        return false;
+    const { painted_frames: painted, decoded_frames: decoded } = video;
+    return typeof painted === "number" && Number.isSafeInteger(painted) && painted > 0 &&
+        typeof decoded === "number" && Number.isSafeInteger(decoded) && painted <= decoded;
 }

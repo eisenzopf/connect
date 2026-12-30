@@ -17,6 +17,7 @@ export interface WebRtcPublicVideoReadyMarker {
         nonce: string;
         binding: Readonly<WebRtcPublicVideoBinding>;
         decoded_frames: number;
+        painted_frames: number;
         decoded_keyframes: number | null;
         decoder_startup: "fresh-receiver-first-decoded-frame";
     }>;
