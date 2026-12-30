@@ -13,6 +13,16 @@ The remaining cells keep all their checks: 16 cells, 216 required checks. See th
 
 ## Status after the Session runtime migration
 
+### December 30 full Linux run
+
+On `aa5332e2e`, [38 system checks](../evidence/gate-6/g6-058-linux-components-aa5332e2e.json)
+passed. All 16 configurations ran. The [original reports by check](../evidence/gate-6/g6-058-linux-full-aa5332e2e.json)
+show 213 of 216 passing checks and 13 successful producers. Local Chrome
+and Firefox WebRTC EdDSA failed. The remote fixture native QUIC ES256
+producer failed its process profile despite 12 passing checks.
+[Findings and corrections](../releases/v0.1.1.md#follow-up-to-the-three-failed-configurations)
+preserve all thresholds. A new integrated run is required.
+
 ### Paint confirmation on Linux ARM64
 
 The [per-check receipts](../evidence/gate-6/g6-058-linux-focused-98c1f44a3.json)
