@@ -7224,14 +7224,51 @@
    ]
   }
  },
+ "crates/connect-service/src/canonical_media/owner_packets.rs": {
+  "sha256": "a8b0eae196924b5ef020e1f9300f3208aa3afb40b6e05b08fff5d4c8bf71a5d6",
+  "sites": {
+   "216": [
+    [
+     216,
+     293,
+     "Start::private_lease"
+    ],
+    []
+   ]
+  }
+ },
  "crates/connect-service/src/canonical_media/owner_program.rs": {
-  "sha256": "fe5ad6c18ed0a6b61f74e905e24efd3ed4bb926b5499a678f8bd63c4a6073d1d",
+  "sha256": "e06152ca635a513d157afe044a4cebed94db736e7ceb869dd94c7462043d7972",
   "sites": {
    "242": [
     [
      242,
      290,
      "Direction::retained_current"
+    ],
+    []
+   ],
+   "926": [
+    [
+     926,
+     933,
+     "Routes::receiver_generation"
+    ],
+    []
+   ],
+   "935": [
+    [
+     935,
+     982,
+     "Routes::original_receiver"
+    ],
+    []
+   ],
+   "984": [
+    [
+     984,
+     1006,
+     "Routes::video_binding"
     ],
     []
    ]
@@ -7647,12 +7684,12 @@
   }
  },
  "crates/connect-service/src/canonical_media/owner_video/public.rs": {
-  "sha256": "527f3656914fc74f1ed23645425fa83d9ab0c6d2e2dba773ecc4e45dc06f55ad",
+  "sha256": "57e5ed98f519990d44bd042c606052fb2bb03f1dafe555550d2a4ccbfc4de595",
   "sites": {
-   "47": [
+   "48": [
     [
-     47,
-     59,
+     48,
+     60,
      "NativeMove::before_video_switch"
     ],
     []
@@ -7667,6 +7704,35 @@
      312,
      339,
      "end_signal"
+    ],
+    []
+   ]
+  }
+ },
+ "crates/connect-service/src/canonical_media/owner_video/warm.rs": {
+  "sha256": "175845bb6ab4de7985130bef1ac4ef0df22a3ff7d2cf6b770ccc8280611bd735",
+  "sites": {
+   "27": [
+    [
+     27,
+     41,
+     "QueuedReceiver::current"
+    ],
+    []
+   ],
+   "44": [
+    [
+     44,
+     55,
+     "QueuedReceiver::queued_public_video_pending"
+    ],
+    []
+   ],
+   "59": [
+    [
+     59,
+     134,
+     "Start::bind_warm"
     ],
     []
    ]

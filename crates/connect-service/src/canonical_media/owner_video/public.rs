@@ -27,6 +27,7 @@ use tokio::{sync::Notify, time::Instant};
 #[derive(Default)]
 pub(super) struct Public {
     pub(super) cut: OnceLock<Cut>,
+    pub(super) queued_receiver: OnceLock<Arc<super::warm::QueuedReceiver>>,
     pub(super) ready: OnceLock<Receipt>,
     pub(super) signal: Notify,
     pub(super) confirmed: AtomicBool,

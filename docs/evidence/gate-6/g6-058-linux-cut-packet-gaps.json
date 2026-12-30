@@ -1,0 +1,74 @@
+{
+  "scope": "Two failed Linux WebRTC cycle 2 captures. Original component and packet digests checked. RTP headers show the same missing sequence pattern around the second receiver switch. This evidence does not identify a responsible worker or authorize regrading.",
+  "cases": [
+    {
+      "source": "88a0ddb755e4e04190507587f35783af9addbfc9",
+      "run_id": "g6-058-7bd88d802fcf4d49a23245eb648a3227",
+      "cell": "G6-058/ubuntu24-arm64/remote-profile-fixture/chrome-wss-webrtc/ES256",
+      "component_sha256": "94aca054d86d6d29f63743a0a5d8e6a049e75fd2abb5e1820a4cc4dd362c373f",
+      "pcap_sha256": "0d2f5aee162218074ad15bab51cd7e524ce2ccddba4a195535f5220c199a4079",
+      "cycle": 2,
+      "route": 4,
+      "window_start_ms": 1000,
+      "second_index": 40,
+      "second_start_ms": 41000,
+      "observed": 19,
+      "required": 24,
+      "maximum_clean_gap_ms": 373.5,
+      "input_ssrc": 3194544991,
+      "receiver_ssrc": 1666050586,
+      "parallel_ssrc": 599437661,
+      "missing_sequence": 26831,
+      "input_time": "2026-12-30T17:39:41.713990+00:00",
+      "timestamp": 613451211,
+      "observed_input_sequences": [
+        26831
+      ],
+      "observed_output_sequences": [],
+      "previous_sequence_on_both_outputs": 26830,
+      "next_sequence_on_receiver": 26832
+    },
+    {
+      "source": "7bd7698c3467db989844bf9fae883b5abe007df2",
+      "run_id": "g6-058-0fe80f5f4754437eb31fbc81351ae7e8",
+      "cell": "G6-058/ubuntu24-arm64/local/firefox-wss-webrtc/ES256",
+      "component_sha256": "a15ded4af8cc6fb7fd999772eb35b9d40cb5fecbabdcf20bf28f2e7fddfcb29a",
+      "pcap_sha256": "a3a54ee0676f7177fd64764d55b5bbd048ddf9aac68f360bb2e3ad9b7e09f40e",
+      "cycle": 2,
+      "route": 0,
+      "window_start_ms": 1000,
+      "second_index": 41,
+      "second_start_ms": 42000,
+      "observed": 20,
+      "required": 24,
+      "maximum_clean_gap_ms": 351,
+      "input_ssrc": 3141594964,
+      "receiver_ssrc": 2234120491,
+      "parallel_ssrc": 48324949,
+      "missing_sequence": 19606,
+      "input_time": "2026-12-30T21:31:36.907255+00:00",
+      "timestamp": 2764828307,
+      "observed_input_sequences": [
+        19606,
+        19607,
+        19608,
+        19609,
+        19610,
+        19611,
+        19612,
+        19613
+      ],
+      "observed_output_sequences": [
+        19607,
+        19608,
+        19609,
+        19610,
+        19611,
+        19612,
+        19613
+      ],
+      "previous_sequence_on_both_outputs": 19605,
+      "next_sequence_on_receiver": 19607
+    }
+  ]
+}

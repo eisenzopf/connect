@@ -1,0 +1,249 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/direct_subscriptions/post_cut_public/adoption.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/direct_subscriptions/post_cut_public/adoption.rs
+@@ -78,6 +78,8 @@
+             || observed.realm_incarnation!=Some(scope.frontier.realm_incarnation())
+             || !observed.coverage_complete || observed.inherited_potential_ordinal<scope.frontier.ordinal() {return Err(StreamControlError::Authority);}
+         owner.phase.compare_exchange(0,1,Ordering::AcqRel,Ordering::Acquire).map_err(|_|StreamControlError::Cancelled)?;
++        #[cfg(test)]
++        if let Some(observe) = scope.on_claim.get() { observe(); }
+         let mut adoption=PublicVideoAdoption {owner:owner.clone(),scope:scope.clone(),target:Arc::downgrade(controller),protection:None,published:false,port:Arc::downgrade(port),route:Arc::downgrade(route),deferred_slot:None,claimed:true};
+         let seal=owner.seal.lock().map_err(|_|StreamControlError::Authority)?.take().ok_or(StreamControlError::Authority)?;
+         adoption.protection=Some(controller.stage_published_video_protection(state,port,seal,&scope.frontier)?);
+@@ -215,6 +217,8 @@
+             // From this sole original claim onward refusal is never retryable.
+             self.owner.phase.compare_exchange(0,1,Ordering::AcqRel,Ordering::Acquire).map_err(|_|StreamControlError::Cancelled)?;
+             self.claimed=true;
++            #[cfg(test)]
++            if let Some(observe) = self.scope.on_claim.get() { observe(); }
+             guard.publish_unclaimed(controller,self.deferred_slot.as_ref().expect("preflighted deferred slot"),&mut claim.seal,self.scope.frontier.realm_incarnation(),self.scope.frontier.ordinal())?
+         } else {
+             let protection=self.protection.as_mut().ok_or(StreamControlError::Authority)?;
+--- a/crates/foundation/rvoip-core/src/staged_streams/direct_subscriptions/post_cut_public/bridge_conversion.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/direct_subscriptions/post_cut_public/bridge_conversion.rs
+@@ -45,7 +45,10 @@
+         // retire its token instead of raw Drop reopening an exposed peer.
+         let owner=Arc::new(WarmOwner {phase:AtomicU8::new(0),started:AtomicBool::new(false),witness:parts.ownership.original_witness(),original:Arc::downgrade(&intent),
+             frozen:parts.frozen,seal:crate::staged_streams::metadata_release::ReleaseMutex::new(None),deadline,initial_authority_cutoff:OnceLock::new(),cancel:cancel.child_token(),exposed:AtomicBool::new(true)});
+-        let scope=Arc::new(PostCutPublicVideoScope {submission_recorder_claimed:AtomicBool::new(false),submission:OnceLock::new(),final_submission:OnceLock::new(),final_submitted:tokio::sync::Notify::new(),owner:owner.weak_authority(),published:OnceLock::new(),
++        let scope=Arc::new(PostCutPublicVideoScope {
++            #[cfg(test)]
++            on_claim: OnceLock::new(),
++            submission_recorder_claimed:AtomicBool::new(false),submission:OnceLock::new(),final_submission:OnceLock::new(),final_submitted:tokio::sync::Notify::new(),owner:owner.weak_authority(),published:OnceLock::new(),
+             original:parts.scope.original_intent().clone(),conversation:target.conversation.clone(),session:target.session.clone(),source:parts.scope.source().clone(),
+             target:parts.scope.target().clone(),frontier:owner.frozen.frontier.clone()});
+         let until={let media=target.scope(&credential.principal,MediaPurpose::Receive {source:scope.source()});
+--- a/crates/foundation/rvoip-core/src/staged_streams/direct_subscriptions/post_cut_public.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/direct_subscriptions/post_cut_public.rs
+@@ -49,8 +49,9 @@
+ }
+ impl WarmOwner {
+     fn cutoff(&self)->tokio::time::Instant {self.initial_authority_cutoff.get().copied().unwrap_or(self.deadline).min(self.deadline)}
+-    fn current(&self)->bool {
+-        self.phase.load(Ordering::Acquire)==0 && self.original.strong_count()!=0 && self.frozen.is_current()
++    fn current(&self)->bool { self.live_phase(0) }
++    fn live_phase(&self, phase: u8) -> bool {
++        self.phase.load(Ordering::Acquire)==phase && self.original.strong_count()!=0 && self.frozen.is_current()
+             && self.witness.is_current()
+             && !self.cancel.is_cancelled() && tokio::time::Instant::now()<self.cutoff()
+     }
+@@ -88,6 +89,8 @@
+ /// Opaque Core-issued original pending-public context for one selected source
+ /// and actual B Port. No public constructor, Deserialize or retained Reader.
+ pub struct PostCutPublicVideoScope {
++    #[cfg(test)]
++    pub(in crate::staged_streams) on_claim: OnceLock<Box<dyn Fn() + Send + Sync>>,
+     submission_recorder_claimed:AtomicBool,
+     submission:OnceLock<Arc<PublicVideoKeyframeSubmission>>,
+     final_submission:OnceLock<Arc<PublicVideoKeyframeSubmission>>, final_submitted:tokio::sync::Notify,
+@@ -145,6 +148,11 @@
+     /// SAME actual immutable Core-minted allocation; not current authority.
+     pub fn frontier_owner(&self)->&Arc<FrozenOldVideoFrontier> {&self.frontier}
+     pub fn is_published(&self)->bool {self.published.get().is_some()}
++    /// Selection and deferral only. A claimed scope is never a warm IO grant.
++    pub fn adoption_pending(&self) -> bool {
++        self.owner.upgrade().is_some_and(|owner| owner.into_owner().live_phase(1))
++            && !self.is_published()
++    }
+     pub fn is_current(&self)->bool {
+         self.published.get().map_or_else(||self.owner.upgrade().is_some_and(|owner|owner.current()),PublishedVideoFloor::current)
+     }
+@@ -214,6 +222,12 @@
+     pub fn matches_original_plan(&self,plan:&crate::orchestrator::participant_control::ManagedAudioDeviceReplacementPlan)->bool {
+         plan.media().audience().replacement.as_ref().is_some_and(|intent|
+             self.owner.original.upgrade().is_some_and(|original|Arc::ptr_eq(&original,intent)))
++    }
++    /// Borrow the exact sole route's original scope without allocating.
++    /// Identity only. Callers must still validate current authority for IO.
++    pub fn only_scope(&self) -> Option<&Arc<PostCutPublicVideoScope>> {
++        if self.routes.len() != 1 { return None; }
++        self.routes.values().next()?.post_cut.as_ref()
+     }
+     pub fn scopes(&self)->Vec<&PostCutPublicVideoScope> {
+         self.routes.values().filter_map(|route|route.post_cut.as_deref()).collect()
+@@ -298,7 +312,10 @@
+         let target_descriptor=reservation.target().clone();
+         let witness=reservation.witness();
+         let owner=Arc::new(WarmOwner {phase:AtomicU8::new(0),started:AtomicBool::new(false),witness,original:Arc::downgrade(&intent),frozen,seal:crate::staged_streams::metadata_release::ReleaseMutex::new(None),deadline,initial_authority_cutoff:OnceLock::new(),cancel:cancel.child_token(),exposed:AtomicBool::new(false)});
+-        let scope=Arc::new(PostCutPublicVideoScope {submission_recorder_claimed:AtomicBool::new(false),submission:OnceLock::new(),final_submission:OnceLock::new(),final_submitted:tokio::sync::Notify::new(),owner:owner.weak_authority(),published:OnceLock::new(),original:original.clone(),conversation:target.conversation.clone(),session:target.session.clone(),source,target:target_descriptor,frontier:owner.frozen.frontier.clone()});
++        let scope=Arc::new(PostCutPublicVideoScope {
++            #[cfg(test)]
++            on_claim: OnceLock::new(),
++            submission_recorder_claimed:AtomicBool::new(false),submission:OnceLock::new(),final_submission:OnceLock::new(),final_submitted:tokio::sync::Notify::new(),owner:owner.weak_authority(),published:OnceLock::new(),original:original.clone(),conversation:target.conversation.clone(),session:target.session.clone(),source,target:target_descriptor,frontier:owner.frozen.frontier.clone()});
+         let media_scope=target.scope(&credential.principal,MediaPurpose::Receive {source:scope.source()});
+         let lease=target.policy.current_public_video_warm(&media_scope,&scope,Some(held))?;
+         StreamController::check(&media_scope,lease.authority())?;
+--- a/crates/foundation/rvoip-core/src/staged_streams/direct_subscriptions.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/direct_subscriptions.rs
+@@ -284,13 +284,42 @@
+     pub(super) bridge:Option<Weak<PreCutPublicVideoBridgeScope>>,
+ }
+ impl DirectStamp {
+-    fn selected_for(&self, source: &StreamController, logical: &StreamId) -> bool {
++    pub(super) fn selected_for(&self, source: &StreamController, logical: &StreamId) -> bool {
+         self.selection.matches(source, logical)
+             && self.ticket.is_current() && !self.cancel.is_cancelled()
+-            && self.preparation.as_ref().is_none_or(|p| p.is_current())
+-            && self.post_cut.as_ref().is_none_or(|p| p.is_current())
++            && self.retains_selection()
+             && self.bridge.as_ref().is_none_or(|p| p.upgrade().is_some_and(|p| p.is_current()))
+     }
++
++    // Capture and forwarding can see the old descriptor while the cut owns
++    // this exact ticket. Keep its place in the original FIFO, never its grant.
++    fn retains_selection(&self) -> bool {
++        let prepared = self.preparation.as_ref().is_none_or(|p| p.is_current());
++        let Some(scope) = &self.post_cut else { return prepared; };
++        // Recheck publication last: the old preparation may have retired
++        // between the first observation and this same scope becoming public.
++        (prepared && (scope.is_current() || scope.adoption_pending()))
++            || (scope.is_published() && scope.is_current())
++    }
++
++    // The cut quiesces this ticket before claiming B. Pin the synchronous
++    // warm policy read through begin_with_scene so a warm grant cannot cross
++    // publication. A busy original owner retries under its existing deadline.
++    pub(super) fn pin_warm_admission(&self) -> ControlResult<PeerDeliveryGuard> {
++        let scope = self.post_cut.as_ref().ok_or(StreamControlError::Authority)?;
++        if self.cancel.is_cancelled() || !self.ticket.is_current() || self.bridge.is_some() {
++            return Err(StreamControlError::Authority);
++        }
++        let pin = self.ticket.try_begin_delivery();
++        if scope.is_current() && !scope.is_published() {
++            return pin.ok_or(StreamControlError::NotReady);
++        }
++        if scope.adoption_pending() || (scope.is_published() && scope.is_current()) {
++            return Err(StreamControlError::NotReady);
++        }
++        Err(StreamControlError::Authority)
++    }
++
+     pub(super) fn cut_tickets(&self)->Vec<PeerRouteTicket> {
+         let mut tickets=vec![self.ticket.clone()];
+         if let Some(binding)=&self.preparation {tickets.extend(binding.cut_tickets());}
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/adoption_controls.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/adoption_controls.rs
+@@ -27,12 +27,45 @@
+         let(packet,delta)=video_packet(&room.nodes[&source],66000,None);let delta=delta.unwrap();
+         publish_packet(&room.nodes[&source],packet,Some(delta.clone())).await;
+         let held_delta=outgoing(&mut output).await;
+-        let original_route=held_delta.direct.as_ref().unwrap().delivery_ticket();
++        let original_stamp = held_delta.direct.as_ref().unwrap().clone();
++        let original_route=original_stamp.delivery_ticket();
++        let publisher = room.nodes[&source].controller.clone();
++        let logical = desired(Medium::Video).logical_id;
++        assert!(original_stamp.selected_for(&publisher, &logical));
++        assert!(original_stamp.pin_warm_admission().is_ok());
++        let observed = Arc::new(AtomicUsize::new(0));
++        let calls = observed.clone();
++        let gate = Arc::downgrade(&room.nodes[&target].controller.direct_subscriptions);
++        let camera = Arc::downgrade(&publisher);
++        let scope = owner.only_scope().unwrap();
++        assert!(Arc::ptr_eq(scope, original_stamp.post_cut.as_ref().unwrap()));
++        let expected = Arc::downgrade(scope);
++        let ticket = original_route.clone();
++        // Run the actual capture and queued-forward selectors while the
++        // original cut owns phase 1 and no published floor exists yet.
++        assert!(scope.on_claim.set(Box::new(move || {
++            let scope = expected.upgrade().unwrap();
++            let gate = gate.upgrade().unwrap();
++            let source = camera.upgrade().unwrap();
++            let logical = desired(Medium::Video).logical_id;
++            let admitted = Instant::now();
++            assert!(scope.adoption_pending() && !scope.is_current() && !scope.is_published());
++            assert!(gate.receivers(&source, &logical, admitted).contains(&b_id()));
++            assert!(gate.selected_at(&source, &logical, &b_id(), admitted));
++            assert!(!gate.selected_at(&source, &b_id(), &b_id(), admitted));
++            let stamp = gate.stamp(&source, &logical, &b_id(), admitted).unwrap();
++            assert!(ticket.same_generation(&stamp.delivery_ticket()));
++            assert!(Arc::ptr_eq(stamp.post_cut.as_ref().unwrap(), &scope));
++            assert!(!stamp.is_current());
++            assert!(matches!(stamp.pin_warm_admission(), Err(StreamControlError::NotReady)));
++            calls.fetch_add(1, Ordering::AcqRel);
++        })).is_ok());
+         let original_source=held_delta.sources[0].ticket.clone();let original_target=held_delta.target_ticket.clone();
+         let scope_ptr=owner.scopes()[0] as *const PostCutPublicVideoScope as usize;
+         let actual_candidate=room.world.owner(&target).unwrap();let cutoff=owner.scopes()[0].deadline().unwrap();
+         let held=Command::Audience {root:ready.grant.clone(),plan:ready.plan.media().audience().clone()};
+         let _committed=room.orch.commit_staged_device_replacement_with_held(ready.plan.clone(),&held).await.unwrap();
++        assert_eq!(observed.load(Ordering::Acquire), 1);
+         assert!(ready.root.is_committed());assert!(owner.scopes()[0].is_published());assert!(owner.scopes()[0].deadline().is_none());
+         room.world.resources.lock().unwrap().insert(target.clone(),Resource {owner:actual_candidate,proof:None,pending:None,probe_operation:None});
+         // Effect-free later public-controller preflight borrows and returns
+@@ -52,6 +85,9 @@
+         // public programme/floor/controller metadata may now own this route.
+         drop(owner);drop(ready);drop(held);
+         tokio::time::sleep_until(cutoff+Duration::from_millis(2)).await;
++        assert!(original_stamp.selected_for(&publisher, &logical));
++        assert!(!original_stamp.selected_for(&room.nodes[&target].controller, &logical));
++        assert!(matches!(original_stamp.pin_warm_admission(), Err(StreamControlError::NotReady)));
+         room.world.warm_allowed.store(false,Ordering::Release); // published IO must not call Warm policy
+         let(packet,fresh)=video_packet(&room.nodes[&source],69000,None);let fresh=fresh.unwrap();
+         publish_packet(&room.nodes[&source],packet,Some(fresh.clone())).await;
+@@ -69,6 +105,30 @@
+     if let Err(error)=result {resume_unwind(error)}
+     assert!(clean);
+ }
++#[tokio::test]
++async fn managed_public_b_closed_ticket_never_retains_selection_or_defers_as_a_cut() {
++    let mut room = ManagedRoom::with_video(true).await;
++    let result = catch_original(async {
++        let (ready, _, source, owner, _) = ready(&mut room).await;
++        let target = &ready.grant.intent.replacement;
++        let source = &room.nodes[&source].controller;
++        let gate = &room.nodes[target].controller.direct_subscriptions;
++        let logical = desired(Medium::Video).logical_id;
++        let stamp = gate.stamp(source, &logical, &b_id(), Instant::now()).unwrap();
++        assert!(stamp.selected_for(source, &logical));
++        let scope = owner.only_scope().unwrap().clone();
++        owner.close();
++        assert!(!scope.adoption_pending() && !scope.is_published() && !scope.is_current());
++        assert!(!stamp.delivery_ticket().is_current());
++        assert!(!stamp.selected_for(source, &logical));
++        assert!(matches!(stamp.pin_warm_admission(), Err(StreamControlError::Authority)));
++        assert!(!gate.selected_at(source, &logical, &b_id(), Instant::now()));
++    }).await;
++    let clean = room.close_originals().await.into_iter().all(|v| v);
++    if let Err(error) = result { resume_unwind(error) }
++    assert!(clean);
++}
++
+ #[tokio::test]
+ async fn managed_public_b_unstarted_or_changed_family_cannot_publish_or_reopen_raw_access() {
+     let mut facts=Vec::new();
+--- a/crates/foundation/rvoip-core/src/staged_streams.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams.rs
+@@ -3765,6 +3765,14 @@
+         if detached {
+             drop(state.take());
+         }
++        // Warm B only. No waits or retries while holding a delivery pin.
++        // Held preflight and ordinary public policy retain their own fences.
++        let _warm_pin = if sending && source.is_some() && data.is_none() && held.is_none() {
++            direct.filter(|stamp| stamp.post_cut.as_ref().is_some_and(|scope| !scope.is_published()))
++                .map(direct_subscriptions::DirectStamp::pin_warm_admission).transpose()?
++        } else {
++            None
++        };
+         let mut original_policy_deadline = None;
+         let (lease, state) = loop {
+             if original_policy_deadline

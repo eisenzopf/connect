@@ -5368,7 +5368,7 @@
         "layer": "service",
         "fn": "owner_execution::Completion::run",
         "ref": "crates/connect-service/src/canonical_media/owner_execution.rs:65",
-        "note": "Issue the original cut once. Keep the incumbent through duplex publication. A sealed physical switch releases video and runs the receive drain independently of the final journal write. Only the exact target registration waits for the writer’s answer. Keep the phone speaking until confirmation and recheck the route at the switch. Reserve a slot before the physical switch. The successor advances the generation and uses the new device credential. With diagnostics enabled, a confirmed public WebRTC move reports the installed sender bindings captured at the cut.",
+        "note": "Issue the original cut once. Keep the incumbent through duplex publication. A sealed physical switch releases video and runs the receive drain independently of the final journal write. Only the exact target registration waits for the writer’s answer. Keep the phone speaking until confirmation and recheck the route at the switch. Reserve a slot before the physical switch. The successor advances the generation and uses the new device credential. With diagnostics enabled, a confirmed public WebRTC move reports the installed sender bindings captured at the cut. The queued public receiver keeps its exact stream, source, original operation and expiry through adoption. A pending transfer defers a packet and confers no send permission.",
         "branch_refs": [
           "crates/connect-store/src/peer_authority/connection_media/runtime_successor.rs:117",
           "crates/connect-store/src/peer_authority/connection_media/runtime_successor.rs:254",
@@ -5384,6 +5384,13 @@
           "crates/connect-service/src/canonical_media/owner_video/release.rs:312",
           "crates/connect-service/src/canonical_media/owner_source.rs:249",
           "crates/connect-service/src/canonical_media/owner_source.rs:272",
+          "crates/connect-service/src/canonical_media/owner_video/warm.rs:59",
+          "crates/connect-service/src/canonical_media/owner_packets.rs:216",
+          "crates/connect-service/src/canonical_media/owner_video/warm.rs:27",
+          "crates/connect-service/src/canonical_media/owner_video/warm.rs:44",
+          "crates/connect-service/src/canonical_media/owner_program.rs:926",
+          "crates/connect-service/src/canonical_media/owner_program.rs:935",
+          "crates/connect-service/src/canonical_media/owner_program.rs:984",
           "crates/connect-service/src/canonical_media/owner_adoption.rs:767",
           "crates/connect-service/src/canonical_media/owner_execution.rs:306",
           "crates/connect-service/src/canonical_media/source_binding_witness.rs:22"

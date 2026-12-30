@@ -5013,6 +5013,14 @@
    "published.retire_source().await;": 1,
    "self.owner.publish_installed(": 1
   },
+  "crates/connect-service/src/canonical_media/owner_packets.rs": {
+   "pub(super) fn private_lease(": 1
+  },
+  "crates/connect-service/src/canonical_media/owner_program.rs": {
+   "fn original_receiver(": 1,
+   "fn video_binding<'a>(": 1,
+   "pub(super) fn receiver_generation(": 1
+  },
   "crates/connect-service/src/canonical_media/owner_retirement.rs": {
    "pub(crate) async fn claim_source_retirement(": 1
   },
@@ -5051,6 +5059,11 @@
   },
   "crates/connect-service/src/canonical_media/owner_video/release.rs": {
    "async fn end_signal(": 1
+  },
+  "crates/connect-service/src/canonical_media/owner_video/warm.rs": {
+   "fn current(&self) -> bool {": 1,
+   "fn queued_public_video_pending(&self, scope: &PostCutPublicVideoScope) -> bool {": 1,
+   "pub(in crate::canonical_media) fn bind_warm(": 1
   },
   "crates/connect-service/src/canonical_media/source_binding_witness.rs": {
    "pub(crate) fn emit(": 1

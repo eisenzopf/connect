@@ -914,12 +914,80 @@ impl Routes {
         let deny = || StreamControlError::Authority;
         let slots = self.0.snapshot().map_err(|_| deny())?;
         let program = slots.visible().ok_or_else(deny)?;
-        let epoch = program
-            .epoch
-            .video
-            .as_ref()
-            .filter(|p| p.current())
-            .ok_or_else(deny)?;
+        let (binding, epoch) = Self::video_binding(program, target, source)?;
+        if !epoch.current() {
+            return Err(deny());
+        }
+        Ok((binding.clone(), epoch.clone(), epoch.expires))
+    }
+
+    /// A queued public receiver can follow its own publication only. Even
+    /// another move of the same device and track has a different original.
+    pub(super) fn receiver_generation(
+        &self,
+        original: &connect_session_runtime::OriginalId,
+        scope: &rvoip_core::staged_streams::direct_subscriptions::PostCutPublicVideoScope,
+        pending: bool,
+    ) -> bool {
+        self.original_receiver(original, scope, pending).is_some()
+    }
+
+    fn original_receiver(
+        &self,
+        original: &connect_session_runtime::OriginalId,
+        scope: &rvoip_core::staged_streams::direct_subscriptions::PostCutPublicVideoScope,
+        pending: bool,
+    ) -> Option<()> {
+        let slots = self.0.snapshot().ok()?;
+        let program = if pending {
+            slots
+                .prepared
+                .as_ref()
+                .filter(|_| slots.active.is_none() && slots.beside_phone.is_none())?
+        } else {
+            slots.visible()?
+        };
+        let (_, epoch) = Self::video_binding(program, scope.target(), scope.source()).ok()?;
+        if &epoch.attempt.original != original
+            || epoch.private.is_some()
+            || program.sip.is_some()
+            || epoch.from.as_str() != scope.source().connection.as_str()
+            || epoch.to.as_str() != scope.frontier().target_connection().as_str()
+            || epoch.track.as_str() != "video"
+        {
+            return None;
+        }
+        let Successor::Native {
+            origin,
+            private_membership: None,
+            ..
+        } = &epoch.successor
+        else {
+            return None;
+        };
+        if origin.runtime_connection_id() != epoch.to.as_str()
+            || origin.generation() != scope.target().connection_generation
+        {
+            return None;
+        }
+        if pending {
+            (epoch.granted.get().is_none()
+                && epoch.selected()
+                && epoch.authorized()
+                && !epoch.publication.is_published())
+            .then_some(())
+        } else {
+            epoch.current().then_some(())
+        }
+    }
+
+    fn video_binding<'a>(
+        program: &'a Program,
+        target: &rvoip_core::staged_streams::direct_subscriptions::PublicVideoWarmTarget,
+        source: &MediaSource,
+    ) -> ControlResult<(&'a ReadyMediaBinding, &'a Arc<Direction>)> {
+        let deny = || StreamControlError::Authority;
+        let epoch = program.epoch.video.as_ref().ok_or_else(deny)?;
         let mut matches = program.incoming.iter().filter(|edge| {
             let b = &edge.target.binding;
             edge.target.transport == Transport::WebRtc
@@ -930,11 +998,11 @@ impl Routes {
                 && b.generation == target.stream_generation
                 && b.connection_generation == target.connection_generation
         });
-        let binding = matches.next().ok_or_else(deny)?.target.binding.clone();
+        let binding = &matches.next().ok_or_else(deny)?.target.binding;
         if matches.next().is_some() {
             return Err(deny());
         }
-        Ok((binding, epoch.clone(), epoch.expires))
+        Ok((binding, epoch))
     }
 }
 

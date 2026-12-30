@@ -1545,7 +1545,7 @@
       "crates/connect-service/src/session_runtime/replace_audio.rs:94",
       "crates/connect-service/src/session_runtime/replace_adapter.rs:329",
       "crates/connect-service/src/session_runtime/replace_adapter.rs:380",
-      "crates/connect-service/src/canonical_media/owner_video/public.rs:47",
+      "crates/connect-service/src/canonical_media/owner_video/public.rs:48",
       "contracts/device-replacement.md:27",
       "contracts/connect-transitions.md:21",
       "orchestration/connect.yaml:4852",
