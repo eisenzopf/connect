@@ -441,6 +441,14 @@ async fn take_back(m: &mut Moved, step: ReturnStep) -> Result<(), String> {
         assert_eq!(done.record_id, root.record_id);
         assert_eq!(state_of(&done), expected, "{done:?}");
         assert!(done.result.is_none());
+        if matches!(step, ReturnStep::LosePhone) {
+            assert_eq!(
+                done.problem.as_ref().and_then(|p| p["code"].as_str()),
+                Some("refused"),
+                "{}",
+                shown(&done)
+            );
+        }
         if matches!(step, ReturnStep::RevokeRoute) {
             assert_eq!(
                 done.problem.as_ref().and_then(|p| p["code"].as_str()),
