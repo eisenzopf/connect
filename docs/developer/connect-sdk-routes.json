@@ -3550,14 +3550,21 @@
       {
         "layer": "service",
         "fn": "Runtime::queue_handoff",
-        "ref": "crates/connect-service/src/canonical_handoff.rs:320",
+        "ref": "crates/connect-service/src/canonical_handoff.rs:336",
         "note": "Schedule the compatible original under its existing record ID."
       },
       {
         "layer": "service",
         "fn": "Runtime::apply_handoff",
-        "ref": "crates/connect-service/src/canonical_handoff.rs:622",
-        "note": "Plan the takeover. A Session owner selects the owned reservation path."
+        "ref": "crates/connect-service/src/canonical_handoff.rs:638",
+        "note": "Plan the takeover. A Session owner selects the owned reservation path. If the sole unlinked worker returns before Begin, verify the exact unsent reservation before recording failure. A possible dispatch keeps its original custody.",
+        "branch_refs": [
+          "crates/connect-store/src/transitions/native_handoffs.rs:799",
+          "crates/connect-service/src/canonical_handoff.rs:209",
+          "crates/connect-store/src/transitions/native_handoffs/unstarted.rs:9",
+          "crates/connect-store/src/connection_control/tests/handoff_lifetimes.rs:495",
+          "crates/connect-store/src/connection_control/tests/handoff_custody/unstarted.rs:39"
+        ]
       },
       {
         "layer": "store",
@@ -3580,13 +3587,13 @@
       {
         "layer": "service",
         "fn": "Runtime::settle_original_handoff",
-        "ref": "crates/connect-service/src/canonical_handoff.rs:1200",
+        "ref": "crates/connect-service/src/canonical_handoff.rs:1249",
         "note": "Record the applied attempt and request the final operation result."
       },
       {
         "layer": "store",
         "fn": "Store::complete_native_handoff",
-        "ref": "crates/connect-store/src/transitions/native_handoffs.rs:671",
+        "ref": "crates/connect-store/src/transitions/native_handoffs.rs:672",
         "note": "Stage the confirmed change in the same Store transaction as the operation result."
       },
       {
@@ -3669,7 +3676,7 @@
       {
         "layer": "store",
         "fn": "Store::complete_native_handoff",
-        "ref": "crates/connect-store/src/transitions/native_handoffs.rs:680",
+        "ref": "crates/connect-store/src/transitions/native_handoffs.rs:681",
         "note": "Return the correlated result after the pending movement commits. The commit callback resolves the Session stamp."
       },
       {

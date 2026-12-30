@@ -4977,6 +4977,7 @@
   "crates/connect-service/src/canonical_handoff.rs": {
    "async fn apply_handoff(": 1,
    "async fn settle_original_handoff(": 1,
+   "fn take_unstarted_lease<T>(": 1,
    "pub(crate) fn queue_handoff(": 1
   },
   "crates/connect-service/src/canonical_handoff/managed_final.rs": {
@@ -5444,6 +5445,12 @@
   "crates/connect-store/src/canonical_control.rs": {
    "pub fn execute_canonical_read_receipt(": 1
   },
+  "crates/connect-store/src/connection_control/tests/handoff_custody/unstarted.rs": {
+   "fn returned_worker_cannot_overwrite_begin_or_an_uncertain_switch() {": 1
+  },
+  "crates/connect-store/src/connection_control/tests/handoff_lifetimes.rs": {
+   "fn returned_worker_releases_an_unlinked_onward_move_without_prepared_scopes() {": 1
+  },
   "crates/connect-store/src/conversation_queries.rs": {
    "pub(crate) fn history_query(": 1
   },
@@ -5635,10 +5642,14 @@
   },
   "crates/connect-store/src/transitions/native_handoffs.rs": {
    "let pending = self.stage_confirmed_topology(": 1,
-   "pending.commit(tx, || {})?;": 1
+   "pending.commit(tx, || {})?;": 1,
+   "pub fn prepare_native_handoff(": 1
   },
   "crates/connect-store/src/transitions/native_handoffs/owned_journal.rs": {
    "pub fn prepare_owned_native_handoff(": 1
+  },
+  "crates/connect-store/src/transitions/native_handoffs/unstarted.rs": {
+   "pub fn refuse_unstarted_native_handoff(&self, lease: &NativeHandoffLease) -> Result<bool> {": 1
   },
   "crates/connect-store/src/transitions/native_returns/custody.rs": {
    "let pending = self.stage_confirmed_topology(": 1,
@@ -6100,6 +6111,7 @@
   },
   "crates/connect-service/src/canonical_handoff.rs": {
    "async fn settle_original_handoff(": 1,
+   "fn take_unstarted_lease<T>(": 1,
    "handoff_store_call(\"origin_context\", move || {": 1,
    "if let Some((capacity, attempt)) = self.control_owners.uncertain_handoff(&record) {": 1,
    "pub(crate) fn queue_handoff(": 1
@@ -6564,6 +6576,12 @@
   "crates/connect-store/src/canonical_control.rs": {
    "pub fn execute_canonical_read_receipt(": 1
   },
+  "crates/connect-store/src/connection_control/tests/handoff_custody/unstarted.rs": {
+   "fn returned_worker_cannot_overwrite_begin_or_an_uncertain_switch() {": 1
+  },
+  "crates/connect-store/src/connection_control/tests/handoff_lifetimes.rs": {
+   "fn returned_worker_releases_an_unlinked_onward_move_without_prepared_scopes() {": 1
+  },
   "crates/connect-store/src/conversation_control.rs": {
    "pub(crate) fn create_plan(": 1,
    "pub(crate) fn normalize_create(": 1
@@ -6878,10 +6896,14 @@
   "crates/connect-store/src/transitions/native_handoffs.rs": {
    "let pending = self.stage_confirmed_topology(": 1,
    "let result = pending.result(row.record, &row.owner, &row.digest)?;": 1,
-   "pending.commit(tx, || {})?;": 1
+   "pending.commit(tx, || {})?;": 1,
+   "pub fn prepare_native_handoff(": 1
   },
   "crates/connect-store/src/transitions/native_handoffs/owned_journal.rs": {
    "pub fn prepare_owned_native_handoff(": 1
+  },
+  "crates/connect-store/src/transitions/native_handoffs/unstarted.rs": {
+   "pub fn refuse_unstarted_native_handoff(&self, lease: &NativeHandoffLease) -> Result<bool> {": 1
   },
   "crates/connect-store/src/transitions/native_returns/custody.rs": {
    "// append as the return. No earlier engagement can be revived.": 1,

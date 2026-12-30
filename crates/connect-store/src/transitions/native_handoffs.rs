@@ -6,6 +6,7 @@ use crate::runtime_membership::topology::attempts::{
     self, Binding as AttemptBinding, Step as AttemptStep,
 };
 mod retired_candidate;
+mod unstarted;
 use crate::{NativeHandoffRead, NativeHandoffSelection};
 use std::sync::Weak;
 

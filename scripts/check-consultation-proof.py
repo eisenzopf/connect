@@ -83,9 +83,6 @@ REVIEWED_DRIFT[_SETTLED, _OBSERVATION] = (
 REVIEWED_DRIFT[_SETTLED, _FINISH] = (
     "7703425e685b1d83b529ca3dabaed672390d0d12d40a43c5666e819c19ea7fe6",
     "review_fuzz + version", "Park pre-cut cancellation without blocking the ordered writer")
-REVIEWED_DRIFT[_LINKED, _HANDOFF] = (
-    "2e3862f84598f8708b14fd34940ba4460294fb11da54dccae9eac79beee2a49b",
-    "review_fuzz + version", "Post-publication test pause and captured registration")
 for _tested in HISTORICAL_HANDOFF:
     REVIEWED_DRIFT[_tested, _BINDING] = (
         "f71982684ccdca7ab54d1f4f6c7ca71f701b2e32c3257f97c421fbc9435424b0",
@@ -94,12 +91,26 @@ for _tested in HISTORICAL_HANDOFF:
         "060a47ec2bf70781ad367b6b1c9e73892ff181f429ea186f6c67e2cccae6eb7e",
         "review_fuzz + version", "Forward physical lease at publication of a transfer only")
 
-# Only these two files on this historical capture. Do not include the binding or
-# shadow changes from either of the older handoff reviews in this scope.
+# The revoked capture does not cover earlier binding or shadow changes.
 _REVOKED = "3600d26001ce78c4cf5e2ce9b63492cde25ee736"
 _CREDENTIAL = "crates/connect-store/src/peer_authority/credential_witness.rs"
 _DECISIONS = "crates/connect-store/src/transitions/actions.rs"
 HISTORICAL_HANDOFF[_REVOKED] = {_CREDENTIAL, _DECISIONS}
+# The two linked traces retain their original source digests. Neither
+# demonstrates refusal of an unlinked worker that stopped before Begin.
+_FINAL_CUT = "crates/connect-service/src/canonical_handoff/managed_final.rs"
+_STORE_HANDOFF = "crates/connect-store/src/transitions/native_handoffs.rs"
+for _tested in (_LINKED, _REVOKED):
+    HISTORICAL_HANDOFF[_tested].update({_HANDOFF, _FINAL_CUT, _STORE_HANDOFF})
+    REVIEWED_DRIFT[_tested, _HANDOFF] = (
+        "2e1621d8305c42a93ad02ad1bdb203dae87c20fc8c5b6c19a6fdce74d4cd660c",
+        "review_fuzz + version", "Post-publication test pause and captured registration as previously reviewed. The new unlinked refusal cannot settle a linked handoff.")
+    REVIEWED_DRIFT[_tested, _FINAL_CUT] = (
+        "8a449f178b71cf294ca1aacdbdd3e2122df08c1a1b77318d1b516faa8a966f64",
+        "review_fuzz + version", "Report phase and original binding for pre-Begin errors. No change to cut eligibility.")
+    REVIEWED_DRIFT[_tested, _STORE_HANDOFF] = (
+        "e81dac6f2e5a1abdc015931cdfdabdfb78c7914cf087e46862c28a49ddcba406",
+        "review_fuzz + version", "Declare a separate unlinked refusal module. These traces give it no credit.")
 REVIEWED_DRIFT[_REVOKED, _DECISIONS] = (
     "3ed21131e02fa10a5a6f12a5b49af5223156f6f9a1ea4dfeb90134ee8df5a549",
     "review_repairs + version", "TX-018 rejects unattributed application reconciliation. "

@@ -6726,28 +6726,36 @@
   }
  },
  "crates/connect-service/src/canonical_handoff.rs": {
-  "sha256": "2e3862f84598f8708b14fd34940ba4460294fb11da54dccae9eac79beee2a49b",
+  "sha256": "2e1621d8305c42a93ad02ad1bdb203dae87c20fc8c5b6c19a6fdce74d4cd660c",
   "sites": {
-   "320": [
+   "209": [
     [
-     320,
-     389,
+     209,
+     220,
+     "take_unstarted_lease"
+    ],
+    []
+   ],
+   "336": [
+    [
+     336,
+     405,
      "Runtime::queue_handoff"
     ],
     []
    ],
-   "622": [
+   "638": [
     [
-     622,
-     1057,
+     638,
+     1106,
      "Runtime::apply_handoff"
     ],
     []
    ],
-   "1200": [
+   "1249": [
     [
-     1200,
-     1262,
+     1249,
+     1311,
      "Runtime::settle_original_handoff"
     ],
     []
@@ -6755,20 +6763,20 @@
   }
  },
  "crates/connect-service/src/canonical_handoff/managed_final.rs": {
-  "sha256": "c73d13f7989ed8b8788174e364d864927874439d6d5f34a7c924c2802bd9f42d",
+  "sha256": "8a449f178b71cf294ca1aacdbdd3e2122df08c1a1b77318d1b516faa8a966f64",
   "sites": {
    "310": [
     [
      310,
-     970,
+     980,
      "Runtime::commit_prepared_handoff"
     ],
     []
    ],
-   "416": [
+   "426": [
     [
      310,
-     970,
+     980,
      "Runtime::commit_prepared_handoff"
     ],
     [
@@ -14374,6 +14382,32 @@
    ]
   }
  },
+ "crates/connect-store/src/connection_control/tests/handoff_custody/unstarted.rs": {
+  "sha256": "ae8667e91accc6238ff412273ccdd541bb3f6884f1b2de4d85efede994ba8d55",
+  "sites": {
+   "39": [
+    [
+     39,
+     55,
+     "returned_worker_cannot_overwrite_begin_or_an_uncertain_switch"
+    ],
+    []
+   ]
+  }
+ },
+ "crates/connect-store/src/connection_control/tests/handoff_lifetimes.rs": {
+  "sha256": "b2d22c5636c40cf0a9420adfe39aad725971d0dc659bf7e07ad4a3f62b20209a",
+  "sites": {
+   "495": [
+    [
+     495,
+     508,
+     "returned_worker_releases_an_unlinked_onward_move_without_prepared_scopes"
+    ],
+    []
+   ]
+  }
+ },
  "crates/connect-store/src/contacts.rs": {
   "sha256": "ce3b30720b2c2b9027b5372fa70ec30e561619f3ebf6c2e5993b5e2dd2364704",
   "sites": {
@@ -20165,12 +20199,12 @@
   }
  },
  "crates/connect-store/src/transitions/native_handoffs.rs": {
-  "sha256": "6a3ae3dcc91d96ff5d79cc3fb1e2fa339121e1e9c52b2091d940009f7e3c22ce",
+  "sha256": "e81dac6f2e5a1abdc015931cdfdabdfb78c7914cf087e46862c28a49ddcba406",
   "sites": {
-   "562": [
+   "563": [
     [
-     434,
-     682,
+     435,
+     683,
      "Store::complete_native_handoff"
     ],
     [
@@ -20179,56 +20213,64 @@
      "Error::storage"
     ]
    ],
-   "628": [
+   "629": [
     [
-     434,
-     682,
+     435,
+     683,
      "Store::complete_native_handoff"
     ],
     []
    ],
-   "671": [
+   "672": [
     [
-     434,
-     682,
+     435,
+     683,
      "Store::complete_native_handoff"
     ],
     [
      "self.stage_confirmed_topology"
     ]
    ],
-   "679": [
+   "680": [
     [
-     434,
-     682,
+     435,
+     683,
      "Store::complete_native_handoff"
     ],
     [
      "pending.result"
     ]
    ],
-   "680": [
+   "681": [
     [
-     434,
-     682,
+     435,
+     683,
      "Store::complete_native_handoff"
     ],
     [
      "pending.commit"
     ]
    ],
-   "919": [
+   "799": [
     [
-     919,
-     1042,
+     799,
+     806,
+     "Store::prepare_native_handoff"
+    ],
+    []
+   ],
+   "920": [
+    [
+     920,
+     1043,
      "Store::record_native_handoff_reservation"
     ],
     []
    ],
-   "1162": [
+   "1163": [
     [
-     1162,
-     1184,
+     1163,
+     1185,
      "Store::begin_native_handoff_in"
     ],
     []
@@ -20306,6 +20348,19 @@
      214,
      266,
      "Store::prepare_owned_native_handoff"
+    ],
+    []
+   ]
+  }
+ },
+ "crates/connect-store/src/transitions/native_handoffs/unstarted.rs": {
+  "sha256": "79804240485650721961d9207a5f784776cedbbc2c4167325618e19d35dbfc94",
+  "sites": {
+   "9": [
+    [
+     9,
+     95,
+     "Store::refuse_unstarted_native_handoff"
     ],
     []
    ]

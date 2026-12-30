@@ -15,6 +15,10 @@ The remaining cells keep all their checks: 16 cells, 216 required checks. See th
 
 ### December 30 Linux qualification
 
+The 16:02 UTC run at `88a0ddb75` passed [37 of 38 prerequisites](../evidence/gate-6/g6-058-linux-components-88a0ddb75.json).
+The [second handoff](../releases/v0.1.1.md#tx-011-chained-handoff)
+stayed in preparation. The full result requires all 38 on the same run.
+
 The [13:34 UTC run](../evidence/gate-6/g6-058-linux-full-24bb47a48.json)
 at `24bb47a48` passed 215/216 checks and 15/16 configurations. The
 [38 system tests](../evidence/gate-6/g6-058-linux-components-24bb47a48.json)

@@ -614,7 +614,7 @@
     "refs": [
       "crates/connect-durable/src/movement.rs:331",
       "crates/connect-durable/src/session_journal.rs:87",
-      "crates/connect-store/src/transitions/native_handoffs.rs:679",
+      "crates/connect-store/src/transitions/native_handoffs.rs:680",
       "crates/connect-store/src/transitions/native_consultations.rs:516",
       "crates/connect-store/src/transitions/native_returns/custody.rs:1247",
       "crates/connect-store/src/events/session_journal.rs:57",
@@ -907,11 +907,11 @@
     "refs": [
       "contracts/connect-transitions.md:77",
       "orchestration/connect.yaml:4720",
-      "crates/connect-service/src/canonical_handoff/managed_final.rs:416",
+      "crates/connect-service/src/canonical_handoff/managed_final.rs:426",
       "crates/connect-service/src/canonical_handoff/managed_final/publication.rs:104",
       "crates/connect-service/src/canonical_handoff/managed_final/publication.rs:190",
       "crates/connect-store/src/transitions/native_handoffs/owned_journal.rs:145",
-      "crates/connect-store/src/transitions/native_handoffs.rs:671",
+      "crates/connect-store/src/transitions/native_handoffs.rs:672",
       "contracts/private-consultation.md:75",
       "orchestration/connect.yaml:10682",
       "orchestration/connect.yaml:5293",

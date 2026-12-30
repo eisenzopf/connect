@@ -506,6 +506,21 @@ class ReviewedConsultationProof(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Stale"):
             check(dict(evidence, sources={path: "0" * 64}))
 
+    def test_unlinked_refusal_is_outside_both_historical_linked_traces(self):
+        check = self.checker["sources_current"]
+        for key in ("linked", "revoked"):
+            prior = self.proof[key]["linux"]
+            for name in ("_HANDOFF", "_FINAL_CUT", "_STORE_HANDOFF"):
+                path = self.checker[name]
+                evidence = dict(prior, sources={path: prior["sources"][path]})
+                check(evidence)
+                with self.assertRaisesRegex(ValueError, "Stale"):
+                    check(evidence, historical=False)
+                with self.assertRaisesRegex(ValueError, "Stale"):
+                    check(dict(evidence, commit=self.checker["_SETTLED"]))
+                with self.assertRaisesRegex(ValueError, "Stale"):
+                    check(dict(evidence, sources={path: "0" * 64}))
+
     def test_settlement_roster_review_never_covers_fresh_or_other_captures(self):
         check = self.checker["sources_current"]
         old = self.proof["settled"]["linux"]

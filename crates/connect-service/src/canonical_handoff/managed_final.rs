@@ -266,13 +266,13 @@ impl CutTiming {
 
     fn report(
         &self,
-        attempt: &connect_store::NativeHandoffAttempt,
+        lease: &connect_store::NativeHandoffLease,
         phase: &'static str,
         error: &Error,
         core_failure: Option<(&'static str, Option<&'static str>, ParticipantControlError)>,
         cleanup_confirmed: bool,
     ) {
-        let (record, attempt_id, effect) = attempt.attempt_binding();
+        let (record, attempt_id, effect) = lease.attempt_binding();
         let (wait_phase, wait_reason, wait_remaining_ms) = self
             .last_wait
             .map_or((None, None, None), |(phase, reason, remaining)| {
@@ -393,6 +393,11 @@ impl Runtime {
                     facts.map(|facts| (facts, proof_expires_at))
                 })
                 .await;
+            if let Err(error) = &result {
+                tracing::debug!(target: "connect_service::canonical_handoff",
+                    record = lease.record_id(), phase = "capture-physical-facts",
+                    code = %error.code, "Handoff fact capture refused before Begin");
+            }
             match result {
                 Ok(facts) => break facts,
                 Err(error) if temporary(&error) => {
@@ -412,6 +417,11 @@ impl Runtime {
             .core
             .prepare_staged_managed_cut(facts)
             .await
+            .inspect_err(|error| {
+                tracing::debug!(target: "connect_service::canonical_handoff",
+                record = lease.record_id(), phase = "prepare-managed-cut", ?error,
+                "Handoff preparation refused before Begin")
+            })
             .map_err(plan_error)?;
         let mut publication = publication::Publication::prepare(&lease, &plan, until)?;
         pilot_mark("adapter_prepared");
@@ -913,10 +923,10 @@ impl Runtime {
                     drop(turn_resources.take());
                     drop(prepared.take());
                     let cleanup_confirmed = observer.wait().await.is_ok();
+                    timing.report(&lease, phase, &error, core_failure, cleanup_confirmed);
                     let Some(attempt) = attempt.take() else {
                         return Err(error);
                     };
-                    timing.report(&attempt, phase, &error, core_failure, cleanup_confirmed);
                     return Ok(
                         if half
                             .switch
@@ -941,16 +951,16 @@ impl Runtime {
                 drop(turn_resources.take());
                 drop(prepared.take());
                 let cleanup_confirmed = observer.wait().await.is_ok();
-                let Some(attempt) = attempt.take() else {
-                    return Err(error);
-                };
                 timing.report(
-                    &attempt,
+                    &lease,
                     "retry-cutoff",
                     &error,
                     core_failure,
                     cleanup_confirmed,
                 );
+                let Some(attempt) = attempt.take() else {
+                    return Err(error);
+                };
                 return Ok(
                     if half
                         .switch

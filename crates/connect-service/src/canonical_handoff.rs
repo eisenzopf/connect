@@ -203,6 +203,22 @@ fn preflight_read<T>(record: &str, phase: &'static str, result: Result<T>) -> Re
     })
 }
 
+// Only the normal return of the original managed worker can supply
+// this proof. A cancelled waiter, another in-flight Store worker or a
+// possibly issued Begin must leave the original in recovery.
+fn take_unstarted_lease<T>(
+    mut lease: Arc<T>,
+    entered: bool,
+    stopped: bool,
+    error: &Error,
+) -> Option<Arc<T>> {
+    if !entered || stopped || error.code == "reconciliation-required" {
+        return None;
+    }
+    Arc::get_mut(&mut lease)?;
+    Some(lease)
+}
+
 fn preflight_timeout() -> Error {
     Error::new(
         "preflight-timeout",
@@ -856,15 +872,17 @@ impl Runtime {
         )?;
         let pin = permit.worker_pin();
         let lease = Arc::new(lease);
+        let mut entered = false;
         let execution = permit
             .run(lease.clone(), until, |lease, until| {
+                entered = true;
                 self.commit_prepared_handoff(
                     &sid,
                     principal,
                     plan,
                     lease,
                     until,
-                    pin,
+                    pin.clone(),
                     parties.clone(),
                     owner_shadow.clone(),
                 )
@@ -877,11 +895,42 @@ impl Runtime {
                     && error.code != "reconciliation-required"
                 {
                     self.settle_withdrawn_handoff(lease, &parties).await?;
+                } else if context.consultation_record_id.is_none()
+                    && lease.session_owner_reservation().is_none()
+                {
+                    // Errors after a possible dispatch are reconciliation-required.
+                    // Once Begin is confirmed, the worker returns a typed Outcome.
+                    // Store rechecks the precise, unlinked Reserve under its writer.
+                    if let Some(original) =
+                        take_unstarted_lease(lease, entered, self.stop.is_cancelled(), &error)
+                    {
+                        // Only retry the exact refusal. The switch is never reissued.
+                        let refused = retry_metadata(&self.media.store, &self.stop, || {
+                            let store = self.media.store.clone();
+                            let original = original.clone();
+                            let pin = pin.clone();
+                            handoff_store_call("settle_unstarted", move || {
+                                let _pin = pin;
+                                store.refuse_unstarted_native_handoff(&original)
+                            })
+                        })
+                        .await?;
+                        if refused {
+                            if let Some(shadow) = &owner_shadow {
+                                shadow.settle(false);
+                            }
+                            tracing::debug!(target:"connect_service::canonical_handoff",
+                                %record, code=%error.code, "Unstarted handoff recorded as failed");
+                            // No Accepted preflight remains to disposition.
+                            return Ok(());
+                        }
+                    }
                 }
                 return Err(error);
             }
             Ok(done) => done,
         };
+        drop(pin);
         *stage = HandoffStage::Settlement;
         // Declared first, so dropped last: the revision this handoff holds is
         // given back before its Session is told to end.
@@ -1371,6 +1420,30 @@ mod tests {
         }
         let waiting = plan_error(ParticipantControlError::Media(StreamControlError::NotReady));
         assert_eq!(waiting.code, "not-ready");
+    }
+
+    #[test]
+    fn only_the_returned_original_worker_can_refuse_an_unsent_handoff() {
+        let denied = Error::forbidden();
+        let uncertain = Error::new("reconciliation-required", "Begin may have been issued");
+        let lease = Arc::new(7);
+        assert_eq!(
+            take_unstarted_lease(lease.clone(), true, false, &denied),
+            None
+        );
+        assert_eq!(
+            take_unstarted_lease(Arc::new(7), false, false, &denied),
+            None
+        );
+        assert_eq!(take_unstarted_lease(Arc::new(7), true, true, &denied), None);
+        assert_eq!(
+            take_unstarted_lease(Arc::new(7), true, false, &uncertain),
+            None
+        );
+        assert_eq!(
+            take_unstarted_lease(lease, true, false, &denied),
+            Some(Arc::new(7))
+        );
     }
 
     #[tokio::test]

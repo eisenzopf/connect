@@ -629,5 +629,6 @@ pub(super) mod audio_readers;
 mod cold_metadata;
 mod final_admission;
 mod status_poll;
+mod unstarted;
 
 mod installed_routes;

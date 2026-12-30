@@ -17,7 +17,7 @@
     },
     "footprints_sha256": "093d02c542052738eafefdcfeb258355f1e62f8495a33f61944f2ab41d07a80b"
   },
-  "modules": 1281,
+  "modules": 1282,
   "transactions": {
     "TX-001": "Invite or reinvite",
     "TX-002": "Accept, reject or cancel an invitation",
@@ -1505,11 +1505,11 @@
           "symbol": "reserve"
         },
         {
-          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1566",
+          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1567",
           "symbol": "Store::record_native_handoff_applied"
         },
         {
-          "source": "crates/connect-store/src/transitions/native_handoffs.rs:434",
+          "source": "crates/connect-store/src/transitions/native_handoffs.rs:435",
           "symbol": "Store::complete_native_handoff"
         },
         {
@@ -5534,13 +5534,13 @@
     {
       "group": "WR-020",
       "method": "stage_confirmed_topology",
-      "source": "crates/connect-store/src/transitions/native_handoffs.rs:671",
+      "source": "crates/connect-store/src/transitions/native_handoffs.rs:672",
       "symbol": "Store::complete_native_handoff"
     },
     {
       "group": "WR-020",
       "method": "append",
-      "source": "crates/connect-store/src/transitions/native_handoffs.rs:763",
+      "source": "crates/connect-store/src/transitions/native_handoffs.rs:764",
       "symbol": "event_in"
     },
     {
@@ -6567,7 +6567,7 @@
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1704",
+          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1705",
           "symbol": "Store::record_native_handoff_applied"
         },
         {
@@ -8405,7 +8405,7 @@
       "writes": [
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1036",
+          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1037",
           "symbol": "Store::record_native_handoff_reservation"
         },
         {
@@ -8415,12 +8415,12 @@
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1313",
+          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1314",
           "symbol": "Store::begin_selected_native_handoff"
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1626",
+          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1627",
           "symbol": "Store::record_native_handoff_applied"
         }
       ],
@@ -9200,7 +9200,7 @@
         },
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1035",
+          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1036",
           "symbol": "Store::record_native_handoff_reservation"
         },
         {
@@ -9310,22 +9310,22 @@
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1323",
+          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1324",
           "symbol": "Store::begin_selected_native_handoff"
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1630",
+          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1631",
           "symbol": "Store::record_native_handoff_applied"
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1548",
+          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1549",
           "symbol": "Store::settle_native_handoff_attempt"
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/native_handoffs.rs:154",
+          "source": "crates/connect-store/src/transitions/native_handoffs.rs:155",
           "symbol": "apply_recovery"
         },
         {
@@ -9664,7 +9664,7 @@
         },
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1736",
+          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1737",
           "symbol": "Store::record_native_handoff_applied"
         },
         {
@@ -9882,22 +9882,22 @@
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1026",
+          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1027",
           "symbol": "Store::record_native_handoff_reservation"
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1557",
+          "source": "crates/connect-store/src/transitions/native_handoffs.rs:1558",
           "symbol": "Store::settle_native_handoff_attempt"
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/native_handoffs.rs:159",
+          "source": "crates/connect-store/src/transitions/native_handoffs.rs:160",
           "symbol": "apply_recovery"
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/native_handoffs.rs:789",
+          "source": "crates/connect-store/src/transitions/native_handoffs.rs:790",
           "symbol": "touch_at"
         },
         {

@@ -505,9 +505,9 @@
       "saving": "Remove parallel event materialization and repeated sequence discovery after one writer owns the order. Preserve separate attempt evidence.",
       "guard": "Race handoff with withdrawal and a late callback. Require one owner, the correct generation and a retained or retired leg matching the variant.",
       "refs": [
-        "crates/connect-store/src/transitions/native_handoffs.rs:671",
-        "crates/connect-store/src/transitions/native_handoffs.rs:679",
+        "crates/connect-store/src/transitions/native_handoffs.rs:672",
         "crates/connect-store/src/transitions/native_handoffs.rs:680",
+        "crates/connect-store/src/transitions/native_handoffs.rs:681",
         "crates/connect-durable/src/movement.rs:331"
       ],
       "authority": {
@@ -3677,21 +3677,26 @@
             "crates/connect-service/src/canonical_transitions.rs:144",
             "crates/connect-service/src/canonical_transitions.rs:179",
             "crates/connect-service/src/canonical_transitions.rs:192",
-            "crates/connect-service/src/canonical_handoff.rs:320"
+            "crates/connect-service/src/canonical_handoff.rs:336"
           ]
         },
         {
           "steps": "13-17",
           "kind": "conditional",
           "why": "Settle saved or uncertain attempts directly. For fresh handoffs, branch on Session ownership. Only the managed owner path here authorizes MovePublishRequest.",
-          "guard": "Do not retry a possibly published cut. Reject stale custody, revoked role or disallowed overlap at publication.",
+          "guard": "Do not retry a possibly published cut. Reject stale custody, revoked role or disallowed overlap at publication. Only a joined unlinked worker with a current, unsubmitted reservation can take the early failure branch.",
           "refs": [
-            "crates/connect-service/src/canonical_handoff.rs:631",
-            "crates/connect-service/src/canonical_handoff.rs:655",
+            "crates/connect-service/src/canonical_handoff.rs:647",
+            "crates/connect-service/src/canonical_handoff.rs:671",
             "crates/connect-store/src/transitions/native_handoffs/owned_journal.rs:214",
             "crates/connect-service/src/canonical_handoff/managed_final.rs:310",
             "crates/connect-service/src/canonical_handoff/managed_final/publication.rs:190",
-            "crates/connect-service/src/canonical_handoff.rs:1200"
+            "crates/connect-service/src/canonical_handoff.rs:1249",
+            "crates/connect-store/src/transitions/native_handoffs.rs:799",
+            "crates/connect-service/src/canonical_handoff.rs:209",
+            "crates/connect-store/src/transitions/native_handoffs/unstarted.rs:9",
+            "crates/connect-store/src/connection_control/tests/handoff_lifetimes.rs:495",
+            "crates/connect-store/src/connection_control/tests/handoff_custody/unstarted.rs:39"
           ]
         },
         {
@@ -3739,7 +3744,7 @@
           ]
         }
       ],
-      "route_sha256": "fdc4e54a22d9171133bc84fe1df9e518b52ffe5a7e3256410fbe14f5240e79d2"
+      "route_sha256": "216c312488c4c08e10203da4dcf7f2fb01a24e6e8d4df37b66d5dafcb74c3cc0"
     },
     "session.update": {
       "stages": [
