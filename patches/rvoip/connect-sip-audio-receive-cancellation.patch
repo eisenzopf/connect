@@ -1,0 +1,77 @@
+diff --git a/crates/sip/rvoip-sip/src/api/handle.rs b/crates/sip/rvoip-sip/src/api/handle.rs
+index 44d837b21..d0876919a 100644
+--- a/crates/sip/rvoip-sip/src/api/handle.rs
++++ b/crates/sip/rvoip-sip/src/api/handle.rs
+@@ -30,6 +30,20 @@ const AUDIO_RECEIVE_CHANNEL_FRAMES: usize = 128;
+ // ownership to ten 20 ms application frames (200 ms).
+ const AUDIO_SEND_PENDING_FRAMES: usize = 9;
+ 
++// An application can retain its receiver without draining it. The exact
++// session's cancellation must interrupt the wait for queue capacity too.
++async fn forward_received_audio(
++    sender: &mpsc::Sender<AudioFrame>,
++    cancellation: &mut tokio::sync::watch::Receiver<bool>,
++    frame: AudioFrame,
++) -> bool {
++    tokio::select! {
++        biased;
++        _ = cancellation.wait_for(|cancelled| *cancelled) => false,
++        result = sender.send(frame) => result.is_ok(),
++    }
++}
++
+ /// Type alias so callers can refer to a session by `CallId`.
+ pub type CallId = SessionId;
+ 
+@@ -1277,6 +1291,7 @@ impl SessionHandle {
+         tokio::spawn(async move {
+             loop {
+                 tokio::select! {
++                    biased;
+                     changed = receive_cancellation.changed() => {
+                         if changed.is_err() || *receive_cancellation.borrow() {
+                             break;
+@@ -1284,8 +1299,8 @@ impl SessionHandle {
+                     }
+                     frame = subscriber.receiver.recv() => {
+                         let Some(frame) = frame else { break; };
+-                        if recv_tx.send(frame).await.is_err() {
+-                            break; // AudioReceiver dropped
++                        if !forward_received_audio(&recv_tx, &mut receive_cancellation, frame).await {
++                            break; // Session cancelled or AudioReceiver dropped
+                         }
+                     }
+                 }
+@@ -1867,6 +1882,32 @@ mod tests {
+     use crate::api::unified::Config;
+     use rvoip_sip_core::types::sdp::CryptoSuite;
+ 
++    #[tokio::test]
++    async fn received_audio_stops_on_cancellation_while_the_receiver_stays_full() {
++        let (tx, mut rx) = mpsc::channel(1);
++        let (stop, mut cancellation) = tokio::sync::watch::channel(false);
++        let frame = |sample| AudioFrame::new(vec![sample; 160], 8000, 1, 0);
++        assert!(forward_received_audio(&tx, &mut cancellation, frame(1)).await);
++        {
++            let blocked = forward_received_audio(&tx, &mut cancellation, frame(2));
++            tokio::pin!(blocked);
++            // Establish a pending send before cancelling, without a timer race.
++            tokio::select! {
++                biased;
++                _ = &mut blocked => panic!("full receiver must apply backpressure"),
++                _ = std::future::ready(()) => {}
++            }
++            stop.send(true).unwrap();
++            assert!(!tokio::time::timeout(Duration::from_secs(1), blocked)
++                .await
++                .expect("cancellation must not depend on the receiver draining"));
++        }
++        assert_eq!(rx.try_recv().unwrap().samples[0], 1);
++        // Even with spare capacity, an already observed stop wins.
++        assert!(!forward_received_audio(&tx, &mut cancellation, frame(3)).await);
++        assert!(rx.try_recv().is_err());
++    }
++
+     fn test_config(port: u16) -> Config {
+         let mut config = Config::local("handle-api-test", port);
+         config.media_port_start = port + 1000;

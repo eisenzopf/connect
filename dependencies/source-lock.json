@@ -4586,6 +4586,24 @@
       "path": "patches/rvoip/connect-sip-invite-final.patch",
       "sha256": "698e0b56cc5c51f0f3f567ec76fe9712faee43f76a24ad59904143daef63e848",
       "source": "Expose the final SIP response for one initial INVITE transaction to its write policy. A refusal counts only after ACK on the authenticated route, including a retained late 487. CANCEL responses and other dial attempts cannot resolve it. Expose exact committed inbound or confirmed outgoing BYE separately and invalidate conflicting late answers."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-audio-delivery.patch",
+      "sha256": "90f228ae010dd8493fa6770cca917e1c4d29c8a3f6c389207958bcba3cd47046",
+      "source": "Count a SessionHandle audio delivery only when its bound RTP writer accepts it. Preserve partial submissions and cancellation. Exercise submitted and refused counters with real PCMA and recvonly."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-audio-authority-test.patch",
+      "sha256": "60b3c3040dc0db7cab2518d9c41018ec98cc0a313e85ed1c97f7ee38298419b2",
+      "source": "Test only. Follow SessionHandle audio through the generation-qualified bound writer. Pin the exact slot, owner, current route and conditional delivery, and reject raw and per-frame fallback."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-audio-receive-cancellation.patch",
+      "sha256": "4da943996847da7fa568cbc115a88de347b2b021fc6de80c1df3bae69f6993be",
+      "source": "Interrupt the exact SessionHandle receive pump on lifetime cancellation even when the application retains a full receiver. Cover active delivery, blocked send and cancellation with spare capacity."
     }
   ]
 }

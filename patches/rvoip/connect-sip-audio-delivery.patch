@@ -1,0 +1,104 @@
+diff --git a/crates/sip/rvoip-sip/src/adapters/media_adapter.rs b/crates/sip/rvoip-sip/src/adapters/media_adapter.rs
+index 0e8d0346c..378e9b285 100644
+--- a/crates/sip/rvoip-sip/src/adapters/media_adapter.rs
++++ b/crates/sip/rvoip-sip/src/adapters/media_adapter.rs
+@@ -1283,6 +1283,20 @@ impl BoundAudioWriter {
+         !self.resource.closing.load(Ordering::Acquire) && self.route.is_current()
+     }
+ 
++    // The bound sender returns true for an accepted frame, including a
++    // partial send before a later packet loses the epoch. A refusal before
++    // submission must drop the guard unmarked, just like a cancelled future.
++    pub(crate) async fn send_delivery(
++        &self,
++        mut delivery: rvoip_audio_send_queue::Delivery<AudioFrame>,
++    ) -> Result<()> {
++        if self.send_if_current(delivery.take()).await? {
++            delivery.mark_submitted();
++        }
++        Ok(())
++    }
++
++    #[cfg(test)]
+     pub(crate) async fn send(&self, frame: AudioFrame) -> Result<()> {
+         self.send_if_current(frame).await.map(|_| ())
+     }
+diff --git a/crates/sip/rvoip-sip/src/api/handle.rs b/crates/sip/rvoip-sip/src/api/handle.rs
+index 245cd5343..44d837b21 100644
+--- a/crates/sip/rvoip-sip/src/api/handle.rs
++++ b/crates/sip/rvoip-sip/src/api/handle.rs
+@@ -1309,7 +1309,7 @@ impl SessionHandle {
+                     }
+                     delivery = send_rx.recv() => delivery,
+                 };
+-                let Some(mut delivery) = delivery else {
++                let Some(delivery) = delivery else {
+                     break;
+                 };
+                 let accepted_generation = *send_generation.borrow_and_update();
+@@ -1319,7 +1319,6 @@ impl SessionHandle {
+                 if delivery.generation() != accepted_generation {
+                     continue;
+                 }
+-                let frame = delivery.take();
+                 tokio::select! {
+                     biased;
+                     changed = send_cancellation.changed() => {
+@@ -1332,12 +1331,11 @@ impl SessionHandle {
+                             break;
+                         }
+                     }
+-                    result = writer.send(frame) => {
++                    result = writer.send_delivery(delivery) => {
+                         if let Err(e) = result {
+                             tracing::debug!("[SessionHandle] audio send error for {}: {}", call_id, e);
+                             break;
+                         }
+-                        delivery.mark_submitted();
+                     }
+                 }
+             }
+diff --git a/crates/sip/rvoip-sip/src/session_registry.rs b/crates/sip/rvoip-sip/src/session_registry.rs
+index a6c4ecd66..6ce021e77 100644
+--- a/crates/sip/rvoip-sip/src/session_registry.rs
++++ b/crates/sip/rvoip-sip/src/session_registry.rs
+@@ -1910,10 +1910,17 @@ mod tests {
+ 
+         // The current mute and direction are read from the bound media owner.
+         controller.set_audio_muted(&media, true).await.unwrap();
+-        writer
++        let (sender, mut pump) = crate::api::audio::AudioSender::channel(1);
++        sender
+             .send(AudioFrame::new(payload(1), 8000, 1, 640))
+             .await
+             .unwrap();
++        writer
++            .send_delivery(pump.recv().await.unwrap())
++            .await
++            .unwrap();
++        assert_eq!(sender.metrics().submitted_frames, 1);
++        assert_eq!(sender.metrics().cancelled_in_flight_frames, 0);
+         let (n, _) = tokio::time::timeout(Duration::from_secs(2), successor.recv_from(&mut bytes))
+             .await
+             .unwrap()
+@@ -1931,6 +1938,20 @@ mod tests {
+             .send_if_current(AudioFrame::new(payload(0), 8000, 1, 800))
+             .await
+             .unwrap());
++        sender
++            .send(AudioFrame::new(payload(1), 8000, 1, 960))
++            .await
++            .unwrap();
++        writer
++            .send_delivery(pump.recv().await.unwrap())
++            .await
++            .unwrap();
++        let metrics = sender.metrics();
++        assert_eq!(metrics.accepted_frames, 2);
++        assert_eq!(metrics.submitted_frames, 1);
++        assert_eq!(metrics.cancelled_in_flight_frames, 1);
++        assert_eq!(metrics.in_flight_frames, 0);
++        assert!(sender.is_open());
+         assert!(successor.try_recv_from(&mut bytes).is_err());
+ 
+         drop(dialog_rtp);
