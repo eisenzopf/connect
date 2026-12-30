@@ -5,26 +5,8 @@ use connect_protocol::{messages::MessageDraft, Operation, Outcome};
 
 mod charges;
 
-/// Unowned commits elsewhere in this process discard every count. Run the
-/// body alone, so a lost debit cannot be hidden by a rebuild.
 fn isolated(name: &str) -> bool {
-    const ISOLATED: &str = "CONNECT_TEST_ISOLATED_CAPACITY";
-    if std::env::var_os(ISOLATED).is_some() {
-        return true;
-    }
-    let module = module_path!().split_once("::").unwrap().1;
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &format!("{module}::{name}"), "--test-threads=1"])
-        .env(ISOLATED, "1")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
-    false
+    crate::session_control::ending::budget::isolated_capacity(module_path!(), name)
 }
 
 struct Room {

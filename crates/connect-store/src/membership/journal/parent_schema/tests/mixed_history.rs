@@ -94,6 +94,12 @@ fn addressed_room() -> (Room, String) {
 
 #[test]
 fn imported_receipt_uses_the_mounted_addresses_and_refuses_a_new_epoch() {
+    if !crate::session_control::ending::budget::isolated_capacity(
+        module_path!(),
+        "imported_receipt_uses_the_mounted_addresses_and_refuses_a_new_epoch",
+    ) {
+        return;
+    }
     let (mut room, peer) = addressed_room();
     let writer = crate::artifacts::bind_test_writer(&room.store, &[&room.alice, &room.bob]);
     let read = Operation::MessageReceipt {
@@ -107,6 +113,13 @@ fn imported_receipt_uses_the_mounted_addresses_and_refuses_a_new_epoch() {
     {
         let mut c = room.store.connection().unwrap();
         assert!(crate::messages::journal::index(&c).is_some());
+        let owner = crate::authority_facts::active_owner(&c).unwrap();
+        assert!(owner
+            .facts()
+            .session_budget()
+            .occupancy()
+            .unwrap()
+            .is_some());
         let actor = crate::identity::actor_from_connection(&c, &peer).unwrap();
         c.trace(Some(|sql| {
             let sql = sql.to_ascii_lowercase();
