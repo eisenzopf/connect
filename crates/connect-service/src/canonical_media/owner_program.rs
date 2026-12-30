@@ -486,19 +486,12 @@ impl Program {
         ended && origin.successor_stream_revision().is_some()
     }
 
-    fn admit(
-        self: &Arc<Self>,
+    fn matches_packet(
+        &self,
         scope: &MediaScope<'_>,
         transport: Transport,
         binding: &ReadyMediaBinding,
-    ) -> ControlResult<Arc<dyn MediaAuthorityLease + Sync>> {
-        let publishing = matches!(scope.purpose, MediaPurpose::Publish);
-        let epoch = if publishing {
-            self.send.get().ok_or(StreamControlError::Authority)?
-        } else {
-            &self.epoch
-        }
-        .for_port(binding.negotiated.requested.medium)?;
+    ) -> bool {
         let matching = match scope.purpose {
             MediaPurpose::Publish => self.outgoing.iter().any(|p| p.matches(transport, binding)),
             MediaPurpose::Receive { source } => {
@@ -515,12 +508,68 @@ impl Program {
             }
             MediaPurpose::Control => false,
         };
-        if !matching
-            || scope.connection != self.owner.connection.connection()
-            || scope.conversation != self.owner.member.conversation()
-            || scope.session != self.owner.presence.session()
-            || !same_credential(scope.principal, &self.principal)
+        matching
+            && scope.connection == self.owner.connection.connection()
+            && scope.conversation == self.owner.member.conversation()
+            && scope.session == self.owner.presence.session()
+            && same_credential(scope.principal, &self.principal)
+    }
+
+    // Core adopts the exact public B floor before it releases the compound
+    // route cut. During that interval the warm grant no longer applies, and
+    // the private preview A can never authorize B. Defer only this receiver
+    // to Core's original FIFO. No lease survives or is granted by this check.
+    fn pending_video_refusal(
+        &self,
+        scope: &MediaScope<'_>,
+        transport: Transport,
+        binding: &ReadyMediaBinding,
+        eligible: impl FnOnce(&Direction) -> bool,
+    ) -> Option<StreamControlError> {
+        let MediaPurpose::Receive { source } = scope.purpose else {
+            return None;
+        };
+        let video = self.epoch.video.as_ref()?;
+        if transport != Transport::WebRtc
+            || binding.negotiated.requested.medium != Medium::Video
+            || video.publication.is_published()
+            || video.private.is_some()
+            || video.granted.get().is_some()
+            || self.sip.is_some()
+            || !self.matches_packet(scope, transport, binding)
+            || video.from.as_str() != source.connection.as_str()
+            || video.to.as_str() != scope.connection.as_str()
+            || video.track.as_str() != "video"
         {
+            return None;
+        }
+        let allowed = eligible(video);
+        // Publication may have won during the live direction checks. The
+        // ordinary programme must decide then, including any revocation.
+        if video.publication.is_published() {
+            return None;
+        }
+        Some(if allowed {
+            StreamControlError::NotReady
+        } else {
+            StreamControlError::Authority
+        })
+    }
+
+    fn admit(
+        self: &Arc<Self>,
+        scope: &MediaScope<'_>,
+        transport: Transport,
+        binding: &ReadyMediaBinding,
+    ) -> ControlResult<Arc<dyn MediaAuthorityLease + Sync>> {
+        let publishing = matches!(scope.purpose, MediaPurpose::Publish);
+        let epoch = if publishing {
+            self.send.get().ok_or(StreamControlError::Authority)?
+        } else {
+            &self.epoch
+        }
+        .for_port(binding.negotiated.requested.medium)?;
+        if !self.matches_packet(scope, transport, binding) {
             return Err(StreamControlError::Authority);
         }
         if !epoch.current() {
@@ -650,8 +699,38 @@ impl Routes {
         transport: Transport,
         binding: &ReadyMediaBinding,
     ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
+        let slots = match self.0.snapshot() {
+            Ok(slots) => slots,
+            Err(_) => return Some(Err(StreamControlError::Authority)),
+        };
+        if transport == Transport::WebRtc && binding.negotiated.requested.medium == Medium::Video {
+            if let Some(program) = slots
+                .prepared
+                .as_ref()
+                .filter(|_| slots.active.is_none() && slots.beside_phone.is_none())
+            {
+                if let Some(error) =
+                    program.pending_video_refusal(scope, transport, binding, |video| {
+                        let Successor::Native {
+                            origin,
+                            private_membership: None,
+                            ..
+                        } = &video.successor
+                        else {
+                            return false;
+                        };
+                        origin.runtime_connection_id() == scope.connection.as_str()
+                            && origin.generation() == binding.connection_generation
+                            && video.selected()
+                            && video.authorized()
+                    })
+                {
+                    return Some(Err(error));
+                }
+            }
+        }
         let none = &|| None;
-        self.admit_installed(scope, transport, binding, none, || {
+        Self::admit_snapshot(Ok(slots), scope, transport, binding, none, || {
             Err(StreamControlError::Authority)
         })
     }
@@ -664,7 +743,25 @@ impl Routes {
         ordinary: Ordinary<'_>,
         camera: impl FnOnce() -> ControlResult<Arc<dyn MediaAuthorityLease + Sync>>,
     ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
-        match self.0.snapshot() {
+        Self::admit_snapshot(
+            self.0.snapshot(),
+            scope,
+            transport,
+            binding,
+            ordinary,
+            camera,
+        )
+    }
+
+    fn admit_snapshot(
+        snapshot: Result<Arc<Slots>, ()>,
+        scope: &MediaScope<'_>,
+        transport: Transport,
+        binding: &ReadyMediaBinding,
+        ordinary: Ordinary<'_>,
+        camera: impl FnOnce() -> ControlResult<Arc<dyn MediaAuthorityLease + Sync>>,
+    ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
+        match snapshot {
             Ok(slots) => {
                 if let Some(result) = slots
                     .beside_phone()

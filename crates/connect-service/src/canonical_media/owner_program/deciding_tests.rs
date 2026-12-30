@@ -394,3 +394,108 @@ async fn every_exit_after_a_move_keeps_the_devices_from_the_past_out() {
     let answer = call.ask(&Routes::default(), KEPT, Audio, ToHear(OLD));
     assert_eq!(answer, Route);
 }
+
+#[tokio::test]
+async fn only_the_staged_public_video_edge_can_wait_for_the_peer_cut() {
+    use rvoip_core_traits::peer_switch::PeerRouteGuardSet;
+
+    // Exercise classification only. Reuse the exact selected binding IDs,
+    // distinguishing WebRTC's public B from its private preview A.
+    let call = Call::new().await;
+    let mut program = call.programme(NEW, NOW);
+    let mut video = direction(&call.session, KEPT, NEW);
+    let epoch = Arc::get_mut(&mut video).unwrap();
+    epoch.track = TrackId::new("video").unwrap();
+    epoch.publication = program.epoch.audio.publication.clone();
+    let publication = epoch.publication.clone();
+    program.epoch.video = Some(video);
+    let edge = &mut program.incoming[0];
+    edge.target.transport = Transport::WebRtc;
+    for (port, id) in [(&mut edge.target, "public-b"), (&mut edge.source, "camera")] {
+        port.binding.negotiated.requested.medium = Medium::Video;
+        port.binding.negotiated.requested.logical_id = StreamId::from_string(id);
+    }
+    let binding = edge.target.binding.clone();
+    let source = MediaSource {
+        conversation: program.peer.member.conversation().clone(),
+        session: program.peer.presence.session().clone(),
+        connection: program.peer.connection.connection().clone(),
+        participant: program.peer.member.participant().clone(),
+        membership_epoch: program.peer.member.epoch(),
+        connection_generation: program.peer.connection.generation(),
+        logical_id: edge.source.binding.negotiated.requested.logical_id.clone(),
+        transport_id: edge.source.binding.transport_id.clone(),
+        stream_generation: edge.source.binding.generation,
+    };
+    let program = Arc::new(program);
+    let scope = MediaScope {
+        conversation: program.owner.member.conversation(),
+        session: program.owner.presence.session(),
+        connection: program.owner.connection.connection(),
+        principal: &program.principal,
+        purpose: MediaPurpose::Receive { source: &source },
+    };
+    let rtc = Transport::WebRtc;
+    let classify = |scope: &MediaScope<'_>, transport, binding: &ReadyMediaBinding| {
+        program.pending_video_refusal(scope, transport, binding, |_| true)
+    };
+    assert!(matches!(
+        classify(&scope, rtc, &binding),
+        Some(StreamControlError::NotReady)
+    ));
+    let mut preview = binding.clone();
+    preview.negotiated.requested.logical_id = StreamId::from_string("private-a");
+    assert!(classify(&scope, rtc, &preview).is_none());
+    let mut stale = binding.clone();
+    stale.generation += 1;
+    assert!(classify(&scope, rtc, &stale).is_none());
+    assert!(classify(&scope, Transport::WebTransport, &binding).is_none());
+    let mut old = source.clone();
+    old.connection_generation += 1;
+    for other in [
+        MediaScope {
+            purpose: MediaPurpose::Receive { source: &old },
+            ..scope
+        },
+        MediaScope {
+            purpose: MediaPurpose::Publish,
+            ..scope
+        },
+        MediaScope {
+            principal: &principal(THIRD),
+            purpose: MediaPurpose::Receive { source: &source },
+            ..scope
+        },
+    ] {
+        assert!(classify(&other, rtc, &binding).is_none());
+    }
+
+    // The simulated edge has no live physical authority. Real staged
+    // admission may not defer or grant it. Installed lookup is unaffected.
+    let routes = Routes::default();
+    routes.prepare(program.clone()).unwrap();
+    assert!(matches!(
+        routes.admit(&scope, rtc, &binding),
+        Some(Err(StreamControlError::Authority))
+    ));
+    assert!(routes.admit(&scope, rtc, &preview).is_none());
+    assert!(routes
+        .admit_installed(&scope, rtc, &binding, &|| None, || unreachable!())
+        .is_none());
+
+    // A publication between classification and the final check hands this
+    // packet back to the installed programme, which still refuses a dead leg.
+    let decision = program.pending_video_refusal(&scope, rtc, &binding, |_| {
+        PeerRouteGuardSet::try_acquire(&[])
+            .unwrap()
+            .publish_on_drop(publication.clone());
+        true
+    });
+    assert!(decision.is_none());
+    assert!(publication.is_published());
+    assert!(classify(&scope, rtc, &binding).is_none());
+    assert!(matches!(
+        routes.admit(&scope, rtc, &binding),
+        Some(Err(StreamControlError::Authority))
+    ));
+}
