@@ -827,6 +827,34 @@ class HeaderIndex:
             for i in range(a, b): yield ordered[i]
 
     def complete_epoch_anchor(self, source, target, epoch):
+        # The adapter can split a large VP8 packet before a receiver joins.
+        # Its reported input is then in the normalized sequence space. Only
+        # the original producer can link that number to a wire sequence. Never
+        # derive this offset from the pair under review or search for a match.
+        if 'wire_input_sequence' in epoch or 'normalized_first_sequence' in epoch:
+            wire = epoch.get('wire_input_sequence')
+            normalized = epoch.get('normalized_first_sequence')
+            need(uint(wire, 16) and uint(normalized, 16)
+                 and normalized == epoch['input_sequence']
+                 and (normalized + epoch['sequence_offset']) % 65536 == epoch['output_sequence']
+                 and (epoch['input_timestamp'] + epoch['timestamp_offset']) % 2**32 == epoch['output_timestamp'],
+                 'invalid-ingress-sequence-binding')
+            if epoch['ordinal'] == 0:
+                need(epoch['sequence_offset'] == epoch['timestamp_offset'] == 0,
+                     'initial-normalized-epoch-not-identity')
+            if wire == normalized:
+                return epoch
+            start_in, start_out = epoch['input_timestamp'], epoch['output_timestamp']
+            sequences = self.columns[1]
+            for flow, stamp, first in ((source, start_in, wire), (target, start_out, epoch['output_sequence'])):
+                rows = self.groups.get((flow, stamp), ())
+                need(any(sequences[i] == first for i in rows), 'missing-ingress-epoch-start')
+            complete = {**epoch, 'input_sequence': wire,
+                        'sequence_offset': (epoch['output_sequence'] - wire) % 65536}
+            # Demand the complete start frame on both wires as well as the
+            # existing packet-by-packet proof for the pair and its neighbors.
+            self.frame(source, target, start_in, start_out, complete)
+            return complete
         # At a source handoff, a retired timeline can record the marker of a
         # two-fragment input against the first output of that same frame. Only
         # recover that exact boundary shape from both original wire frames.
@@ -910,6 +938,9 @@ class HeaderIndex:
         if epoch is not reported_epoch:
             wire_anchor = dict(input_sequence=epoch['input_sequence'],
                                sequence_offset=epoch['sequence_offset'], proof='closed-two-fragment-epoch-start')
+            if 'wire_input_sequence' in reported_epoch:
+                wire_anchor.update(proof='original-ingress-and-closed-start-frame',
+                                   normalized_first_sequence=reported_epoch['normalized_first_sequence'])
             for proof in result:
                 proof['wire_sequence_anchor'] = wire_anchor
         return result

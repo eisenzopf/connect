@@ -4609,6 +4609,12 @@
       "path": "patches/rvoip/connect-confirm-public-video-paint.patch",
       "sha256": "c3da4d70af47f510c37759442f502e43dfcab1603f2383211c47cd73e67f2234",
       "source": "Require positive painted frame evidence on the exact signed replacement video receiver before switching. Include missing, zero and unsafe count counterexamples."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-rtc-original-wire-anchor.patch",
+      "sha256": "c47e1c4b2d3eeef1d8b28e846a6992ac04cbdc308f2fe42a14ddb4232c8a7f9c",
+      "source": "Record the original VP8 packet sequence and its normalized first sequence on a matching mapping epoch. Preserve frame identity and leave forwarding unchanged."
     }
   ]
 }

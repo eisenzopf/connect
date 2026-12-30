@@ -1,0 +1,364 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/original_video_frame.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/original_video_frame.rs
+@@ -3,17 +3,36 @@
+ //! Core retains the same capsule; it never allocates/rebases it on publication.
+ use std::sync::Arc;
+ 
++/// Optional receiver diagnostics from the first original VP8 packet, before fanout.
++/// These are two observations of one packet, never a translation for later packets.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct OriginalVideoWireStart {
++    pub wire_input_sequence: u16,
++    pub normalized_first_sequence: u16,
++}
++
+ /// One original source RTP timestamp group. The physical source incarnation is
+ /// independent of CNAME, clock anchors, Core route bindings and recipients.
+ /// `extended_timestamp` is source-owned RTP progression, not a wall clock,
+ /// session ordinal, decoded readiness, or proof of unique camera content.
+-#[derive(Debug, PartialEq, Eq)]
++#[derive(Debug, Eq)]
+ pub struct OriginalVideoFrame {
+     source_incarnation: u128,
+     ssrc: u32,
+     timestamp: u32,
+     extended_timestamp: u64,
+     realm: Option<super::SourceFrameRealmPoint>,
++    wire_start: Option<OriginalVideoWireStart>,
++}
++// Diagnostic availability must never change frame identity.
++impl PartialEq for OriginalVideoFrame {
++    fn eq(&self, other: &Self) -> bool {
++        self.source_incarnation == other.source_incarnation
++            && self.ssrc == other.ssrc
++            && self.timestamp == other.timestamp
++            && self.extended_timestamp == other.extended_timestamp
++            && self.realm == other.realm
++    }
+ }
+ impl OriginalVideoFrame {
+     /// Trusted producer SPI. Call only after original-source grouping, once
+@@ -31,8 +50,26 @@
+     /// group is born BEFORE fanout. Never call from target/retained retry/repair.
+     /// Missing/dead/exhausted realm leaves valid source grouping intact.
+     pub fn observed_in_realm(source_incarnation:u128,ssrc:u32,timestamp:u32,extended_timestamp:u64,realm:Option<&super::SourceFrameRealm>) -> Arc<Self> {
+-        Arc::new(Self {source_incarnation,ssrc,timestamp,extended_timestamp,
+-            realm:realm.and_then(super::SourceFrameRealm::next_point)})
++        Self::observed_with_wire_start(source_incarnation, ssrc, timestamp, extended_timestamp, realm, None)
++    }
++    /// Trusted ingress only. Attach the measured first-packet pair when the
++    /// group is born. This is neither permission nor evidence of delivery.
++    pub fn observed_with_wire_start(
++        source_incarnation: u128,
++        ssrc: u32,
++        timestamp: u32,
++        extended_timestamp: u64,
++        realm: Option<&super::SourceFrameRealm>,
++        wire_start: Option<OriginalVideoWireStart>,
++    ) -> Arc<Self> {
++        Arc::new(Self {
++            source_incarnation, ssrc, timestamp, extended_timestamp,
++            realm: realm.and_then(super::SourceFrameRealm::next_point),
++            wire_start,
++        })
++    }
++    pub fn wire_start(&self) -> Option<OriginalVideoWireStart> {
++        self.wire_start
+     }
+     pub fn frame_realm(&self)->Option<super::SourceFrameRealmPoint> {self.realm}
+     pub fn source_incarnation(&self) -> u128 {
+--- a/crates/webrtc/rvoip-webrtc/src/media/video_normalize.rs
++++ b/crates/webrtc/rvoip-webrtc/src/media/video_normalize.rs
+@@ -3,6 +3,7 @@
+ #[cfg(test)]
+ use rtc::shared::marshal::Marshal;
+ use rvoip_core::media_diagnostics::WebRtcVideoReject;
++use rvoip_core::staged_streams::original_video_frame::OriginalVideoWireStart;
+ use rvoip_core::staged_streams::{OriginalVideoFrame,SourceFrameRealm};
+ use std::{sync::Arc, time::Duration};
+ 
+@@ -96,7 +97,7 @@
+             self.unavailable = true;
+         }
+     }
+-    fn frame(&mut self, packet: &rtp::Packet) -> Option<Arc<OriginalVideoFrame>> {
++    fn frame(&mut self, packet: &rtp::Packet, normalized_first_sequence: u16) -> Option<Arc<OriginalVideoFrame>> {
+         self.processed=true;
+         if !self.observed {
+             self.observed = true;
+@@ -138,7 +139,17 @@
+         } else {
+             u64::from(timestamp)
+         };
+-        let frame = OriginalVideoFrame::observed_in_realm(id, ssrc, timestamp, extended,self.frame_realm.as_ref());
++        // The descriptor was validated by normalize. Only partition zero's
++        // start can witness the frame. A marker alone is the end, not a start.
++        let wire_start = (super::core_video::wire_witness_enabled()
++            && packet.payload.first().is_some_and(|b| b & 0x1f == 0x10))
++            .then_some(OriginalVideoWireStart {
++                wire_input_sequence: packet.header.sequence_number,
++                normalized_first_sequence,
++            });
++        let frame = OriginalVideoFrame::observed_with_wire_start(
++            id, ssrc, timestamp, extended, self.frame_realm.as_ref(), wire_start,
++        );
+         self.last = Some(frame.clone());
+         self.closed = packet.header.marker;
+         Some(frame)
+@@ -215,7 +226,7 @@
+         self.original = if count == 0 {
+             None
+         } else {
+-            self.chronology.frame(packet)
++            self.chronology.frame(packet, base)
+         };
+         self.last = Some(packet.header.sequence_number);
+         self.next = base.wrapping_add(count);
+--- a/crates/webrtc/rvoip-webrtc/src/media/core_video.rs
++++ b/crates/webrtc/rvoip-webrtc/src/media/core_video.rs
+@@ -8,6 +8,10 @@
+ mod receiver_release;
+ pub use receiver_release::{ReceiverReleaseFrame, ReceiverReleaseObservation};
+ use mapping_witness::{History, Target};
++
++pub(super) fn wire_witness_enabled() -> bool {
++    mapping_witness::enabled()
++}
+ 
+ use rtc::{
+     interceptor::{SenderClockHandle, SenderClockUpdate},
+@@ -319,12 +323,13 @@
+         source: Source,
+         packet: &rtp::Packet,
+         target: Option<&Arc<Target>>,
++        original: Option<&rvoip_core::staged_streams::OriginalVideoFrame>,
+     ) -> ControlResult<Mapping> {
+         let mapping = self.allocate(source, packet, Instant::now)?;
+         if let (Some(history), Some(target), Some(source)) =
+             (&mut self.mapping_history, target, &self.source)
+         {
+-            history.observe(source, target, packet, mapping);
++            history.observe(source, target, packet, mapping, original);
+         }
+         Ok(mapping)
+     }
+@@ -901,6 +906,7 @@
+                             source.clone(),
+                             &source_packet,
+                             self.mapping_target.as_ref(),
++                            original_frame.as_deref(),
+                         )
+                         .inspect_err(|error| {
+                             let mut context = super::core_refusal::frame_context(
+--- a/crates/webrtc/rvoip-webrtc/src/media/core_video/mapping_witness.rs
++++ b/crates/webrtc/rvoip-webrtc/src/media/core_video/mapping_witness.rs
+@@ -1,5 +1,8 @@
+ //! Opt-in, original shared-Timeline metadata. Never a media/authority grant.
+ use super::{Mapping, Source};
++use rvoip_core::staged_streams::{
++    original_video_frame::OriginalVideoWireStart, OriginalVideoFrame,
++};
+ use rvoip_core::stream_lifecycle::ReadyMediaBinding;
+ use std::{
+     fmt::Write,
+@@ -40,6 +43,7 @@
+     target: Arc<Target>,
+     input_sequence: u16,
+     input_timestamp: u32,
++    wire_start: Option<OriginalVideoWireStart>,
+     mapping: Mapping,
+ }
+ pub(super) struct History {
+@@ -70,6 +74,7 @@
+         target: &Arc<Target>,
+         packet: &rtc::rtp::Packet,
+         mapping: Mapping,
++        original: Option<&OriginalVideoFrame>,
+     ) {
+         let offsets = (
+             mapping.sequence.wrapping_sub(packet.header.sequence_number),
+@@ -92,7 +97,19 @@
+             self.omitted = self.omitted.saturating_add(1);
+             return;
+         }
++        // A retained capsule is shared by every fragment. Never promote a
++        // continuation, another timestamp or another SSRC into the anchor.
++        let wire_start = original
++            .filter(|frame| {
++                frame.ssrc() == source.ssrc
++                    && frame.ssrc() == packet.header.ssrc
++                    && frame.timestamp() == packet.header.timestamp
++                    && packet.payload.first().is_some_and(|b| b & 0x1f == 0x10)
++            })
++            .and_then(OriginalVideoFrame::wire_start)
++            .filter(|pair| pair.normalized_first_sequence == packet.header.sequence_number);
+         self.epochs.push(Epoch {
++            wire_start,
+             source: source.clone(),
+             target: target.clone(),
+             input_sequence: packet.header.sequence_number,
+@@ -133,7 +150,14 @@
+                     out.push(',');
+                 }
+                 let t = &e.target;
+-                write!(&mut out,"{{\"ordinal\":{},\"source_connection\":\"{}\",\"source_logical\":\"{}\",\"source_transport\":\"{}\",\"source_generation\":{},\"source_ssrc\":{},\"target_logical\":\"{}\",\"target_transport\":\"{}\",\"target_generation\":{},\"target_connection_generation\":{},\"target_ssrc\":{},\"target_pt\":{},\"input_sequence\":{},\"input_timestamp\":{},\"output_sequence\":{},\"output_timestamp\":{},\"sequence_offset\":{},\"timestamp_offset\":{}}}",i,e.source.origin.connection,e.source.origin.logical,e.source.origin.transport,e.source.origin.generation,e.source.ssrc,t.logical,t.transport,t.generation,t.connection_generation,t.ssrc,t.payload_type,e.input_sequence,e.input_timestamp,e.mapping.sequence,e.mapping.timestamp,e.mapping.sequence.wrapping_sub(e.input_sequence),e.mapping.offset).expect("String formatting");
++                write!(&mut out,"{{\"ordinal\":{},\"source_connection\":\"{}\",\"source_logical\":\"{}\",\"source_transport\":\"{}\",\"source_generation\":{},\"source_ssrc\":{},\"target_logical\":\"{}\",\"target_transport\":\"{}\",\"target_generation\":{},\"target_connection_generation\":{},\"target_ssrc\":{},\"target_pt\":{},\"input_sequence\":{},\"input_timestamp\":{},\"output_sequence\":{},\"output_timestamp\":{},\"sequence_offset\":{},\"timestamp_offset\":{}",i,e.source.origin.connection,e.source.origin.logical,e.source.origin.transport,e.source.origin.generation,e.source.ssrc,t.logical,t.transport,t.generation,t.connection_generation,t.ssrc,t.payload_type,e.input_sequence,e.input_timestamp,e.mapping.sequence,e.mapping.timestamp,e.mapping.sequence.wrapping_sub(e.input_sequence),e.mapping.offset).expect("String formatting");
++                if let Some(pair) = e.wire_start {
++                    write!(&mut out,
++                        ",\"wire_input_sequence\":{},\"normalized_first_sequence\":{}",
++                        pair.wire_input_sequence, pair.normalized_first_sequence,
++                    ).expect("String formatting");
++                }
++                out.push('}');
+             }
+         }
+         out.push_str("]}");
+@@ -189,14 +213,97 @@
+         }
+         timeline
+     }
++    fn wire_packet(sequence: u16, timestamp: u32, start: bool, size: usize) -> rtc::rtp::Packet {
++        let mut p = packet(sequence, timestamp);
++        p.header.ssrc = 9;
++        p.header.version = 2;
++        p.header.payload_type = 96;
++        p.header.marker = true;
++        let mut bytes = vec![7; size + 1];
++        bytes[0] = if start { 0x10 } else { 0 };
++        p.payload = bytes.into();
++        p
++    }
++
++    #[test]
++    fn wire_anchor_matches_only_the_first_normalized_packet_after_an_oversize_prelude() {
++        use crate::media::video_normalize::{normalize, SequenceMapper};
++        let subscriber = tracing_subscriber::fmt()
++            .with_env_filter(tracing_subscriber::EnvFilter::new(
++                "warn,rvoip_webrtc::video_mapping=debug",
++            ))
++            .with_writer(std::io::sink)
++            .finish();
++        tracing::subscriber::with_default(subscriber, || {
++            let mut ingress = SequenceMapper::default();
++            ingress.observe_original_source(Some(42), 9);
++            let prelude = normalize(wire_packet(65534, 100, true, 1499), &mut ingress).unwrap();
++            assert_eq!(prelude.len(), 2);
++            let mut first = wire_packet(65535, 200, true, 100);
++            first.header.marker = false;
++            let mut packets = normalize(first, &mut ingress).unwrap();
++            packets.extend(normalize(wire_packet(0, 200, false, 100), &mut ingress).unwrap());
++            let original = ingress.original_frame().unwrap().clone();
++            assert_eq!(packets.len(), 2);
++            assert_eq!(packets[0].header.sequence_number, 0);
++            assert!(packets[1].header.marker);
++            assert_eq!(original, OriginalVideoFrame::observed(42, 9, 200, 200));
++
++            let epoch = |ssrc, input: &rtc::rtp::Packet, frame: Option<&OriginalVideoFrame>| {
++                let mut t = timeline();
++                t.allocate_for_target(source(1, ssrc), input, Some(&target(1)), frame).unwrap();
++                let text = t.mapping_history.as_ref().unwrap().summary();
++                let report: serde_json::Value = serde_json::from_str(&text).unwrap();
++                report["epochs"][0].clone()
++            };
++            let row = epoch(9, &packets[0], Some(&original));
++            assert_eq!(row["wire_input_sequence"], 65535);
++            assert_eq!(row["normalized_first_sequence"], 0);
++            assert_eq!(row["input_sequence"], 0);
++            assert_eq!(row["sequence_offset"], 0);
++            let mut wrong_time = packets[0].clone();
++            wrong_time.header.timestamp += 1;
++            let mut wrong_source = packets[0].clone();
++            wrong_source.header.ssrc = 88;
++            let mut wrong_sequence = packets[0].clone();
++            wrong_sequence.header.sequence_number += 1;
++            // A newly encountered timestamp may have lost its first packet.
++            let tail = normalize(wire_packet(1, 300, false, 10), &mut ingress).unwrap();
++            let partial = ingress.original_frame().unwrap();
++            assert!(partial.wire_start().is_none());
++            for absent in [
++                epoch(9, &packets[1], Some(&original)),
++                epoch(9, &wrong_time, Some(&original)),
++                epoch(88, &wrong_source, Some(&original)),
++                epoch(9, &wrong_sequence, Some(&original)),
++                epoch(9, &packets[0], None),
++                epoch(9, &tail[0], Some(partial)),
++            ] {
++                assert!(absent.get("wire_input_sequence").is_none());
++                assert!(absent.get("normalized_first_sequence").is_none());
++            }
++        });
++    }
++
++    #[test]
++    fn wire_anchor_is_absent_without_opt_in() {
++        use crate::media::video_normalize::{normalize, SequenceMapper};
++        tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {
++            let mut ingress = SequenceMapper::default();
++            ingress.observe_original_source(Some(42), 9);
++            normalize(wire_packet(7, 200, true, 100), &mut ingress).unwrap();
++            assert!(ingress.original_frame().unwrap().wire_start().is_none());
++        });
++    }
++
+     #[test]
+     fn shared_timeline_records_current_target_rebind_and_source_port_generation() {
+         let mut t = timeline();
+-        t.allocate_for_target(source(1, 9), &packet(1, 100), Some(&target(1)))
++        t.allocate_for_target(source(1, 9), &packet(1, 100), Some(&target(1)), None)
+             .unwrap();
+-        t.allocate_for_target(source(1, 9), &packet(2, 200), Some(&target(2)))
++        t.allocate_for_target(source(1, 9), &packet(2, 200), Some(&target(2)), None)
+             .unwrap();
+-        t.allocate_for_target(source(2, 9), &packet(3, 300), Some(&target(2)))
++        t.allocate_for_target(source(2, 9), &packet(3, 300), Some(&target(2)), None)
+             .unwrap();
+         let h = t.mapping_history.as_ref().unwrap();
+         assert_eq!(h.epochs.len(), 3);
+@@ -210,11 +317,11 @@
+     fn state_history_is_bounded_and_overflow_never_becomes_complete() {
+         let mut t = timeline();
+         for i in 1..=40 {
+-            t.allocate_for_target(source(i, 9), &packet(i as u16, i as u32), Some(&target(1)))
++            t.allocate_for_target(source(i, 9), &packet(i as u16, i as u32), Some(&target(1)), None)
+                 .unwrap();
+         }
+         for i in 41..=50 {
+-            t.allocate_for_target(source(40, 9), &packet(i, i as u32), Some(&target(1)))
++            t.allocate_for_target(source(40, 9), &packet(i, i as u32), Some(&target(1)), None)
+                 .unwrap();
+         }
+         let h = t.mapping_history.as_ref().unwrap();
+@@ -227,13 +334,13 @@
+     fn same_source_offset_repair_and_sender_clock_metadata_do_not_create_new_source_epochs() {
+         let mut t = timeline();
+         for i in 1..=20 {
+-            t.allocate_for_target(source(1, 9), &packet(i, 100 + i as u32), Some(&target(1)))
++            t.allocate_for_target(source(1, 9), &packet(i, 100 + i as u32), Some(&target(1)), None)
+                 .unwrap();
+         }
+         assert_eq!(t.mapping_history.as_ref().unwrap().epochs.len(), 1);
+         // Repeated/backward original sequence is refused by existing Timeline.
+         assert!(t
+-            .allocate_for_target(source(1, 9), &packet(20, 120), Some(&target(1)))
++            .allocate_for_target(source(1, 9), &packet(20, 120), Some(&target(1)), None)
+             .is_err());
+         assert_eq!(t.mapping_history.as_ref().unwrap().epochs.len(), 1);
+     }
+@@ -246,7 +353,7 @@
+             let p = packet(i, 100 + i as u32);
+             let a = ordinary.allocate(source(1, 9), &p, std::time::Instant::now).unwrap();
+             let b = observed
+-                .allocate_for_target(source(1, 9), &p, Some(&target(1)))
++                .allocate_for_target(source(1, 9), &p, Some(&target(1)), None)
+                 .unwrap();
+             assert_eq!(
+                 (a.sequence, a.timestamp, a.offset),
+@@ -283,7 +390,7 @@
+             assert!(enabled());
+             let mut t = Timeline::default();
+             assert!(t.mapping_history.is_some());
+-            t.allocate_for_target(source(1, 9), &packet(1, 100), Some(&target(1)))
++            t.allocate_for_target(source(1, 9), &packet(1, 100), Some(&target(1)), None)
+                 .unwrap();
+             let first = Arc::new(t);
+             let last = first.clone();

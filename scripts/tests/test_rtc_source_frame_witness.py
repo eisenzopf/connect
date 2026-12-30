@@ -446,6 +446,45 @@ class SourceFrameWitness(unittest.TestCase):
         with self.assertRaises(WitnessError):
             prove_headers([*rows, *anchor, {**rows[1], 'record': 100}], *args)
 
+    def test_initial_normalizer_delta_requires_exact_producer_and_complete_wire_start(self):
+        *_, source, target, epoch, rows = facts()
+        epoch.update(wire_input_sequence=0, normalized_first_sequence=1,
+                     output_sequence=1, output_timestamp=1000, sequence_offset=0, timestamp_offset=0)
+        for row in rows:
+            if row['flow'] == target:
+                row['seq'] -= 99
+                row['ts'] -= 1000
+        anchor = [dict(flow=flow, seq=seq + index, ts=1000, marker=index == 1,
+                       body_bytes=100 + index, unix_ns=900000000 + transit + index,
+                       record=30 + 2 * seq + index)
+                  for flow, seq, transit in ((source, 0, 0), (target, 1, 5000000))
+                  for index in range(2)]
+        def prove(headers, mapping):
+            return prove_headers(headers, source, target, mapping, [199000, 200530], [199000, 200530])
+        proof = prove(rows + anchor, epoch)
+        self.assertEqual(proof['matched_packets'], 4)
+        self.assertEqual(proof['wire_sequence_anchor'], dict(input_sequence=0, sequence_offset=1,
+            normalized_first_sequence=1, proof='original-ingress-and-closed-start-frame'))
+        self.assertEqual(epoch['input_sequence'], 1)
+        for omitted in (['wire_input_sequence'], ['normalized_first_sequence'],
+                        ['wire_input_sequence', 'normalized_first_sequence']):
+            with self.assertRaises(WitnessError):
+                prove(rows + anchor, {k: v for k, v in epoch.items() if k not in omitted})
+        for altered in [dict(wire_input_sequence=False), dict(wire_input_sequence=65535),
+                        dict(normalized_first_sequence=2), dict(output_sequence=2, sequence_offset=1),
+                        dict(wire_input_sequence=1, output_sequence=2, sequence_offset=1),
+                        dict(output_timestamp=1001, timestamp_offset=1)]:
+            with self.assertRaises(WitnessError):
+                prove(rows + anchor, {**epoch, **altered})
+        for broken in [anchor[1:], anchor[:-1], anchor + [anchor[0]],
+                       [{**anchor[0], 'body_bytes': 101}, *anchor[1:]],
+                       [*anchor[:2], {**anchor[2], 'unix_ns': 1}, anchor[3]]]:
+            with self.assertRaises(WitnessError):
+                prove(rows + broken, epoch)
+        # A new loss inside the disputed window still fails.
+        with self.assertRaises(WitnessError):
+            prove(rows[:-1] + anchor, epoch)
+
     def test_original_closed_capture_hash_drops_and_regular_fd_are_mandatory(self):
         *_,sf,tf,e,rows=facts()
         with tempfile.TemporaryDirectory() as tmp:

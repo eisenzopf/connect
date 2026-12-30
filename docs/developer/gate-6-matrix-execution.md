@@ -17,7 +17,10 @@ The remaining cells keep all their checks: 16 cells, 216 required checks. See th
 
 The 16:02 UTC run at `88a0ddb75` passed [37 of 38 prerequisites](../evidence/gate-6/g6-058-linux-components-88a0ddb75.json).
 The [second handoff](../releases/v0.1.1.md#tx-011-chained-handoff)
-stayed in preparation. The full result requires all 38 on the same run.
+stayed in preparation. [13/16 configurations and 213/216 checks passed](../evidence/gate-6/g6-058-linux-full-88a0ddb75.json).
+Local Firefox EdDSA and both remote WebRTC ES256 browsers failed media
+checks for [three separate reasons](../releases/v0.1.1.md#december-30-transport-evidence-at-1602-utc).
+The full result requires all 38 and 216 checks on the same run.
 
 The [13:34 UTC run](../evidence/gate-6/g6-058-linux-full-24bb47a48.json)
 at `24bb47a48` passed 215/216 checks and 15/16 configurations. The
