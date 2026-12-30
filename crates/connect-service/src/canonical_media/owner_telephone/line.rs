@@ -341,11 +341,66 @@ impl Line {
                 .route_attached(&self.connection, self.generation)
     }
 
+    /// The physical watcher can win the race with the move's own listener.
+    /// Resolve that same preparation before generic detach can report a
+    /// credential withdrawal for an ordinary hangup. The stop is latched
+    /// before this lookup, so no subsequent move can capture this line.
+    async fn end_takeback(&self, owner: &SessionRuntime, active: u64) {
+        if self.origin.get().is_none() {
+            return;
+        }
+        let Some(plans) = self.host.upgrade().and_then(|host| {
+            Some(
+                host.replacer
+                    .get()?
+                    .moves_from_installed_phone(self.slot, &self.attachment),
+            )
+        }) else {
+            return;
+        };
+        for plan in plans {
+            if !plan
+                .source
+                .phone()
+                .is_some_and(|p| std::ptr::eq(p.as_ref(), self))
+            {
+                continue;
+            }
+            if owner.read(self.slot, |s| {
+                matches!(
+                    s.phase(&plan.original),
+                    Some(connect_session_runtime::MovePhase::Preparing)
+                ) && s
+                    .attachment(&self.attachment)
+                    .is_some_and(|a| a.generation == active)
+            }) != Ok(true)
+            {
+                continue;
+            }
+            if let Some(observation) = plan.pending_cancelled_start() {
+                observation.await;
+            }
+            let _ = owner.turn(self.slot, |s| {
+                (
+                    (),
+                    resolve_takeback_loss(
+                        s,
+                        &plan.original,
+                        &self.attachment,
+                        active,
+                        self.takeback_authority_current(),
+                    ),
+                )
+            });
+        }
+    }
+
     async fn join_end(&self) -> bool {
         if let Some(host) = self.host.upgrade() {
             self.retirement.before_detach(&host.stop).await;
         }
         if let (Some(owner), Some(&active)) = (self.session.upgrade(), self.active.get()) {
+            self.end_takeback(&owner, active).await;
             if owner
                 .project_disconnect(self.slot, &self.attachment, active)
                 .is_err()
@@ -391,5 +446,27 @@ impl Line {
             self.context.route_ended().await,
             rvoip_sip::SipReplacementRouteEnd::Released
         )
+    }
+}
+
+pub(in crate::canonical_media) fn resolve_takeback_loss(
+    s: &mut connect_session_runtime::Session,
+    original: &connect_session_runtime::OriginalId,
+    phone: &AttachmentId,
+    generation: u64,
+    authorized: bool,
+) -> Vec<connect_session_runtime::Effect> {
+    use connect_session_runtime::{AttachmentState, MovePhase};
+    if !s
+        .attachment(phone)
+        .is_some_and(|a| a.generation == generation && a.state == AttachmentState::Active)
+        || !matches!(s.phase(original), Some(MovePhase::Preparing))
+    {
+        return Vec::new();
+    }
+    if authorized {
+        s.prepare_refused(original)
+    } else {
+        s.revoke_preparation(original)
     }
 }

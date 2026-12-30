@@ -193,6 +193,74 @@ fn a_revoked_phone_and_a_hangup_select_the_same_loss_regardless_of_wake_order() 
 }
 
 #[test]
+fn a_phone_detaching_before_its_move_listener_reports_the_same_preparation_outcome() {
+    use crate::canonical_media::owner_telephone::line::resolve_takeback_loss;
+    for authorized in [true, false] {
+        for listener_first in [true, false] {
+            let (mut session, original, old, new, _, _) = preparation();
+            let generation = session.attachment(&old).unwrap().generation;
+            assert!(resolve_takeback_loss(
+                &mut session,
+                &original,
+                &old,
+                generation + 1,
+                authorized
+            )
+            .is_empty());
+            let listener = |s: &mut Session| {
+                Loss::Refused
+                    .with_phone_authority(Some(authorized))
+                    .effects(s, &original, &new)
+            };
+            let mut effects = Vec::new();
+            if listener_first {
+                effects.extend(listener(&mut session));
+            }
+            effects.extend(resolve_takeback_loss(
+                &mut session,
+                &original,
+                &old,
+                generation,
+                authorized,
+            ));
+            effects.extend(session.detach_device(&old));
+            effects.extend(listener(&mut session));
+            let (rule, state) = if authorized {
+                (
+                    "ORCH-REPLACE/preparation-refused",
+                    ReceiptState::Refused("preparation"),
+                )
+            } else {
+                ("ORCH-REPLACE/preparation-withdrawn", ReceiptState::Revoked)
+            };
+            assert_eq!(session.move_transition(&original), Some(rule));
+            let settled: Vec<_> = effects
+                .iter()
+                .filter_map(|effect| match effect {
+                    Effect::Settle {
+                        original: id,
+                        state,
+                    } if id == &original => Some(state),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(settled, [&state]);
+            assert_eq!(
+                session.attachment(&old).unwrap().state,
+                AttachmentState::Retired
+            );
+        }
+    }
+    let (mut session, original, old, _, track, generation) = preparation();
+    let active = session.attachment(&old).unwrap().generation;
+    session.observe_ready(&original, &track, generation);
+    let cut = session.begin_cut(&original, 2).unwrap();
+    assert!(resolve_takeback_loss(&mut session, &original, &old, active, true).is_empty());
+    let _ = session.detach_device(&old);
+    assert_eq!(session.issued_cut(&original), Some(&cut.attempt));
+}
+
+#[test]
 fn late_target_loss_cannot_roll_back_an_issued_or_published_cut() {
     let (mut session, original, _, new, track, generation) = preparation();
     session.observe_ready(&original, &track, generation);
