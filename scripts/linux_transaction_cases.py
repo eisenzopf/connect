@@ -230,7 +230,7 @@ def revocation_tests(source):
 
 MOVED = 'crates/connect-server/tests/behaviour/telephone_after_move.rs'
 MOVED_BEFORE = '55f0eb7fd6143f906301a22cf2e99377d34a0dd01d95c66d136e9cb408ad746d'
-MOVED_AFTER = 'c3d66535eedf7936c293444c0414bf93722cb3f95b7b9716099975cd0eb10d47'
+MOVED_AFTER = 'b12877dd8730a915f4cfb7dea5a9606fda3caf040375fb0ab5a1916cab28f533'
 
 
 def moved_tests(source):

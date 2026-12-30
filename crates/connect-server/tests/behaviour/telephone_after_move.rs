@@ -357,6 +357,9 @@ async fn take_back(m: &mut Moved, step: ReturnStep) -> Result<(), String> {
     let transfer = &mut m.transfer;
     let call = &mut m.call;
     let phone = m.phone.as_str();
+    // The live phone is generation 2. Retirement fences that lifetime by
+    // advancing the old connection, even when hangup prevents adoption.
+    const RETIRED_PHONE_GENERATION: u64 = 3;
     let line = &m.route.phone;
     let invites = line.invites.lock().unwrap().clone();
     assert_eq!(invites.len(), 1);
@@ -498,7 +501,7 @@ async fn take_back(m: &mut Moved, step: ReturnStep) -> Result<(), String> {
         if matches!(step, ReturnStep::LosePhone) {
             assert_eq!(
                 connection_state(&transfer.reader, &call.cid, phone).await,
-                Some(("retired".into(), 2))
+                Some(("retired".into(), RETIRED_PHONE_GENERATION))
             );
         }
         if matches!(step, ReturnStep::Cancel) {
@@ -538,7 +541,7 @@ async fn take_back(m: &mut Moved, step: ReturnStep) -> Result<(), String> {
     assert!(line.wait_for(Method::Bye, Duration::from_secs(5)).await);
     let mut returned = target.party();
     for (id, state, generation) in [
-        (phone, "retired", 2),
+        (phone, "retired", RETIRED_PHONE_GENERATION),
         (returned.connection.as_str(), "ready", 3),
         (REMOTE, "ready", 1),
     ] {
