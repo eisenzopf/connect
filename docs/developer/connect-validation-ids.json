@@ -14110,7 +14110,10 @@
     "crates/connect-service/src/canonical_media/owner_telephone/line.rs#Line::installed_controller",
     "crates/connect-service/src/canonical_media/owner_audio.rs#Host::controller",
     "crates/connect-service/src/canonical_media/owner_audio.rs#Host::observe_audience",
-    "crates/connect-store/src/authority_facts.rs#refuse_retired_write"
+    "crates/connect-store/src/authority_facts.rs#refuse_retired_write",
+    "crates/connect-store/src/messages/journal/reports.rs#receipt_sender",
+    "crates/connect-store/src/messages/journal/reports.rs#State::receipt_source",
+    "crates/connect-store/src/messages/journal/prefix.rs#Imported::receipt_pair"
   ],
   "TS": [
     "sdk/typescript/src/node_sdk.ts#NodeClient.constructor.create",

@@ -7046,7 +7046,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "message.send",
      "family": "message",
      "mode": "write",
-     "implementation": "Service::canonical_message_send_held (crates/connect-service/src/messages.rs:16) | Store::commit_message (crates/connect-store/src/messages/journal/command.rs:251) | Change::fact (crates/connect-store/src/messages/journal.rs:478)",
+     "implementation": "Service::canonical_message_send_held (crates/connect-service/src/messages.rs:16) | Store::commit_message (crates/connect-store/src/messages/journal/command.rs:241) | Change::fact (crates/connect-store/src/messages/journal.rs:478)",
      "note": "Conversation scope only. Session/connection data uses an authenticated physical stream.",
      "peer_sdk": "Conversation::send (crates/connect-client/src/sdk/conversations.rs:16)",
      "flow": "message"
@@ -7063,7 +7063,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "message.read",
      "family": "message",
      "mode": "write",
-     "implementation": "Service::canonical_read_receipt_held (crates/connect-service/src/canonical_receipts.rs:32) | Store::commit_message (crates/connect-store/src/messages/journal/command.rs:251) | State::report (crates/connect-store/src/messages/journal/rule.rs:71)",
+     "implementation": "Service::canonical_read_receipt_held (crates/connect-service/src/canonical_receipts.rs:32) | Store::commit_message (crates/connect-store/src/messages/journal/command.rs:241) | State::report (crates/connect-store/src/messages/journal/rule.rs:71)",
      "peer_sdk": "RawCanonical::request (crates/connect-client/src/sdk/raw.rs:65)",
      "flow": "receipt"
     },

@@ -1,6 +1,6 @@
-//! Fold the sealed pre-installation message prefix once. It owns original
-//! read access only. It cannot stand in for signed sends, provider provenance,
-//! delivery evidence, or grants that may subsequently be revoked.
+//! Fold the sealed pre-installation prefix once. Keep original read access
+//! distinct from the exact sender and recipient addresses for new receipts.
+//! Neither proves delivery, a signed send, nor any current grant.
 use super::*;
 
 pub(super) struct Imported {
@@ -12,10 +12,52 @@ pub(super) struct Imported {
 struct Original {
     who: String,
     recipient: MessageRecipient,
-    addressed: bool,
+    purpose: Purpose,
+    principal: Option<i64>,
+}
+
+#[derive(PartialEq, Eq)]
+enum Purpose {
+    Sender,
+    Recipient,
+    Resource,
+}
+
+impl Original {
+    fn address(&self) -> Result<Address> {
+        Ok(Address {
+            identity: self.who.clone(),
+            principal: self.principal.ok_or_else(Error::storage)?,
+            participant: self.recipient.participant_id.clone(),
+            epoch: self.recipient.membership_epoch,
+        })
+    }
 }
 
 impl Imported {
+    // A resource audience alone can never produce delivery evidence.
+    // Bind the exact original sender even if its current epoch has changed.
+    pub(super) fn receipt_pair(&self, member: &MemberView) -> Result<(Address, Address)> {
+        let mut senders = self
+            .originals
+            .iter()
+            .filter(|a| a.purpose == Purpose::Sender);
+        let sender = senders.next().ok_or_else(Error::forbidden)?;
+        if sender.who != self.value.sender || senders.next().is_some() {
+            return Err(Error::forbidden());
+        }
+        let mut recipients = self.originals.iter().filter(|a| {
+            a.purpose == Purpose::Recipient
+                && a.recipient.participant_id == member.participant_id
+                && a.recipient.membership_epoch == member.membership_epoch
+        });
+        let reporter = recipients.next().ok_or_else(Error::forbidden)?;
+        if reporter.who != member.identity_id || recipients.next().is_some() {
+            return Err(Error::forbidden());
+        }
+        Ok((sender.address()?, reporter.address()?))
+    }
+
     pub(super) fn matches(&self, member: &MemberView) -> bool {
         member.active
             && self.value.conversation_id == member.conversation_id
@@ -30,7 +72,7 @@ impl Imported {
         value.audience = self
             .originals
             .iter()
-            .filter(|a| a.addressed)
+            .filter(|a| a.purpose != Purpose::Resource)
             .map(|a| a.recipient.clone())
             .collect();
         value
@@ -108,17 +150,18 @@ impl State {
         // freeze history shares, active flags, or a participant's new epoch.
         let mut query = c
             .prepare(
-                "SELECT a.mid,a.cid,a.pid,a.epoch,p.identity_id,a.addressed
+                "SELECT a.mid,a.cid,a.pid,a.epoch,p.identity_id,a.purpose,i.durable_principal_k
              FROM (
                 SELECT message_id mid,conversation_id cid,participant_id pid,
-                    membership_epoch epoch,1 addressed FROM main.message_audiences
+                    membership_epoch epoch,purpose FROM main.message_audiences
                 UNION ALL
-                SELECT id,conversation_id,participant_id,membership_epoch,0
+                SELECT id,conversation_id,participant_id,membership_epoch,NULL
                     FROM main.resource_audiences WHERE kind='message'
              ) a
              LEFT JOIN main.conversations v ON v.id=a.cid
              LEFT JOIN main.participants p ON p.conversation_id=a.cid AND p.participant_id=a.pid
                 AND p.tenant_id=v.tenant_id
+             LEFT JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id
              ORDER BY a.mid,a.pid,a.epoch",
             )
             .map_err(storage)?;
@@ -131,7 +174,15 @@ impl State {
                     participant_id: row.get(2).map_err(storage)?,
                     membership_epoch: row.get(3).map_err(storage)?,
                 },
-                addressed: row.get(5).map_err(storage)?,
+                purpose: match row.get::<_, Option<String>>(5).map_err(storage)?.as_deref() {
+                    Some("sender") => Purpose::Sender,
+                    Some("recipient") => Purpose::Recipient,
+                    None => Purpose::Resource,
+                    _ => return Err(Error::storage()),
+                },
+                // Resolve through the same directory view as recovery. A journaled
+                // assignment may have no principal in main.identities.
+                principal: row.get(6).map_err(storage)?,
             });
         }
         let mut query = c

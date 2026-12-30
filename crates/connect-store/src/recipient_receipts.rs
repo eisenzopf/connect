@@ -32,11 +32,11 @@ pub(crate) fn acknowledge_authority(
 ) -> Result<Vec<String>> {
     audience::require_original(c, actor, cid, ContentKind::Message, message)?;
     let member = audience::member(c, &actor.identity_id, cid, true)?;
-    if let Some((_, source)) = crate::messages::journal::lookup(c, cid, message)? {
-        if source.sender == actor.identity_id {
+    if let Some(sender) = crate::messages::journal::receipt_sender(c, cid, message, &member)? {
+        if sender == actor.identity_id {
             return Err(Error::forbidden());
         }
-        return Ok(vec![actor.identity_id.clone(), source.sender]);
+        return Ok(vec![actor.identity_id.clone(), sender]);
     }
     let sender:Option<String>=c.query_row("SELECT m.sender FROM messages m JOIN message_audiences a ON a.message_id=m.id WHERE m.id=?1 AND m.conversation_id=?2 AND a.participant_id=?3 AND a.membership_epoch=?4 AND a.purpose='recipient'",params![message,cid,member.participant_id,member.membership_epoch],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
     Ok(vec![

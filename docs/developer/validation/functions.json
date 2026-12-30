@@ -15933,7 +15933,7 @@
   }
  },
  "crates/connect-store/src/messages/journal.rs": {
-  "sha256": "fa85ef4f704a313955bb7f5ed5ed0e6a831a1508c8096c75a17d98e416d2be97",
+  "sha256": "186c2d1040a4acf169eb6dad53b3a69b151481a2403f164690e07a928fc4dbac",
   "sites": {
    "380": [
     [
@@ -15983,7 +15983,7 @@
   }
  },
  "crates/connect-store/src/messages/journal/command.rs": {
-  "sha256": "1aae5ecf3f9d3adc60d29306468ea1fa6bf1cc410843a05bf6d777fda25d5b51",
+  "sha256": "464c797740a01aeceb502bb14dcd71be70b5a206ac1e9e292737132c4196eed3",
   "sites": {
    "7": [
     [
@@ -16004,7 +16004,7 @@
    "111": [
     [
      111,
-     261,
+     251,
      "Store::prepare_message"
     ],
     []
@@ -16012,53 +16012,53 @@
    "168": [
     [
      111,
-     261,
+     251,
      "Store::prepare_message"
     ],
     [
      "audience::require_original"
     ]
    ],
-   "251": [
+   "241": [
     [
      111,
-     261,
+     251,
      "Store::prepare_message"
     ],
     []
    ],
-   "262": [
+   "252": [
     [
-     262,
-     353,
+     252,
+     343,
      "Store::commit_message"
     ],
     []
    ],
-   "280": [
+   "270": [
     [
-     262,
-     353,
+     252,
+     343,
      "Store::commit_message"
     ],
     [
      "receipts::check_receipt_authority"
     ]
    ],
-   "311": [
+   "301": [
     [
-     262,
-     353,
+     252,
+     343,
      "Store::commit_message"
     ],
     [
      "rule::admit"
     ]
    ],
-   "321": [
+   "311": [
     [
-     262,
-     353,
+     252,
+     343,
      "Store::commit_message"
     ],
     [
@@ -16066,10 +16066,10 @@
      "append_application"
     ]
    ],
-   "340": [
+   "330": [
     [
-     262,
-     353,
+     252,
+     343,
      "Store::commit_message"
     ],
     [
@@ -16077,10 +16077,10 @@
      "tx.commit"
     ]
    ],
-   "344": [
+   "334": [
     [
-     262,
-     353,
+     252,
+     343,
      "Store::commit_message"
     ],
     [
@@ -16088,10 +16088,10 @@
      "std::slice::from_ref"
     ]
    ],
-   "345": [
+   "335": [
     [
-     262,
-     353,
+     252,
+     343,
      "Store::commit_message"
     ],
     [
@@ -16114,12 +16114,20 @@
   }
  },
  "crates/connect-store/src/messages/journal/prefix.rs": {
-  "sha256": "ea26f4d3df6ece3ace7e26e71190216d38a05115d804cfd3a32ffb278e8285a5",
+  "sha256": "14369836d95e26d72ee6206effd95df688c9d9181262722dcd6ae6759ef57aeb",
   "sites": {
-   "41": [
+   "40": [
     [
-     41,
-     155,
+     40,
+     59,
+     "Imported::receipt_pair"
+    ],
+    []
+   ],
+   "83": [
+    [
+     83,
+     206,
      "State::restore_history"
     ],
     []
@@ -16215,20 +16223,36 @@
   }
  },
  "crates/connect-store/src/messages/journal/reports.rs": {
-  "sha256": "2cd3b3991ab8b343e308712650170919499f282cf258062ae074a319107a2778",
+  "sha256": "30b804037335c7bb69fb8371799a9a2dd67c98d8eab14b23917025bed5e9674f",
   "sites": {
    "14": [
     [
      14,
      26,
+     "receipt_sender"
+    ],
+    []
+   ],
+   "29": [
+    [
+     29,
+     46,
+     "State::receipt_source"
+    ],
+    []
+   ],
+   "50": [
+    [
+     50,
+     64,
      "External::load"
     ],
     []
    ],
-   "87": [
+   "126": [
     [
-     87,
-     89,
+     126,
+     128,
      "current"
     ],
     []
@@ -17935,7 +17959,7 @@
   }
  },
  "crates/connect-store/src/recipient_receipts.rs": {
-  "sha256": "befc0d8f329326000c63530c7ec26e6719c1da50e3486210747a6c4aa491a23f",
+  "sha256": "f46b526762dd1ec6e2210a1665b466808c4d754528e6725808a792307056e921",
   "sites": {
    "48": [
     [

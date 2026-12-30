@@ -663,7 +663,7 @@
         "crates/connect-store/src/messages/journal/command.rs:7",
         "crates/connect-store/migrations/024_recipient_receipts.sql:24",
         "crates/connect-store/src/messages/journal/command.rs:42",
-        "crates/connect-store/src/messages/journal/command.rs:262",
+        "crates/connect-store/src/messages/journal/command.rs:252",
         "crates/connect-store/src/messages/journal/command.rs:111",
         "crates/connect-store/src/messages.rs:15",
         "crates/connect-durable/src/movement.rs:352",
@@ -709,10 +709,13 @@
         "crates/connect-store/src/messages/journal/rule.rs:120",
         "crates/connect-store/src/messages/journal/rule.rs:302",
         "crates/connect-store/src/messages/journal/command.rs:42",
-        "crates/connect-store/src/messages/journal/command.rs:262",
+        "crates/connect-store/src/messages/journal/command.rs:252",
         "crates/connect-store/src/messages/journal/command.rs:111",
         "crates/connect-store/src/messages/journal/reports.rs:14",
-        "crates/connect-store/src/messages/journal/reports.rs:87",
+        "crates/connect-store/src/messages/journal/reports.rs:29",
+        "crates/connect-store/src/messages/journal/reports.rs:50",
+        "crates/connect-store/src/messages/journal/prefix.rs:40",
+        "crates/connect-store/src/messages/journal/reports.rs:126",
         "crates/connect-store/src/messages/journal.rs:380",
         "crates/connect-durable/src/movement.rs:352",
         "crates/connect-durable/src/session_journal.rs:1256",
@@ -1467,7 +1470,7 @@
           "refs": [
             "crates/connect-store/src/messages.rs:157",
             "crates/connect-store/src/messages/journal/command.rs:42",
-            "crates/connect-store/src/messages/journal/command.rs:280",
+            "crates/connect-store/src/messages/journal/command.rs:270",
             "crates/connect-client/src/sdk/conversations.rs:184"
           ]
         },
@@ -1477,7 +1480,7 @@
           "why": "Carry the authorized sender and recipient appearances into the signed change. Avoid re-resolving a new audience on replay.",
           "guard": "Keep sender assertions, per-recipient reply and attachment visibility, expiry and epoch checks. Native sends retain their own frozen audience and provider exclusion.",
           "refs": [
-            "crates/connect-store/src/messages/journal/command.rs:280",
+            "crates/connect-store/src/messages/journal/command.rs:270",
             "crates/connect-store/src/messages/journal/command.rs:111",
             "crates/connect-store/src/messages.rs:15",
             "crates/connect-store/src/messages/journal/command.rs:7"
@@ -1523,7 +1526,7 @@
           ]
         }
       ],
-      "route_sha256": "23b7cb353591b01f01acb4fe87f80478dbf25561b33f8998cfef802ccb8e25b9"
+      "route_sha256": "ff346cccb2c65dcb642f84f89bcbe56f0c073786a99bfb3d6fcf64aacc1900c7"
     },
     "conversation.snapshot": {
       "stages": [
@@ -6186,7 +6189,7 @@
           "why": "Mounted history shares one ranked iterator across imported and current messages. The SQL reader belongs to unmounted access.",
           "guard": "Check the current epoch, recipient visibility and explicit shares before returning a page. Reading history must not create a receipt.",
           "refs": [
-            "crates/connect-store/src/messages/journal/prefix.rs:41",
+            "crates/connect-store/src/messages/journal/prefix.rs:83",
             "crates/connect-store/src/messages/journal/read.rs:57",
             "crates/connect-store/src/messages/journal/read.rs:102"
           ]
@@ -6204,7 +6207,7 @@
           ]
         }
       ],
-      "route_sha256": "b016a6f9e19339060f6d840ce7bd41e89b8a9b3e3552a9204e45b639ab4e3e7e"
+      "route_sha256": "e9b9360dbf57a07eacc736a775428d02ad64504f6e135b23547df54254f04cb6"
     },
     "message.read": {
       "stages": [
@@ -6331,11 +6334,14 @@
           "refs": [
             "crates/connect-store/src/peer_authority/read_receipts.rs:82",
             "crates/connect-store/src/messages/journal/command.rs:42",
-            "crates/connect-store/src/messages/journal/command.rs:262",
+            "crates/connect-store/src/messages/journal/command.rs:252",
             "crates/connect-store/src/messages/journal/command.rs:111",
             "crates/connect-store/src/messages/journal/reports.rs:14",
+            "crates/connect-store/src/messages/journal/reports.rs:29",
+            "crates/connect-store/src/messages/journal/reports.rs:50",
+            "crates/connect-store/src/messages/journal/prefix.rs:40",
             "crates/connect-store/src/messages/journal/rule.rs:71",
-            "crates/connect-store/src/messages/journal/reports.rs:87",
+            "crates/connect-store/src/messages/journal/reports.rs:126",
             "crates/connect-store/src/messages/journal.rs:380",
             "crates/connect-durable/src/movement.rs:352",
             "crates/connect-durable/src/session_journal.rs:1256",
@@ -6378,7 +6384,7 @@
           ]
         }
       ],
-      "route_sha256": "2bc7ca1a0708f47000ec4fe51e912e7138853d4402eda0c8bf70968542dabfd8"
+      "route_sha256": "52f2a8b629a9e3076010dc6c03dadea4c883ec14926c0738895761bb54036c10"
     }
   }
 }

@@ -214,7 +214,7 @@
       {
         "layer": "store",
         "fn": "Store::commit_message",
-        "ref": "crates/connect-store/src/messages/journal/command.rs:280",
+        "ref": "crates/connect-store/src/messages/journal/command.rs:270",
         "note": "Validate the logical ID, sender scope and immutable original. A matching replay returns the authorized result without a new append."
       },
       {
@@ -247,8 +247,8 @@
         "ref": "crates/connect-durable/src/movement.rs:352",
         "note": "Insert a single fact batch and at most one delivery batch. Check the source, deadline and current installation before commit.",
         "branch_refs": [
-          "crates/connect-store/src/messages/journal/command.rs:311",
-          "crates/connect-store/src/messages/journal/command.rs:321"
+          "crates/connect-store/src/messages/journal/command.rs:301",
+          "crates/connect-store/src/messages/journal/command.rs:311"
         ]
       },
       {
@@ -257,9 +257,9 @@
         "ref": "crates/connect-store/src/messages/journal.rs:826",
         "note": "Install history, original and audience in Rust after commit, before returning acceptance.",
         "branch_refs": [
-          "crates/connect-store/src/messages/journal/command.rs:340",
-          "crates/connect-store/src/messages/journal/command.rs:344",
-          "crates/connect-store/src/messages/journal/command.rs:345"
+          "crates/connect-store/src/messages/journal/command.rs:330",
+          "crates/connect-store/src/messages/journal/command.rs:334",
+          "crates/connect-store/src/messages/journal/command.rs:335"
         ]
       },
       {
@@ -7360,7 +7360,7 @@
         "ref": "crates/connect-store/src/conversation_queries.rs:76",
         "note": "Validate the cursor, interval, current grant and page limit. The mounted reader resolves starting IDs and historical ranks in Rust.",
         "branch_refs": [
-          "crates/connect-store/src/messages/journal/prefix.rs:41",
+          "crates/connect-store/src/messages/journal/prefix.rs:83",
           "crates/connect-store/src/messages/journal/read.rs:57",
           "crates/connect-store/src/messages/journal/read.rs:102"
         ]
@@ -7593,7 +7593,7 @@
       {
         "layer": "store",
         "fn": "Store::commit_message",
-        "ref": "crates/connect-store/src/messages/journal/command.rs:262",
+        "ref": "crates/connect-store/src/messages/journal/command.rs:252",
         "note": "Authorize the report and any matching replay under the original logical ID."
       },
       {
@@ -7614,8 +7614,8 @@
         "ref": "crates/connect-durable/src/movement.rs:352",
         "note": "Append the signed decision with at most one batch of eligible deliveries. Suppressed or unchanged rank does not emit a new report.",
         "branch_refs": [
-          "crates/connect-store/src/messages/journal/command.rs:311",
-          "crates/connect-store/src/messages/journal/command.rs:321"
+          "crates/connect-store/src/messages/journal/command.rs:301",
+          "crates/connect-store/src/messages/journal/command.rs:311"
         ]
       },
       {
@@ -7624,9 +7624,9 @@
         "ref": "crates/connect-store/src/messages/journal.rs:826",
         "note": "Install the committed rank and original in Rust, then return the currently authorized projection.",
         "branch_refs": [
-          "crates/connect-store/src/messages/journal/command.rs:340",
-          "crates/connect-store/src/messages/journal/command.rs:344",
-          "crates/connect-store/src/messages/journal/command.rs:345"
+          "crates/connect-store/src/messages/journal/command.rs:330",
+          "crates/connect-store/src/messages/journal/command.rs:334",
+          "crates/connect-store/src/messages/journal/command.rs:335"
         ]
       },
       {

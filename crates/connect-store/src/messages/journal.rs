@@ -35,7 +35,7 @@ mod recall;
 pub(crate) use recall::recall_page;
 mod reports;
 pub(crate) mod rule;
-pub(crate) use reports::{older_page, report_allowed};
+pub(crate) use reports::{older_page, receipt_sender, report_allowed};
 #[cfg(test)]
 mod tests;
 pub(crate) use read::{

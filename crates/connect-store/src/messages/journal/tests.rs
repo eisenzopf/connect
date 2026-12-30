@@ -188,13 +188,13 @@ fn mounted_history_reserves_old_names_and_ranks_from_one_cold_fold() {
              body_encoding DEFAULT 'utf8',label DEFAULT 'message',in_reply_to_msg_id);
          CREATE TABLE conversations(id,tenant_id);
          CREATE TABLE participants(conversation_id,participant_id,identity_id,tenant_id);
-         CREATE TABLE identities(id,tenant_id);
+         CREATE TABLE identities(id,tenant_id,durable_principal_k);
          CREATE TABLE audience_resources(kind,id,conversation_id,owner_id);
-         CREATE TABLE message_audiences(message_id,conversation_id,participant_id,membership_epoch);
+         CREATE TABLE message_audiences(message_id,conversation_id,participant_id,membership_epoch,purpose);
          CREATE TABLE resource_audiences(kind,id,conversation_id,participant_id,membership_epoch);
          CREATE TABLE message_attachments(message_id,conversation_id,artifact_id,content_type,size_bytes);
          INSERT INTO conversations VALUES('room','t'),('other','t');
-         INSERT INTO identities VALUES('sender','t');
+         INSERT INTO identities VALUES('sender','t',NULL);
          INSERT INTO messages(id,sequence,conversation_id,accepted_at)
              VALUES('first',8,'room',45),('m',3,'room',23),('third',9,'other',11);
          INSERT INTO audience_resources SELECT 'message',id,conversation_id,sender FROM messages;
@@ -604,12 +604,24 @@ fn a_persisted_suppression_applies_to_its_own_epoch_only() {
 #[test]
 fn provider_message_recovery_rejects_substituted_sender_even_if_resealed() {
     let c = Connection::open_in_memory().unwrap();
-    c.execute_batch("CREATE TABLE messages(id,conversation_id,sender);
+    c.execute_batch("CREATE TABLE messages(id,conversation_id,sender,sequence DEFAULT 1,
+            accepted_at DEFAULT 1,body DEFAULT 'body',sender_participant_id,content_type DEFAULT 'text/plain',
+            body_encoding DEFAULT 'utf8',label DEFAULT 'message',in_reply_to_msg_id);
+        CREATE TABLE conversations(id,tenant_id);
+        CREATE TABLE audience_resources(kind,id,conversation_id,owner_id);
+        CREATE TABLE resource_audiences(kind,id,conversation_id,participant_id,membership_epoch);
+        CREATE TABLE message_attachments(message_id,conversation_id,artifact_id,content_type,size_bytes);
         CREATE TABLE identities(id,durable_principal_k,tenant_id);
         CREATE TABLE participants(conversation_id,participant_id,identity_id,tenant_id,membership_epoch);
         CREATE TABLE message_audiences(conversation_id,message_id,participant_id,membership_epoch,purpose);
-        INSERT INTO messages VALUES('m','room','id_1');
-        INSERT INTO identities VALUES('id_1',1,'t'),('id_2',2,'t');
+        INSERT INTO conversations VALUES('room','t');
+        INSERT INTO messages(id,conversation_id,sender) VALUES('m','room','id_1');
+        INSERT INTO audience_resources VALUES('message','m','room','id_1');
+        INSERT INTO resource_audiences VALUES('message','m','room','participant_2',2);
+        INSERT INTO main.identities VALUES('id_1',NULL,'t'),('id_2',NULL,'t');
+        CREATE TEMP VIEW identities AS
+            SELECT id,CASE WHEN id='id_1' THEN 1 ELSE 2 END AS durable_principal_k,tenant_id
+            FROM main.identities;
         INSERT INTO participants VALUES('room','participant_1','id_1','t',2),('room','participant_2','id_2','t',1);
         INSERT INTO message_audiences VALUES('room','m','participant_1',1,'sender'),('room','m','participant_2',1,'recipient');").unwrap();
     let reporter = MemberView {
@@ -622,7 +634,20 @@ fn provider_message_recovery_rejects_substituted_sender_even_if_resealed() {
         kind: connect_protocol::provisioning::IdentityKind::Human,
         removal_reason: None,
     };
-    let mut source = reports::External::load(&c, "room", "m", &reporter).unwrap();
+    let mut state = State::default();
+    state.restore_history(&c).unwrap();
+    let mut later = reporter.clone();
+    later.membership_epoch = 2;
+    assert!(state.historical["m"].matches(&later));
+    for (cid, id, member) in [
+        ("room", "m", &later),
+        ("other", "m", &reporter),
+        ("room", "missing", &reporter),
+    ] {
+        assert!(matches!(state.receipt_source(cid, id, member), Err(e) if e.code == "forbidden"));
+    }
+    let (_, source) = state.receipt_source("room", "m", &reporter).unwrap();
+    let mut source = source.unwrap();
     source.verify(&c).unwrap();
     assert_eq!(source.sender.epoch, 1);
     source.sender = address(3);

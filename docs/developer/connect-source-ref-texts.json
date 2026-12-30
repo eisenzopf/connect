@@ -1442,6 +1442,9 @@
   "crates/connect-store/src/messages/journal/contact.rs": {
    "pub(crate) fn commit(": 1
   },
+  "crates/connect-store/src/messages/journal/prefix.rs": {
+   "pub(super) fn receipt_pair(&self, member: &MemberView) -> Result<(Address, Address)> {": 1
+  },
   "crates/connect-store/src/messages/journal/providers.rs": {
    "pub(crate) fn stage(c: &Connection, store: &Store, p: Progress, deadline: i64) -> Result<()> {": 2
   },
@@ -1451,8 +1454,10 @@
    "pub(super) fn history_bounds(&self, cid: &str, after: i64) -> Result<HistoryBounds> {": 1
   },
   "crates/connect-store/src/messages/journal/reports.rs": {
+   "fn load(state: &State, id: &str, current: &MemberView) -> Result<Self> {": 1,
+   "pub(crate) fn receipt_sender(": 1,
    "pub(super) fn current(c: &Connection, cid: &str, address: &Address) -> Result<Option<MemberView>> {": 1,
-   "pub(super) fn load(c: &Connection, cid: &str, id: &str, current: &MemberView) -> Result<Self> {": 1
+   "pub(super) fn receipt_source(": 1
   },
   "crates/connect-store/src/messages/journal/rule.rs": {
    "fn receipt(report: Option<Report>) -> Transition {": 1,
@@ -3880,6 +3885,7 @@
    "pub(super) fn prepare_message(": 3
   },
   "crates/connect-store/src/messages/journal/prefix.rs": {
+   "pub(super) fn receipt_pair(&self, member: &MemberView) -> Result<(Address, Address)> {": 1,
    "pub(super) fn restore_history(&mut self, c: &Connection) -> Result<()> {": 1
   },
   "crates/connect-store/src/messages/journal/providers.rs": {
@@ -3896,8 +3902,10 @@
    "pub(super) fn history_bounds(&self, cid: &str, after: i64) -> Result<HistoryBounds> {": 1
   },
   "crates/connect-store/src/messages/journal/reports.rs": {
+   "fn load(state: &State, id: &str, current: &MemberView) -> Result<Self> {": 1,
+   "pub(crate) fn receipt_sender(": 1,
    "pub(super) fn current(c: &Connection, cid: &str, address: &Address) -> Result<Option<MemberView>> {": 1,
-   "pub(super) fn load(c: &Connection, cid: &str, id: &str, current: &MemberView) -> Result<Self> {": 1
+   "pub(super) fn receipt_source(": 1
   },
   "crates/connect-store/src/messages/journal/rule.rs": {
    "fn receipt(report: Option<Report>) -> Transition {": 1,
@@ -6680,6 +6688,7 @@
    "receipts::check_receipt_authority(&tx, actor, &saved, None)?;": 2
   },
   "crates/connect-store/src/messages/journal/prefix.rs": {
+   "pub(super) fn receipt_pair(&self, member: &MemberView) -> Result<(Address, Address)> {": 2,
    "pub(super) fn restore_history(&mut self, c: &Connection) -> Result<()> {": 1
   },
   "crates/connect-store/src/messages/journal/read.rs": {
@@ -6689,8 +6698,10 @@
    "pub(super) fn history_bounds(&self, cid: &str, after: i64) -> Result<HistoryBounds> {": 1
   },
   "crates/connect-store/src/messages/journal/reports.rs": {
+   "fn load(state: &State, id: &str, current: &MemberView) -> Result<Self> {": 2,
+   "pub(crate) fn receipt_sender(": 2,
    "pub(super) fn current(c: &Connection, cid: &str, address: &Address) -> Result<Option<MemberView>> {": 2,
-   "pub(super) fn load(c: &Connection, cid: &str, id: &str, current: &MemberView) -> Result<Self> {": 2
+   "pub(super) fn receipt_source(": 2
   },
   "crates/connect-store/src/messages/journal/rule.rs": {
    "fn receipt(report: Option<Report>) -> Transition {": 1,

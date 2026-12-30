@@ -1089,7 +1089,7 @@
           "symbol": "begin"
         },
         {
-          "source": "crates/connect-store/src/messages/journal/command.rs:262",
+          "source": "crates/connect-store/src/messages/journal/command.rs:252",
           "symbol": "Store::commit_message"
         },
         {
@@ -2551,7 +2551,7 @@
       "responsibility": "Publish the message, frozen audience and any nested job or task references together. Resolve attachment IDs and visible recipients under current authority.",
       "owners": [
         {
-          "source": "crates/connect-store/src/messages/journal/command.rs:262",
+          "source": "crates/connect-store/src/messages/journal/command.rs:252",
           "symbol": "Store::commit_message"
         },
         {
@@ -2625,7 +2625,7 @@
       "responsibility": "Keep the original delivery identity and the recipient preference in Rust. Protect read timestamps and suppress reports that exceed the recorded audience.",
       "owners": [
         {
-          "source": "crates/connect-store/src/messages/journal/command.rs:262",
+          "source": "crates/connect-store/src/messages/journal/command.rs:252",
           "symbol": "Store::commit_message"
         },
         {
@@ -2643,7 +2643,7 @@
       ],
       "readers": [
         {
-          "source": "crates/connect-store/src/messages/journal/reports.rs:91",
+          "source": "crates/connect-store/src/messages/journal/reports.rs:130",
           "symbol": "State::check_report"
         },
         {
@@ -5840,25 +5840,25 @@
     {
       "group": "WR-038",
       "method": "append_application",
-      "source": "crates/connect-store/src/messages/journal/command.rs:321",
+      "source": "crates/connect-store/src/messages/journal/command.rs:311",
       "symbol": "Store::commit_message"
     },
     {
       "group": "WR-038",
       "method": "append_voice",
-      "source": "crates/connect-store/src/messages/journal/command.rs:463",
+      "source": "crates/connect-store/src/messages/journal/command.rs:453",
       "symbol": "Store::append_private_voice"
     },
     {
       "group": "WR-038",
       "method": "append_voice",
-      "source": "crates/connect-store/src/messages/journal/command.rs:542",
+      "source": "crates/connect-store/src/messages/journal/command.rs:532",
       "symbol": "Store::append_observation"
     },
     {
       "group": "WR-038",
       "method": "append_application",
-      "source": "crates/connect-store/src/messages/journal/command.rs:563",
+      "source": "crates/connect-store/src/messages/journal/command.rs:553",
       "symbol": "Store::append_voice"
     },
     {
