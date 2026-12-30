@@ -307,7 +307,7 @@ impl Successor {
         root: &NativeMove,
         publication: &Publication,
         slot: Option<TakebackSlot<'_>>,
-    ) -> Result<()> {
+    ) -> Result<Option<Vec<rvoip_core::stream_lifecycle::ReadyMediaBinding>>> {
         if let Some(private) = &root.private {
             let next = publication
                 .handle
@@ -418,9 +418,25 @@ impl Successor {
         let started = root.started.get().ok_or_else(Error::forbidden)?;
         // A missing description leaves the new device's streams unlisted. It
         // never refuses a move whose media already changed over.
-        if let Err(error) = self.describe_streams(&started.controller, commit, &root.candidate) {
-            tracing::debug!(?error, "Replacement streams have no complete description");
-        }
+        // Keep only the exact revision already read for installation. A fresh
+        // snapshot after the writer answers could describe a later negotiation.
+        let witness = match self.describe_streams(&started.controller, commit, &root.candidate) {
+            Ok(bindings)
+                if source_binding_witness::enabled()
+                    && root.private.is_none()
+                    && matches!(
+                        root.endpoint.transport,
+                        connect_protocol::provisioning::EndpointTransport::Webrtc
+                    ) =>
+            {
+                Some(bindings)
+            }
+            Ok(_) => None,
+            Err(error) => {
+                tracing::debug!(?error, "Replacement streams have no complete description");
+                None
+            }
+        };
         // Prepare the target-specific writer before taking the registry lock.
         // The pending observer is the one already attached to the transport.
         // Scope mismatch refuses adoption while Start still owns teardown.
@@ -499,7 +515,8 @@ impl Successor {
             },
             || started.start.unregister(),
             || runtime.media.remove_incarnation(&root.candidate, entry),
-        )
+        )?;
+        Ok(witness)
     }
 
     /// Reject a target which already stopped before handing the exact
@@ -752,7 +769,7 @@ impl Successor {
         controller: &StreamController,
         commit: &AudioAudienceCommit,
         candidate: &ConnectionId,
-    ) -> Result<()> {
+    ) -> Result<Vec<rvoip_core::stream_lifecycle::ReadyMediaBinding>> {
         let revision = controller.revision();
         let bindings = controller.active_bindings();
         if controller.revision() != revision {
@@ -762,7 +779,8 @@ impl Successor {
             revision,
             &crate::canonical_native_streams::codec_bindings(&bindings)?,
             &crate::canonical_runtime::changed_gates(commit, candidate)?,
-        )
+        )?;
+        Ok(bindings)
     }
 
     /// Under the owning shard. No SQL, Core callbacks or transport calls.

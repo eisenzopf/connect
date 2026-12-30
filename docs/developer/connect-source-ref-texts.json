@@ -4993,6 +4993,7 @@
    "pub(crate) async fn queue_session_invitations(": 1
   },
   "crates/connect-service/src/canonical_media/owner_adoption.rs": {
+   "fn describe_streams(": 1,
    "pub(super) fn reserve_takeback(": 1,
    "pub(super) fn successor(&self) -> Result<Successor> {": 1
   },
@@ -5004,6 +5005,7 @@
    ".commit(&self.plan, &successor.entry, &accepted.record_id, &external)": 1,
    ".stopped_after_loss(&runtime, root, &published, true, true)": 1,
    "async fn run(mut self) -> Option<PublishedMove> {": 1,
+   "emit(&successor.entry.origin, &bindings, &root.operation, Phase::ReplacementPublished);": 1,
    "if !owner.settle_unpublished_target(": 1,
    "if video.publish_release(root, &external.id).is_err() {": 1,
    "let Some((accepted, external)) = self.owner.begin_native(root, attempt).await else {": 1,
@@ -5049,6 +5051,9 @@
   },
   "crates/connect-service/src/canonical_media/owner_video/release.rs": {
    "async fn end_signal(": 1
+  },
+  "crates/connect-service/src/canonical_media/source_binding_witness.rs": {
+   "pub(crate) fn emit(": 1
   },
   "crates/connect-service/src/canonical_membership.rs": {
    "pub(crate) async fn canonical_membership_held(": 3,

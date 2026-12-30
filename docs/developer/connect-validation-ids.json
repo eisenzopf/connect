@@ -14118,7 +14118,9 @@
     "crates/connect-service/src/canonical_handoff.rs#take_unstarted_lease",
     "crates/connect-store/src/transitions/native_handoffs/unstarted.rs#Store::refuse_unstarted_native_handoff",
     "crates/connect-store/src/connection_control/tests/handoff_lifetimes.rs#returned_worker_releases_an_unlinked_onward_move_without_prepared_scopes",
-    "crates/connect-store/src/connection_control/tests/handoff_custody/unstarted.rs#returned_worker_cannot_overwrite_begin_or_an_uncertain_switch"
+    "crates/connect-store/src/connection_control/tests/handoff_custody/unstarted.rs#returned_worker_cannot_overwrite_begin_or_an_uncertain_switch",
+    "crates/connect-service/src/canonical_media/owner_adoption.rs#Successor::describe_streams",
+    "crates/connect-service/src/canonical_media/source_binding_witness.rs#emit"
   ],
   "TS": [
     "sdk/typescript/src/node_sdk.ts#NodeClient.constructor.create",

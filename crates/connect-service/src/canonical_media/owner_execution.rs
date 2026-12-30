@@ -244,13 +244,14 @@ impl Completion {
         // custodian can still deny packets, close the driver and report its
         // physical join. Only removal of this Arc waits for projection.
         let target_guard = successor.entry.physical_retirement.before_projection();
-        let installed = if target_guard.is_some() {
-            successor.install(&runtime, root, &published, slot).is_ok()
+        let installation = if target_guard.is_some() {
+            successor.install(&runtime, root, &published, slot)
         } else {
             drop(slot);
-            false
+            Err(connect_protocol::Error::forbidden())
         };
-        if installed {
+        let installed = installation.is_ok();
+        if let Ok(witness) = installation {
             #[cfg(feature = "test-support")]
             runtime
                 .media
@@ -298,6 +299,12 @@ impl Completion {
                             biased;
                             answer = confirmed => if !matches!(answer, Ok(false)) {
                                 if matches!(answer, Ok(true)) {
+                                    // This closed publication links the public operation to
+                                    // its physical sender. It never grants or delays media.
+                                    if let Some(bindings) = witness {
+                                        use crate::canonical_media::source_binding_witness::{emit, Phase};
+                                        emit(&successor.entry.origin, &bindings, &root.operation, Phase::ReplacementPublished);
+                                    }
                                     // Only the saved result proves the new
                                     // device's own rights. One that is already
                                     // gone has nothing left to announce.

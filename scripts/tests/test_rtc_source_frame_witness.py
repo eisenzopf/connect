@@ -273,6 +273,13 @@ class SourceFrameWitness(unittest.TestCase):
         maps[0]['epochs'][0]['source_connection']='replacement-runtime-source'
         maps.source_bindings[0].update(runtime_connection_id='replacement-runtime-source',phase='replacement-published',
             publication_operation_id='source-move',public_connection_generation=8)
+        # An initial publication alone cannot bind the replacement sender,
+        # even if the draw, track, source stamp and logical video all match.
+        initial_only = copy.deepcopy(maps)
+        initial_only.source_bindings[0].update(runtime_connection_id='initial-runtime-source',
+            public_connection_id='old-source', phase='initial-ready', publication_operation_id='initial-offer')
+        with self.assertRaisesRegex(WitnessError, 'mapping-source-runtime-bridge-unproved'):
+            prepare_pair(cycle, route, pair, initial_only)
         # Actual split replacement publication is Core Receive (browser SEND),
         # with a ready source and no Core sink on this logical stream.
         maps.source_bindings[0]['streams'][0].update(direction='receive',source_ready=True,sink_ready=False)

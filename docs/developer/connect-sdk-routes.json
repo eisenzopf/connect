@@ -5340,7 +5340,7 @@
       {
         "layer": "service",
         "fn": "NativeMove::dispatch_cut",
-        "ref": "crates/connect-service/src/canonical_media/owner_execution.rs:392",
+        "ref": "crates/connect-service/src/canonical_media/owner_execution.rs:399",
         "note": "Run the signed device completion job for the issued plan. A telephone retains its own settlement ticket. Join retirement alongside settlement. Confirm the original SIP dialog ended before reporting cleanup of a returned phone.",
         "branch_refs": [
           "crates/connect-service/src/canonical_media/owner_retirement.rs:88",
@@ -5368,7 +5368,7 @@
         "layer": "service",
         "fn": "owner_execution::Completion::run",
         "ref": "crates/connect-service/src/canonical_media/owner_execution.rs:65",
-        "note": "Issue the original cut once. Keep the incumbent through duplex publication. A sealed physical switch releases video and runs the receive drain independently of the final journal write. Only the exact target registration waits for the writer’s answer. Keep the phone speaking until confirmation and recheck the route at the switch. Reserve a slot before the physical switch. The successor advances the generation and uses the new device credential.",
+        "note": "Issue the original cut once. Keep the incumbent through duplex publication. A sealed physical switch releases video and runs the receive drain independently of the final journal write. Only the exact target registration waits for the writer’s answer. Keep the phone speaking until confirmation and recheck the route at the switch. Reserve a slot before the physical switch. The successor advances the generation and uses the new device credential. With diagnostics enabled, a confirmed public WebRTC move reports the installed sender bindings captured at the cut.",
         "branch_refs": [
           "crates/connect-store/src/peer_authority/connection_media/runtime_successor.rs:117",
           "crates/connect-store/src/peer_authority/connection_media/runtime_successor.rs:254",
@@ -5376,14 +5376,17 @@
           "crates/connect-service/src/canonical_media/owner_adoption.rs:37",
           "crates/connect-service/src/canonical_media/owner_execution.rs:155",
           "crates/connect-service/src/canonical_media/owner_execution.rs:179",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:269",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:284",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:316",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:327",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:440",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:270",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:285",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:323",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:334",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:447",
           "crates/connect-service/src/canonical_media/owner_video/release.rs:312",
           "crates/connect-service/src/canonical_media/owner_source.rs:249",
-          "crates/connect-service/src/canonical_media/owner_source.rs:272"
+          "crates/connect-service/src/canonical_media/owner_source.rs:272",
+          "crates/connect-service/src/canonical_media/owner_adoption.rs:767",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:306",
+          "crates/connect-service/src/canonical_media/source_binding_witness.rs:22"
         ]
       },
       {

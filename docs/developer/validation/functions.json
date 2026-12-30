@@ -6967,7 +6967,7 @@
   }
  },
  "crates/connect-service/src/canonical_media/owner_adoption.rs": {
-  "sha256": "86e8b50835041651cfb1e4f9b0f64e6e1f74754404e6bea2f1cf4feb1dbe40de",
+  "sha256": "9ee29e30d48f77ddf8404a176b7ad2aca5f1185a1b83a0974ba135bdacc9c4d9",
   "sites": {
    "37": [
     [
@@ -7004,24 +7004,32 @@
    "304": [
     [
      304,
-     503,
+     520,
      "Successor::install"
     ],
     []
    ],
-   "614": [
+   "631": [
     [
-     614,
-     622,
+     631,
+     639,
      "Successor::custody_current"
     ],
     []
    ],
-   "628": [
+   "645": [
     [
-     628,
-     746,
+     645,
+     763,
      "Successor::stopped_after_loss"
+    ],
+    []
+   ],
+   "767": [
+    [
+     767,
+     784,
+     "Successor::describe_streams"
     ],
     []
    ]
@@ -7062,7 +7070,7 @@
   }
  },
  "crates/connect-service/src/canonical_media/owner_execution.rs": {
-  "sha256": "5ea571eee18b165e0394baeb6ec9b3d68885b4d8d695141f2d8aca07115ad365",
+  "sha256": "6dc58e942f78199b5a9618842180dbcc0584829a9f06eedd24af4aa5ee87ed17",
   "sites": {
    "65": [
     [
@@ -7075,7 +7083,7 @@
    "155": [
     [
      111,
-     388,
+     395,
      "Completion::attempt"
     ],
     [
@@ -7085,27 +7093,27 @@
    "179": [
     [
      111,
-     388,
+     395,
      "Completion::attempt"
     ],
     [
      "commit"
     ]
    ],
-   "269": [
+   "270": [
     [
      111,
-     388,
+     395,
      "Completion::attempt"
     ],
     [
      "self.owner.publish_installed"
     ]
    ],
-   "284": [
+   "285": [
     [
      111,
-     388,
+     395,
      "Completion::attempt"
     ],
     [
@@ -7113,38 +7121,46 @@
      "video.publish_release"
     ]
    ],
-   "316": [
+   "306": [
     [
      111,
-     388,
+     395,
+     "Completion::attempt"
+    ],
+    []
+   ],
+   "323": [
+    [
+     111,
+     395,
      "Completion::attempt"
     ],
     [
      "stopped_after_loss"
     ]
    ],
-   "327": [
+   "334": [
     [
      111,
-     388,
+     395,
      "Completion::attempt"
     ],
     [
      "owner.settle_unpublished_target"
     ]
    ],
-   "392": [
+   "399": [
     [
-     392,
-     451,
+     399,
+     458,
      "NativeMove::dispatch_cut"
     ],
     []
    ],
-   "440": [
+   "447": [
     [
-     392,
-     451,
+     399,
+     458,
      "NativeMove::dispatch_cut"
     ],
     [
@@ -7693,6 +7709,19 @@
      23,
      35,
      "Retirement::join"
+    ],
+    []
+   ]
+  }
+ },
+ "crates/connect-service/src/canonical_media/source_binding_witness.rs": {
+  "sha256": "9eb521b02247dc7e179fb0384638f72f6d32b7c203c5cd85a59103e88d084d5a",
+  "sites": {
+   "22": [
+    [
+     22,
+     90,
+     "emit"
     ],
     []
    ]
