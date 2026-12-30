@@ -1,0 +1,213 @@
+{
+  "task": "G6-058",
+  "scope": "Focused Linux ARM64 diagnostics only. Each attempt stands alone. Each check records its verdict and original evidence section.",
+  "matrix_qualified": false,
+  "runs": [
+    {
+      "run_id": "g6-058-cb50316c23ce49e89481377092430b17",
+      "cell": "G6-058/ubuntu24-arm64/local/chrome-webtransport/ES256",
+      "source_revision": "98c1f44a3971f19782a4d9d8c20f50d32ccf0cbe",
+      "matrix_sha256": "c5c42a88eb86c0466f748a64983fff60fa2b9e4d107102943131d3641f6ab94f",
+      "archive_sha256": "a84f5f983303e812adfb067d7f0a5af89f8b2cadafc10a65e1e86c872084f205",
+      "component_sha256": "4b7b6e5f713f18b044a65362a8a9e7c26af4bb86908563e01cd4c55e594ee78b",
+      "result": "passed",
+      "checks": {
+        "identified-candidate-client-server-versions": [
+          "passed",
+          "runtime_versions"
+        ],
+        "normal-tls-and-current-device-key-authority": [
+          "passed",
+          "browser_observation.tls_trust"
+        ],
+        "selected-transport-and-authenticated-discovery": [
+          "passed",
+          "browser_observation.admission.checks"
+        ],
+        "one-service-contract-and-original-operation-recovery": [
+          "passed",
+          "browser_observation.admission.checks"
+        ],
+        "participant-add-update-remove-and-current-audiences": [
+          "passed",
+          "admission.checks"
+        ],
+        "session-upgrade-and-current-capability-refusal": [
+          "passed",
+          "admission.checks"
+        ],
+        "device-replacement-and-old-owner-retirement": [
+          "passed",
+          "browser_observation.programme"
+        ],
+        "declared-concurrent-workload": [
+          "passed",
+          "browser_observation"
+        ],
+        "actual-private-packet-capture": [
+          "passed",
+          "packet_capture"
+        ],
+        "independently-decoded-duplex-media-and-profile-budgets": [
+          "passed",
+          "browser_observation.decoded_media"
+        ],
+        "current-revocation-expiry-and-conflicting-operation-refusals": [
+          "passed",
+          "current_authority"
+        ],
+        "owned-drain-and-resource-reclamation": [
+          "passed",
+          "idle_resources"
+        ],
+        "neither-path-usable-refuses-without-mutation-resubmission": [
+          "passed",
+          "browser_observation.selection"
+        ],
+        "wt-unavailable-selects-documented-wss-fallback-with-reason": [
+          "passed",
+          "browser_observation.selection"
+        ]
+      },
+      "browser_measurements": {
+        "section": "cycle_observations[].programme.decoded_media.routes",
+        "refused_reads": 0,
+        "cycles": [
+          {
+            "moves": 4,
+            "routes": 6,
+            "one_second_windows": 360,
+            "minimum_changing_frames": 27,
+            "maximum_measured_transition_interval_ms": {
+              "video": 123,
+              "audio": 57.4
+            }
+          },
+          {
+            "moves": 4,
+            "routes": 6,
+            "one_second_windows": 360,
+            "minimum_changing_frames": 25,
+            "maximum_measured_transition_interval_ms": {
+              "video": 154.8,
+              "audio": null
+            }
+          },
+          {
+            "moves": 4,
+            "routes": 6,
+            "one_second_windows": 360,
+            "minimum_changing_frames": 26,
+            "maximum_measured_transition_interval_ms": {
+              "video": 142.8,
+              "audio": 59.1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "run_id": "g6-058-8f3c1e8fcb6c469b8df22bf7ba02b9e2",
+      "cell": "G6-058/ubuntu24-arm64/local/firefox-wss-webrtc/ES256",
+      "source_revision": "98c1f44a3971f19782a4d9d8c20f50d32ccf0cbe",
+      "matrix_sha256": "405e9de08d465f1faea33ea84bfe4ba17ba1f1a78da82e5a1d1aa3f83112e798",
+      "archive_sha256": "f0ad73c62e05dd531703fb1acf6f31cc99833756f9eca4eb2fbe5880bb6d316a",
+      "component_sha256": "df04261eeedd2b6854f123b451b222c96dd6a8ffe948ce9b6dc91808abe610c5",
+      "result": "passed",
+      "checks": {
+        "identified-candidate-client-server-versions": [
+          "passed",
+          "runtime_versions"
+        ],
+        "normal-tls-and-current-device-key-authority": [
+          "passed",
+          "browser_observation.tls_trust"
+        ],
+        "selected-transport-and-authenticated-discovery": [
+          "passed",
+          "browser_observation.admission.checks"
+        ],
+        "one-service-contract-and-original-operation-recovery": [
+          "passed",
+          "browser_observation.admission.checks"
+        ],
+        "participant-add-update-remove-and-current-audiences": [
+          "passed",
+          "admission.checks"
+        ],
+        "session-upgrade-and-current-capability-refusal": [
+          "passed",
+          "admission.checks"
+        ],
+        "device-replacement-and-old-owner-retirement": [
+          "passed",
+          "browser_observation.programme"
+        ],
+        "declared-concurrent-workload": [
+          "passed",
+          "browser_observation"
+        ],
+        "actual-private-packet-capture": [
+          "passed",
+          "packet_capture"
+        ],
+        "independently-decoded-duplex-media-and-profile-budgets": [
+          "passed",
+          "browser_observation.decoded_media"
+        ],
+        "current-revocation-expiry-and-conflicting-operation-refusals": [
+          "passed",
+          "current_authority"
+        ],
+        "owned-drain-and-resource-reclamation": [
+          "passed",
+          "idle_resources"
+        ],
+        "wt-unavailable-selects-documented-wss-fallback-with-reason": [
+          "passed",
+          "browser_observation.selection"
+        ],
+        "neither-path-usable-refuses-without-mutation-resubmission": [
+          "passed",
+          "browser_observation.selection"
+        ]
+      },
+      "browser_measurements": {
+        "section": "cycle_observations[].programme.decoded_media.routes",
+        "refused_reads": 0,
+        "cycles": [
+          {
+            "moves": 4,
+            "routes": 6,
+            "one_second_windows": 360,
+            "minimum_changing_frames": 27,
+            "maximum_measured_transition_interval_ms": {
+              "video": 121,
+              "audio": 58
+            }
+          },
+          {
+            "moves": 4,
+            "routes": 6,
+            "one_second_windows": 360,
+            "minimum_changing_frames": 28,
+            "maximum_measured_transition_interval_ms": {
+              "video": 99,
+              "audio": 57
+            }
+          },
+          {
+            "moves": 4,
+            "routes": 6,
+            "one_second_windows": 360,
+            "minimum_changing_frames": 28,
+            "maximum_measured_transition_interval_ms": {
+              "video": 102,
+              "audio": 58
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

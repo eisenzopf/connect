@@ -13,6 +13,34 @@ The remaining cells keep all their checks: 16 cells, 216 required checks. See th
 
 ## Status after the Session runtime migration
 
+### Paint confirmation on Linux ARM64
+
+The [per-check receipts](../evidence/gate-6/g6-058-linux-focused-98c1f44a3.json)
+bind each result to the producer report and retained archive on D2. The
+controller and guest both ran `98c1f44a3`. These focused diagnostics predate
+the separate SIP controller and Node shutdown changes.
+
+| Transport | Signing | Checks passed | Run suffix | Longest video interval | Longest audio interval |
+| --- | --- | ---: | --- | ---: | ---: |
+| Firefox WebRTC | ES256 | 14/14 | `f7ba02b9e2` | 121 ms | 58 ms |
+| Chrome WebTransport | ES256 | 14/14 | `7092430b17` | 154.8 ms | 59.1 ms |
+
+Each browser completed three cycles with six routes and four moves per
+cycle. Each passed all 1,080 one-second receiver windows and the audio and
+synchronization checks. No concurrent read was refused. The lowest changing
+frame count in any window was 27 for Firefox and 25 for WebTransport.
+
+The intervals measure the time between media observations around the public
+cut, including normal sample spacing. They do not measure physical screen
+latency. Firefox observes the selected public canvas. WebTransport uses
+the native public cut and independent decoded observations. The original
+one-second limit and partial-window frame rate calculation still apply.
+Private paints never count toward public continuity. The runs include
+both the paint rule and the earlier timing and concurrency changes, so the
+observed improvement cannot be attributed to any one change alone.
+
+### Before paint confirmation
+
 The [focused Linux runs](../evidence/gate-6/g6-058-linux-focused-52de535bc.json) used
 `52de535bc` on both machines. Each row below is one independent attempt.
 The retained ARM64 archives on D2 were checked against the recorded SHA-256
