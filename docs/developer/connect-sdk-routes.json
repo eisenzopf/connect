@@ -6430,11 +6430,11 @@
       {
         "layer": "store",
         "fn": "Store::execute_operation_action_inner",
-        "ref": "crates/connect-store/src/transitions/actions.rs:732",
+        "ref": "crates/connect-store/src/transitions/actions.rs:736",
         "note": "Classify installed commands before historical actions. For a live movement use the YAML cancellation decision and retain a possibly submitted attempt.",
         "branch_refs": [
           "crates/connect-store/src/transitions/actions.rs:579",
-          "crates/connect-store/src/transitions/actions.rs:708",
+          "crates/connect-store/src/transitions/actions.rs:712",
           "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1323"
         ]
       },
@@ -6444,8 +6444,8 @@
         "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1417",
         "note": "Stage the decision ID, target and exact disposition together. A finished application original uses its own typed receipt.",
         "branch_refs": [
-          "crates/connect-store/src/transitions/actions.rs:742",
-          "crates/connect-store/src/transitions/actions.rs:788"
+          "crates/connect-store/src/transitions/actions.rs:746",
+          "crates/connect-store/src/transitions/actions.rs:792"
         ]
       },
       {
@@ -6639,7 +6639,7 @@
       {
         "layer": "store",
         "fn": "Store::execute_operation_action_inner",
-        "ref": "crates/connect-store/src/transitions/actions.rs:614",
+        "ref": "crates/connect-store/src/transitions/actions.rs:618",
         "note": "Require the same terminal outcome and evidence bound to that exact original. Reject an unsupported live native reconciliation.",
         "branch_refs": [
           "crates/connect-store/src/runtime_membership/topology/attempts/control/evidence.rs:56"
@@ -6648,7 +6648,7 @@
       {
         "layer": "store",
         "fn": "Store::execute_operation_action_inner",
-        "ref": "crates/connect-store/src/transitions/actions.rs:722",
+        "ref": "crates/connect-store/src/transitions/actions.rs:726",
         "note": "Only confirm a supported disposition. A terminal match leaves the original physical result unchanged."
       },
       {
@@ -6657,8 +6657,8 @@
         "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1417",
         "note": "Stage the decision ID, target and exact disposition together. A finished application original uses its own typed receipt.",
         "branch_refs": [
-          "crates/connect-store/src/transitions/actions.rs:742",
-          "crates/connect-store/src/transitions/actions.rs:788"
+          "crates/connect-store/src/transitions/actions.rs:746",
+          "crates/connect-store/src/transitions/actions.rs:792"
         ]
       },
       {

@@ -848,8 +848,8 @@
       "verify": "Revoke before issue and immediately after its commit. Interrupt before fencing, after the join and before settlement. Recover twice with the same original. Verify no revived media, no duplicate departure, no orphan Task effect and no clean result without release evidence.",
       "refs": [
         "contracts/connect-operations.md:74",
-        "orchestration/connect.yaml:5703",
-        "orchestration/connect.yaml:5884",
+        "orchestration/connect.yaml:5806",
+        "orchestration/connect.yaml:5987",
         "crates/connect-store/src/session_admission/access.rs:304",
         "crates/connect-store/src/peer_authority/session_admission.rs:275",
         "crates/connect-session-runtime/src/membership/lifecycle/ending.rs:136",
@@ -960,7 +960,7 @@
       "verify": "Release a pending generation, deliver its late signed answer and confirm no ready event. Meter acceptance, attempt and successful finish individually, including the journal trigger.",
       "refs": [
         "contracts/native-activation-profile.md:16",
-        "orchestration/connect.yaml:4499",
+        "orchestration/connect.yaml:4602",
         "crates/connect-service/src/canonical_native/transport.rs:175",
         "crates/connect-session-runtime/src/connection/flow.rs:215",
         "crates/connect-service/src/session_runtime/offer_journal.rs:235",
@@ -989,7 +989,7 @@
         "crates/connect-service/src/canonical_media/owner_video/public.rs:47",
         "contracts/device-replacement.md:27",
         "contracts/connect-transitions.md:21",
-        "orchestration/connect.yaml:4749",
+        "orchestration/connect.yaml:9290",
         "crates/connect-service/src/session_runtime/offer_journal/observation.rs:209",
         "crates/connect-service/src/session_runtime/offer_journal/observation.rs:224",
         "crates/connect-service/src/session_runtime/replace_submit.rs:453",
@@ -1148,7 +1148,7 @@
       "verify": "Force a definitely refused parameter exchange and a separate lost answer. Check that the first preserves the usable profile and the second keeps the original uncertain without a second signal. Trace the chart decision relative to durable commit.",
       "refs": [
         "contracts/native-codec-profile.md:40",
-        "orchestration/connect.yaml:5568",
+        "orchestration/connect.yaml:5671",
         "crates/connect-service/src/canonical_native_streams.rs:78",
         "crates/connect-service/src/canonical_native_streams/control/chart.rs:58",
         "crates/connect-service/src/canonical_native_streams/control.rs:271",
@@ -1194,7 +1194,7 @@
         "crates/connect-service/src/canonical_media/owner_video/public.rs:47",
         "contracts/device-replacement.md:27",
         "contracts/connect-transitions.md:21",
-        "orchestration/connect.yaml:4749",
+        "orchestration/connect.yaml:5645",
         "crates/connect-service/src/canonical_native_streams/projection.rs:85",
         "crates/connect-service/src/canonical_native_streams/projection.rs:50",
         "crates/connect-service/src/canonical_session_codecs/aggregate.rs:370",
@@ -1374,7 +1374,7 @@
       "verify": "Compare a passive network change, refused trickle and an explicit restart. Replay stale and interrupted generations and confirm one issue, no early cutover, no second dispatch, and no SDP in public receipts.",
       "refs": [
         "contracts/webrtc-ice-restart.md:111",
-        "orchestration/connect.yaml:5593",
+        "orchestration/connect.yaml:5696",
         "crates/connect-service/src/canonical_webrtc/ice.rs:503",
         "crates/connect-store/src/transitions/native_streams/data.rs:35",
         "crates/connect-store/src/transitions/native_streams/ice.rs:128",
@@ -1432,7 +1432,7 @@
       "verify": "Compare a repeated equivalent selector under a new operation ID with an exact retry and a changed-resource selection. Count SQL and adapter calls for each. Deny one source before commit and check that every original route survives.",
       "refs": [
         "contracts/atomic-media-subscriptions.md:15",
-        "orchestration/connect.yaml:5270",
+        "orchestration/connect.yaml:5373",
         "crates/connect-session-runtime/src/connection/control.rs:74",
         "crates/connect-service/src/canonical_native_streams/selection.rs:133",
         "crates/connect-service/src/canonical_native_streams/selection.rs:339",
@@ -1586,7 +1586,7 @@
       "verify": "Interrupt after the INVITE and after the cut. Restart after a successful transfer and require the new topology revision exactly once. Check the same result, no redial and no legacy operation writes. Deny legacy reads during a cold movement snapshot. Check WebRTC generation, video reservation and device confirmation.",
       "refs": [
         "contracts/device-replacement.md:27",
-        "orchestration/connect.yaml:4749",
+        "orchestration/connect.yaml:4852",
         "crates/connect-service/src/canonical_transitions.rs:112",
         "crates/connect-service/src/session_runtime/replace/admission.rs:34",
         "crates/connect-session-runtime/src/session/cut.rs:63",
@@ -1861,8 +1861,8 @@
       "verify": "Interrupt immediately after the private switch and again after the return. Recover by original ID, check the retained party hears only the selected hold treatment and confirm that private audio and context never reach public recipients.",
       "refs": [
         "contracts/private-consultation.md:75",
-        "orchestration/connect.yaml:5107",
-        "orchestration/connect.yaml:5190",
+        "orchestration/connect.yaml:10682",
+        "orchestration/connect.yaml:5293",
         "crates/connect-service/src/canonical_consultation.rs:601",
         "crates/connect-store/src/transitions/native_consultations.rs:776",
         "crates/connect-store/src/transitions/native_consultations.rs:504",
@@ -1948,7 +1948,7 @@
       "verify": "Compare observe and leave at both role scopes. Change the receiver generation before commit, then replay a stale acknowledgment. Verify the previous receiver survives a refused cut and only conversation scope changes role defaults. Measure the actual media gap on success.",
       "refs": [
         "contracts/connect-transitions.md:77",
-        "orchestration/connect.yaml:4617",
+        "orchestration/connect.yaml:4720",
         "crates/connect-service/src/canonical_handoff/managed_final.rs:416",
         "crates/connect-service/src/canonical_handoff/managed_final/publication.rs:104",
         "crates/connect-service/src/canonical_handoff/managed_final/publication.rs:190",
@@ -2033,7 +2033,7 @@
       "verify": "Close with an active Session, race a new admission, then retry with a different reason. Check the fence, child terminal fact and original reason. Retry an opening after restart and check the original appearances. Advance a blocked idle deadline and release its last child. Require one closure and no periodic blocked-work checks.",
       "refs": [
         "contracts/openapi-canonical-http.json:6485",
-        "orchestration/connect.yaml:3278",
+        "orchestration/connect.yaml:9867",
         "crates/connect-store/src/membership/journal/opening.rs:326",
         "crates/connect-service/src/session_runtime/membership_journal/close_journal/driver.rs:496",
         "crates/connect-service/src/session_runtime/membership_journal/close_journal/driver.rs:294",
@@ -2124,7 +2124,7 @@
       "verify": "Remove and readmit one identity, revoke a history grant and replay an old receipt. Delay the original Session release past readmission and check the new epoch.",
       "refs": [
         "contracts/connect-audiences.md:9",
-        "orchestration/connect.yaml:3455",
+        "orchestration/connect.yaml:3558",
         "crates/connect-store/src/membership/journal/member_rule.rs:387",
         "crates/connect-store/src/membership/journal/command.rs:60",
         "crates/connect-store/src/membership/journal/events.rs:68",
@@ -2165,7 +2165,7 @@
       "verify": "Retry one logical send, then add a member and reply privately. Compare recipient and queued receipt counts and check that the reply cannot reveal prior content.",
       "refs": [
         "contracts/connect-audiences.md:34",
-        "orchestration/connect.yaml:3525",
+        "orchestration/connect.yaml:3610",
         "crates/connect-service/src/messages.rs:72",
         "crates/connect-store/src/messages/journal.rs:380",
         "crates/connect-store/src/messages/journal/command.rs:7",
@@ -2207,7 +2207,7 @@
       "verify": "Acknowledge read with opt-in disabled, enable it and repeat. Replay older delivery and confirm no regression, provider receipt or disclosure of another preference.",
       "refs": [
         "contracts/openapi-attachments.json:106",
-        "orchestration/connect.yaml:3604",
+        "orchestration/connect.yaml:3690",
         "crates/connect-store/src/messages/journal/rule.rs:27",
         "crates/connect-store/src/messages/journal/rule.rs:71",
         "crates/connect-store/src/messages/journal/rule.rs:302",
@@ -2246,7 +2246,7 @@
       "verify": "Try a bad digest and race retirement with verification. Check that stale publication fails and that a retained reference remains readable only by its audience.",
       "refs": [
         "contracts/openapi-attachments.json:944",
-        "orchestration/connect.yaml:3873",
+        "orchestration/connect.yaml:3957",
         "crates/connect-store/src/artifacts/verification.rs:582",
         "crates/connect-store/src/artifacts/command.rs:417",
         "crates/connect-store/src/artifacts/rules.rs:142",
@@ -2283,7 +2283,7 @@
       "refs": [
         "contracts/openapi-attachments.json:902",
         "contracts/openapi-attachments.json:1130",
-        "orchestration/connect.yaml:3762",
+        "orchestration/connect.yaml:3847",
         "crates/connect-store/src/operations/mutations.rs:47",
         "crates/connect-store/src/artifacts/rules.rs:75",
         "crates/connect-store/src/artifacts/command.rs:481",
@@ -2317,7 +2317,7 @@
       "verify": "Cancel after possible submission and reconcile with mismatched evidence. Preserve uncertainty, verify the immutable link at insertion and trace all writes. Decode signed success on each target kind and recover with the decision reference.",
       "refs": [
         "contracts/connect-operations.md:140",
-        "orchestration/connect.yaml:5991",
+        "orchestration/connect.yaml:7302",
         "crates/connect-service/src/canonical_operations.rs:139",
         "crates/connect-service/src/canonical_sessions.rs:262",
         "contracts/sdk-gate-6-api.json:432",
@@ -2325,9 +2325,9 @@
         "crates/connect-service/src/session_runtime/offer_journal/observation.rs:267",
         "crates/connect-client/src/sdk/decisions.rs:21",
         "sdk/typescript/src/browser_sdk_decisions.ts:39",
-        "crates/connect-store/src/transitions/actions.rs:590",
-        "crates/connect-store/src/transitions/actions.rs:949",
-        "crates/connect-store/src/transitions/actions.rs:943",
+        "crates/connect-store/src/transitions/actions.rs:592",
+        "crates/connect-store/src/transitions/actions.rs:953",
+        "crates/connect-store/src/transitions/actions.rs:947",
         "crates/connect-store/src/transitions/rows.rs:743",
         "crates/connect-store/src/session_admission/access.rs:488",
         "crates/connect-service/src/session_runtime/replace/decisions.rs:191",
@@ -2485,9 +2485,9 @@
         "crates/connect-durable/src/movement_ledger/retention.rs:315",
         "crates/connect-service/src/canonical_sessions.rs:232",
         "crates/connect-store/src/transitions/actions.rs:582",
-        "crates/connect-store/src/transitions/actions.rs:667",
-        "crates/connect-store/src/transitions/actions.rs:699",
-        "crates/connect-store/src/transitions/actions.rs:773",
+        "crates/connect-store/src/transitions/actions.rs:671",
+        "crates/connect-store/src/transitions/actions.rs:703",
+        "crates/connect-store/src/transitions/actions.rs:777",
         "crates/connect-store/src/transitions/native_command.rs:923",
         "crates/connect-store/src/transitions/native_command.rs:1126",
         "contracts/connect-operations.md:298",
@@ -2502,7 +2502,7 @@
       "verify": "Use synthetic digits and check durable intent and journal payloads for the sequence. Replace the connection generation before delivery and verify no late dispatch or retry.",
       "refs": [
         "contracts/native-signals-profile.md:79",
-        "orchestration/connect.yaml:6154",
+        "orchestration/connect.yaml:6241",
         "crates/connect-service/src/canonical_native_streams/wire.rs:50",
         "crates/connect-protocol/src/native_streams.rs:111",
         "crates/connect-store/src/transitions/native_streams.rs:486",
@@ -3013,7 +3013,7 @@
     "identity": {
       "status": "partial",
       "runtime": "Activation seals standalone setup before rebuilding the identity directory. The mounted writer binds signed principals, grants and key metadata to the current owner. Authority changes stage revocation against the affected generation.",
-      "writes": "Provisioning decisions and credential grants use subjects 28 and 43. An enrollment in the installed index uses the journal revoke path. A predecessor outside that index can still update credentials, keys or enrollment rows. Count any dependent Session withdrawals separately.",
+      "writes": "Provisioning decisions and credential grants use subjects 28 and 43. An enrollment in the installed index uses the journal revoke path. Outside that index the retired write guard refuses updates to credentials, keys and enrollment rows in production. Count any dependent Session withdrawals separately.",
       "finding": "Measure a new principal, a grant change and a historical enrollment independently. Revoke during a blocked commit and during adapter traffic. Verify immediate denial, publication only after commit and no stale grants after recovery.",
       "verify": "Revoke during a blocked group commit and while an adapter is active. Check immediate media denial, no later stale publication and no regrant on replay with a reused identity.",
       "refs": [
@@ -3097,7 +3097,10 @@
         "crates/connect-store/src/enrollment/revoke.rs:130",
         "crates/connect-store/src/enrollment/revoke.rs:181",
         "contracts/connect-operations.md:298",
-        "contracts/connect-operations.md:305"
+        "contracts/connect-operations.md:305",
+        "orchestration/connect.yaml:9044",
+        "crates/connect-store/src/enrollment/revoke.rs:127",
+        "crates/connect-store/src/authority_facts.rs:256"
       ]
     },
     "transport": {
@@ -3120,7 +3123,6 @@
         "crates/connect-service/src/canonical_media/owner_video/public.rs:47",
         "contracts/device-replacement.md:27",
         "contracts/connect-transitions.md:21",
-        "orchestration/connect.yaml:4749",
         "crates/connect-service/src/session_runtime/membership_journal/host.rs:632",
         "crates/connect-service/src/canonical_runtime.rs:919",
         "crates/connect-service/src/canonical_runtime.rs:873",
@@ -3145,7 +3147,12 @@
         "contracts/connectors/profile-v2.md:115",
         "crates/connect-server/src/connector_media.rs:62",
         "contracts/connect-operations.md:298",
-        "contracts/connect-operations.md:305"
+        "contracts/connect-operations.md:305",
+        "orchestration/connect.yaml:9070",
+        "orchestration/connect.yaml:9095",
+        "orchestration/connect.yaml:9119",
+        "orchestration/connect.yaml:9141",
+        "orchestration/connect.yaml:9166"
       ]
     },
     "external": {

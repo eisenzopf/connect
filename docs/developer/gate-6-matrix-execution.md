@@ -48,9 +48,11 @@ observed improvement cannot be attributed to any one change alone.
 
 The total time from starting a move command to completion includes private
 preparation. The measured range was 2,195–2,784 ms for Firefox, 1,747–2,351.5 ms
-for Chrome WebRTC and 119.6–172.4 ms for Chrome WebTransport. The [media
-contract](../../contracts/connect-media-v2.md#L72) requires at least 20
-transitions per topology. Each focused browser workload contains 12 commands.
+for Chrome WebRTC and 119.6–172.4 ms for Chrome WebTransport. The [amended programme](../../contracts/gate6-transport-matrix.json#L90)
+requires four device moves per cycle. Each focused browser workload
+contains 12 such commands. [A6-22](../connect-gate-6-implementation.html#L3207)
+separately requires at least 20 successful three-party handoffs per required
+topology. Device moves supply no handoff credit.
 Several receiving routes can observe the same move. Their observations
 cannot be counted as extra moves. The reports exercise a build enforcing
 signed paint. They do not independently count the private draws.
@@ -463,7 +465,9 @@ Run from the selected checkout, using a fresh output directory each time:
 python3 scripts/run-gate6-transport-matrix.py --phase probe \
   --output .local/gate-6/matrix-candidate/host-probe
 
-python3 scripts/run-gate6-transport-matrix.py --phase run \
+python3 scripts/run-gate6-transport-matrix.py --phase run --stage full \
+  --component-av-fixture-dir /workspace/.local/gate-6/fixtures-dim-green/av \
+  --component-ffmpeg /usr/bin/ffmpeg \
   --output .local/gate-6/full-matrix-next
 
 python3 scripts/run-gate6-transport-matrix.py --phase merge \

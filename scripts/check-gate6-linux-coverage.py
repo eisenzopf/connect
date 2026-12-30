@@ -37,7 +37,7 @@ SCOPE = {
     "A6-19": ([], "Use G6-070 on the same source as the versioned clean installs. Verify all five surfaces and explicit unsupported results."),
     "A6-20": ([], "Record three independent developers’ timed first-use results."),
     "A6-21": ([], "Run the reference application through the complete public flow, including restart and recovery."),
-    "A6-22": ([9, 11, 27], "Qualify impairment, twenty handoffs and twenty moves per required topology, refusal and resource recovery."),
+    "A6-22": ([9, 11, 27], "Verify at least twenty successful handoffs and four device moves per required topology, impairment, refusal and resource recovery."),
     "A6-23": ([], "Prove each retained capability and restore path with a current test. Exclusions need an exact ID and reason."),
     "A6-24": ([], "Exercise the published commands, tutorials and examples against the generated HTTP and SDK references."),
     "A6-25": ([], "Record an independent connector contribution and clean install without private workspace paths."),

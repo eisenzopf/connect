@@ -3,7 +3,8 @@
 **Current Linux status.** Tones work in both directions under the
 [installed phone rules](telephone-replacement.md#tones-after-the-move).
 The proposed private hold remains open. The [native return implementation](../releases/v0.1.1.md#gate-6-phone-return-and-transport-verification)
-is awaiting Linux verification.
+passed all four selected return cases on Linux at `8787dac7d`. Direct phone
+end, private consultation and the complete TX-009 journal cost remain open.
 The initial findings below describe the original failures. The consultation
 design also covers a call that began on a phone.
 

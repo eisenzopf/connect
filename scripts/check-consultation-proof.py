@@ -86,11 +86,16 @@ for _tested in HISTORICAL_HANDOFF:
         "060a47ec2bf70781ad367b6b1c9e73892ff181f429ea186f6c67e2cccae6eb7e",
         "review_fuzz + version", "Forward physical lease at publication of a transfer only")
 
-# Only this file on this historical capture. Do not include the binding or
+# Only these two files on this historical capture. Do not include the binding or
 # shadow changes from either of the older handoff reviews in this scope.
 _REVOKED = "3600d26001ce78c4cf5e2ce9b63492cde25ee736"
 _CREDENTIAL = "crates/connect-store/src/peer_authority/credential_witness.rs"
-HISTORICAL_HANDOFF[_REVOKED] = {_CREDENTIAL}
+_DECISIONS = "crates/connect-store/src/transitions/actions.rs"
+HISTORICAL_HANDOFF[_REVOKED] = {_CREDENTIAL, _DECISIONS}
+REVIEWED_DRIFT[_REVOKED, _DECISIONS] = (
+    "3ed21131e02fa10a5a6f12a5b49af5223156f6f9a1ea4dfeb90134ee8df5a549",
+    "review_repairs + version", "TX-018 rejects unattributed application reconciliation. "
+    "Both historical handoff tests only submit, Get and replay. Get returns before the changed decision branch.")
 REVIEWED_DRIFT[_REVOKED, _CREDENTIAL] = (
     "97eaee811de98bfbff841cbbec104ed0c2aeaee59fe2449e25d71b1d8f09c72f",
     "review_fuzz + coordinator", "The added installed_route helper only runs for a SIP predecessor. Both revoked handoffs used native sources.")

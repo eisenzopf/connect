@@ -1049,7 +1049,7 @@
     "contracts/fixtures/sip_release.json": "4ae7755f9839facf03f25295730afd8fe68d8de84233f993fbca3ed4400e0932"
   },
   "batch_checks_sha256": "a64b595657cb8e18784eba91c21b9f9d7769718f1bb3d6b4e42a9e74ffcce3e7",
-  "journal_sha256": "dce2b7d038224c2f97aa6a5829951b878b6974c1afbf6c840ecef18977882aa9",
+  "journal_sha256": "f456ed2711978b18ff63f522b3debff881a0d43648ec5fe87252ce22aef714e0",
   "transactions_sha256": "ba73175d7ba4980a5781a79a4a776b46bcfdca1b7e1977ff80988f18de8a1dc9",
   "related_rule_flows": {
     "Participant.join": [

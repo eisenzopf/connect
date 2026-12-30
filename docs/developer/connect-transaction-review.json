@@ -839,9 +839,9 @@
       "saving": "The reserved link removes the former journal UPDATE. Retire the operation, decision and effect table writes and batch all recipients.",
       "guard": "Restore both IDs after a lost reply. Cover missing, pending, refused and already-settled targets across peer and HTTP transports.",
       "refs": [
-        "crates/connect-store/src/transitions/actions.rs:590",
+        "crates/connect-store/src/transitions/actions.rs:592",
         "crates/connect-store/src/transitions/rows.rs:743",
-        "crates/connect-store/src/transitions/actions.rs:943",
+        "crates/connect-store/src/transitions/actions.rs:947",
         "crates/connect-service/src/canonical_operations.rs:138"
       ],
       "authority": {
@@ -5554,7 +5554,7 @@
             "crates/connect-service/src/session_runtime/replace_submit.rs:535",
             "crates/connect-client/src/sdk/decisions.rs:21",
             "crates/connect-service/src/session_runtime/replace_submit.rs:498",
-            "crates/connect-store/src/transitions/actions.rs:949"
+            "crates/connect-store/src/transitions/actions.rs:953"
           ]
         },
         {
@@ -5574,7 +5574,7 @@
           "why": "Resolve the installed original first. Reuse an attributed retry. A new authorized decision shares a single journal append with its disposition.",
           "guard": "Preserve current authority, evidence scope, original ID, and the separate decision ID.",
           "refs": [
-            "crates/connect-store/src/transitions/actions.rs:732",
+            "crates/connect-store/src/transitions/actions.rs:736",
             "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1417",
             "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1540"
           ]
@@ -5630,7 +5630,7 @@
           ]
         }
       ],
-      "route_sha256": "3b769f905529d2fcfcb928d5988e660c8f08dd27c8c9affe4dbed91bc0895095"
+      "route_sha256": "2df0a06dbea0a31e86480104f0c4787b69aeacc5bbbf72cf9c8dc48689134e5b"
     },
     "operation.reconcile": {
       "stages": [
@@ -5700,7 +5700,7 @@
             "crates/connect-service/src/canonical_operations/runtime.rs:181",
             "crates/connect-service/src/canonical_operations/runtime.rs:230",
             "crates/connect-service/src/canonical_operations.rs:194",
-            "crates/connect-store/src/transitions/actions.rs:859",
+            "crates/connect-store/src/transitions/actions.rs:863",
             "crates/connect-store/src/peer_authority/runtime_replacement/ending.rs:27"
           ]
         },
@@ -5721,7 +5721,7 @@
           "why": "Resolve the installed original first. Reuse an attributed retry. A new authorized decision shares a single journal append with its disposition.",
           "guard": "Preserve current authority, evidence scope, original ID, and the separate decision ID.",
           "refs": [
-            "crates/connect-store/src/transitions/actions.rs:722",
+            "crates/connect-store/src/transitions/actions.rs:726",
             "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1417",
             "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1540"
           ]
@@ -5732,7 +5732,7 @@
           "why": "Resolve the installed original first. Reuse an attributed retry. A new authorized decision shares a single journal append with its disposition.",
           "guard": "Preserve current authority, evidence scope, original ID, and the separate decision ID.",
           "refs": [
-            "crates/connect-store/src/transitions/actions.rs:722",
+            "crates/connect-store/src/transitions/actions.rs:726",
             "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1417",
             "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1540"
           ]
@@ -5774,7 +5774,7 @@
           ]
         }
       ],
-      "route_sha256": "e08e64c2e15b83ab5f9357e9582ba138b9425002072531dd340bc858ad62d5cb"
+      "route_sha256": "0338652d3f5b208923f2cbfae85f33f4792ca4a154d77bad062d4206af2015b0"
     },
     "events": {
       "stages": [

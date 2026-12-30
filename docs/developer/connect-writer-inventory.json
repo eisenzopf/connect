@@ -9143,7 +9143,7 @@
       "writes": [
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/transitions/actions.rs:958",
+          "source": "crates/connect-store/src/transitions/actions.rs:962",
           "symbol": "Store::execute_operation_action_inner"
         },
         {
@@ -9275,7 +9275,7 @@
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/actions.rs:870",
+          "source": "crates/connect-store/src/transitions/actions.rs:874",
           "symbol": "Store::execute_operation_action_inner"
         },
         {
@@ -9817,12 +9817,12 @@
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/actions.rs:829",
+          "source": "crates/connect-store/src/transitions/actions.rs:833",
           "symbol": "Store::execute_operation_action_inner"
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/actions.rs:1004",
+          "source": "crates/connect-store/src/transitions/actions.rs:1008",
           "symbol": "Store::purge_transition_results_before"
         },
         {

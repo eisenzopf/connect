@@ -1,0 +1,214 @@
+{
+  "connect-runtime-contract-audit.json": {
+    "end": [
+      "ORCH-END/session.end",
+      "ORCH-END/session-ended"
+    ],
+    "offer": [
+      "ORCH-CONNECTION-CONFIRM/connection.answer",
+      "ORCH-CONNECTION-PREPARE/offer-reserve"
+    ],
+    "control": [
+      "ORCH-RENEGOTIATE/preserve",
+      "ORCH-RENEGOTIATE/installed"
+    ],
+    "repair": [
+      "ORCH-REPAIR/connection.update:ice-restart"
+    ],
+    "select": [
+      "ORCH-STREAM-INTENT/stream.subscribe"
+    ],
+    "replace": [
+      "ORCH-REPLACE/request-publish"
+    ],
+    "consult": [
+      "ORCH-CONSULT/applied-parties-present",
+      "ORCH-RETURN/begin"
+    ],
+    "handoff": [
+      "ORCH-HANDOFF/begin"
+    ],
+    "room": [
+      "ORCH-CLOSE/accept-owned"
+    ],
+    "member": [
+      "ORCH-MEMBER/remove"
+    ],
+    "message": [
+      "ORCH-MESSAGE/submit"
+    ],
+    "receipt": [
+      "ORCH-RECEIPT/message.read"
+    ],
+    "file": [
+      "ORCH-FILE-FINISH/verified"
+    ],
+    "chunk": [
+      "ORCH-FILE-CHUNK/artifact_append"
+    ],
+    "decision": [
+      "ORCH-OPERATION/cancel-requested-submitted"
+    ],
+    "signal": [
+      "ORCH-SIGNAL/dtmf.send"
+    ],
+    "transport": [
+      "ORCH-MEMBER/binding-bind",
+      "ORCH-MEMBER/binding-refresh",
+      "ORCH-MEMBER/binding-release",
+      "ORCH-MEMBER/binding-revoke",
+      "ORCH-MEMBER/binding-expire"
+    ],
+    "identity": [
+      "ORCH-MEMBER/identity-revoked"
+    ]
+  },
+  "connect-journal-checkpoints.json": {
+    "invite": [
+      "ORCH-INVITE/first-addressed",
+      "ORCH-INVITE/deliver",
+      "ORCH-INVITE/solo"
+    ],
+    "reply": [
+      "ORCH-INVITE-DECISION/last-reject-ends"
+    ],
+    "change": [
+      "ORCH-SESSION-UPDATE/leave",
+      "ORCH-SESSION-UPDATE/renegotiate",
+      "ORCH-SESSION-UPDATE/applied"
+    ],
+    "end": [
+      "ORCH-END/session.end",
+      "ORCH-END/session-ended"
+    ],
+    "offer": [
+      "journal.reserveOriginalOffer",
+      "ORCH-CONNECTION-PREPARE/offer-reserve",
+      "ORCH-CONNECTION-PREPARE/offer-reserved"
+    ],
+    "control": [
+      "ORCH-RENEGOTIATE/ad",
+      "ORCH-RENEGOTIATE/request",
+      "ORCH-RENEGOTIATE/installed",
+      "ORCH-RENEGOTIATE/preserve"
+    ],
+    "repair": [
+      "ORCH-REPAIR/connection.update:ice-restart"
+    ],
+    "select": [
+      "ORCH-STREAM-INTENT/stream.subscribe",
+      "ORCH-STREAM-INTENT/stream.reconcile"
+    ],
+    "replace": [
+      "ORCH-REPLACE/begin"
+    ],
+    "consult": [
+      "journal.reserveConsultation",
+      "ORCH-CONSULT/session.consult-durable",
+      "ORCH-CONSULT/consult.reserved",
+      "ORCH-CONSULT/applied-parties-present"
+    ],
+    "handoff": [
+      "ORCH-HANDOFF/begin",
+      "ORCH-REPLACE/request-publish"
+    ],
+    "room": [
+      "ORCH-CREATE/request",
+      "ORCH-CLOSE/accept-owned",
+      "ORCH-CLOSE/settle"
+    ],
+    "member": [
+      "ORCH-MEMBER/remove",
+      "ORCH-PRESENCE/revoked"
+    ],
+    "message": [
+      "ORCH-MESSAGE/submit",
+      "ORCH-MESSAGE/accepted"
+    ],
+    "receipt": [
+      "ORCH-RECEIPT/message.delivered",
+      "ORCH-RECEIPT/message.read"
+    ],
+    "file": [
+      "ORCH-FILE-BEGIN/begin",
+      "ORCH-FILE-FINISH/verified",
+      "ORCH-FILE-FINISH/ready"
+    ],
+    "chunk": [
+      "ORCH-FILE-CHUNK/artifact_append",
+      "ORCH-FILE-CHUNK/progress"
+    ],
+    "decision": [
+      "ORCH-OPERATION/cancel-requested",
+      "ORCH-OPERATION/cancel-requested-submitted"
+    ],
+    "signal": [
+      "ORCH-SIGNAL/dtmf.send",
+      "ORCH-SIGNAL/native-signal-observation"
+    ],
+    "notice": [
+      "ORCH-NOTIFY/repeat-notice",
+      "ORCH-NOTIFY/ack",
+      "ORCH-NOTIFY/expire"
+    ],
+    "identity": [
+      "ORCH-MEMBER/identity-revoked"
+    ],
+    "recovery": [
+      "ORCH-OPERATION/restart-interrupted",
+      "ORCH-OPERATION/restart-unknown",
+      "ORCH-OPERATION/restart-unknown-kept",
+      "ORCH-OPERATION/restart-effect-unknown",
+      "ORCH-OPERATION/restart-expired",
+      "ORCH-OPERATION/restart-effect-lost",
+      "ORCH-OPERATION/restart-unknown-released",
+      "ORCH-OPERATION/restart-connected",
+      "ORCH-OPERATION/restart-connected-released"
+    ]
+  },
+  "connect-contract-gaps.json": {
+    "ALIGN-004": [
+      "ORCH-CLOSE/accept-owned"
+    ],
+    "ALIGN-007": [
+      "ORCH-RENEGOTIATE/preserve"
+    ],
+    "ALIGN-008": [
+      "ORCH-END/session.end",
+      "ORCH-END/session-ended"
+    ],
+    "ALIGN-010": [
+      "ORCH-SIGNAL/dtmf.send"
+    ],
+    "ALIGN-015": [
+      "ORCH-REPAIR/connection.update:ice-restart"
+    ],
+    "ALIGN-018": [
+      "ORCH-INVITE/additional-accepted",
+      "ORCH-INVITE/solo"
+    ],
+    "ALIGN-019": [
+      "ORCH-HANDOFF/begin",
+      "ORCH-CONSULT/applied-parties-present",
+      "ORCH-RETURN/begin"
+    ],
+    "ALIGN-021": [
+      "ORCH-MEMBER/remove"
+    ],
+    "ALIGN-022": [
+      "ORCH-MESSAGE/submit"
+    ],
+    "ALIGN-023": [
+      "ORCH-RECEIPT/message.read"
+    ],
+    "ALIGN-024": [
+      "ORCH-FILE-FINISH/verified"
+    ],
+    "ALIGN-025": [
+      "ORCH-FILE-CHUNK/artifact_append"
+    ],
+    "ALIGN-034": [
+      "ORCH-REPLACE/request-publish"
+    ]
+  }
+}

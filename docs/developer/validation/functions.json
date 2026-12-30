@@ -14224,6 +14224,14 @@
  "crates/connect-store/src/authority_facts.rs": {
   "sha256": "fc14c0429c1afbc39aa79c5e93458d467e603b80aa5116249c718bc994e10727",
   "sites": {
+   "256": [
+    [
+     256,
+     263,
+     "refuse_retired_write"
+    ],
+    []
+   ],
    "298": [
     [
      298,
@@ -14774,6 +14782,16 @@
      "Store::revoke_enrollment"
     ],
     []
+   ],
+   "127": [
+    [
+     44,
+     228,
+     "Store::revoke_enrollment"
+    ],
+    [
+     "crate::authority_facts::refuse_retired_write"
+    ]
    ],
    "130": [
     [
@@ -19536,7 +19554,7 @@
   }
  },
  "crates/connect-store/src/transitions/actions.rs": {
-  "sha256": "3c809cb90521e9dd402dff3f440af9a5db7fd051ae199e78aac70c33fa8f005f",
+  "sha256": "3ed21131e02fa10a5a6f12a5b49af5223156f6f9a1ea4dfeb90134ee8df5a549",
   "sites": {
    "78": [
     [
@@ -19565,7 +19583,7 @@
    "278": [
     [
      278,
-     987,
+     991,
      "Store::execute_operation_action_inner"
     ],
     []
@@ -19573,7 +19591,7 @@
    "335": [
     [
      278,
-     987,
+     991,
      "Store::execute_operation_action_inner"
     ],
     []
@@ -19581,7 +19599,7 @@
    "579": [
     [
      278,
-     987,
+     991,
      "Store::execute_operation_action_inner"
     ],
     [
@@ -19591,7 +19609,7 @@
    "582": [
     [
      278,
-     987,
+     991,
      "Store::execute_operation_action_inner"
     ],
     [
@@ -19599,40 +19617,40 @@
      "native_control::decision"
     ]
    ],
-   "589": [
+   "591": [
     [
      278,
-     987,
+     991,
      "Store::execute_operation_action_inner"
     ],
     [
      "map_err"
     ]
    ],
-   "590": [
+   "592": [
     [
      278,
-     987,
+     991,
      "Store::execute_operation_action_inner"
     ],
     [
      "map_err"
     ]
    ],
-   "614": [
+   "618": [
     [
      278,
-     987,
+     991,
      "Store::execute_operation_action_inner"
     ],
     [
      "native_control::attributed"
     ]
    ],
-   "621": [
+   "625": [
     [
      278,
-     987,
+     991,
      "Store::execute_operation_action_inner"
     ],
     [
@@ -19642,90 +19660,90 @@
      "Error::storage"
     ]
    ],
-   "667": [
+   "671": [
     [
      278,
-     987,
+     991,
      "Store::execute_operation_action_inner"
     ],
     []
    ],
-   "699": [
+   "703": [
     [
      278,
-     987,
+     991,
      "Store::execute_operation_action_inner"
     ],
     []
    ],
-   "708": [
+   "712": [
     [
      278,
-     987,
+     991,
      "Store::execute_operation_action_inner"
     ],
     [
      "native_command::commit"
     ]
    ],
-   "722": [
+   "726": [
     [
      278,
-     987,
+     991,
      "Store::execute_operation_action_inner"
     ],
     []
    ],
-   "732": [
+   "736": [
     [
      278,
-     987,
+     991,
      "Store::execute_operation_action_inner"
     ],
     [
      "native_control::cancel_outcome"
     ]
    ],
-   "742": [
+   "746": [
     [
      278,
-     987,
+     991,
      "Store::execute_operation_action_inner"
     ],
     [
      "native_control::settle"
     ]
    ],
-   "773": [
+   "777": [
     [
      278,
-     987,
+     991,
      "Store::execute_operation_action_inner"
     ],
     []
    ],
-   "788": [
+   "792": [
     [
      278,
-     987,
+     991,
      "Store::execute_operation_action_inner"
     ],
     [
      "native_control::finish"
     ]
    ],
-   "829": [
+   "833": [
     [
      278,
-     987,
+     991,
      "Store::execute_operation_action_inner"
     ],
     []
    ],
-   "870": [
+   "874": [
     [
      278,
-     987,
+     991,
      "Store::execute_operation_action_inner"
     ],
     [
@@ -19734,10 +19752,10 @@
      "Error::storage"
     ]
    ],
-   "906": [
+   "910": [
     [
      278,
-     987,
+     991,
      "Store::execute_operation_action_inner"
     ],
     [
@@ -19749,10 +19767,10 @@
      "Error::storage"
     ]
    ],
-   "923": [
+   "927": [
     [
      278,
-     987,
+     991,
      "Store::execute_operation_action_inner"
     ],
     [
@@ -19760,10 +19778,10 @@
      "conflict"
     ]
    ],
-   "930": [
+   "934": [
     [
      278,
-     987,
+     991,
      "Store::execute_operation_action_inner"
     ],
     [
@@ -19773,28 +19791,28 @@
      "Error::storage"
     ]
    ],
-   "943": [
+   "947": [
     [
      278,
-     987,
+     991,
      "Store::execute_operation_action_inner"
     ],
     []
    ],
-   "949": [
+   "953": [
     [
      278,
-     987,
+     991,
      "Store::execute_operation_action_inner"
     ],
     [
      "rows::by_record"
     ]
    ],
-   "958": [
+   "962": [
     [
      278,
-     987,
+     991,
      "Store::execute_operation_action_inner"
     ],
     [

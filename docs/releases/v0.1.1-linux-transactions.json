@@ -3740,6 +3740,7 @@
         "YAML-142",
         "YAML-143",
         "YAML-144",
+        "YAML-209",
         "YAML-210",
         "YAML-211",
         "YAML-212",
@@ -5331,7 +5332,11 @@
         "CO-R051"
       ],
       "sdk": [],
-      "active_selectors": [],
+      "active_selectors": [
+        "YAML-061",
+        "YAML-062",
+        "YAML-063"
+      ],
       "metric_groups": [
         "Scope",
         "Trace",
@@ -5455,7 +5460,9 @@
         "CO-R057"
       ],
       "sdk": [],
-      "active_selectors": [],
+      "active_selectors": [
+        "YAML-210"
+      ],
       "metric_groups": [
         "Scope",
         "Trace",
@@ -5578,7 +5585,13 @@
         "CO-R061"
       ],
       "sdk": [],
-      "active_selectors": [],
+      "active_selectors": [
+        "YAML-211",
+        "YAML-212",
+        "YAML-213",
+        "YAML-214",
+        "YAML-215"
+      ],
       "metric_groups": [
         "Scope",
         "Trace",
@@ -6179,7 +6192,17 @@
         "CO-R060"
       ],
       "sdk": [],
-      "active_selectors": [],
+      "active_selectors": [
+        "YAML-154",
+        "YAML-155",
+        "YAML-156",
+        "YAML-157",
+        "YAML-158",
+        "YAML-159",
+        "YAML-293",
+        "YAML-294",
+        "YAML-295"
+      ],
       "metric_groups": [
         "Scope",
         "Trace",

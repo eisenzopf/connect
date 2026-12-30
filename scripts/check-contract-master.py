@@ -251,6 +251,7 @@ def graph():
     rows={}
     pinned=set(files)|{SUPERSEDED, 'docs/developer/connect-wire-linux-receipt.json'}
     retired=retired_rules()
+    reviewed_flows=runpy.run_path(str(ROOT/'scripts/check-yaml-review-links.py'))['check'](retired)
     signatures=rust_methods()
     direct={}
     def add(key,kind,title,source,methods=(),flows=(),status='Scope',note='',refs=()):
@@ -370,6 +371,7 @@ def graph():
             flows.append('handoff')
         elif row['on'] == 'move.session-ended' and 'draining' in selection:
             flows.append('replace')
+        flows.extend(sorted(reviewed_flows.get(row['id'], set()) - set(flows)))
         # A rule that no product code asks for proves nothing about the server.
         reason=uncalled.get(row['on'])
         if row['id']=='ORCH-REPAIR/candidate':
@@ -380,6 +382,9 @@ def graph():
                 'acceptance with complete gathering configured and refusal of trickle ICE. The server does not '
                 'submit individual candidates. YAML-089 and COS-T07 dispatch remain unqualified. '+reason,refs)
             continue
+        # Lease maintenance has no direct SDK verb. The membership family
+        # is shared with participant operations, which never dispatch these events.
+        associations = [] if row['id'].startswith('ORCH-MEMBER/binding-') else match or related(flows)
         said='Not proven. No server code asks the chart for this rule. '+reason+' · ' if reason else ''
         if not reason and row['id'] in consulting:
             seen=served.get(row['id'])
@@ -387,7 +392,7 @@ def graph():
             if row['id'] in linux_rows:
                 said=f"Linux aarch64 at {linux_rows[row['id']][:9]}. Execution only. "+said
             reason=not seen
-        add(row['id'],'YAML v3',row['on'],'orchestration/connect.yaml:'+str(number),match or related(flows),flows,
+        add(row['id'],'YAML v3',row['on'],'orchestration/connect.yaml:'+str(number),associations,flows,
             'Open' if reason else 'Scope',said+row['proof']+' · '+', '.join(row['guards'])+' → '+', '.join(row['emit'])+
             ' · '+', '.join(row['contract_paths'])+'. Verify actual dispatch in the transaction audit.')
     for q in ledger['verification']['requirements']:
@@ -832,7 +837,7 @@ def graph():
         require(g['first'] in LAYERS and g['alignment'].strip(), 'Direction '+g['id'])
         rows[g['id']].update(first=g['first'],alignment=g['alignment'],priority=g['priority'],category=g['category'],review=g['review'],note=g['observation'])
     require({k for q in gaps for k in q['flows']}==tx.keys(),'Missing transaction in gap register')
-    pinned.update(['docs/developer/connect-sdk-routes.json','docs/developer/connect-runtime-contract-audit.json',
+    pinned.update(['docs/developer/connect-yaml-review-links.json','docs/developer/connect-sdk-routes.json','docs/developer/connect-runtime-contract-audit.json',
                    'docs/developer/session-runtime-transactions.html','docs/developer/connect-orchestration-contract-audit.json'])
     return audit,rows,pinned,mapping
 
