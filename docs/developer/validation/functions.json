@@ -14824,7 +14824,7 @@
   }
  },
  "crates/connect-store/src/ephemeral_journal.rs": {
-  "sha256": "c53f2d667382366556a5a991a45b84ad49daa86c0f15fa2c4b14f147d228ca03",
+  "sha256": "346957cf1d90ba1a110bddde42b53de59e3ee96f886324fe7d573e07e45188dc",
   "sites": {
    "153": [
     [
@@ -18623,7 +18623,7 @@
   }
  },
  "crates/connect-store/src/session_control/ending/budget.rs": {
-  "sha256": "0dc5d67c94cdc781443ea6383fa37d57cb5f30b380e2f1425e2045ab44a8803f",
+  "sha256": "8ba3d24777683954f197c23ab323b6d74cebec47fd75b55a53dcef6995ea7393",
   "sites": {
    "177": [
     [
