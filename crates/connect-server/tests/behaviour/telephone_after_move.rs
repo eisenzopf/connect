@@ -339,6 +339,7 @@ async fn take_back(
     transfer: &mut Transfer,
     call: &mut Call,
     phone: &str,
+    line: &Phone,
 ) -> Result<(), String> {
     let (config, endpoint) = host.device(
         &host.owner.identity_id,
@@ -352,45 +353,105 @@ async fn take_back(
     };
     let mut target = Target::open(&config).await;
     let controller = &mut transfer.controller;
-    let mut current = controller
+    assert_eq!(
+        connection_state(&transfer.reader, &call.cid, phone).await,
+        Some(("ready".into(), 2))
+    );
+    let root = controller
         .http
         .transition(command.clone())
         .await
         .map_err(failed("admission"))?;
-    let until = Instant::now() + Duration::from_secs(10);
-    while state_of(&current) == "accepted" && Instant::now() < until {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        current = controller
-            .status(&command)
-            .await
-            .map_err(failed("status"))?;
-    }
-    if state_of(&current) != "preparing" {
-        return Err(shown(&current));
-    }
+    let current = wait_preparing(controller, &command).await;
+    assert_eq!(root.record_id, current.record_id);
     target
-        .allocate(&command, &current)
-        .await
-        .map_err(failed("allocation"))?;
+        .allocate_when_prepared(controller, &command, &current)
+        .await;
     target.begin_media(&command, &current).await;
-    let deciding = async {
-        target.decode_private_audio().await;
-        target.confirm_ready().await.map_err(failed("readiness"))?;
-        Ok::<_, String>(wait_terminal(controller, &command).await)
-    };
-    tokio::pin!(deciding);
-    let mut tick = tokio::time::interval(AUDIO_FRAME_PERIOD);
-    let done = loop {
-        tokio::select! {
-            done = &mut deciding => break done?,
-            _ = tick.tick() => { let _ = call.remote.speak(); }
+
+    // The candidate decodes private audio while the published phone still
+    // receives the retained party. No readiness command has been sent yet.
+    let (_, heard) = tokio::join!(
+        target.decode_private_audio(),
+        phone_hears(&mut call.remote, line)
+    );
+    assert!(
+        heard > 30,
+        "the phone lost the retained voice before confirmation"
+    );
+    assert!(
+        hears_phone(line, &mut call.remote).await > 30,
+        "the phone stopped transmitting before confirmation"
+    );
+    assert!(!line.received(Method::Bye));
+    assert_eq!(
+        state_of(&controller.status(&command).await.unwrap()),
+        "preparing"
+    );
+    let done = {
+        let deciding = async {
+            target.confirm_ready().await.map_err(failed("readiness"))?;
+            Ok::<_, String>(wait_terminal(controller, &command).await)
+        };
+        tokio::pin!(deciding);
+        let mut tick = tokio::time::interval(AUDIO_FRAME_PERIOD);
+        loop {
+            tokio::select! {
+                done = &mut deciding => break done?,
+                _ = tick.tick() => {
+                    let _ = call.remote.speak();
+                    line.speak().await;
+                }
+            }
         }
     };
-    if state_of(&done) == "completed" {
-        Ok(())
-    } else {
-        Err(shown(&done))
+    if state_of(&done) != "completed" {
+        return Err(shown(&done));
     }
+    assert_eq!(done.record_id, root.record_id);
+    assert!(line.wait_for(Method::Bye, Duration::from_secs(5)).await);
+    let mut returned = target.party();
+    for (id, state, generation) in [
+        (phone, "retired", 2),
+        (returned.connection.as_str(), "ready", 3),
+        (REMOTE, "ready", 1),
+    ] {
+        assert_eq!(
+            connection_state(&transfer.reader, &call.cid, id).await,
+            Some((state.into(), generation)),
+            "{id}"
+        );
+    }
+    let replay = controller
+        .http
+        .transition(command)
+        .await
+        .map_err(failed("replay"))?;
+    assert_eq!(replay.record_id, done.record_id);
+    assert_eq!(state_of(&replay), "completed");
+    assert_eq!(replay.result, done.result);
+    assert!(hears(&mut call.remote, &mut returned).await);
+    assert!(hears(&mut returned, &mut call.remote).await);
+    assert_eq!(line.calls(), 1, "replay redialed the original phone");
+    assert_eq!(line.count(Method::Bye), 1, "the old phone was ended twice");
+    let _ = returned.client.shutdown().await;
+    Ok(())
+}
+
+/// A private consultation is not a prerequisite for returning to native media.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn taking_back_a_moved_phone_keeps_duplex_until_confirmation_and_does_not_redial() {
+    let mut m = Moved::new().await;
+    let result = take_back(
+        &m.host,
+        &mut m.transfer,
+        &mut m.call,
+        &m.phone,
+        &m.route.phone,
+    )
+    .await;
+    m.finish().await;
+    assert_eq!(result, Ok(()));
 }
 
 /// The same tone and consultation while the owner is still on their device.
@@ -893,7 +954,14 @@ async fn a_private_consultation_and_taking_the_call_back_work_after_it_moved_to_
             )
             .await
         } else {
-            take_back(&m.host, &mut m.transfer, &mut m.call, &m.phone).await
+            take_back(
+                &m.host,
+                &mut m.transfer,
+                &mut m.call,
+                &m.phone,
+                &m.route.phone,
+            )
+            .await
         };
         observe(&format!("{case} after the move"), format!("{result:?}"));
         results.push((case, result));

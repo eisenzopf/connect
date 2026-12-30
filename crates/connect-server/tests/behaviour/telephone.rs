@@ -2774,3 +2774,129 @@ async fn ten_hang_ups_at_the_answer_are_failed_ten_times_and_the_server_stops_wi
         "the stop took {stop_took:?}"
     );
 }
+
+/// SDK-014 / ORCH-SESSION-UPDATE/leave. The moved Participant leaves the
+/// Session from a separate signed device. This ends their sole live route.
+/// It does not authorize that device to send connection.end for the phone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn signed_leave_after_a_move_ends_the_phone_once_and_preserves_the_peer() {
+    use connect_client::session_control::{Action, Request};
+
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(true).await).await;
+    let call = establish_call(&host).await;
+    let (mut transfer, phone) = transfer_to_phone(&host, &call, &route, "leave-transfer").await;
+    let (config, _) = host.device(&host.owner.identity_id, "phone-leaver", &[]);
+    let mut client = CanonicalClient::open(config).await.unwrap();
+    let page = client
+        .conversation_snapshot(
+            &call.cid,
+            serde_json::from_value(json!({"limit":100})).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(!page.has_more && page.next_page.is_none());
+    let ready: Vec<_> = page
+        .items
+        .into_iter()
+        .filter_map(
+            |item| match serde_json::from_value::<SnapshotItem>(item).unwrap() {
+                SnapshotItem::Connection(c)
+                    if c.session_id == SESSION
+                        && c.participant_id == call.owner_participant
+                        && c.state == "ready" =>
+                {
+                    Some(c)
+                }
+                _ => None,
+            },
+        )
+        .collect();
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].connection_id, phone);
+    assert_eq!(ready[0].endpoint_id, route.endpoint);
+    let peer = connection_state(&transfer.reader, &call.cid, REMOTE)
+        .await
+        .unwrap();
+    assert_eq!(peer.0, "ready");
+    let revision = topology_revision(&transfer.reader, &call.cid).await;
+    let leave = Request {
+        operation_id: "leave-phone".into(),
+        conversation_id: call.cid.clone(),
+        session_id: SESSION.into(),
+        by_participant: None,
+        expected_revision: Some(revision),
+        action: Action::Leave {
+            participant_id: call.owner_participant.clone(),
+        },
+    };
+    let invites = route.phone.invites.lock().unwrap().clone();
+    assert_eq!(invites.len(), 1);
+    assert_eq!(route.phone.count(Method::Bye), 0);
+    let outcome = client.session_command(leave.clone()).await.unwrap();
+    let connect_protocol::Outcome::SessionControl(control) = &outcome else {
+        panic!("missing participant-leave result")
+    };
+    assert_eq!(control.action, "participant-leave");
+    assert_eq!(control.session.state, "active");
+    assert_eq!(control.session.topology_revision, revision + 1);
+    let receipt = client
+        .operation_get(&leave.operation_id, conversation_scope(&call.cid))
+        .await
+        .unwrap();
+    assert!(receipt.record_id.is_some());
+    assert_eq!(state_of(&receipt), "completed");
+    assert_eq!(receipt.command_type.as_deref(), Some("session.update"));
+    assert_eq!(
+        receipt.result,
+        Some(serde_json::to_value(&outcome).unwrap())
+    );
+    assert!(
+        route
+            .phone
+            .wait_for(Method::Bye, Duration::from_secs(5))
+            .await
+    );
+    assert_eq!(*route.phone.bye_calls.lock().unwrap(), invites);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let published = host.server().service.journal_change_for_test();
+            if connection_state(&transfer.reader, &call.cid, &phone)
+                .await
+                .is_some_and(|(state, _)| state == "retired")
+            {
+                break;
+            }
+            published.await;
+        }
+    })
+    .await
+    .expect("the exact moved phone connection never retired");
+    let replay = client.session_command(leave.clone()).await.unwrap();
+    assert_eq!(replay, outcome);
+    let again = client
+        .operation_get(&leave.operation_id, conversation_scope(&call.cid))
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(again).unwrap(),
+        serde_json::to_value(receipt).unwrap()
+    );
+    assert_eq!(
+        connection_state(&transfer.reader, &call.cid, REMOTE).await,
+        Some(peer)
+    );
+    assert_eq!(
+        state_of(&transfer.controller.status(&transfer.command).await.unwrap()),
+        "completed"
+    );
+    client.shutdown().await.unwrap();
+    close(call).await;
+    host.finish().await;
+    assert_eq!(*route.phone.invites.lock().unwrap(), invites, "redial");
+    assert_eq!(
+        *route.phone.bye_calls.lock().unwrap(),
+        invites,
+        "second BYE"
+    );
+}
