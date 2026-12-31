@@ -4627,6 +4627,12 @@
       "path": "patches/rvoip/connect-queued-video-adoption.patch",
       "sha256": "2ffd4a0f24c47fc3b8d596d952a15c1a54ae5f722ee44c5ff47ce0d8ce342f94",
       "source": "Defer one queued public receiver packet during exact video adoption with all original deadlines. Check cancellation under the delivery guard and require complete current admission before sending."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-managed-audio-oblique-phase.patch",
+      "sha256": "756c49f0cb978c9b609572c09e1035003523724cc51d277503486b53bf900dcd",
+      "source": "Recognize a consistent opposing periodic phase across a gain step at a guarded mono audio handoff. Preserve delivery provenance, physical clock, sample positions, levels and deadlines."
     }
   ]
 }

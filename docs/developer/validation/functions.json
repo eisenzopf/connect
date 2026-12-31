@@ -7246,7 +7246,7 @@
   }
  },
  "crates/connect-service/src/canonical_media/owner_program.rs": {
-  "sha256": "e06152ca635a513d157afe044a4cebed94db736e7ceb869dd94c7462043d7972",
+  "sha256": "ce00c7c83f238e3858b56101dc7cfe18951ba5ebbd035b407825b1b8a32ff848",
   "sites": {
    "242": [
     [
@@ -7256,26 +7256,26 @@
     ],
     []
    ],
-   "926": [
+   "960": [
     [
-     926,
-     933,
+     960,
+     967,
      "Routes::receiver_generation"
     ],
     []
    ],
-   "935": [
+   "969": [
     [
-     935,
-     982,
+     969,
+     1016,
      "Routes::original_receiver"
     ],
     []
    ],
-   "984": [
+   "1018": [
     [
-     984,
-     1006,
+     1018,
+     1040,
      "Routes::video_binding"
     ],
     []
@@ -7283,7 +7283,7 @@
   }
  },
  "crates/connect-service/src/canonical_media/owner_program/credential.rs": {
-  "sha256": "64106cea1ff45efd525a4ff8c884ee6ac12284e1158fd977b0dcc0be93de5983",
+  "sha256": "10ec7cfc8a944ffa2f8f5e02ced48b8220630424b97dabb251e6690635b8773b",
   "sites": {
    "233": [
     [

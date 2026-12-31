@@ -1,0 +1,127 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/phase_cut.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/phase_cut.rs
+@@ -111,13 +111,34 @@
+     }) else {
+         return false;
+     };
+-    let predicted: [i16; MONO_QUANTUM] =
+-        std::array::from_fn(|i| old[MONO_QUANTUM - period + i % period]);
+-    correlation(&predicted[..MATCH_WINDOW], &new[..MATCH_WINDOW]) <= -0.80
+-        && predicted
+-            .chunks_exact(MATCH_WINDOW)
+-            .zip(new.chunks_exact(MATCH_WINDOW))
+-            .all(|(expected, observed)| correlation(expected, observed) <= -0.70)
++    let aligned = |offset: usize| {
++        // Shift only the comparison template. No media is delayed or replayed.
++        let shifted: [i16; MONO_QUANTUM] = std::array::from_fn(|i| {
++            old[MONO_QUANTUM - period + (i + offset) % period]
++        });
++        std::array::from_fn::<_, 4, _>(|k| {
++            let start = k * MATCH_WINDOW;
++            let end = start + MATCH_WINDOW;
++            correlation(&shifted[start..end], &new[start..end])
++        })
++    };
++    let direct = aligned(0);
++    if direct[0] <= -0.80 && direct.iter().all(|&score| score <= -0.70) {
++        return true;
++    }
++
++    // Independent clocks can meet obliquely. Require opposition throughout
++    // and corroborate the SAME periodic shape and offset over all 20 ms.
++    // One window can straddle a level change but must still match strongly.
++    if direct.iter().any(|&score| score > -0.35) {
++        return false;
++    }
++    let eighth = (period + 4) / 8;
++    [eighth, period - eighth].into_iter().any(|offset| {
++        let scores = aligned(offset);
++        scores.iter().all(|&score| score <= -0.72)
++            && scores.iter().filter(|&&score| score <= -0.95).count() >= 3
++    })
+ }
+ 
+ #[cfg(test)]
+@@ -151,4 +172,46 @@
+         mixed[MATCH_WINDOW..].copy_from_slice(&tone(660.0, MONO_QUANTUM, -1)[MATCH_WINDOW..]);
+         assert!(!opposite_periodic_phase(&old, &mixed));
+     }
+-}
++
++    fn periodic_block(hz: f64, angle: f64, start: usize) -> Vec<i16> {
++        (0..MONO_QUANTUM)
++            .map(|i| {
++                let phase = std::f64::consts::TAU * hz * (start + i) as f64 / 48000.0;
++                (6500.0 * (phase + angle.to_radians()).sin()) as i16
++            })
++            .collect()
++    }
++
++    #[test]
++    fn coherent_oblique_reversal_across_a_gain_step() {
++        // Independent capture clocks can straddle a 4:1 level change.
++        // These are synthetic phase offsets, not reconstructed mixer samples.
++        for hz in [440.0, 750.0, 1000.0] {
++            let old = periodic_block(hz, 0.0, 0);
++            for angle in [124.38, -124.38, 145.94, -145.94] {
++                let mut new = periodic_block(hz, angle, MONO_QUANTUM);
++                for sample in &mut new[320..] {
++                    *sample /= 4;
++                }
++                assert!(opposite_periodic_phase(&old, &new), "{hz} Hz {angle} deg");
++            }
++        }
++    }
++
++    #[test]
++    fn coherent_opposition_requires_one_offset_for_the_whole_successor() {
++        let old = periodic_block(440.0, 0.0, 0);
++        for angle in [0.0, 45.0, -90.0, 90.0, 105.0, -105.0] {
++            let same = periodic_block(440.0, angle, MONO_QUANTUM);
++            assert!(!opposite_periodic_phase(&old, &same));
++        }
++        let other = periodic_block(660.0, 135.0, MONO_QUANTUM);
++        let reverse = periodic_block(440.0, -135.0, MONO_QUANTUM);
++        for tail in [other, reverse, vec![0; MONO_QUANTUM]] {
++            let mut new = periodic_block(440.0, 135.0, MONO_QUANTUM);
++            let last = MONO_QUANTUM - MATCH_WINDOW;
++            new[last..].copy_from_slice(&tail[last..]);
++            assert!(!opposite_periodic_phase(&old, &new));
++        }
++    }
++}
+--- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
+@@ -1329,6 +1329,7 @@
+                     chunk.samples.len(),
+                 );
+                 if index == 0 {
++                    prepared = None;
+                     self.pending.pop_front();
+                 }
+                 continue;
+@@ -1385,6 +1386,7 @@
+                         Some(chunk.packet.frame.timestamp_rtp),
+                         chunk.samples.len(),
+                     );
++                    prepared = None;
+                     self.pending.pop_front();
+                     continue;
+                 }
+--- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/cut_frontier.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/cut_frontier.rs
+@@ -65,6 +65,14 @@
+ 
+     pub(super) fn align_prepared_source_phase(&mut self, proof: &Provenance, index: usize) {
+         let chunk = &mut self.pending[index];
++        // A refusal can fall back to an earlier prepared packet. Never
++        // carry a phase reference across retirement or to a different cut.
++        if !proof.current()
++            || !chunk.packet.custody.0.successor.get()
++                .is_some_and(|owner| std::ptr::eq(owner.as_ref(), proof))
++        {
++            return;
++        }
+         let Some(clock) = chunk
+             .packet
+             .frame
