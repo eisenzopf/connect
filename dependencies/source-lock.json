@@ -4633,6 +4633,12 @@
       "path": "patches/rvoip/connect-managed-audio-oblique-phase.patch",
       "sha256": "438e20d0757822bdd11cdac00006ef1559c56b86550feadb3378bb330234e49e",
       "source": "Fit the tone on both sides of a guarded mono audio handoff and choose the sign that continues it, for any period and beside a level change in either quantum. Preserve delivery provenance, physical clock, sample positions, levels and deadlines."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-managed-audio-sign-choice-controls.patch",
+      "sha256": "69e93fe698791b2055ab03227b59007e80def5299a62135d426b508d424bff72",
+      "source": "Test only. The sign choice of a managed audio cut applies to a packet of its own current cut, prepared or not, and to no other."
     }
   ]
 }

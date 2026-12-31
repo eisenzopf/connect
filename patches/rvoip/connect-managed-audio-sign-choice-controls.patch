@@ -1,0 +1,165 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/cut_frontier.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/cut_frontier.rs
+@@ -117,6 +117,31 @@
+     }
+ }
+ 
++#[cfg(test)]
++impl GuardedAudioMixer {
++    /// Gives the last collected original other samples and the switch it
++    /// belongs to, then runs the real sign choice of `proof` on it.
++    pub(in crate::staged_streams) fn align_for_test(
++        &self,
++        connection: &ConnectionId,
++        own: Option<Arc<Provenance>>,
++        proof: &Provenance,
++        samples: &[i16],
++    ) -> Vec<i16> {
++        let members = self.published.load();
++        let mut member = members.get(connection).unwrap().worker.lock().unwrap();
++        member.collect();
++        let index = member.pending.len().checked_sub(1).expect("one collected original");
++        let chunk = &mut member.pending[index];
++        chunk.samples = samples.iter().copied().collect();
++        if let Some(own) = own {
++            assert!(chunk.packet.custody.0.successor.set(own).is_ok());
++        }
++        member.align_prepared_source_phase(proof, index);
++        member.pending.pop_back().unwrap().samples.into()
++    }
++}
++
+ fn latest_contiguous_original(
+     input: impl IntoIterator<Item = (Instant, u32, bool)>,
+     commit: Instant,
+--- a/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs
+@@ -1248,6 +1248,16 @@
+         )
+     }
+     #[cfg(test)]
++    pub(super) fn align_successor_for_test(
++        &self,
++        connection: &ConnectionId,
++        own: Option<Arc<super::successor_ingress::Provenance>>,
++        proof: &super::successor_ingress::Provenance,
++        samples: &[i16],
++    ) -> Vec<i16> {
++        self.audio.align_for_test(connection, own, proof, samples)
++    }
++    #[cfg(test)]
+     pub(crate) fn observe_audio_tick_for_test(&self, now: Instant, next: Instant) {
+         self.audio.observe_tick_for_test(now, next);
+     }
+--- a/crates/foundation/rvoip-core/src/staged_streams/successor_ingress.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/successor_ingress.rs
+@@ -546,6 +546,48 @@
+             });
+     }
+ }
++#[cfg(test)]
++impl Provenance {
++    /// A committed switch whose predecessor delivery is watched, without the
++    /// warm packet that a real one carries.
++    pub(super) fn watched_for_test(
++        source: &Arc<StreamController>,
++        port: &Arc<Port>,
++        target: (&Arc<StreamController>, &Arc<Port>),
++        watch: Arc<guarded_audio::phase_cut::Watch>,
++        cancellation: CancellationToken,
++    ) -> Arc<Self> {
++        let consumer = |controller: &Arc<StreamController>| {
++            controller.audio_consumer.lock().unwrap().as_ref().and_then(Weak::upgrade).unwrap()
++        };
++        let (from, to) = (consumer(source), consumer(target.0));
++        Arc::new(Self {
++            controller: Arc::downgrade(source),
++            port: Arc::downgrade(port),
++            credential: source.credential_snapshot(),
++            scene: source.current_scene_stamp().unwrap(),
++            consumer: from.stamp(),
++            programme: from.subscriptions.stamp(),
++            ticket: port.ticket(TicketSide::Ingress),
++            targets: vec![Target {
++                controller: Arc::downgrade(target.0),
++                port: Arc::downgrade(target.1),
++                consumer: to.stamp(),
++                programme: to.subscriptions.stamp(),
++                ticket: target.1.ticket(TicketSide::Egress),
++            }],
++            warm: None,
++            phase_watch: Some(watch),
++            #[cfg(feature="test-support")]
++            observation: Arc::new(SuccessorObservation::default()),
++            committed_at: Instant::now(),
++            armed_at: Instant::now(),
++            deadline: tokio::time::Instant::now() + Duration::from_secs(5),
++            cancellation,
++        })
++    }
++}
++
+ impl Provenance {
+     pub(super) fn committed_at(&self) -> Instant {
+         self.committed_at
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer/lookahead.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer/lookahead.rs
+@@ -29,6 +29,58 @@
+     assert!(!watch.observed_for_test(&s.port(0).0));
+ }
+ 
++/// The sign choice of a switch reaches only its own successor's packets, and
++/// only while the switch is current. The packet need not be the prepared one:
++/// that one can expire before its first output.
++#[tokio::test]
++async fn sign_choice_applies_only_to_a_packet_of_its_own_current_switch() {
++    use crate::staged_streams::{
++        guarded_audio::phase_cut::{Reference, Watch},
++        successor_ingress::Provenance,
++    };
++    let tone = |from: i32, sign: i16| -> Vec<i16> {
++        (from..from + 960)
++            .map(|i| {
++                let angle = std::f64::consts::TAU * 440.0 * f64::from(i) / 48000.0;
++                sign * (3000.0 * angle.sin()) as i16
++            })
++            .collect()
++    };
++    let (new, reversed) = (tone(0, -1), tone(0, 1));
++    for (case, own, cancelled, expected) in [
++        ("its own packet", Some(true), false, &reversed),
++        ("a packet of another switch", Some(false), false, &new),
++        ("a packet of no switch", None, false, &new),
++        ("a switch that ended", Some(true), true, &new),
++    ] {
++        let s = Scene::new(&four()[..2], 48000).await;
++        s.bind(0, true).await;
++        s.bind(1, false).await;
++        let (from, to) = (s.port(0), s.port(1));
++        let switch = |cancellation| {
++            let watch = Arc::new(Watch::new(
++                s.controllers[0].connection.clone(),
++                s.controllers[1].connection.clone(),
++            ));
++            Reference::capture(&watch, &tone(-960, 1)).unwrap().delivered(&to.0);
++            Provenance::watched_for_test(
++                &s.controllers[0], &from.0, (&s.controllers[1], &to.0), watch, cancellation,
++            )
++        };
++        let cancellation = CancellationToken::new();
++        let (proof, other) = (switch(cancellation.clone()), switch(CancellationToken::new()));
++        let own = own.map(|same| if same { proof.clone() } else { other });
++        s.publish_clocked_ms(0, 1800, 160, 20, Some(source_clock(7, 8000, 160, 0, Arc::new(AtomicBool::new(true)))));
++        if cancelled {
++            cancellation.cancel();
++        }
++        let heard = s.mixer.align_successor_for_test(
++            &s.controllers[0].connection, own, &proof, &new,
++        );
++        assert_eq!(&heard, expected, "{case}");
++    }
++}
++
+ struct OriginalSpanEpoch(AtomicBool);
+ 
+ impl PacketEpoch for OriginalSpanEpoch {
