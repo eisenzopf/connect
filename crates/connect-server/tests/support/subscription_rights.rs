@@ -16,14 +16,23 @@ fn live() -> rvoip_uctp::v2::payloads::ConversationSubscribe {
     }
 }
 
-/// Everything the subscriber is still sent within `wait`, as text.
+/// Every frame the server pushed within `wait`, as kind and text. A read that
+/// is given up ends the connection, and a dead one shows nothing for ever. So
+/// this reads up to the answer to a keepalive sent afterwards.
 async fn pushed(subscriber: &mut CanonicalClient, wait: Duration) -> Vec<(String, String)> {
-    let until = tokio::time::Instant::now() + wait;
+    tokio::time::sleep(wait).await;
+    let keepalive = subscriber.keepalive().await.unwrap();
     let mut frames = vec![];
-    while let Ok(Ok(frame)) = tokio::time::timeout_at(until, subscriber.receive()).await {
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(5), subscriber.receive())
+            .await
+            .expect("the keepalive is answered")
+            .unwrap();
+        if frame.original()["in_reply_to"] == keepalive {
+            return frames;
+        }
         frames.push((frame.kind().to_owned(), frame.original().to_string()));
     }
-    frames
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -81,7 +90,12 @@ async fn a_revoked_credential_ends_its_live_subscription_at_once() {
         )
         .await
         .unwrap();
-    let rest = pushed(&mut subscriber, Duration::from_millis(500)).await;
+    // Its connection ends, so this reads until there is no more to read.
+    let mut rest = vec![];
+    let until = tokio::time::Instant::now() + Duration::from_millis(500);
+    while let Ok(Ok(frame)) = tokio::time::timeout_at(until, subscriber.receive()).await {
+        rest.push((frame.kind().to_owned(), frame.original().to_string()));
+    }
     assert!(
         rest.iter()
             .all(|(kind, _)| matches!(kind.as_str(), "identity.assurance-changed" | "auth.bye")),
