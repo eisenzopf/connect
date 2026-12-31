@@ -2056,7 +2056,7 @@ async fn native_stream_audio_case(recording_failure: bool) {
     }
     if recording_failure {
         let c = rusqlite::Connection::open(&f.config.database).unwrap();
-        c.execute_batch("CREATE TRIGGER isolated_stream_recording_failure BEFORE INSERT ON journal WHEN json_extract(NEW.data_json,'$.operation_id')='select-remote' AND json_extract(NEW.data_json,'$.state') IN ('committing','completed') BEGIN SELECT RAISE(ABORT,'isolated known outcome recording failure'); END;").unwrap();
+        refuse_fact(&c, "isolated_stream_recording_failure", "select-remote", "$.change.Device.Result");
     }
     let callback = stream_control_state(
         &mut target,
@@ -2548,6 +2548,44 @@ async fn native_operation_changed(
     }
 }
 
+/// Facts of one command in today's journal: the accepted command, issues
+/// to the device and results.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct CommandFacts {
+    pub(crate) accepted: u64,
+    pub(crate) issued: u64,
+    pub(crate) results: u64,
+}
+pub(crate) fn command_facts(c: &rusqlite::Connection, operation: &str) -> CommandFacts {
+    let count = |path: &str| {
+        c.query_row(
+            "SELECT COUNT(*) FROM durable_journal_facts AS fact
+             WHERE (fact.mutation_id=?1
+                OR EXISTS(SELECT 1 FROM durable_journal_facts AS original
+                          WHERE original.seq=fact.original_seq AND original.mutation_id=?1))
+               AND json_extract(CAST(fact.body AS TEXT),?2) IS NOT NULL",
+            [operation, path],
+            |r| r.get::<_, u64>(0),
+        )
+        .unwrap()
+    };
+    CommandFacts {
+        accepted: count("$.change.Device.Accept"),
+        issued: count("$.change.Issue"),
+        results: count("$.change.Device.Result"),
+    }
+}
+/// Refuse the save of one kind of fact of one command.
+pub(crate) fn refuse_fact(c: &rusqlite::Connection, trigger: &str, operation: &str, path: &str) {
+    c.execute_batch(&format!(
+        "CREATE TRIGGER {trigger} BEFORE INSERT ON durable_journal_facts
+         WHEN json_extract(CAST(NEW.body AS TEXT),'{path}') IS NOT NULL
+           AND EXISTS(SELECT 1 FROM durable_journal_facts AS original
+                      WHERE original.seq=NEW.original_seq AND original.mutation_id='{operation}')
+         BEGIN SELECT RAISE(ABORT,'controlled storage failure'); END;"
+    ))
+    .unwrap();
+}
 pub(super) async fn wait_native_operation(f: &Fixture, credential: &str, cid: &str, id: &str) {
     use rvoip_uctp::v2::payloads::OperationState;
     let until = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -3385,14 +3423,14 @@ async fn live_video_upgrade_and_connection_end(recording_failure: bool) {
     wait_slots(&f, 4).await;
     drop(foreign);
     if recording_failure {
-        rusqlite::Connection::open(&f.config.database).unwrap().execute_batch("CREATE TRIGGER isolated_end_recording_failure BEFORE INSERT ON journal WHEN json_extract(NEW.data_json,'$.operation_id')='end-target-video' AND json_extract(NEW.data_json,'$.state') IN ('committing','completed') BEGIN SELECT RAISE(ABORT,'isolated captured end recording failure'); END;").unwrap();
+        refuse_fact(&rusqlite::Connection::open(&f.config.database).unwrap(), "isolated_end_recording_failure", "end-target-video", "$.change.Device.Result");
         end_native_connection(
             &mut clients[1],
             &cid,
             "upgrade-target-video",
             "end-target-video",
             None,
-            "preparing",
+            "committing",
         )
         .await;
         wait_slots(&f, 3).await;

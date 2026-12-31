@@ -149,7 +149,7 @@ async fn exercise(recording_failure: bool) {
         let before = target.native_negotiation().unwrap().unwrap();
         let db = rusqlite::Connection::open(&f.config.database).unwrap();
         if recording_failure {
-            db.execute_batch("CREATE TRIGGER isolated_selection_record_failure BEFORE INSERT ON journal WHEN json_extract(NEW.data_json,'$.operation_id')='selection-start' AND json_extract(NEW.data_json,'$.state')='completed' BEGIN SELECT RAISE(ABORT,'isolated SDK selection recording failure'); END;").unwrap();
+            crate::canonical_native_connections::refuse_fact(&db, "isolated_selection_record_failure", "selection-start", "$.change.Device.Result");
         }
         let original = target
             .subscribe(selectors(), revision(1), mutation("selection-start"))

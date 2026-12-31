@@ -524,7 +524,7 @@ async fn production_native_data_preflight_and_pending_replay_cannot_borrow_anoth
         ..
     } = setup(false).await;
     let c = rusqlite::Connection::open(&f.config.database).unwrap();
-    c.execute_batch("CREATE TRIGGER data_begin_fault BEFORE INSERT ON journal WHEN json_extract(NEW.data_json,'$.operation_id')='pending-data' AND json_extract(NEW.data_json,'$.state')='preparing' BEGIN SELECT RAISE(ABORT,'controlled begin failure'); END;").unwrap();
+    refuse_fact(&c, "data_begin_fault", "pending-data", "$.change.Issue");
     rejected(
         &mut source,
         &cid,

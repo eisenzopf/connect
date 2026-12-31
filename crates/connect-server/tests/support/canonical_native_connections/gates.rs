@@ -11,16 +11,51 @@ fn scope(cid: &str, operation: &str, revision: u64) -> CommandScope {
         expected_revision: Some(revision),
     }
 }
-fn readiness(f: &Fixture) -> Value {
-    let text: String = rusqlite::Connection::open(&f.config.database)
-        .unwrap()
+/// What is on record for the target's connection: its stream revision as a
+/// member reads it, and the result of the last control that succeeded, from
+/// today's journal.
+async fn readiness(f: &Fixture, cid: &str) -> Value {
+    let mut http = CanonicalHttpClient::open(canonical_http_config(f))
+        .await
+        .unwrap();
+    let page = http
+        .conversation_snapshot(cid, serde_json::from_value(json!({})).unwrap())
+        .await
+        .unwrap();
+    let connection = page
+        .items
+        .iter()
+        .find(|item| item["kind"] == "connection" && item["data"]["connection_id"] == "codec-target")
+        .unwrap()["data"]
+        .clone();
+    let c = rusqlite::Connection::open_with_flags(
+        &f.config.database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let last: Option<String> = c
         .query_row(
-            "SELECT readiness_json FROM connections WHERE id='codec-target'",
+            "SELECT json_extract(CAST(fact.body AS TEXT),'$.change.Device.Result.payload')
+             FROM durable_journal_facts AS fact
+             JOIN durable_journal_facts AS original ON original.seq=fact.original_seq
+             WHERE json_extract(CAST(fact.body AS TEXT),'$.change.Device.Result.state')='Succeeded'
+               AND json_extract(CAST(original.body AS TEXT),'$.change.Device.Accept.seed.connection')='codec-target'
+             ORDER BY fact.seq DESC LIMIT 1",
             [],
             |r| r.get(0),
         )
-        .unwrap();
-    serde_json::from_str(&text).unwrap()
+        .ok()
+        .flatten();
+    // The journal keeps the result as the bytes of its JSON text.
+    let last_gate = last.map(|text| {
+        let bytes: Vec<u8> = serde_json::from_str(&text).unwrap();
+        serde_json::from_slice::<Value>(&bytes).unwrap()
+    });
+    json!({
+        "stream_revision": connection["stream_revision"],
+        "participant_id": connection["participant_id"],
+        "last_gate": last_gate,
+    })
 }
 async fn command(
     s: &mut Running,
@@ -96,7 +131,7 @@ async fn changed(s: &mut Running, operation: &str, revision: u64, input: Value) 
             .connections,
         2
     );
-    assert_eq!(readiness(&s.f)["last_gate"], *result);
+    assert_eq!(readiness(&s.f, &s.cid).await["last_gate"], *result);
     response
 }
 async fn audible(s: &mut Running, source_index: usize, sequence: u32) {
@@ -238,7 +273,7 @@ async fn production_native_mute_survives_codec_replacement_and_old_receipt_canno
         command(&mut s, "gate-codec-mute", 2, input, "completed").await,
         original
     );
-    assert_eq!(readiness(&s.f)["last_gate"], unmuted["result"]);
+    assert_eq!(readiness(&s.f, &s.cid).await["last_gate"], unmuted["result"]);
     {
         let (source, target) = s.clients.split_at_mut(1);
         codecs::decoded_audio(&target[0], &mut source[0], s.th, 8, s.sh, 0, 30800).await;
@@ -279,15 +314,7 @@ async fn normal(algorithm: &str) {
     assert_eq!(foreign.receive_control().await.unwrap().kind(), "error");
     foreign.close();
     let c = rusqlite::Connection::open(&s.f.config.database).unwrap();
-    assert_eq!(
-        c.query_row(
-            "SELECT COUNT(*) FROM operations WHERE operation_id='gate-foreign'",
-            [],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
-        0
-    );
+    assert_eq!(command_facts(&c, "gate-foreign").accepted, 0);
     changed(
         &mut s,
         "gate-unmute",
@@ -299,7 +326,7 @@ async fn normal(algorithm: &str) {
         command(&mut s, "gate-mute", 2, mute.clone(), "completed").await,
         original
     );
-    assert_eq!(readiness(&s.f)["stream_revision"], 4);
+    assert_eq!(readiness(&s.f, &s.cid).await["stream_revision"], 4);
     audible(&mut s, 1, 10800).await;
     changed(&mut s, "gate-hold-receive", 4, json!({"action":"hold"})).await;
     silent(&mut s, 1, 11000).await;
@@ -358,7 +385,7 @@ async fn normal(algorithm: &str) {
         ),
     ] {
         command(&mut s, operation, revision, input, "failed").await;
-        assert_eq!(c.query_row("SELECT COUNT(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id=?1", [operation], |r| r.get::<_,u64>(0)).unwrap(), 0);
+        assert_eq!(command_facts(&c, operation).issued, 0, "{operation}");
     }
     let mut http = CanonicalHttpClient::open(canonical_http_config(&s.f))
         .await
@@ -388,19 +415,16 @@ async fn production_native_gate_captured_receipt_recovers_after_storage_failure_
     audible(&mut s, 0, 20000).await;
     audible(&mut s, 1, 20200).await;
     let c = rusqlite::Connection::open(&s.f.config.database).unwrap();
-    c.execute_batch("CREATE TRIGGER controlled_gate_recovery BEFORE INSERT ON journal WHEN json_extract(NEW.data_json,'$.operation_id')='gate-recover' AND json_extract(NEW.data_json,'$.state')='completed' BEGIN SELECT RAISE(ABORT,'controlled gate receipt failure'); END;").unwrap();
+    refuse_fact(&c, "controlled_gate_recovery", "gate-recover", "$.change.Device.Result");
     let input = json!({"action":"mute","streams":["codec-monitor"]});
-    command(&mut s, "gate-recover", 2, input.clone(), "preparing").await;
-    assert_eq!(readiness(&s.f)["stream_revision"], 2);
+    command(&mut s, "gate-recover", 2, input.clone(), "committing").await;
+    assert_eq!(readiness(&s.f, &s.cid).await["stream_revision"], 2);
     silent(&mut s, 1, 20400).await;
     audible(&mut s, 0, 20600).await;
-    let pid: String = c
-        .query_row(
-            "SELECT participant_id FROM connections WHERE id='codec-target'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let pid = readiness(&s.f, &s.cid).await["participant_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     tokio::time::timeout(
         Duration::from_secs(2),
         s.clients[1].session_command(Request {
@@ -446,8 +470,8 @@ async fn production_native_gate_captured_receipt_recovers_after_storage_failure_
         )
         .unwrap());
     assert_eq!(original["result"]["stream_revision"], 3);
-    assert_eq!(readiness(&s.f)["last_gate"], original["result"]);
-    assert_eq!(c.query_row("SELECT COUNT(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id='gate-recover'", [], |r| r.get::<_,u64>(0)).unwrap(), 1);
+    assert_eq!(readiness(&s.f, &s.cid).await["last_gate"], original["result"]);
+    assert_eq!(command_facts(&c, "gate-recover").issued, 1);
     changed(
         &mut s,
         "gate-recovery-unmute",

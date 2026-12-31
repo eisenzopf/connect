@@ -215,13 +215,13 @@ async fn production_native_quality_captured_result_recovers_journal_failure_with
 ) {
     let mut s = codecs::setup().await;
     let c = rusqlite::Connection::open(&s.f.config.database).unwrap();
-    c.execute_batch("CREATE TRIGGER controlled_quality_record_failure BEFORE INSERT ON journal WHEN json_extract(NEW.data_json,'$.operation_id')='quality-recover' AND json_extract(NEW.data_json,'$.state')='completed' BEGIN SELECT RAISE(ABORT,'controlled quality recording failure'); END;").unwrap();
+    refuse_fact(&c, "controlled_quality_record_failure", "quality-recover", "$.change.Device.Result");
     let command = scope(&s.cid, "quality-recover", 2);
     let pending = s.clients[1]
         .configure_native_quality(command.clone(), 800)
         .await
         .unwrap();
-    assert_eq!(pending.state, OperationState::Preparing);
+    assert_eq!(pending.state, OperationState::Committing);
     let after = chrono::Utc::now();
     assert_audio_reaches_other_participant(&mut s.clients, s.sh, &[s.th], 82000).await;
     sample(&mut s.clients[1], &s.cid, after, 800, "EdDSA").await;

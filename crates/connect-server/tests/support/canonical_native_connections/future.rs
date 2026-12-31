@@ -149,8 +149,14 @@ async fn future_camera(recording_failure: bool, all_streams: bool, algorithm: &s
             .is_none());
         }
         let c = rusqlite::Connection::open(&f.config.database).unwrap();
-        let effects: u64 = c.query_row("SELECT COUNT(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id IN ('select-no-source','select-no-participant','select-unsupported-screen')", [], |r| r.get(0)).unwrap();
-        assert_eq!(effects, 0);
+        // A refused selection reaches no device.
+        for refused in [
+            "select-no-source",
+            "select-no-participant",
+            "select-unsupported-screen",
+        ] {
+            assert_eq!(command_facts(&c, refused).issued, 0, "{refused}");
+        }
         assert_audio_is_silent_after_unsubscribe(&mut clients, sh, th).await;
     }
     if !all_streams {
@@ -221,20 +227,16 @@ async fn future_camera(recording_failure: bool, all_streams: bool, algorithm: &s
     answer(&mut clients[1], &offer, true).await;
     assert_eq!(clients[1].receive_control().await.unwrap().kind(), "error");
     let c = rusqlite::Connection::open(&f.config.database).unwrap();
-    let state: String = c
-        .query_row(
-            "SELECT state FROM operations WHERE operation_id=?1",
-            [&operation],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(state, "preparing");
+    assert_eq!(
+        journal_status(&mut clients[1], &cid, &operation).await["state"],
+        "preparing"
+    );
     assert_audio_reaches_other_participant(&mut clients, sh, &[th], 28200).await;
     if recording_failure {
         assert!(operation
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_'));
-        c.execute_batch(&format!("CREATE TRIGGER controlled_future_record_failure BEFORE INSERT ON journal WHEN json_extract(NEW.data_json,'$.operation_id')='{operation}' AND json_extract(NEW.data_json,'$.state')='completed' BEGIN SELECT RAISE(ABORT,'controlled captured reconciliation recording failure'); END;")).unwrap();
+        refuse_fact(&c, "controlled_future_record_failure", &operation, "$.change.Device.Result");
     }
     answer(&mut clients[1], &offer, false).await;
     assert_vp8_routes(&publisher, &mut clients[1], camera_handle, vh).await;
@@ -276,24 +278,15 @@ async fn future_camera(recording_failure: bool, all_streams: bool, algorithm: &s
         assert_vp8_routes_from(&publisher, &mut clients[1], camera_handle, vh, 200).await;
     }
     if recording_failure {
-        let state: String = c
-            .query_row(
-                "SELECT state FROM operations WHERE operation_id=?1",
-                [&operation],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(state, "preparing");
+        // The device has applied the route; only its saved result lacks.
+        assert_eq!(
+            journal_status(&mut clients[1], &cid, &operation).await["state"],
+            "committing"
+        );
         assert_audio_reaches_other_participant(&mut clients, sh, &[th], 28400).await;
         // This public writer needs current Conversation authority. It would
         // stall if the automatic receipt retry retained its old grant readers.
-        let revision = c
-            .query_row(
-                "SELECT topology_revision FROM sessions WHERE id='native-session'",
-                [],
-                |r| r.get::<_, u64>(0),
-            )
-            .unwrap();
+        let revision = codecs::topology_revision(&f, &cid).await;
         tokio::time::timeout(
             Duration::from_secs(2),
             clients[1].session_command(Request {
@@ -316,6 +309,34 @@ async fn future_camera(recording_failure: bool, all_streams: bool, algorithm: &s
         .unwrap();
         c.execute_batch("DROP TRIGGER controlled_future_record_failure")
             .unwrap();
+        // The waiting result is saved with the next successful save; no
+        // timer retries it. Any saved command will do.
+        let mut permission = Scope::collaboration(vec!["*".into()]);
+        permission.operations.push("operation.cancel".into());
+        let key = f
+            .server
+            .store
+            .issue(
+                &f.client.identity_id,
+                permission,
+                chrono::Utc::now().timestamp() + 600,
+            )
+            .unwrap();
+        let mut config = canonical_http_config(&f);
+        config.credential = key.token;
+        CanonicalHttpClient::open(config)
+            .await
+            .unwrap()
+            .request(
+                super::payload("operation.cancel", json!({"operation_id":operation})),
+                CommandScope {
+                    conversation_id: Some(cid.clone()),
+                    operation_id: Some("saved-after-future-recording".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
     }
     wait_native_operation(&f, &f.client.credential, &cid, &operation).await;
     let completed = journal_status(&mut clients[1], &cid, &operation).await;
@@ -329,10 +350,13 @@ async fn future_camera(recording_failure: bool, all_streams: bool, algorithm: &s
         completed["result"]["subscription_record_id"],
         preparing["subscription_record_id"]
     );
-    let (effects,revision):(u64,u64)=c.query_row("SELECT (SELECT COUNT(*) FROM operation_effects e WHERE e.operation_record_id=o.record_id),json_extract(o.result_json,'$.stream_revision') FROM operations o WHERE o.operation_id=?1",[&operation],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-    assert_eq!(effects, 1);
-    assert_eq!(revision, expected + 1);
-    let before:u64=c.query_row("SELECT COALESCE(MAX(rowid),0) FROM operations WHERE command_type='stream.reconcile' AND connection_id='future-target'",[],|r|r.get(0)).unwrap();
+    assert_eq!(command_facts(&c, &operation).issued, 1);
+    assert_eq!(completed["result"]["stream_revision"], expected + 1);
+    let before: u64 = c
+        .query_row("SELECT COALESCE(MAX(seq),0) FROM durable_journal_facts", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
     publisher.close();
     wait_slots(&f, 2).await;
     // Core retires the original publisher and reconciles the pinned intent.
@@ -340,7 +364,18 @@ async fn future_camera(recording_failure: bool, all_streams: bool, algorithm: &s
     // physical parameters means no unnecessary reoffer on source EOF.
     let end = tokio::time::Instant::now() + Duration::from_secs(4);
     loop {
-        let observed:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM operations WHERE rowid>?1 AND command_type='stream.reconcile' AND connection_id='future-target' AND state='completed' AND json_extract(result_json,'$.resources_changed')=0)",[before],|r|r.get(0)).unwrap();
+        // Today's journal records the retirement itself; a route that
+        // needs no new parameters is no command of its own.
+        let observed: bool = c
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM durable_journal_facts
+                 WHERE seq>?1 AND subject_kind=13
+                   AND instr(CAST(body AS TEXT),'connection_retired')>0
+                   AND instr(CAST(body AS TEXT),'future-camera')>0)",
+                [before],
+                |r| r.get(0),
+            )
+            .unwrap();
         if observed {
             break;
         }
@@ -350,6 +385,17 @@ async fn future_camera(recording_failure: bool, all_streams: bool, algorithm: &s
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    // No device was asked for new parameters on the source's end.
+    assert_eq!(
+        c.query_row(
+            "SELECT COUNT(*) FROM durable_journal_facts
+             WHERE seq>?1 AND json_extract(CAST(body AS TEXT),'$.change.Issue') IS NOT NULL",
+            [before],
+            |r| r.get::<_, u64>(0),
+        )
+        .unwrap(),
+        0
+    );
     assert_eq!(
         f.server
             .service

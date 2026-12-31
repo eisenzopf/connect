@@ -31,7 +31,7 @@ pub(super) async fn replace(
         .stream_local_id;
     let untouched = video.refresh(options()).await.unwrap();
     let db = rusqlite::Connection::open(&f.config.database).unwrap();
-    db.execute_batch("CREATE TRIGGER isolated_sdk_codec_record_failure BEFORE INSERT ON journal WHEN json_extract(NEW.data_json,'$.operation_id')='sdk-media-codec-pcma' AND json_extract(NEW.data_json,'$.state')='completed' BEGIN SELECT RAISE(ABORT,'isolated SDK codec recording failure'); END;").unwrap();
+    crate::canonical_native_connections::refuse_fact(&db, "isolated_sdk_codec_record_failure", "sdk-media-codec-pcma", "$.change.Device.Result");
     let operation = connection
         .update(
             input(audio),
