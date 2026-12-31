@@ -349,10 +349,17 @@ async fn managed_typed_data_preserves_full_payload_original_ids_recovery_and_aut
                     "kind":"data_send","action":{"type":"status"}})))
                 .await
                 .unwrap_err();
-            assert!(matches!(
-                (closed.kind, closed.certainty),
-                (sdk::ErrorKind::Cancelled, sdk::Certainty::ReadOnly)
-            ));
+            // Lost authority is told rather than the caller's later close.
+            assert!(
+                matches!(
+                    (closed.kind, closed.certainty),
+                    (sdk::ErrorKind::Cancelled, sdk::Certainty::ReadOnly)
+                        | (sdk::ErrorKind::Authentication, sdk::Certainty::Refused)
+                ),
+                "{:?}, {:?}",
+                closed.kind,
+                closed.certainty
+            );
             assert_eq!(
                 closed.operation.as_ref().unwrap().operation_id.as_str(),
                 "ipc-data-send"

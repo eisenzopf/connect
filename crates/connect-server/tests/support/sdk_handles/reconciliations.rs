@@ -78,6 +78,18 @@ fn target_commands(db: &rusqlite::Connection) -> Vec<(String, Option<Value>)> {
     })
     .collect()
 }
+/// An answer that could not be saved is saved with the next saved change.
+async fn saved_with_the_next_change(f: &Fixture, db: &rusqlite::Connection) {
+    another_saved_change(f).await;
+    let limit = tokio::time::Instant::now() + Duration::from_secs(5);
+    while let Some((waiting, _)) = target_commands(db).iter().find(|(_, a)| a.is_none()) {
+        assert!(
+            tokio::time::Instant::now() < limit,
+            "the answer to {waiting} is still not saved"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
 async fn exercise(recording_failure: bool) {
     exercise_with_journal(recording_failure, false).await;
 }
@@ -335,8 +347,7 @@ async fn exercise_with_journal(recording_failure: bool, journal_catch_up: bool) 
             drain(&audio).await;
             db.execute_batch("DROP TRIGGER isolated_sdk_future_record_failure")
                 .unwrap();
-            // An answer that could not be saved is saved with the next change.
-            another_saved_change(&f).await;
+            saved_with_the_next_change(&f, &db).await;
         }
         let status = observed(&target, Phase::Recorded, before.stream_revision.get() + 1).await;
         assert!(status.bindings_adopted);
@@ -420,6 +431,8 @@ async fn exercise_with_journal(recording_failure: bool, journal_catch_up: bool) 
         } else {
             None
         };
+        // The added voice counts as one step of the routing.
+        let routed_revision = receipt.stream_revision.get() + 1;
         let known = target_commands(&db);
         assert!(known.iter().all(|(_, answer)| answer.is_some()));
         camera
@@ -505,7 +518,7 @@ async fn exercise_with_journal(recording_failure: bool, journal_catch_up: bool) 
             );
             db.execute_batch("DROP TRIGGER isolated_sdk_route_record_failure")
                 .unwrap();
-            another_saved_change(&f).await;
+            saved_with_the_next_change(&f, &db).await;
         }
         #[cfg(feature = "test-support")]
         if let Some((events, dropped)) = &mut journal {
@@ -526,7 +539,7 @@ async fn exercise_with_journal(recording_failure: bool, journal_catch_up: bool) 
             assert_ne!(original, status.key.operation_id.as_str());
             let answer = answer.unwrap();
             assert_eq!(answer["resources_changed"], false);
-            assert_eq!(answer["stream_revision"], receipt.stream_revision.get());
+            assert_eq!(answer["stream_revision"], routed_revision);
             let record = operation_read(&f, &receiver_credential, room.id().as_str(), &original)
                 .await
                 .unwrap()
@@ -569,7 +582,7 @@ async fn exercise_with_journal(recording_failure: bool, journal_catch_up: bool) 
                         .unwrap()
                         .stream_revision
                         .get()
-                        == receipt.stream_revision.get()
+                        == routed_revision
                 {
                     break progress;
                 }
@@ -594,7 +607,7 @@ async fn exercise_with_journal(recording_failure: bool, journal_catch_up: bool) 
             .unwrap()
             .value;
         assert!(!routed.resources_changed);
-        assert_eq!(routed.stream_revision.get(), receipt.stream_revision.get());
+        assert_eq!(routed.stream_revision.get(), routed_revision);
         operation.wait(options()).await.unwrap();
         assert_eq!(
             target

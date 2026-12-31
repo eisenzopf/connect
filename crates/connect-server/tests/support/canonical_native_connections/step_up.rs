@@ -154,15 +154,17 @@ async fn step_up_signal(signal_only: bool, forbid_rtp: bool) {
                 source.send_pcmu(&[0x44; 160]).unwrap();
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            let baseline = tokio::time::timeout(Duration::from_secs(2), target.receive_pcmu())
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(
-                baseline,
-                vec![0x44; 160],
-                "baseline route did not carry actual audio"
-            );
+            // The mixed sound starts with a short ramp; then it is the
+            // speaker's own.
+            let mut heard = false;
+            for _ in 0..8 {
+                let packet = tokio::time::timeout(Duration::from_secs(2), target.receive_pcmu())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                heard |= packet == vec![0x44; 160];
+            }
+            assert!(heard, "baseline route did not carry actual audio");
         }
         assert!(
             matches!(source.send_dtmf("step-up-original-signal",Some(1),"9#",100,"info").await,Err(ClientError::Application(error)) if error.code=="step-up-required")

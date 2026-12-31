@@ -206,8 +206,10 @@ async fn scenario(withdraw_video: bool) {
                 "no second preparation/offer after refusal"
             );
             assert_eq!(frame.original()["in_reply_to"], request);
-            if frame.kind() == "error" {
-                break;
+            match frame.kind() {
+                "error" => break,
+                "ack" => continue,
+                _ => {}
             }
             assert_eq!(frame.kind(), "operation.updated");
             assert_ne!(frame.original()["payload"]["state"], "completed");
