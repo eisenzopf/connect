@@ -21,8 +21,9 @@ async fn production_native_data_observer_scope_failure_stops_known_move_without_
     .await;
 }
 
-/// A device that took over a call sends a message on its own data stream,
-/// as the device before it could.
+/// A move hands over sound and picture. The new device opens its data stream
+/// itself and both people choose the other's stream again. Then messages go
+/// both ways, and somebody who only listens sends none, moved or not.
 #[tokio::test]
 async fn production_native_data_of_a_moved_device_is_sent() {
     exercise_replacement_with_av_control(
@@ -41,6 +42,8 @@ async fn production_native_data_of_a_moved_device_is_sent() {
     .await;
 }
 
+const READER: &str = "moved-data-reader";
+
 /// See [`production_native_data_of_a_moved_device_is_sent`].
 pub(in super::super) async fn after_move(
     f: &Fixture,
@@ -48,80 +51,168 @@ pub(in super::super) async fn after_move(
     cid: &str,
     candidate: &str,
 ) {
-    let to = peers[0].participant.clone();
-    let scope = CommandScope {
+    let stayed = peers[0].participant.clone();
+    let moved = peers[2].participant.clone();
+    let from_moved = [candidate, "replacement-data", stayed.as_str()];
+    let from_stayed = [READER, READER, moved.as_str()];
+    // The person who stayed opens a data stream of their own.
+    negotiate_media(
+        &mut peers[0].client,
+        cid,
+        "moved-data-reader-offer",
+        READER,
+        json!([{"id":READER,"kind":"data","direction":"sendrecv","codec_preferences":["json"]}]),
+        capabilities(),
+    )
+    .await;
+    // The three controls the contract leaves to the devices.
+    let controls = [
+        (
+            2,
+            candidate,
+            "moved-opens-data",
+            "connection.update",
+            json!({"action":"unmute","streams":["replacement-data"]}),
+        ),
+        (
+            2,
+            candidate,
+            "moved-selects-data",
+            "stream.subscribe",
+            json!({"subscriptions":[{"strm_id":READER}]}),
+        ),
+        (
+            0,
+            READER,
+            "stayed-selects-data",
+            "stream.subscribe",
+            json!({"subscriptions":[{"strm_id":"replacement-data"}]}),
+        ),
+    ];
+    for (peer, connection, operation, kind, input) in controls {
+        let revision = stream_revision(f, connection);
+        let client = &mut peers[peer].client;
+        stream_control(client, cid, connection, operation, revision, kind, input).await;
+    }
+    delivered(peers, (2, 0), cid, from_moved, "first").await;
+    delivered(peers, (2, 0), cid, from_moved, "second").await;
+    delivered(peers, (0, 2), cid, from_stayed, "back").await;
+    // The replaced device claims the stream on its old connection. The
+    // message is never taken: an error, or an ended connection.
+    let old = ["codec-target", "replacement-data", stayed.as_str()];
+    if let Some(answer) = send(&mut peers[1].client, cid, old, "old").await {
+        assert_eq!(answer.kind(), "error", "{:?}", answer.original());
+    }
+    // A listener on the moved device: refused, and still reads the other.
+    listens(f, peers, cid, &moved).await;
+    refused(&mut peers[2].client, cid, from_moved, "moved-listener").await;
+    delivered(peers, (0, 2), cid, from_stayed, "to-listener").await;
+    // The same for somebody who never moved.
+    listens(f, peers, cid, &stayed).await;
+    refused(&mut peers[0].client, cid, from_stayed, "listener").await;
+    // Nothing arrives twice, and nothing refused arrives at all.
+    for peer in [0, 2] {
+        let client = &mut peers[peer].client;
+        while let Ok(frame) =
+            tokio::time::timeout(Duration::from_millis(500), client.receive_control()).await
+        {
+            let frame = frame.unwrap();
+            assert!(!is_message(&frame), "{:?}", frame.original());
+        }
+    }
+}
+
+fn is_message(frame: &Envelope) -> bool {
+    frame.kind() == "message.send" || !frame.original()["payload"]["body"].is_null()
+}
+
+fn body(name: &str) -> String {
+    json!({"message":name}).to_string()
+}
+
+/// The answer to one request, read up to its closing `ack` so that no later
+/// reader meets it. An error has none. `None` when the connection has ended.
+async fn reply(client: &mut CanonicalClient, request: &str) -> Option<Envelope> {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut answer = None;
+        loop {
+            let frame = client.receive_control().await.ok()?;
+            if frame.original()["in_reply_to"] != request {
+                continue;
+            }
+            match frame.kind() {
+                "ack" => return answer,
+                "error" => return Some(frame),
+                _ => answer = Some(frame),
+            }
+        }
+    })
+    .await
+    .expect("a request got no answer and its connection stayed open")
+}
+
+fn scope(cid: &str, connection: &str, operation: String) -> CommandScope {
+    CommandScope {
         conversation_id: Some(cid.into()),
         session_id: Some("native-session".into()),
-        connection_id: Some(candidate.into()),
-        operation_id: Some("moved-device-sends-data".into()),
+        connection_id: Some(connection.into()),
+        operation_id: Some(operation),
         expected_revision: None,
-    };
-    let input = json!({"msg_id":"moved-device-message","label":"replacement-data","to":[to],
-        "content_type":"application/json","body":"{\"from\":\"the new device\"}"});
-    let moved = &mut peers[2].client;
-    let request = moved
-        .send_value("message.send", input, scope)
+    }
+}
+
+async fn send(
+    client: &mut CanonicalClient,
+    cid: &str,
+    [connection, label, to]: [&str; 3],
+    name: &str,
+) -> Option<Envelope> {
+    let input = json!({"msg_id":name,"label":label,"to":[to],
+        "content_type":"application/json","body":body(name)});
+    let scope = scope(cid, connection, format!("send-{name}"));
+    let request = client.send_value("message.send", input, scope).await.ok()?;
+    reply(client, &request).await
+}
+
+/// Accepted by the server, and read whole by the person it is for.
+async fn delivered(
+    peers: &mut [Peer],
+    (from, to): (usize, usize),
+    cid: &str,
+    route: [&str; 3],
+    name: &str,
+) {
+    let answer = send(&mut peers[from].client, cid, route, name)
         .await
         .unwrap();
-    let answer = tokio::time::timeout(Duration::from_secs(2), async {
+    assert_ne!(answer.kind(), "error", "{name}: {:?}", answer.original());
+    let client = &mut peers[to].client;
+    let frame = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let frame = moved.receive_control().await.unwrap();
-            if frame.original()["in_reply_to"] == request {
+            let frame = client.receive_control().await.unwrap();
+            if is_message(&frame) {
                 break frame;
             }
         }
     })
     .await
-    .expect("the moved device's message got no answer within two seconds");
-    eprintln!(
-        "CONTRACT-OBSERVATION data after a move: answered {} {}",
-        answer.kind(),
-        answer.original()
-    );
-    let _ = f;
-    assert_ne!(answer.kind(), "error", "{:?}", answer.original());
-    // The device that was replaced claims the same data stream on its old
-    // connection. Whatever is left of that connection, the message is never
-    // taken: an error, or an ended connection, and nothing else.
-    let scope = CommandScope {
-        conversation_id: Some(cid.into()),
-        session_id: Some("native-session".into()),
-        connection_id: Some("codec-source".into()),
-        operation_id: Some("replaced-device-sends-data".into()),
-        expected_revision: None,
-    };
-    let input = json!({"msg_id":"replaced-device-message","label":"replacement-data",
-        "to":[peers[0].participant.clone()],
-        "content_type":"application/json","body":"{\"from\":\"the old device\"}"});
-    let old = &mut peers[1].client;
-    let outcome = match old.send_value("message.send", input, scope).await {
-        Err(_) => "its connection has ended".to_string(),
-        Ok(request) => {
-            match tokio::time::timeout(Duration::from_secs(2), async {
-                loop {
-                    match old.receive_control().await {
-                        Err(_) => break None,
-                        Ok(frame) if frame.original()["in_reply_to"] == request => {
-                            break Some(frame)
-                        }
-                        Ok(_) => {}
-                    }
-                }
-            })
-            .await
-            {
-                Ok(None) => "its connection has ended".to_string(),
-                Ok(Some(frame)) => {
-                    assert_eq!(frame.kind(), "error", "{:?}", frame.original());
-                    format!("refused: {}", frame.original()["payload"])
-                }
-                Err(_) => panic!(
-                    "the replaced device's message got no answer and its connection stayed open"
-                ),
-            }
-        }
-    };
-    eprintln!("CONTRACT-OBSERVATION data of the replaced device after the move: {outcome}");
+    .unwrap_or_else(|_| panic!("{name} was accepted and did not arrive"));
+    let payload = &frame.original()["payload"];
+    assert_eq!(payload["msg_id"], name, "{:?}", frame.original());
+    assert_eq!(payload["body"], body(name), "{:?}", frame.original());
+}
+
+async fn refused(client: &mut CanonicalClient, cid: &str, route: [&str; 3], name: &str) {
+    let answer = send(client, cid, route, name).await.unwrap();
+    assert_eq!(answer.kind(), "error", "{name}: {:?}", answer.original());
+    let reason = &answer.original()["payload"]["reason"];
+    assert_eq!(reason, "forbidden", "{name}: {:?}", answer.original());
+}
+
+async fn listens(f: &Fixture, peers: &mut [Peer], cid: &str, person: &str) {
+    let operation = format!("only-listens-{person}");
+    let change = ("observer", operation.as_str());
+    change_role(f, &mut peers[2].client, cid, person, change).await;
 }
 
 pub(in super::super) fn capabilities() -> Value {
