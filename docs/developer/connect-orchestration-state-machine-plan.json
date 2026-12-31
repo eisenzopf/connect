@@ -913,7 +913,7 @@
     },
     {
       "path": "orchestration-readiness/contract-bindings.json",
-      "sha256": "b1d814fcdf589b8815eb30f72f95e63878fc99f0c64bce60aa5089c2a7dfedce"
+      "sha256": "75e3049842ba69a6a0388b52748b7db86770582135862b84b66f6e5601a4f5aa"
     },
     {
       "path": "orchestration-readiness/design-reviews.json",
