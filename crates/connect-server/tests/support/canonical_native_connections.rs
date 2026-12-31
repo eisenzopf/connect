@@ -1312,8 +1312,12 @@ async fn production_restart_retires_confirmed_and_unconfirmed_native_slots_witho
         .iter()
         .filter(|v| v["kind"] == "connection")
         .collect::<Vec<_>>();
-    assert_eq!(slots.len(), 2);
-    assert!(slots.iter().all(|v| v["data"]["state"] == "retired"));
+    // An offer that never became ready leaves no saved connection behind.
+    let slots = slots
+        .iter()
+        .map(|v| (&v["data"]["connection_id"], &v["data"]["state"]))
+        .collect::<Vec<_>>();
+    assert_eq!(slots, [(&json!("restart-ready-slot"), &json!("retired"))]);
     wait_slots(&f, 0).await;
     let mut client = CanonicalClient::open(f.client.clone()).await.unwrap();
     // A fresh signature preserving the original logical intent returns its old
