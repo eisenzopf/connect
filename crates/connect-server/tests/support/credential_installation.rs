@@ -176,13 +176,15 @@ fn counts(f: &Fixture) -> (u64, u64, u64, u64) {
     )
     .unwrap();
     // Today's journal keeps one decision per installation step: the
-    // credential, the device's endpoint and its signing key. All decisions
-    // together stand where the old test counted operations.
+    // credential, the device's endpoint and its signing key. Together with
+    // the later withdrawal of the key they stand where the old test counted
+    // operations.
     let decisions = |kind: Option<&str>| -> u64 {
         c.query_row(
             "SELECT COUNT(*) FROM durable_journal_facts
              WHERE json_extract(CAST(body AS TEXT),'$.decision.kind') IN
-                   ('credential.issue','endpoint.provision','signing-key.enroll')
+                   ('credential.issue','endpoint.provision','signing-key.enroll',
+                    'signing-key.revoke')
                AND (?1 IS NULL OR json_extract(CAST(body AS TEXT),'$.decision.kind')=?1)",
             [kind],
             |r| r.get(0),

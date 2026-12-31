@@ -233,7 +233,8 @@ async fn production_native_quality_captured_result_recovers_journal_failure_with
     .unwrap();
     c.execute_batch("DROP TRIGGER controlled_quality_record_failure")
         .unwrap();
-    drop(c);
+    // An answer that could not be saved is saved with the next saved change.
+    identities::another_saved_change(&s.f).await;
     let until = tokio::time::Instant::now() + Duration::from_secs(3);
     loop {
         let value = s.clients[1]
@@ -260,9 +261,9 @@ async fn production_native_quality_captured_result_recovers_journal_failure_with
             .state,
         OperationState::Completed
     );
-    let saved = operation_record(&s.f, &s.f.client.credential, "quality-recover");
-    assert_eq!(saved.effects.len(), 1);
-    assert_eq!(saved.effects[0].attempt, 1);
+    let facts = command_facts(&c, "quality-recover");
+    assert_eq!((facts.accepted, facts.issued, facts.results), (1, 1, 1));
+    drop(c);
     assert_eq!(interval(&s.f), Some(800));
     assert_eq!(binding(&s.f, &s.cid).await["stream_revision"], 2);
     for client in s.clients {

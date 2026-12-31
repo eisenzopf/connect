@@ -689,6 +689,7 @@ fn party_with_capabilities(
     }
     party_with_scope(f, identity, index, capabilities, scope)
 }
+pub(crate) use identities::another_saved_change;
 pub(super) use identities::{
     connection_stream_revision, endpoint_of, party_with_scope, session_beside, session_now,
     session_role,
@@ -2581,19 +2582,20 @@ pub(crate) fn command_facts(c: &rusqlite::Connection, operation: &str) -> Comman
     }
 }
 /// One command as its own sender reads it.
-pub(crate) fn operation_record(
+pub(crate) async fn operation_read(
     f: &Fixture,
     credential: &str,
+    cid: &str,
     operation: &str,
-) -> connect_protocol::transitions::OperationRecord {
-    let store = &f.server.store;
-    let actor = store.authenticate(credential).unwrap();
-    let get = connect_protocol::transitions::OperationAction::Get {
-        operation_id: operation.into(),
+) -> connect_client::Result<rvoip_uctp::v2::payloads::OperationUpdated> {
+    let mut config = canonical_http_config(f);
+    config.credential = credential.into();
+    let mut http = CanonicalHttpClient::open(config).await?;
+    let scope = CommandScope {
+        conversation_id: Some(cid.into()),
+        ..Default::default()
     };
-    store
-        .execute_operation_action(&actor.credential_id, get)
-        .unwrap()
+    http.operation_get(operation, scope).await
 }
 /// Every connection of the Conversation, as a member reads it.
 pub(crate) async fn listed_connections(f: &Fixture, cid: &str) -> Vec<Value> {

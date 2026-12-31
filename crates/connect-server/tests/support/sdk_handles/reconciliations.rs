@@ -2,7 +2,9 @@
 use super::selection_packets::audio_only;
 use super::selections::{drain, receive, revision, send, stream};
 use super::*;
-use crate::canonical_native_connections::{command_facts, operation_record};
+use crate::canonical_native_connections::{
+    another_saved_change, command_facts, operation_read,
+};
 use sdk::{Direction, Medium, NativeReconciliationPhase as Phase, StreamSelector};
 async fn observed(
     target: &sdk::Connection,
@@ -333,6 +335,8 @@ async fn exercise_with_journal(recording_failure: bool, journal_catch_up: bool) 
             drain(&audio).await;
             db.execute_batch("DROP TRIGGER isolated_sdk_future_record_failure")
                 .unwrap();
+            // An answer that could not be saved is saved with the next change.
+            another_saved_change(&f).await;
         }
         let status = observed(&target, Phase::Recorded, before.stream_revision.get() + 1).await;
         assert!(status.bindings_adopted);
@@ -416,18 +420,38 @@ async fn exercise_with_journal(recording_failure: bool, journal_catch_up: bool) 
         } else {
             None
         };
-        if recording_failure {
-            refuse_target_results(&db, "isolated_sdk_route_record_failure");
-            assert!(target_commands(&db)
-                .iter()
-                .all(|(_, answer)| answer.is_some()));
-        }
+        let known = target_commands(&db);
+        assert!(known.iter().all(|(_, answer)| answer.is_some()));
         camera
             .end(
                 200,
                 "normal-clearing".into(),
                 Some(revision(1)),
                 mutation("future-sdk-camera-end"),
+            )
+            .await
+            .unwrap()
+            .wait(options())
+            .await
+            .unwrap();
+        if recording_failure {
+            refuse_target_results(&db, "isolated_sdk_route_record_failure");
+        }
+        // A second voice of the selected person needs only new routing: it
+        // joins the sound that the receiver already takes.
+        let voice = session
+            .offer_connection(
+                "future-sdk-voice".parse().unwrap(),
+                NonEmpty {
+                    first: stream(
+                        "selection-voice",
+                        Medium::Audio,
+                        Direction::Sendonly,
+                        "g.711-mu",
+                    ),
+                    rest: vec![],
+                },
+                mutation("future-sdk-voice-offer"),
             )
             .await
             .unwrap()
@@ -481,6 +505,7 @@ async fn exercise_with_journal(recording_failure: bool, journal_catch_up: bool) 
             );
             db.execute_batch("DROP TRIGGER isolated_sdk_route_record_failure")
                 .unwrap();
+            another_saved_change(&f).await;
         }
         #[cfg(feature = "test-support")]
         if let Some((events, dropped)) = &mut journal {
@@ -502,7 +527,11 @@ async fn exercise_with_journal(recording_failure: bool, journal_catch_up: bool) 
             let answer = answer.unwrap();
             assert_eq!(answer["resources_changed"], false);
             assert_eq!(answer["stream_revision"], receipt.stream_revision.get());
-            let record = operation_record(&f, &receiver_credential, &original).record_id;
+            let record = operation_read(&f, &receiver_credential, room.id().as_str(), &original)
+                .await
+                .unwrap()
+                .record_id;
+            let record = json!(record);
             loop {
                 let event = tokio::time::timeout_at(deadline, events.next())
                     .await
@@ -616,6 +645,10 @@ async fn exercise_with_journal(recording_failure: bool, journal_catch_up: bool) 
             camera_receive.receive_packet(RequestOptions::new(Duration::from_millis(450)).unwrap())
         );
         assert!(matches!(absent,Err(e) if e.kind==sdk::ErrorKind::Deadline));
+        drop(voice);
+        // Withdrawing the camera changed nothing the receiver had asked for,
+        // so the one new command is the one that added the voice.
+        assert_eq!(target_commands(&db).len(), known.len() + 2);
         // New routing alone asks the device for nothing.
         assert_eq!(
             command_facts(&db, route.key.operation_id.as_str()).issued,

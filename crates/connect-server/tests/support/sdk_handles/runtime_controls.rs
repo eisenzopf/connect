@@ -238,10 +238,11 @@ pub(super) async fn exercise(
         error.operation.as_ref().unwrap().operation_id.as_str(),
         "sdk-runtime-stale"
     );
-    use crate::canonical_native_connections::{last_control, operation_record};
-    let record = operation_record(&f, &f.client.credential, "sdk-runtime-stale");
-    assert!(
-        record.effects.is_empty(),
+    use crate::canonical_native_connections::{command_facts, last_control};
+    let database = rusqlite::Connection::open(&f.config.database).unwrap();
+    assert_eq!(
+        command_facts(&database, "sdk-runtime-stale").issued,
+        0,
         "stale failure reserves no engine effect"
     );
     let interval = last_control(&f, connection.id().as_str()).unwrap();

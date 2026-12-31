@@ -267,6 +267,9 @@ async fn run(fail_ready: bool) {
             assert_eq!(kept_records(&db), 0);
             barrier_without_record(&mut clients[0], cid, &mut owner_frames).await;
             db.execute_batch("DROP TRIGGER fail_journey_ready").unwrap();
+            // Nothing retries on a clock: the record is kept by the server's
+            // own worker after the next saved change.
+            identities::another_saved_change(&f).await;
         }
         let owner_ready = fact(
             &mut clients[0],

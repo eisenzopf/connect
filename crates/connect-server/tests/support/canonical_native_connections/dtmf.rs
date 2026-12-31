@@ -1484,7 +1484,8 @@ async fn production_native_refresh_retains_actual_decoded_rtp_after_original_exp
             let (source, target) = s.clients.split_at_mut(1);
             codecs::decoded_audio(&source[0], &mut target[0], s.sh, 0, s.th, 0, 120_000).await;
         }
-        let authentication = s.clients[1].refresh_credential(next.token).await.unwrap();
+        let renewed = next.token.clone();
+        let authentication = s.clients[1].refresh_credential(renewed).await.unwrap();
         assert_eq!(authentication.identity_id, actor.identity_id);
         let after = chrono::DateTime::from_timestamp(expiry, 0).unwrap()
             + chrono::Duration::milliseconds(200);
@@ -1492,6 +1493,7 @@ async fn production_native_refresh_retains_actual_decoded_rtp_after_original_exp
             tokio::time::sleep(wait).await;
         }
         assert!(s.f.server.store.authenticate(&short.token).is_err());
+        s.f.client.credential = next.token;
         // Remove unread historical packets. The second independent FFmpeg
         // decode must observe newly transmitted audio through the same handles.
         for _ in 0..256 {

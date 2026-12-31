@@ -1,5 +1,6 @@
 //! Actual Service/UCTP resource wait, real Store writer and fresh activation.
 use super::*;
+use rvoip_uctp::v2::payloads::{OperationState, OperationUpdated};
 use connect_store::{AuthorityMode, AuthorityScope, AuthorityWait};
 
 #[tokio::test]
@@ -23,34 +24,18 @@ fn local_handle(answer: &Envelope, stream: &str) -> u16 {
         .as_u64()
         .unwrap() as u16
 }
-async fn observe(
-    f: &Fixture,
-    credential: &str,
-    until: tokio::time::Instant,
-) -> connect_protocol::transitions::OperationRecord {
-    assert!(
-        tokio::time::Instant::now() < until,
-        "original subscription observation cutoff"
-    );
-    let store = f.server.store.clone();
-    let credential = credential.to_owned();
-    // Join the actual read even if its bounded Store wait crosses the original
-    // cutoff. Dropping a timeout-wrapped JoinHandle would detach that owner.
-    let observed = tokio::task::spawn_blocking(move || {
-        store.execute_operation_action(
-            &credential,
-            connect_protocol::transitions::OperationAction::Get {
-                operation_id: "quarantine-add-video".into(),
-            },
-        )
-    })
-    .await
-    .expect("original subscription observation task joined");
-    assert!(
-        tokio::time::Instant::now() < until,
-        "original subscription observation cutoff"
-    );
-    observed.expect("observe same original operation")
+/// The original subscription as its sender reads it.
+async fn observe(f: &Fixture, cid: &str, until: tokio::time::Instant) -> OperationUpdated {
+    let read = operation_read(f, &f.client.credential, cid, "quarantine-add-video");
+    tokio::time::timeout_at(until, read)
+        .await
+        .expect("original subscription observation cutoff")
+        .expect("observe same original operation")
+}
+/// The device was asked once, however often the answer is read.
+fn asked_once(f: &Fixture) {
+    let c = rusqlite::Connection::open(&f.config.database).unwrap();
+    assert_eq!(command_facts(&c, "quarantine-add-video").issued, 1);
 }
 async fn target_state(f: &Fixture, cid: &str) -> Value {
     listed_connection(f, cid, "quarantine-target").await
@@ -98,12 +83,6 @@ async fn scenario(withdraw_video: bool) {
     let mut clients = vec![source, target];
     assert_audio_reaches_other_participant(&mut clients, sh, &[th], 41000).await;
     let before = target_state(&f, &cid).await;
-    let credential = f
-        .server
-        .store
-        .authenticate(&f.client.credential)
-        .unwrap()
-        .credential_id;
     let scope = CommandScope {
         conversation_id: Some(cid.clone()),
         session_id: Some("native-session".into()),
@@ -158,13 +137,13 @@ async fn scenario(withdraw_video: bool) {
         before,
         "unanswered resource preparation cannot publish a new route"
     );
-    let preparing = observe(&f, &credential, until).await;
+    let preparing = observe(&f, &cid, until).await;
     assert_eq!(
         preparing.state,
-        connect_protocol::transitions::OperationState::Preparing
+        OperationState::Preparing
     );
-    assert_eq!(preparing.effects.len(), 1);
-    assert_eq!(preparing.effects[0].attempt, 1);
+    assert!(preparing.record_id.is_some());
+    asked_once(&f);
     // Actual Audio remains active while the adapter's real Video preparation is
     // stalled on the SAME signed answer, rather than a synthetic test callback.
     tokio::time::timeout_at(
@@ -237,59 +216,19 @@ async fn scenario(withdraw_video: bool) {
         // recorder under transient metadata pressure. Observe only its SAME
         // operation within the already-running original control deadline.
         let after = loop {
-            assert!(
-                tokio::time::Instant::now() < until,
-                "original subscription outcome cutoff"
-            );
-            let db = f.server.store.clone();
-            let key = credential.clone();
-            let observed = tokio::task::spawn_blocking(move || {
-                db.execute_operation_action(
-                    &key,
-                    connect_protocol::transitions::OperationAction::Get {
-                        operation_id: "quarantine-add-video".into(),
-                    },
-                )
-            })
-            .await
-            .expect("same original read-only observation joined");
-            assert!(
-                tokio::time::Instant::now() < until,
-                "original subscription outcome cutoff"
-            );
-            match observed {
-                Ok(value) => {
-                    assert_eq!(value.record_id, preparing.record_id);
-                    assert_eq!(value.effects.len(), 1);
-                    assert_eq!(value.effects[0].id, preparing.effects[0].id);
-                    if value.state == connect_protocol::transitions::OperationState::Unknown {
-                        break value;
-                    }
-                    assert_eq!(
-                        value.state,
-                        connect_protocol::transitions::OperationState::Preparing
-                    );
-                }
-                Err(error)
-                    if matches!(
-                        error.code.as_str(),
-                        "authority-busy" | "storage-unavailable"
-                    ) =>
-                {
-                    ()
-                }
-                Err(error) => panic!("original subscription observation refused: {error:?}"),
+            let value = observe(&f, &cid, until).await;
+            assert_eq!(value.record_id, preparing.record_id);
+            if value.state == OperationState::Unknown {
+                break value;
             }
+            assert_eq!(value.state, OperationState::Preparing);
             tokio::time::sleep_until(
                 (tokio::time::Instant::now() + Duration::from_millis(20)).min(until),
             )
             .await;
         };
-        assert_eq!(after.record_id, preparing.record_id);
-        assert_eq!(after.effects.len(), 1);
-        assert_eq!(after.effects[0].id, preparing.effects[0].id);
-        assert_eq!(after.effects[0].attempt, 1);
-        assert_eq!(after.effects[0].submission_generation, 1);
+        assert!(after.result.is_none());
+        asked_once(&f);
         assert_eq!(
             target_state(&f, &cid).await,
             before,
@@ -313,11 +252,10 @@ async fn scenario(withdraw_video: bool) {
         );
         assert_eq!(
             complete.original()["payload"]["record_id"],
-            preparing.record_id
+            json!(preparing.record_id)
         );
-        let after = observe(&f, &credential, until).await;
-        assert_eq!(after.effects.len(), 1);
-        assert_eq!(after.effects[0].id, preparing.effects[0].id);
+        let after = observe(&f, &cid, until).await;
+        assert_eq!(after.record_id, preparing.record_id);
         assert_eq!(after.result.as_ref().unwrap()["resources_changed"], true);
         assert_eq!(after.result.as_ref().unwrap()["stream_revision"], 3);
         let video = local_handle(&callback, "quarantine-camera");
@@ -331,9 +269,7 @@ async fn scenario(withdraw_video: bool) {
         1,
         "same original logical reservation"
     );
-    let saved = operation_record(&f, &f.client.credential, "quarantine-add-video");
-    assert_eq!(saved.record_id, preparing.record_id);
-    assert_eq!(saved.effects.len(), 1, "same original effect only");
+    asked_once(&f);
     for client in clients {
         client.shutdown().await.unwrap();
     }

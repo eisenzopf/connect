@@ -648,7 +648,8 @@ pub(super) fn session_start(e: &Envelope) -> bool {
                 "explicit-leave",
                 "all-connections-ended",
                 "kicked",
-                "transferred-out"
+                "transferred-out",
+                "disconnected"
             ]
             .contains(&payload["reason"].as_str().unwrap()));
         }

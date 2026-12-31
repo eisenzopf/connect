@@ -258,41 +258,31 @@ async fn early_handoff_refused(
     context: &Value,
     peers: &mut [Peer],
     controller: &mut CanonicalHttpClient,
-    credential: &str,
     group: &Group,
     command: TransitionCommand,
 ) {
     let cid = command.conversation_id.clone();
     let session = unstarted(f, &cid).await;
-    controller.transition(command.clone()).await.unwrap();
-    let refused = operation_watch::observe(
-        f,
-        credential,
-        &command.operation_id,
-        operation_watch::Need::State(OperationState::Failed),
-        Duration::from_secs(5),
-    )
-    .await;
-    assert!(refused.effects.is_empty(), "{refused:?}");
-    assert!(refused.result.is_none(), "{refused:?}");
-    let scope = CommandScope {
-        conversation_id: Some(cid.clone()),
-        ..Default::default()
-    };
-    let public = controller
-        .operation_get(&command.operation_id, scope)
-        .await
+    // The refusal says why, to a caller who may hand the call over. Repeating
+    // the command changes nothing, and neither attempt is recorded.
+    for _ in 0..2 {
+        let refused = controller.transition(command.clone()).await.unwrap_err();
+        assert!(
+            matches!(&refused, ClientError::Application(error) if error.code == "not-ready"),
+            "{refused:?}"
+        );
+    }
+    let database = rusqlite::Connection::open(&f.config.database).unwrap();
+    let kept: u64 = database
+        .query_row(
+            "SELECT COUNT(*) FROM durable_journal_facts
+             WHERE mutation_id=?1 OR instr(CAST(body AS TEXT),?1)>0",
+            [&command.operation_id],
+            |r| r.get(0),
+        )
         .unwrap();
-    let public = serde_json::to_value(public).unwrap();
-    assert_eq!(public["record_id"], refused.record_id);
-    assert_eq!(public["state"], "failed");
-    assert_eq!(
-        public["problem"],
-        json!({"code":"forbidden","source":"native-handoff"})
-    );
-    // The same command again replays that one refusal.
-    let replay = controller.transition(command).await.unwrap();
-    assert_eq!(serde_json::to_value(replay).unwrap()["state"], "failed");
+    assert_eq!(kept, 0, "a refused handoff left something in the journal");
+    drop(database);
     let consultation = status(f, &group.key.id, &group.command.operation_id).await;
     assert_eq!(consultation.state, OperationState::Completed);
     assert_eq!(consultation.record_id, group.record);
@@ -895,7 +885,6 @@ async fn handoff_case_with_pilot(
             &case_context,
             &mut peers,
             &mut controller,
-            &key.id,
             &group,
             command,
         )

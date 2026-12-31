@@ -239,10 +239,12 @@ async fn migration(algorithm: &str) {
         "decoded_directions_before_and_after":4})
     );
     // The path change offered nothing again.
-    let offer = operation_record(&scene.f, &scene.f.client.credential, "codec-target-offer");
-    assert_eq!(offer.effects.len(), 1);
-    assert_eq!(offer.effects[0].attempt, 1);
-    assert_eq!(offer.effects[0].submission_generation, 1);
+    {
+        let c = rusqlite::Connection::open(&scene.f.config.database).unwrap();
+        for offer in ["codec-source-offer", "codec-target-offer"] {
+            assert_eq!(command_facts(&c, offer).issued, 1, "{offer}");
+        }
+    }
     assert_eq!(
         scene
             .f

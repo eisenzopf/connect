@@ -163,11 +163,14 @@ async fn heterogeneous(algorithm: &str) {
         "hetero-missing-participant",
         "hetero-incompatible-video",
     ] {
-        reached_no_device(&f, refused);
+        reached_no_device(&f, &cid, refused).await;
     }
     assert_eq!(
-        operation_record(&f, &f.client.credential, "hetero-wildcard").state,
-        connect_protocol::transitions::OperationState::Completed
+        operation_read(&f, &f.client.credential, &cid, "hetero-wildcard")
+            .await
+            .unwrap()
+            .state,
+        rvoip_uctp::v2::payloads::OperationState::Completed
     );
     for client in clients {
         client.close();
@@ -202,16 +205,18 @@ async fn production_native_disjoint_data_formats_refuse_488_without_allocating_a
         488,
     )
     .await;
-    reached_no_device(&f, "hetero-no-common-format");
+    reached_no_device(&f, &cid, "hetero-no-common-format").await;
     source.close();
     target.close();
     f.server.shutdown().await.unwrap();
 }
 
-/// A refused selection: nothing was submitted and no device was asked.
-fn reached_no_device(f: &Fixture, operation: &str) {
-    let record = operation_record(f, &f.client.credential, operation);
-    assert!(record.effects.is_empty(), "{operation}: {record:?}");
+/// A refused selection ends as failed without asking a device.
+async fn reached_no_device(f: &Fixture, cid: &str, operation: &str) {
+    let read = operation_read(f, &f.client.credential, cid, operation).await;
+    let state = read.unwrap().state;
+    let failed = rvoip_uctp::v2::payloads::OperationState::Failed;
+    assert_eq!(state, failed, "{operation}");
     let c = rusqlite::Connection::open(&f.config.database).unwrap();
     assert_eq!(command_facts(&c, operation).issued, 0, "{operation}");
 }
