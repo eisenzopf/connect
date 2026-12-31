@@ -273,24 +273,6 @@
 +        }
 +    }
  }
---- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
-+++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
-@@ -1329,6 +1329,7 @@
-                     chunk.samples.len(),
-                 );
-                 if index == 0 {
-+                    prepared = None;
-                     self.pending.pop_front();
-                 }
-                 continue;
-@@ -1385,6 +1386,7 @@
-                         Some(chunk.packet.frame.timestamp_rtp),
-                         chunk.samples.len(),
-                     );
-+                    prepared = None;
-                     self.pending.pop_front();
-                     continue;
-                 }
 --- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/cut_frontier.rs
 +++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/cut_frontier.rs
 @@ -65,6 +65,14 @@

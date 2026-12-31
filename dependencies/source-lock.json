@@ -4631,7 +4631,7 @@
     {
       "target": "rvoip",
       "path": "patches/rvoip/connect-managed-audio-oblique-phase.patch",
-      "sha256": "139c1a6835e8934f4d3eaaab955951d0d2b836df527fe614570a0f7ed7623865",
+      "sha256": "438e20d0757822bdd11cdac00006ef1559c56b86550feadb3378bb330234e49e",
       "source": "Fit the tone on both sides of a guarded mono audio handoff and choose the sign that continues it, for any period and beside a level change in either quantum. Preserve delivery provenance, physical clock, sample positions, levels and deadlines."
     }
   ]
