@@ -57,6 +57,10 @@ fn publication_history(f: &Fixture, candidate: &str, record: &str) -> Vec<(i64, 
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
+    publications(&db, candidate, record)
+}
+
+fn publications(db: &rusqlite::Connection, candidate: &str, record: &str) -> Vec<(i64, Value)> {
     let mut q = db
         .prepare(
             "SELECT seq,subject_kind,body FROM durable_journal_facts
