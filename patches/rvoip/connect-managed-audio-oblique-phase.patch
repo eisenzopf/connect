@@ -1,113 +1,278 @@
 --- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/phase_cut.rs
 +++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/phase_cut.rs
-@@ -111,13 +111,34 @@
-     }) else {
-         return false;
-     };
--    let predicted: [i16; MONO_QUANTUM] =
--        std::array::from_fn(|i| old[MONO_QUANTUM - period + i % period]);
--    correlation(&predicted[..MATCH_WINDOW], &new[..MATCH_WINDOW]) <= -0.80
--        && predicted
--            .chunks_exact(MATCH_WINDOW)
--            .zip(new.chunks_exact(MATCH_WINDOW))
--            .all(|(expected, observed)| correlation(expected, observed) <= -0.70)
-+    let aligned = |offset: usize| {
-+        // Shift only the comparison template. No media is delayed or replayed.
-+        let shifted: [i16; MONO_QUANTUM] = std::array::from_fn(|i| {
-+            old[MONO_QUANTUM - period + (i + offset) % period]
-+        });
-+        std::array::from_fn::<_, 4, _>(|k| {
-+            let start = k * MATCH_WINDOW;
-+            let end = start + MATCH_WINDOW;
-+            correlation(&shifted[start..end], &new[start..end])
-+        })
-+    };
-+    let direct = aligned(0);
-+    if direct[0] <= -0.80 && direct.iter().all(|&score| score <= -0.70) {
-+        return true;
-+    }
-+
-+    // Independent clocks can meet obliquely. Require opposition throughout
-+    // and corroborate the SAME periodic shape and offset over all 20 ms.
-+    // One window can straddle a level change but must still match strongly.
-+    if direct.iter().any(|&score| score > -0.35) {
-+        return false;
-+    }
-+    let eighth = (period + 4) / 8;
-+    [eighth, period - eighth].into_iter().any(|offset| {
-+        let scores = aligned(offset);
-+        scores.iter().all(|&score| score <= -0.72)
-+            && scores.iter().filter(|&&score| score <= -0.95).count() >= 3
-+    })
+@@ -98,17 +98,34 @@
+     }
  }
  
++/// The successor continues the delivered waveform closer to its negative than
++/// to itself. Only the sign is chosen: no sample is moved, dropped or replayed.
+ fn opposite_periodic_phase(old: &[i16], new: &[i16]) -> bool {
+-    if old.len() != MONO_QUANTUM || new.len() != MONO_QUANTUM {
+-        return false;
+-    }
++    old.len() == MONO_QUANTUM
++        && new.len() == MONO_QUANTUM
++        && (reversed_waveform(old, new) || opposing_tone(old, new))
++}
++
++/// First lag that repeats `old`, measured from its end or from its beginning.
++fn repeat_lag(old: &[i16], from_end: bool) -> Option<usize> {
+     let start = MONO_QUANTUM - MATCH_WINDOW;
+-    let tail = &old[start..];
+-    let score = |lag| correlation(tail, &old[start - lag..MONO_QUANTUM - lag]);
+-    let Some(period) = (33..384).find(|&lag| {
++    let score = |lag: usize| {
++        let (a, b) = if from_end {
++            (start, start - lag)
++        } else {
++            (0, lag)
++        };
++        correlation(&old[a..a + MATCH_WINDOW], &old[b..b + MATCH_WINDOW])
++    };
++    (33..384).find(|&lag| {
+         let value = score(lag);
+         value >= 0.98 && score(lag - 1) <= value && value > score(lag + 1)
+-    }) else {
++    })
++}
++
++/// Any periodic shape, when the successor is its near exact negative.
++fn reversed_waveform(old: &[i16], new: &[i16]) -> bool {
++    let Some(period) = repeat_lag(old, true) else {
+         return false;
+     };
+     let predicted: [i16; MONO_QUANTUM] =
+@@ -120,6 +137,86 @@
+             .all(|(expected, observed)| correlation(expected, observed) <= -0.70)
+ }
+ 
++struct Tone {
++    phase: f64,
++    /// Share of the energy that this one tone explains.
++    share: f64,
++}
++
++/// Least squares sine and cosine. `first` counts samples from the cut.
++fn fit_tone(samples: &[i16], step: f64, first: f64) -> Option<Tone> {
++    let (mut ss, mut cc, mut sc, mut sv, mut cv, mut vv) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
++    for (i, &value) in samples.iter().enumerate() {
++        let (s, c) = (step * (first + i as f64)).sin_cos();
++        let v = f64::from(value);
++        ss += s * s;
++        cc += c * c;
++        sc += s * c;
++        sv += s * v;
++        cv += c * v;
++        vv += v * v;
++    }
++    let determinant = ss * cc - sc * sc;
++    if vv <= (samples.len() * 64) as f64 || determinant <= 0.0 {
++        return None;
++    }
++    let sine = (cc * sv - sc * cv) / determinant;
++    let cosine = (ss * cv - sc * sv) / determinant;
++    Some(Tone {
++        phase: cosine.atan2(sine),
++        share: (sine * sv + cosine * cv) / vv,
++    })
++}
++
++/// Two devices play one steady tone from independent clocks, so their phases
++/// can meet at any angle. A whole-sample period drifts by up to half a turn
++/// within one quantum, and a level change on either side of the cut distorts a
++/// repeated template. Fit the tone itself: its phase survives both.
++fn opposing_tone(old: &[i16], new: &[i16]) -> bool {
++    // One level change can hide the repetition from one end of the quantum,
++    // where the first match is then a multiple of the period. The other end
++    // still shows the period itself.
++    let Some(period) = [true, false]
++        .into_iter()
++        .filter_map(|from_end| repeat_lag(old, from_end))
++        .min()
++    else {
++        return false;
++    };
++    let half = MONO_QUANTUM / 2;
++    let rough = std::f64::consts::TAU / period as f64;
++    let (Some(early), Some(late)) = (
++        fit_tone(&old[..half], rough, -(MONO_QUANTUM as f64)),
++        fit_tone(&old[half..], rough, -(half as f64)),
++    ) else {
++        return false;
++    };
++    let turn = (late.phase - early.phase).sin_cos();
++    let step = rough + turn.0.atan2(turn.1) / half as f64;
++    let (Some(before), Some(after)) = (
++        fit_tone(old, step, -(MONO_QUANTUM as f64)),
++        fit_tone(new, step, 0.0),
++    ) else {
++        return false;
++    };
++    // Beyond a quarter turn the negative is the closer continuation.
++    if before.share < 0.60 || (after.phase - before.phase).cos() > -0.10 {
++        return false;
++    }
++    // Every quarter of the successor must carry the SAME tone at the SAME
++    // phase. A quarter that holds a level change explains less of its energy.
++    let mut steady = 0;
++    for (k, part) in new.chunks_exact(MATCH_WINDOW).enumerate() {
++        match fit_tone(part, step, (k * MATCH_WINDOW) as f64) {
++            Some(tone) if tone.share >= 0.50 && (tone.phase - after.phase).cos() >= 0.90 => {
++                steady += usize::from(tone.share >= 0.90);
++            }
++            _ => return false,
++        }
++    }
++    steady >= 2
++}
++
  #[cfg(test)]
-@@ -151,4 +172,46 @@
+ mod tests {
+     use super::*;
+@@ -151,4 +248,143 @@
          mixed[MATCH_WINDOW..].copy_from_slice(&tone(660.0, MONO_QUANTUM, -1)[MATCH_WINDOW..]);
          assert!(!opposite_periodic_phase(&old, &mixed));
      }
--}
 +
-+    fn periodic_block(hz: f64, angle: f64, start: usize) -> Vec<i16> {
-+        (0..MONO_QUANTUM)
-+            .map(|i| {
-+                let phase = std::f64::consts::TAU * hz * (start + i) as f64 / 48000.0;
-+                (6500.0 * (phase + angle.to_radians()).sin()) as i16
-+            })
-+            .collect()
++    const LOW: f64 = 0.05 * 32767.0;
++    const HIGH: f64 = 0.2 * 32767.0;
++
++    /// Old and new quantum of one tone. The phase jumps at the cut, the level
++    /// changes at `edge`, both counted in samples from the cut.
++    fn joined(
++        hz: f64,
++        start: f64,
++        jump: f64,
++        edge: i32,
++        levels: (f64, f64),
++    ) -> (Vec<i16>, Vec<i16>) {
++        let sample = |i: i32| {
++            let level = if i < edge { levels.0 } else { levels.1 };
++            let turn = if i < 0 { start } else { start + jump };
++            let angle = std::f64::consts::TAU * hz * f64::from(i) / 48000.0 + turn.to_radians();
++            (level * angle.sin()).round() as i16
++        };
++        let quantum = MONO_QUANTUM as i32;
++        (
++            (-quantum..0).map(sample).collect(),
++            (0..quantum).map(sample).collect(),
++        )
 +    }
 +
++    /// The rule of the release gate: in each 20 ms block the authored tone has
++    /// over eight times the power of the other three.
++    fn weakest_block(hz: f64, old: &[i16], new: &[i16]) -> f64 {
++        let heard = [old, new].concat();
++        let power = |block: &[i16], hz: f64| {
++            let turn = 2.0 * (std::f64::consts::TAU * hz / 48000.0).cos();
++            let (mut a, mut b) = (0.0, 0.0);
++            for &v in block {
++                (a, b) = (f64::from(v) + turn * a - b, a);
++            }
++            a * a + b * b - turn * a * b
++        };
++        (0..=MONO_QUANTUM)
++            .step_by(120)
++            .map(|at| {
++                let block = &heard[at..at + MONO_QUANTUM];
++                let other = TONES
++                    .into_iter()
++                    .filter(|&tone| tone != hz)
++                    .map(|tone| power(block, tone))
++                    .fold(1.0, f64::max);
++                power(block, hz) / other
++            })
++            .fold(f64::INFINITY, f64::min)
++    }
++
++    const TONES: [f64; 4] = [440.0, 660.0, 880.0, 1100.0];
++
++    fn after_the_choice(old: &[i16], new: Vec<i16>) -> (bool, Vec<i16>) {
++        let opposite = opposite_periodic_phase(old, &new);
++        let new = if opposite {
++            new.into_iter().map(i16::saturating_neg).collect()
++        } else {
++            new
++        };
++        (opposite, new)
++    }
++
++    /// The two joins that failed the Linux gate on d97c8ea50: 440 Hz, loud to
++    /// quiet, 126 degrees with the change at the cut and 147 degrees with the
++    /// change 7 ms after it. The jump or the level change alone is harmless.
 +    #[test]
-+    fn coherent_oblique_reversal_across_a_gain_step() {
-+        // Independent capture clocks can straddle a 4:1 level change.
-+        // These are synthetic phase offsets, not reconstructed mixer samples.
-+        for hz in [440.0, 750.0, 1000.0] {
-+            let old = periodic_block(hz, 0.0, 0);
-+            for angle in [124.38, -124.38, 145.94, -145.94] {
-+                let mut new = periodic_block(hz, angle, MONO_QUANTUM);
-+                for sample in &mut new[320..] {
-+                    *sample /= 4;
++    fn the_two_recorded_joins_stay_recognizable() {
++        for (jump, edge) in [(126.0, 0), (147.0, 340)] {
++            let mut failed = 0;
++            for start in (0..360).step_by(30).map(f64::from) {
++                let (old, new) = joined(440.0, start, jump, edge, (HIGH, LOW));
++                failed += usize::from(weakest_block(440.0, &old, &new) <= 8.0);
++                let (opposite, new) = after_the_choice(&old, new);
++                assert!(opposite, "{jump} degrees, start {start}");
++                assert!(
++                    weakest_block(440.0, &old, &new) > 8.0,
++                    "{jump} degrees, start {start}"
++                );
++            }
++            assert!(
++                failed > 0,
++                "{jump} degrees no longer reproduces the failure"
++            );
++        }
++    }
++
++    /// Every authored tone, and the level change at any place in either quantum.
++    /// Within 20 degrees of a right angle the tone is equally far from both
++    /// signs, so there the choice of a sign cannot promise recognition.
++    #[test]
++    fn an_opposing_tone_stays_recognizable_beside_a_level_change() {
++        for hz in TONES {
++            for jump in (120..=240).step_by(20).map(f64::from) {
++                for edge in (-930..=960).step_by(90) {
++                    for levels in [(HIGH, LOW), (LOW, HIGH)] {
++                        let (old, new) = joined(hz, 20.0, jump, edge, levels);
++                        let (opposite, new) = after_the_choice(&old, new);
++                        let at = format!("{hz} Hz, {jump} degrees, edge {edge}, {levels:?}");
++                        assert!(opposite, "{at}");
++                        assert!(weakest_block(hz, &old, &new) > 8.0, "{at}");
++                    }
 +                }
-+                assert!(opposite_periodic_phase(&old, &new), "{hz} Hz {angle} deg");
 +            }
 +        }
 +    }
 +
 +    #[test]
-+    fn coherent_opposition_requires_one_offset_for_the_whole_successor() {
-+        let old = periodic_block(440.0, 0.0, 0);
-+        for angle in [0.0, 45.0, -90.0, 90.0, 105.0, -105.0] {
-+            let same = periodic_block(440.0, angle, MONO_QUANTUM);
-+            assert!(!opposite_periodic_phase(&old, &same));
-+        }
-+        let other = periodic_block(660.0, 135.0, MONO_QUANTUM);
-+        let reverse = periodic_block(440.0, -135.0, MONO_QUANTUM);
-+        for tail in [other, reverse, vec![0; MONO_QUANTUM]] {
-+            let mut new = periodic_block(440.0, 135.0, MONO_QUANTUM);
-+            let last = MONO_QUANTUM - MATCH_WINDOW;
-+            new[last..].copy_from_slice(&tail[last..]);
-+            assert!(!opposite_periodic_phase(&old, &new));
++    fn a_tone_that_already_continues_keeps_its_sign() {
++        for hz in TONES {
++            for jump in (-80..=80).step_by(10).map(f64::from) {
++                for edge in (-930..=960).step_by(90) {
++                    let (old, new) = joined(hz, 20.0, jump, edge, (HIGH, LOW));
++                    assert!(
++                        !opposite_periodic_phase(&old, &new),
++                        "{hz} Hz, {jump} degrees, edge {edge}"
++                    );
++                }
++            }
 +        }
 +    }
-+}
---- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
-+++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
-@@ -1329,6 +1329,7 @@
-                     chunk.samples.len(),
-                 );
-                 if index == 0 {
-+                    prepared = None;
-                     self.pending.pop_front();
-                 }
-                 continue;
-@@ -1385,6 +1386,7 @@
-                         Some(chunk.packet.frame.timestamp_rtp),
-                         chunk.samples.len(),
-                     );
-+                    prepared = None;
-                     self.pending.pop_front();
-                     continue;
-                 }
++
++    #[test]
++    fn one_tone_and_one_phase_must_hold_for_the_whole_successor() {
++        let (old, steady) = joined(440.0, 0.0, 135.0, 960, (LOW, LOW));
++        assert!(opposite_periodic_phase(&old, &steady));
++        let (_, other) = joined(660.0, 0.0, 135.0, 960, (LOW, LOW));
++        let (_, turned) = joined(440.0, 0.0, -135.0, 960, (LOW, LOW));
++        assert!(!opposite_periodic_phase(&old, &other));
++        for part in 0..4 {
++            for foreign in [&other, &turned, &vec![0; MONO_QUANTUM]] {
++                let mut new = steady.clone();
++                let range = part * MATCH_WINDOW..(part + 1) * MATCH_WINDOW;
++                new[range.clone()].copy_from_slice(&foreign[range]);
++                assert!(!opposite_periodic_phase(&old, &new), "part {part}");
++            }
++        }
++    }
+ }
 --- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/cut_frontier.rs
 +++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/cut_frontier.rs
 @@ -65,6 +65,14 @@
