@@ -143,6 +143,7 @@ use connect_client::{
     canonical::CanonicalHttpClient,
     session_control::{Action, Request},
 };
+use rvoip_uctp::v2::payloads::OperationState;
 async fn ready_endpoint(f: &Fixture) {
     ready_endpoint_with_capabilities(f, vec!["audio".into(), "video".into()]).await;
 }
@@ -553,20 +554,6 @@ async fn production_native_offer_confirms_real_resources_admits_and_retires_only
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
-    let durable = f
-        .server
-        .store
-        .execute_operation_action(
-            &f.server
-                .store
-                .authenticate(&f.client.credential)
-                .unwrap()
-                .credential_id,
-            connect_protocol::transitions::OperationAction::Get {
-                operation_id: "actual-native-offer".into(),
-            },
-        )
-        .unwrap();
     let events = f
         .server
         .store
@@ -602,11 +589,10 @@ async fn production_native_offer_confirms_real_resources_admits_and_retires_only
         )
         .unwrap();
     }
-    assert_eq!(durable.effects.len(), 1);
-    assert_eq!(
-        serde_json::to_value(&durable.effects[0].state).unwrap(),
-        json!("confirmed")
-    );
+    let database = rusqlite::Connection::open(&f.config.database).unwrap();
+    let saved = command_facts(&database, "actual-native-offer");
+    assert_eq!((saved.accepted, saved.issued, saved.results), (1, 1, 1));
+    drop(database);
     assert_eq!(
         f.server
             .service
@@ -1259,30 +1245,22 @@ async fn production_restart_retires_confirmed_and_unconfirmed_native_slots_witho
     // Obtain actual allocated native parameters but withhold the signed peer
     // confirmation. This attempt must never become ready or be submitted twice.
     begin_negotiation(&mut client, &cid, "restart-pending", "restart-pending-slot").await;
-    let credential = f
-        .server
-        .store
-        .authenticate(&f.client.credential)
-        .unwrap()
-        .credential_id;
-    let record = |op: &str| {
-        f.server
-            .store
-            .execute_operation_action(
-                &credential,
-                connect_protocol::transitions::OperationAction::Get {
-                    operation_id: op.into(),
-                },
-            )
-            .unwrap()
+    let mut before = Vec::new();
+    for (operation, state) in [
+        ("restart-ready", OperationState::Completed),
+        ("restart-pending", OperationState::Preparing),
+    ] {
+        let read = operation_read(&f, &f.client.credential, &cid, operation).await;
+        let read = read.unwrap();
+        assert_eq!(read.state, state, "{operation}");
+        assert!(read.record_id.is_some(), "{operation}");
+        before.push(read.record_id);
+    }
+    let asked = |f: &Fixture, operation: &str| {
+        let database = rusqlite::Connection::open(&f.config.database).unwrap();
+        let saved = command_facts(&database, operation);
+        (saved.accepted, saved.issued)
     };
-    let before_ready = record("restart-ready");
-    let before_pending = record("restart-pending");
-    assert_eq!(before_pending.effects.len(), 1);
-    assert_eq!(
-        before_pending.state,
-        connect_protocol::transitions::OperationState::Preparing
-    );
     let epoch = f.server.store.runtime_epoch().to_owned();
     // Abrupt owner drop leaves durable native attempts for the successor;
     // no graceful drain is allowed to stand in for restart reconciliation.
@@ -1305,36 +1283,16 @@ async fn production_restart_retires_confirmed_and_unconfirmed_native_slots_witho
     };
     assert_ne!(epoch, f.server.store.runtime_epoch());
     f.client.endpoint = f.server.address;
-    let credential = f
-        .server
-        .store
-        .authenticate(&f.client.credential)
-        .unwrap()
-        .credential_id;
-    for (before, expected) in [
-        (
-            &before_ready,
-            connect_protocol::transitions::OperationState::Completed,
-        ),
-        (
-            &before_pending,
-            connect_protocol::transitions::OperationState::Failed,
-        ),
-    ] {
-        let after = f
-            .server
-            .store
-            .execute_operation_action(
-                &credential,
-                connect_protocol::transitions::OperationAction::Get {
-                    operation_id: before.operation_id.clone(),
-                },
-            )
-            .unwrap();
-        assert_eq!(after.record_id, before.record_id);
-        assert_eq!(after.state, expected);
-        assert_eq!(after.effects.len(), 1);
-        assert_eq!(after.effects[0].id, before.effects[0].id);
+    let after = [
+        ("restart-ready", OperationState::Completed),
+        ("restart-pending", OperationState::Failed),
+    ];
+    for ((operation, state), record) in after.into_iter().zip(before) {
+        let read = operation_read(&f, &f.client.credential, &cid, operation).await;
+        let read = read.unwrap();
+        assert_eq!(read.state, state, "{operation}");
+        assert_eq!(read.record_id, record, "{operation}");
+        assert_eq!(asked(&f, operation), (1, 1), "{operation}");
     }
     let mut http = CanonicalHttpClient::open(canonical_http_config(&f))
         .await
@@ -1377,6 +1335,7 @@ async fn production_restart_retires_confirmed_and_unconfirmed_native_slots_witho
             response.original()
         );
         assert_eq!(client.receive_control().await.unwrap().kind(), "ack");
+        assert_eq!(asked(&f, op), (1, 1), "{op}: the device was asked again");
     }
     wait_slots(&f, 0).await;
     client.close();
@@ -1452,23 +1411,10 @@ async fn production_signed_parameter_mismatch_keeps_preparing_until_exact_confir
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     wait_slots(&f, 2).await;
-    let credential = f
-        .server
-        .store
-        .authenticate(&f.client.credential)
-        .unwrap()
-        .credential_id;
-    let record = f
-        .server
-        .store
-        .execute_operation_action(
-            &credential,
-            connect_protocol::transitions::OperationAction::Get {
-                operation_id: "bad-native".into(),
-            },
-        )
-        .unwrap();
-    assert_eq!(record.effects.len(), 1);
+    let database = rusqlite::Connection::open(&f.config.database).unwrap();
+    let saved = command_facts(&database, "bad-native");
+    assert_eq!((saved.accepted, saved.issued, saved.results), (1, 1, 1));
+    drop(database);
     let page = serde_json::to_value(
         http.conversation_snapshot(&cid, serde_json::from_value(json!({})).unwrap())
             .await
@@ -1545,12 +1491,13 @@ async fn production_cancelled_native_confirmation_cannot_admit_or_mark_ready_and
         )
         .await
         .unwrap();
+    // Nothing was confirmed yet, so nothing can be uncertain.
     assert_eq!(
         http.operation_get("cancel-pending", status_scope.clone())
             .await
             .unwrap()
             .state,
-        rvoip_uctp::v2::payloads::OperationState::Unknown
+        OperationState::Cancelled
     );
     let p = &callback.original()["payload"];
     let streams=p["substrate_setup"]["streams"].as_array().unwrap().iter().map(|s|json!({"id":s["strm_id"],"kind":s["kind"],"direction":"sendrecv","codec":s["codec"]})).collect::<Vec<_>>();
@@ -1600,7 +1547,7 @@ async fn production_cancelled_native_confirmation_cannot_admit_or_mark_ready_and
 #[tokio::test]
 async fn production_native_stream_source_uses_real_current_parent_without_creating_a_control_effect(
 ) {
-    let f = Fixture::with_native_stream_scope("EdDSA", 12).await;
+    let f = Fixture::with_native_dtmf_scope("EdDSA", 12).await;
     ready_endpoint(&f).await;
     let mut client = CanonicalClient::open(f.client.clone()).await.unwrap();
     let cid = session(&f, &mut client).await;
@@ -1655,13 +1602,13 @@ async fn production_native_stream_source_uses_real_current_parent_without_creati
                 connection_id: "native-stream-parent-slot".into(),
                 expected_revision: Some(1),
                 by_participant: None,
-                command: connect_protocol::native_streams::Command::Subscribe,
-                payload: json!({"subscriptions":[{"strm_id":"voice"}]}),
+                command: connect_protocol::native_streams::Command::Dtmf,
+                payload: json!({"digits":"5","duration_ms":100,"method":"info"}),
             },
         ),
     };
     // This backend source check uses the real signed parent's durable result.
-    // It does not submit a subscription or stand in for its public handler.
+    // It does not submit a signal or stand in for its public handler.
     let proof = f
         .server
         .store
@@ -1682,6 +1629,10 @@ async fn production_native_stream_source_uses_real_current_parent_without_creati
         .operation_get("source-projection-only", scope)
         .await
         .is_err());
+    assert_eq!(
+        crate::sdk_handles::journal::mutations(&f, "source-projection-only"),
+        0
+    );
     drop(proof);
     client.close();
     wait_slots(&f, 0).await;
@@ -2072,7 +2023,8 @@ async fn native_stream_audio_case(recording_failure: bool) {
         "stream.subscribe",
         json!({"subscriptions":[{"strm_id":"remote-voice"}],"future_extension":{"retain":"exact"}}),
         if recording_failure {
-            "preparing"
+            // The device has applied it; only its saved answer lacks.
+            "committing"
         } else {
             "completed"
         },
@@ -2101,27 +2053,13 @@ async fn native_stream_audio_case(recording_failure: bool) {
                 }
             }
         }
-        let credential = f
-            .server
-            .store
-            .authenticate(&f.client.credential)
-            .unwrap()
-            .credential_id;
-        let before = f
-            .server
-            .store
-            .execute_operation_action(
-                &credential,
-                connect_protocol::transitions::OperationAction::Get {
-                    operation_id: "select-remote".into(),
-                },
-            )
-            .unwrap();
-        assert_eq!(
-            before.state,
-            connect_protocol::transitions::OperationState::Preparing
-        );
-        assert_eq!(before.effects.len(), 1);
+        let before = operation_read(&f, &f.client.credential, &cid, "select-remote").await;
+        let before = before.unwrap();
+        assert_eq!(before.state, OperationState::Committing);
+        assert!(before.result.is_none());
+        let database = rusqlite::Connection::open(&f.config.database).unwrap();
+        let saved = command_facts(&database, "select-remote");
+        assert_eq!((saved.accepted, saved.issued, saved.results), (1, 1, 0));
         let mut permission = Scope::collaboration(vec!["*".into()]);
         permission
             .operations
@@ -2149,45 +2087,26 @@ async fn native_stream_audio_case(recording_failure: bool) {
             )
             .await
             .unwrap();
-        let cancelled = f
-            .server
-            .store
-            .execute_operation_action(
-                &credential,
-                connect_protocol::transitions::OperationAction::Get {
-                    operation_id: "select-remote".into(),
-                },
-            )
-            .unwrap();
-        assert_eq!(
-            cancelled.state,
-            connect_protocol::transitions::OperationState::Unknown
-        );
-        assert!(cancelled.cancel_requested);
-        rusqlite::Connection::open(&f.config.database)
-            .unwrap()
+        // The device has applied it, so the cancellation comes too late.
+        assert_eq!(command_facts(&database, "select-remote").results, 0);
+        database
             .execute_batch("DROP TRIGGER isolated_stream_recording_failure")
             .unwrap();
-        let end = tokio::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            let after = f
-                .server
-                .store
-                .execute_operation_action(
-                    &credential,
-                    connect_protocol::transitions::OperationAction::Get {
-                        operation_id: "select-remote".into(),
-                    },
-                )
-                .unwrap();
-            assert_eq!(after.record_id, before.record_id);
-            assert_eq!(after.effects[0].id, before.effects[0].id);
-            if after.state == connect_protocol::transitions::OperationState::Completed {
-                break;
-            }
-            assert!(tokio::time::Instant::now() < end);
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        // The waiting answer is saved with the next saved command.
+        canceller
+            .request(
+                payload("operation.cancel", json!({"operation_id":"select-remote"})),
+                CommandScope {
+                    conversation_id: Some(cid.clone()),
+                    operation_id: Some("late-stream-cancel-again".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        wait_native_operation(&f, &f.client.credential, &cid, "select-remote").await;
+        let after = operation_read(&f, &f.client.credential, &cid, "select-remote").await;
+        assert_eq!(after.unwrap().record_id, before.record_id);
     }
     // Audio uses the existing negotiated mix output when its format matches.
     let target_handle = match callback.as_ref() {
@@ -2219,23 +2138,12 @@ async fn native_stream_audio_case(recording_failure: bool) {
         .operation_get("select-remote", scope.clone())
         .await
         .unwrap();
-    let credential = f
-        .server
-        .store
-        .authenticate(&f.client.credential)
-        .unwrap()
-        .credential_id;
-    let durable = f
-        .server
-        .store
-        .execute_operation_action(
-            &credential,
-            connect_protocol::transitions::OperationAction::Get {
-                operation_id: "select-remote".into(),
-            },
-        )
-        .unwrap();
-    assert_eq!(durable.effects.len(), 1);
+    let facts = |operation: &str| {
+        let database = rusqlite::Connection::open(&f.config.database).unwrap();
+        let saved = command_facts(&database, operation);
+        (saved.accepted, saved.issued, saved.results)
+    };
+    assert_eq!(facts("select-remote"), (1, 1, 1));
     assert_eq!(status.result.as_ref().unwrap()["stream_revision"], 2);
     assert!(stream_control(
         &mut target,
@@ -2278,40 +2186,11 @@ async fn native_stream_audio_case(recording_failure: bool) {
     assert_eq!(refused.kind(), "error");
     // Physical denial precedes durable admission, so it cannot reserve an ID
     // or fail an accepted original root owned by another physical peer.
-    let refused = f
-        .server
-        .store
-        .execute_operation_action(
-            &credential,
-            connect_protocol::transitions::OperationAction::Get {
-                operation_id: "foreign-physical-control".into(),
-            },
-        )
-        .unwrap_err();
-    assert_eq!(refused.code, "forbidden");
     assert_eq!(
-        rusqlite::Connection::open(&f.config.database)
-            .unwrap()
-            .query_row(
-                "SELECT COUNT(*) FROM operations WHERE operation_id='foreign-physical-control'",
-                [],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
+        crate::sdk_handles::journal::mutations(&f, "foreign-physical-control"),
         0
     );
-    assert_eq!(
-        f.server
-            .store
-            .execute_operation_action(
-                &credential,
-                connect_protocol::transitions::OperationAction::Get {
-                    operation_id: "select-remote".into()
-                }
-            )
-            .unwrap(),
-        durable
-    );
+    assert_eq!(facts("select-remote"), (1, 1, 1));
     drop(foreign);
     let mut clients = vec![source, target];
     assert_audio_reaches_other_participant(&mut clients, source_handle, &[target_handle], 9000)
@@ -2623,9 +2502,9 @@ pub(crate) async fn listed_connection(f: &Fixture, cid: &str, connection: &str) 
         .unwrap_or_else(|| panic!("{connection} is not listed: {listed:?}"))
         .clone()
 }
-/// What the device answered to the last control of this connection that
-/// succeeded and was saved.
-pub(crate) fn last_control(f: &Fixture, connection: &str) -> Option<Value> {
+/// `field` as the device last reported it in the saved answer to a control of
+/// this connection that succeeded.
+pub(crate) fn last_reported(f: &Fixture, connection: &str, field: &str) -> Option<Value> {
     let c = rusqlite::Connection::open_with_flags(
         &f.config.database,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -2638,14 +2517,22 @@ pub(crate) fn last_control(f: &Fixture, connection: &str) -> Option<Value> {
              JOIN durable_journal_facts AS original ON original.seq=fact.original_seq
              WHERE json_extract(CAST(fact.body AS TEXT),'$.change.Device.Result.state')='Succeeded'
                AND json_extract(CAST(original.body AS TEXT),'$.change.Device.Accept.seed.connection')=?1
-             ORDER BY fact.seq DESC LIMIT 1",
+             ORDER BY fact.seq DESC",
         )
         .unwrap();
     let mut rows = query.query([connection]).unwrap();
-    let text: Option<String> = rows.next().unwrap()?.get(0).unwrap();
-    // The journal keeps the answer as the bytes of its JSON text.
-    let bytes: Vec<u8> = serde_json::from_str(&text?).unwrap();
-    Some(serde_json::from_slice(&bytes).unwrap())
+    while let Some(row) = rows.next().unwrap() {
+        let Some(text) = row.get::<_, Option<String>>(0).unwrap() else {
+            continue;
+        };
+        // The journal keeps the answer as the bytes of its JSON text.
+        let bytes: Vec<u8> = serde_json::from_str(&text).unwrap();
+        let answer: Value = serde_json::from_slice(&bytes).unwrap();
+        if let Some(value) = answer.get(field) {
+            return Some(value.clone());
+        }
+    }
+    None
 }
 /// Refuse the save of one kind of fact of one command.
 pub(crate) fn refuse_fact(c: &rusqlite::Connection, trigger: &str, operation: &str, path: &str) {

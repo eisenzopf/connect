@@ -206,13 +206,18 @@ async fn scenario(withdraw_video: bool) {
                 "no second preparation/offer after refusal"
             );
             assert_eq!(frame.original()["in_reply_to"], request);
-            match frame.kind() {
-                "error" => break,
-                "ack" => continue,
-                _ => {}
+            // The server itself refused to activate it, so the failure is
+            // known and told as such.
+            if frame.kind() == "ack" {
+                continue;
             }
             assert_eq!(frame.kind(), "operation.updated");
-            assert_ne!(frame.original()["payload"]["state"], "completed");
+            let state = frame.original()["payload"]["state"].as_str().unwrap();
+            if state == "failed" {
+                assert_eq!(frame.original()["payload"]["problem"]["code"], "forbidden");
+                break;
+            }
+            assert_eq!(state, "preparing");
         }
         // A response may precede completion of the same owned historical
         // recorder under transient metadata pressure. Observe only its SAME
@@ -220,7 +225,7 @@ async fn scenario(withdraw_video: bool) {
         let after = loop {
             let value = observe(&f, &cid, until).await;
             assert_eq!(value.record_id, preparing.record_id);
-            if value.state == OperationState::Unknown {
+            if value.state == OperationState::Failed {
                 break value;
             }
             assert_eq!(value.state, OperationState::Preparing);
@@ -230,6 +235,7 @@ async fn scenario(withdraw_video: bool) {
             .await;
         };
         assert!(after.result.is_none());
+        assert_eq!(after.problem.unwrap()["code"], "forbidden");
         asked_once(&f);
         assert_eq!(
             target_state(&f, &cid).await,

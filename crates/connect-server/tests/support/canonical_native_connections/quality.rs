@@ -20,7 +20,7 @@ async fn binding(f: &Fixture, cid: &str) -> Value {
 }
 /// The quality interval that the device last confirmed and the journal holds.
 fn interval(f: &Fixture) -> Option<u64> {
-    last_control(f, "codec-target")?["quality_interval_ms"].as_u64()
+    last_reported(f, "codec-target", "quality_interval_ms")?.as_u64()
 }
 async fn sample(
     client: &mut CanonicalClient,

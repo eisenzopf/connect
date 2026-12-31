@@ -238,16 +238,17 @@ pub(super) async fn exercise(
         error.operation.as_ref().unwrap().operation_id.as_str(),
         "sdk-runtime-stale"
     );
-    use crate::canonical_native_connections::{command_facts, last_control};
+    use crate::canonical_native_connections::{command_facts, last_reported};
     let database = rusqlite::Connection::open(&f.config.database).unwrap();
     assert_eq!(
         command_facts(&database, "sdk-runtime-stale").issued,
         0,
         "stale failure reserves no engine effect"
     );
-    let interval = last_control(&f, connection.id().as_str()).unwrap();
+    let interval = last_reported(&f, connection.id().as_str(), "quality_interval_ms");
     assert_eq!(
-        interval["quality_interval_ms"], 250,
+        interval,
+        Some(json!(250)),
         "stale quality update cannot replace the actual setting"
     );
     let fresh = Client::connect(f.client.clone(), "tnt_default".parse().unwrap())
