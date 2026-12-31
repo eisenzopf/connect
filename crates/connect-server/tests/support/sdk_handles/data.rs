@@ -194,7 +194,7 @@ async fn exercise(recording_failure: bool) {
             let receive = target.stream_by_id("application".parse().unwrap());
             let db = rusqlite::Connection::open(&f.config.database).unwrap();
             if recording_failure {
-                db.execute_batch("CREATE TRIGGER isolated_sdk_data_record_failure BEFORE INSERT ON journal WHEN json_extract(NEW.data_json,'$.state')='completed' AND EXISTS(SELECT 1 FROM operations o WHERE o.operation_id=json_extract(NEW.data_json,'$.operation_id') AND o.command_type='message.send' AND o.connection_id='sdk-data-source') BEGIN SELECT RAISE(ABORT,'isolated SDK data completion failure'); END;").unwrap();
+                db.execute_batch("CREATE TRIGGER isolated_sdk_data_record_failure BEFORE INSERT ON durable_journal_facts WHEN json_extract(CAST(NEW.body AS TEXT),'$.data.change.finish.state')='completed' BEGIN SELECT RAISE(ABORT,'isolated SDK data completion failure'); END;").unwrap();
             }
             let clock = tokio::time::Instant::now();
             let first = send
