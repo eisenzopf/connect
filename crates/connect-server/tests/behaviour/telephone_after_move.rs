@@ -690,6 +690,39 @@ async fn tones_reach_the_phone_after_the_call_moved_to_it() {
     m.finish().await;
 }
 
+/// The person who stays may have chosen to hear the owner, whatever device they
+/// use, instead of one named stream. That choice goes along to the phone: the
+/// move completes, both hear each other, and the device from before is silent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn whoever_chose_to_hear_the_person_hears_them_on_the_phone_they_move_to() {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(true).await).await;
+    let mut call = establish_call(&host).await;
+    let (reader, _) = host.device(&host.owner.identity_id, "choice-reader", &[]);
+    let revision = listening_revision(&reader, &call.cid, REMOTE).await;
+    subscribe_to(
+        &mut call.remote.client,
+        &call.cid,
+        REMOTE,
+        "remote-chooses-the-owner",
+        revision,
+        &json!([{"from_participant":call.owner_participant,"kinds":["audio"]}]),
+        &pcmu_capabilities(),
+    )
+    .await;
+    both_heard(&mut call.old, &mut call.remote, "before the move").await;
+
+    let (_transfer, _) = transfer_to_phone(&host, &call, &route, "chosen-to-phone").await;
+    assert_eq!(route.phone.calls(), 1);
+    assert!(phone_hears(&mut call.remote, &route.phone).await > 30);
+    drain(&mut call.remote).await;
+    assert!(hears_phone(&route.phone, &mut call.remote).await > 30);
+    drain(&mut call.remote).await;
+    assert!(!hears(&mut call.old, &mut call.remote).await, "old device");
+    close(call).await;
+    host.finish().await;
+}
+
 /// Beside a phone that somebody moved to, the other person cannot change
 /// device. They are told no more than for a line that does not exist.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
