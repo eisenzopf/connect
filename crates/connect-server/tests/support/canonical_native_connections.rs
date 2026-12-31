@@ -1283,9 +1283,12 @@ async fn production_restart_retires_confirmed_and_unconfirmed_native_slots_witho
     };
     assert_ne!(epoch, f.server.store.runtime_epoch());
     f.client.endpoint = f.server.address;
+    // The restart proves no failure of the offer that was answered and never
+    // confirmed, so it reads `unknown` (connect-operations.md, "`failed`
+    // requires known failure").
     let after = [
         ("restart-ready", OperationState::Completed),
-        ("restart-pending", OperationState::Failed),
+        ("restart-pending", OperationState::Unknown),
     ];
     for ((operation, state), record) in after.into_iter().zip(before) {
         let read = operation_read(&f, &f.client.credential, &cid, operation).await;
