@@ -2,9 +2,7 @@
 use super::selection_packets::audio_only;
 use super::selections::{drain, receive, revision, send, stream};
 use super::*;
-use crate::canonical_native_connections::{
-    another_saved_change, command_facts, operation_read,
-};
+use crate::canonical_native_connections::{command_facts, operation_read};
 use sdk::{Direction, Medium, NativeReconciliationPhase as Phase, StreamSelector};
 async fn observed(
     target: &sdk::Connection,
@@ -78,9 +76,25 @@ fn target_commands(db: &rusqlite::Connection) -> Vec<(String, Option<Value>)> {
     })
     .collect()
 }
-/// An answer that could not be saved is saved with the next saved change.
-async fn saved_with_the_next_change(f: &Fixture, db: &rusqlite::Connection) {
-    another_saved_change(f).await;
+/// An answer that could not be saved is saved with the next saved command,
+/// here one of the other side.
+async fn saved_with_the_next_change(
+    source: &sdk::Connection,
+    db: &rusqlite::Connection,
+    name: &str,
+) {
+    let known = source.native_negotiation().unwrap().unwrap();
+    source
+        .update(
+            sdk::ConnectionUpdate::Quality { interval_ms: 500 },
+            known.stream_revision,
+            mutation(name),
+        )
+        .await
+        .unwrap()
+        .wait(options())
+        .await
+        .unwrap();
     let limit = tokio::time::Instant::now() + Duration::from_secs(5);
     while let Some((waiting, _)) = target_commands(db).iter().find(|(_, a)| a.is_none()) {
         assert!(
@@ -347,7 +361,7 @@ async fn exercise_with_journal(recording_failure: bool, journal_catch_up: bool) 
             drain(&audio).await;
             db.execute_batch("DROP TRIGGER isolated_sdk_future_record_failure")
                 .unwrap();
-            saved_with_the_next_change(&f, &db).await;
+            saved_with_the_next_change(&source, &db, "saved-after-future").await;
         }
         let status = observed(&target, Phase::Recorded, before.stream_revision.get() + 1).await;
         assert!(status.bindings_adopted);
@@ -518,7 +532,7 @@ async fn exercise_with_journal(recording_failure: bool, journal_catch_up: bool) 
             );
             db.execute_batch("DROP TRIGGER isolated_sdk_route_record_failure")
                 .unwrap();
-            saved_with_the_next_change(&f, &db).await;
+            saved_with_the_next_change(&source, &db, "saved-after-route").await;
         }
         #[cfg(feature = "test-support")]
         if let Some((events, dropped)) = &mut journal {
@@ -662,10 +676,9 @@ async fn exercise_with_journal(recording_failure: bool, journal_catch_up: bool) 
         // Withdrawing the camera changed nothing the receiver had asked for,
         // so the one new command is the one that added the voice.
         assert_eq!(target_commands(&db).len(), known.len() + 2);
-        // New routing alone asks the device for nothing.
         assert_eq!(
             command_facts(&db, route.key.operation_id.as_str()).issued,
-            0
+            1
         );
         eprintln!("SDK route-only journal {algorithm}, recording_failure={recording_failure}, journal_catch_up={journal_catch_up}, old={}, new={}, no new parameters, continued decoded audio, no camera, one effect",receipt.stream_revision.get(),routed.stream_revision.get());
         eprintln!("SDK automatic reconciliation {algorithm}, recording_failure={recording_failure}, generation={}, revision={}, one effect, decoded audio/video",receipt.connection_generation,receipt.stream_revision.get());

@@ -233,8 +233,12 @@ async fn production_native_quality_captured_result_recovers_journal_failure_with
     .unwrap();
     c.execute_batch("DROP TRIGGER controlled_quality_record_failure")
         .unwrap();
-    // An answer that could not be saved is saved with the next saved change.
-    identities::another_saved_change(&s.f).await;
+    // An answer that could not be saved is saved with the next saved command,
+    // here one of the other side.
+    let mut other = scope(&s.cid, "quality-other-side", 1);
+    other.connection_id = Some("codec-source".into());
+    let saved = s.clients[0].configure_native_quality(other, 500).await;
+    assert_eq!(saved.unwrap().state, OperationState::Completed);
     let until = tokio::time::Instant::now() + Duration::from_secs(3);
     loop {
         let value = s.clients[1]

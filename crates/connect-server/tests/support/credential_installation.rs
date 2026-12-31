@@ -66,7 +66,9 @@ impl Input {
             source.trust_certificate = path;
         }
         source.endpoint = native_endpoint;
-        source.timeout_ms = 400;
+        // One phase waits this long for a server that never answers; the
+        // others need it for a real admission on a busy machine.
+        source.timeout_ms = 3000;
         // A contact template does not need its old signer to be present/readable.
         source.signing_private_key = f.temp.path().join("absent-parent-signer.der");
         let template = f.temp.path().join("contact.toml");

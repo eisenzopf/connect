@@ -689,7 +689,6 @@ fn party_with_capabilities(
     }
     party_with_scope(f, identity, index, capabilities, scope)
 }
-pub(crate) use identities::another_saved_change;
 pub(super) use identities::{
     connection_stream_revision, endpoint_of, party_with_scope, session_beside, session_now,
     session_role,
