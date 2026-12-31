@@ -4639,6 +4639,12 @@
       "path": "patches/rvoip/connect-managed-audio-sign-choice-controls.patch",
       "sha256": "69e93fe698791b2055ab03227b59007e80def5299a62135d426b508d424bff72",
       "source": "Test only. The sign choice of a managed audio cut applies to a packet of its own current cut, prepared or not, and to no other."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-capture-test-logs-beside-other-tests.patch",
+      "sha256": "abbc3d6e0f564443682c681090aa210ab49e54ab68b5706f8404545eddf867e5",
+      "source": "Test only. A neighbouring test without a log subscriber can no longer switch off a log line that another test is capturing."
     }
   ]
 }

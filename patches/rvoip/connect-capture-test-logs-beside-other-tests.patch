@@ -1,0 +1,126 @@
+--- a/crates/foundation/rvoip-core/src/conference/timing.rs
++++ b/crates/foundation/rvoip-core/src/conference/timing.rs
+@@ -161,7 +161,7 @@
+                 "warn,rvoip_core::audio_summary=debug",
+             ))
+             .with(Capture(rows.clone()));
+-        tracing::subscriber::with_default(subscriber, || {
++        crate::log_capture_for_test::with_captured_log(subscriber, || {
+             tokio::runtime::Builder::new_current_thread()
+                 .enable_all()
+                 .build()
+--- a/crates/foundation/rvoip-core/src/lib.rs
++++ b/crates/foundation/rvoip-core/src/lib.rs
+@@ -129,6 +129,8 @@
+ pub mod broadcast;
+ pub mod capability;
+ mod clock_route;
++#[cfg(test)]
++mod log_capture_for_test;
+ pub mod commands;
+ pub mod conference;
+ pub mod config;
+--- /dev/null
++++ b/crates/foundation/rvoip-core/src/log_capture_for_test.rs
+@@ -0,0 +1,48 @@
++//! Log capture for one test while other tests run beside it.
++//!
++//! `tracing` keeps one answer per log line for the whole process: is anybody
++//! interested? While a single subscriber exists, the first thread to reach a
++//! line answers with ITS OWN default. A neighbouring test without a subscriber
++//! then switches the line off, also for the thread that captures it. With a
++//! second subscriber alive, every live subscriber is asked instead.
++use tracing::subscriber::NoSubscriber;
++
++pub(crate) fn with_captured_log<T>(
++    subscriber: impl tracing::Subscriber + Send + Sync + 'static,
++    work: impl FnOnce() -> T,
++) -> T {
++    let _beside = tracing::Dispatch::new(NoSubscriber::default());
++    tracing::subscriber::with_default(subscriber, work)
++}
++
++#[test]
++fn a_line_first_reached_by_a_thread_without_a_subscriber_is_still_captured() {
++    use std::sync::{
++        Arc,
++        atomic::{AtomicUsize, Ordering},
++    };
++    use tracing_subscriber::{
++        Layer,
++        layer::{Context, SubscriberExt},
++    };
++    struct Count(Arc<AtomicUsize>);
++    impl<S: tracing::Subscriber> Layer<S> for Count {
++        fn on_event(&self, _: &tracing::Event<'_>, _: Context<'_, S>) {
++            self.0.fetch_add(1, Ordering::AcqRel);
++        }
++    }
++    fn line() {
++        tracing::debug!(target: "rvoip_core::log_capture_for_test", "one line");
++    }
++    let seen = Arc::new(AtomicUsize::new(0));
++    let subscriber = tracing_subscriber::registry()
++        .with(tracing_subscriber::EnvFilter::new(
++            "off,rvoip_core::log_capture_for_test=debug",
++        ))
++        .with(Count(seen.clone()));
++    with_captured_log(subscriber, || {
++        std::thread::spawn(line).join().unwrap();
++        line();
++    });
++    assert_eq!(seen.load(Ordering::Acquire), 1);
++}
+--- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
+@@ -923,7 +923,7 @@
+                 .with_max_level(tracing::Level::DEBUG).with_writer(move || Sink(writer.clone())).finish();
+             let mut observations = Observations::default();
+             let connection = ConnectionId::from_string("pcm-summary-fixture");
+-            tracing::subscriber::with_default(subscriber, || {
++            crate::log_capture_for_test::with_captured_log(subscriber, || {
+                 observations.emit(&connection, 48_000);
+                 observations.note_pcm(PcmStage::DecodedSource, Some(9), &[123i16; 960], 48_000);
+                 let mut mixed = vec![123i16; 960];mixed[480..].fill(0);
+--- a/crates/foundation/rvoip-core/src/staged_streams/media_scene/tick_summary.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/media_scene/tick_summary.rs
+@@ -151,7 +151,7 @@
+                 woke + Duration::from_micros(5),
+             );
+         }
+-        tracing::subscriber::with_default(subscriber, || {
++        crate::log_capture_for_test::with_captured_log(subscriber, || {
+             summary.emit(1, &SessionId::from_string("original-scene-filter"))
+         });
+         assert_eq!(
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/transient/pending_diagnostics.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/transient/pending_diagnostics.rs
+@@ -77,7 +77,7 @@
+     }
+ }
+ fn tick(scene: &GuardedMediaScene, events: &Arc<Mutex<Vec<Observed>>>) {
+-    tracing::subscriber::with_default(
++    crate::log_capture_for_test::with_captured_log(
+         tracing_subscriber::registry()
+             .with(tracing_subscriber::EnvFilter::new(
+                 "off,rvoip_core::video_pending=debug",
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult.rs
+@@ -3977,7 +3977,7 @@
+                     .clone()
+             };
+             let events = Arc::new(Mutex::new(Vec::new()));
+-            tracing::subscriber::with_default(
++            crate::log_capture_for_test::with_captured_log(
+                 observer(&room, leaf, events.clone()),
+                 || match leaf {
+                     0 => {
+@@ -4034,7 +4034,7 @@
+             .prepare_audio_endpoint(&ConnectionId::from_string("fresh"), "prepare-fresh")
+             .unwrap();
+         let events = Arc::new(Mutex::new(Vec::new()));
+-        tracing::subscriber::with_default(observer(&room, 6, events.clone()), || {
++        crate::log_capture_for_test::with_captured_log(observer(&room, 6, events.clone()), || {
+             conflict(&room);
+             conflict(&room);
+         });
