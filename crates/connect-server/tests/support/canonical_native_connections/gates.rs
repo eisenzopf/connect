@@ -15,8 +15,42 @@ fn scope(cid: &str, operation: &str, revision: u64) -> CommandScope {
 /// member reads it, and the result of the last control that succeeded, from
 /// today's journal.
 async fn readiness(f: &Fixture, cid: &str) -> Value {
-    let connection = listed_connection(f, cid, "codec-target").await;
-    let last_gate = last_control(f, "codec-target");
+    let mut http = CanonicalHttpClient::open(canonical_http_config(f))
+        .await
+        .unwrap();
+    let page = http
+        .conversation_snapshot(cid, serde_json::from_value(json!({})).unwrap())
+        .await
+        .unwrap();
+    let connection = page
+        .items
+        .iter()
+        .find(|item| item["kind"] == "connection" && item["data"]["connection_id"] == "codec-target")
+        .unwrap()["data"]
+        .clone();
+    let c = rusqlite::Connection::open_with_flags(
+        &f.config.database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let last: Option<String> = c
+        .query_row(
+            "SELECT json_extract(CAST(fact.body AS TEXT),'$.change.Device.Result.payload')
+             FROM durable_journal_facts AS fact
+             JOIN durable_journal_facts AS original ON original.seq=fact.original_seq
+             WHERE json_extract(CAST(fact.body AS TEXT),'$.change.Device.Result.state')='Succeeded'
+               AND json_extract(CAST(original.body AS TEXT),'$.change.Device.Accept.seed.connection')='codec-target'
+             ORDER BY fact.seq DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .ok()
+        .flatten();
+    // The journal keeps the result as the bytes of its JSON text.
+    let last_gate = last.map(|text| {
+        let bytes: Vec<u8> = serde_json::from_str(&text).unwrap();
+        serde_json::from_slice::<Value>(&bytes).unwrap()
+    });
     json!({
         "stream_revision": connection["stream_revision"],
         "participant_id": connection["participant_id"],
@@ -239,10 +273,7 @@ async fn production_native_mute_survives_codec_replacement_and_old_receipt_canno
         command(&mut s, "gate-codec-mute", 2, input, "completed").await,
         original
     );
-    assert_eq!(
-        readiness(&s.f, &s.cid).await["last_gate"],
-        unmuted["result"]
-    );
+    assert_eq!(readiness(&s.f, &s.cid).await["last_gate"], unmuted["result"]);
     {
         let (source, target) = s.clients.split_at_mut(1);
         codecs::decoded_audio(&target[0], &mut source[0], s.th, 8, s.sh, 0, 30800).await;
@@ -384,12 +415,7 @@ async fn production_native_gate_captured_receipt_recovers_after_storage_failure_
     audible(&mut s, 0, 20000).await;
     audible(&mut s, 1, 20200).await;
     let c = rusqlite::Connection::open(&s.f.config.database).unwrap();
-    refuse_fact(
-        &c,
-        "controlled_gate_recovery",
-        "gate-recover",
-        "$.change.Device.Result",
-    );
+    refuse_fact(&c, "controlled_gate_recovery", "gate-recover", "$.change.Device.Result");
     let input = json!({"action":"mute","streams":["codec-monitor"]});
     command(&mut s, "gate-recover", 2, input.clone(), "committing").await;
     assert_eq!(readiness(&s.f, &s.cid).await["stream_revision"], 2);
@@ -444,10 +470,7 @@ async fn production_native_gate_captured_receipt_recovers_after_storage_failure_
         )
         .unwrap());
     assert_eq!(original["result"]["stream_revision"], 3);
-    assert_eq!(
-        readiness(&s.f, &s.cid).await["last_gate"],
-        original["result"]
-    );
+    assert_eq!(readiness(&s.f, &s.cid).await["last_gate"], original["result"]);
     assert_eq!(command_facts(&c, "gate-recover").issued, 1);
     changed(
         &mut s,
