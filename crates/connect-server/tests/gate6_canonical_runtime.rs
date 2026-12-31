@@ -1380,6 +1380,8 @@ async fn signed_typed_membership_and_read_calls_verify_receipts_and_current_auth
 
 #[path = "support/canonical_http_cases.rs"]
 mod canonical_http_cases;
+#[path = "support/shared_entries.rs"]
+mod shared_entries;
 #[path = "support/subscription_rights.rs"]
 mod subscription_rights;
 
