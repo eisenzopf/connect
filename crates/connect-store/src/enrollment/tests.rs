@@ -1174,18 +1174,43 @@ fn native_task_bearer_cannot_bypass_the_enrolled_parent_origin_ceiling() {
     f.store
         .check_enrollment_http_bearer(grant.expose_secret(), f.request.browser_origin.as_deref())
         .unwrap();
-    assert!(f
-        .store
-        .check_enrollment_http_bearer(grant.expose_secret(), None)
-        .is_err());
-    assert!(f
-        .store
-        .check_enrollment_http_bearer(grant.expose_secret(), Some("https://other.fixture.invalid"))
-        .is_err());
+    for wrong in [None, Some("https://other.fixture.invalid")] {
+        assert_eq!(
+            f.store
+                .check_enrollment_http_bearer(grant.expose_secret(), wrong)
+                .unwrap_err()
+                .code,
+            "forbidden"
+        );
+    }
     assert!(f
         .store
         .check_unbound_enrollment_bearer(grant.expose_secret())
         .is_err());
+    // A grant that is no longer current is a missing credential, whatever
+    // the Origin, and reads exactly like a grant that never existed.
+    f.store.revoke_task_grant(id, &grant.grant.id).unwrap();
+    let unknown = format!(
+        "ctg1.00000000-0000-4000-8000-000000000000.{}",
+        "00".repeat(32)
+    );
+    for origin in [
+        f.request.browser_origin.as_deref(),
+        None,
+        Some("https://other.fixture.invalid"),
+    ] {
+        let revoked = f
+            .store
+            .check_enrollment_http_bearer(grant.expose_secret(), origin)
+            .unwrap_err();
+        assert_eq!(revoked.code, "unauthorized");
+        assert_eq!(
+            revoked,
+            f.store
+                .check_enrollment_http_bearer(&unknown, origin)
+                .unwrap_err()
+        );
+    }
 }
 
 #[test]

@@ -498,10 +498,23 @@ impl Store {
         token: &str,
         actual_origin: Option<&str>,
     ) -> Result<()> {
-        if self
-            .enrollment_bearer_binding(token)?
-            .is_some_and(|binding| binding.browser_origin.as_deref() != actual_origin)
-        {
+        let binding = match self.enrollment_bearer_binding(token) {
+            Ok(binding) => binding,
+            // A task grant that is not current is a missing credential like
+            // any other bearer: the route answers it, in its own form. Only
+            // a current bearer can be refused for its Origin here.
+            Err(error)
+                if token.starts_with("ctg1.")
+                    && !matches!(
+                        error.code.as_str(),
+                        "storage-unavailable" | "authority-busy" | "authority-unavailable"
+                    ) =>
+            {
+                return Err(Error::unauthorized());
+            }
+            Err(error) => return Err(error),
+        };
+        if binding.is_some_and(|binding| binding.browser_origin.as_deref() != actual_origin) {
             return Err(Error::forbidden());
         }
         Ok(())
