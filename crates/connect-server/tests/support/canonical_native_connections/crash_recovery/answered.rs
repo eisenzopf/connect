@@ -14,10 +14,11 @@ fn scope(cid: &str) -> CommandScope {
 }
 
 pub(super) async fn child(root: &Path, algorithm: &str) {
-    let mut f = Fixture::with_native_dtmf_scope(algorithm, 12).await;
+    let f = Fixture::with_native_dtmf_scope(algorithm, 12)
+        .await
+        .with_reconnect_grace(1)
+        .await;
     assert!(f.config.database.starts_with(root));
-    f.server.store.configure_session_reconnect_grace(1).unwrap();
-    f.config.session_reconnect_grace_seconds = 1;
     ready_endpoint(&f).await;
     let mut client = CanonicalClient::open(f.client.clone()).await.unwrap();
     let cid = session(&f, &mut client).await;
