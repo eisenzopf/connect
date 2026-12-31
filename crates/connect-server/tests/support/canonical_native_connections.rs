@@ -2056,7 +2056,12 @@ async fn native_stream_audio_case(recording_failure: bool) {
     }
     if recording_failure {
         let c = rusqlite::Connection::open(&f.config.database).unwrap();
-        refuse_fact(&c, "isolated_stream_recording_failure", "select-remote", "$.change.Device.Result");
+        refuse_fact(
+            &c,
+            "isolated_stream_recording_failure",
+            "select-remote",
+            "$.change.Device.Result",
+        );
     }
     let callback = stream_control_state(
         &mut target,
@@ -2574,6 +2579,72 @@ pub(crate) fn command_facts(c: &rusqlite::Connection, operation: &str) -> Comman
         issued: count("$.change.Issue"),
         results: count("$.change.Device.Result"),
     }
+}
+/// One command as its own sender reads it.
+pub(crate) fn operation_record(
+    f: &Fixture,
+    credential: &str,
+    operation: &str,
+) -> connect_protocol::transitions::OperationRecord {
+    let store = &f.server.store;
+    let actor = store.authenticate(credential).unwrap();
+    let get = connect_protocol::transitions::OperationAction::Get {
+        operation_id: operation.into(),
+    };
+    store
+        .execute_operation_action(&actor.credential_id, get)
+        .unwrap()
+}
+/// Every connection of the Conversation, as a member reads it.
+pub(crate) async fn listed_connections(f: &Fixture, cid: &str) -> Vec<Value> {
+    let mut http = CanonicalHttpClient::open(canonical_http_config(f))
+        .await
+        .unwrap();
+    let page = http
+        .conversation_snapshot(cid, serde_json::from_value(json!({})).unwrap())
+        .await
+        .unwrap();
+    assert!(!page.has_more);
+    let mut found: Vec<_> = page
+        .items
+        .iter()
+        .filter(|item| item["kind"] == "connection")
+        .map(|item| item["data"].clone())
+        .collect();
+    found.sort_by_key(|item| item["connection_id"].to_string());
+    found
+}
+pub(crate) async fn listed_connection(f: &Fixture, cid: &str, connection: &str) -> Value {
+    let listed = listed_connections(f, cid).await;
+    listed
+        .iter()
+        .find(|item| item["connection_id"] == connection)
+        .unwrap_or_else(|| panic!("{connection} is not listed: {listed:?}"))
+        .clone()
+}
+/// What the device answered to the last control of this connection that
+/// succeeded and was saved.
+pub(crate) fn last_control(f: &Fixture, connection: &str) -> Option<Value> {
+    let c = rusqlite::Connection::open_with_flags(
+        &f.config.database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let mut query = c
+        .prepare(
+            "SELECT json_extract(CAST(fact.body AS TEXT),'$.change.Device.Result.payload')
+             FROM durable_journal_facts AS fact
+             JOIN durable_journal_facts AS original ON original.seq=fact.original_seq
+             WHERE json_extract(CAST(fact.body AS TEXT),'$.change.Device.Result.state')='Succeeded'
+               AND json_extract(CAST(original.body AS TEXT),'$.change.Device.Accept.seed.connection')=?1
+             ORDER BY fact.seq DESC LIMIT 1",
+        )
+        .unwrap();
+    let mut rows = query.query([connection]).unwrap();
+    let text: Option<String> = rows.next().unwrap()?.get(0).unwrap();
+    // The journal keeps the answer as the bytes of its JSON text.
+    let bytes: Vec<u8> = serde_json::from_str(&text?).unwrap();
+    Some(serde_json::from_slice(&bytes).unwrap())
 }
 /// Refuse the save of one kind of fact of one command.
 pub(crate) fn refuse_fact(c: &rusqlite::Connection, trigger: &str, operation: &str, path: &str) {
@@ -3423,7 +3494,12 @@ async fn live_video_upgrade_and_connection_end(recording_failure: bool) {
     wait_slots(&f, 4).await;
     drop(foreign);
     if recording_failure {
-        refuse_fact(&rusqlite::Connection::open(&f.config.database).unwrap(), "isolated_end_recording_failure", "end-target-video", "$.change.Device.Result");
+        refuse_fact(
+            &rusqlite::Connection::open(&f.config.database).unwrap(),
+            "isolated_end_recording_failure",
+            "end-target-video",
+            "$.change.Device.Result",
+        );
         end_native_connection(
             &mut clients[1],
             &cid,

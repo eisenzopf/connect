@@ -2,6 +2,7 @@
 use super::selection_packets::audio_only;
 use super::selections::{drain, receive, revision, send, stream};
 use super::*;
+use crate::canonical_native_connections::{command_facts, operation_record};
 use sdk::{Direction, Medium, NativeReconciliationPhase as Phase, StreamSelector};
 async fn observed(
     target: &sdk::Connection,
@@ -30,6 +31,50 @@ async fn observed(
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+}
+/// The save of any answer of the receiving device fails until the trigger is
+/// dropped.
+fn refuse_target_results(db: &rusqlite::Connection, trigger: &str) {
+    db.execute_batch(&format!(
+        "CREATE TRIGGER {trigger} BEFORE INSERT ON durable_journal_facts
+         WHEN json_extract(CAST(NEW.body AS TEXT),'$.change.Device.Result') IS NOT NULL
+           AND EXISTS(SELECT 1 FROM durable_journal_facts AS original
+                      WHERE original.seq=NEW.original_seq
+                        AND json_extract(CAST(original.body AS TEXT),
+                                '$.change.Device.Accept.seed.connection')='selection-target')
+         BEGIN SELECT RAISE(ABORT,'isolated SDK recording failure'); END;"
+    ))
+    .unwrap();
+}
+/// The commands accepted for the receiving device, oldest first, each with the
+/// answer that the journal holds for it.
+fn target_commands(db: &rusqlite::Connection) -> Vec<(String, Option<Value>)> {
+    let mut query = db
+        .prepare(
+            "SELECT accepted.mutation_id,
+                    (SELECT json_extract(CAST(fact.body AS TEXT),'$.change.Device.Result.payload')
+                     FROM durable_journal_facts AS fact
+                     WHERE fact.original_seq=accepted.seq
+                       AND json_extract(CAST(fact.body AS TEXT),'$.change.Device.Result') IS NOT NULL)
+             FROM durable_journal_facts AS accepted
+             WHERE json_extract(CAST(accepted.body AS TEXT),
+                       '$.change.Device.Accept.seed.connection')='selection-target'
+             ORDER BY accepted.seq",
+        )
+        .unwrap();
+    let rows = query
+        .query_map([], |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?)))
+        .unwrap();
+    rows.map(|row| {
+        let (operation, answer) = row.unwrap();
+        // The journal keeps the answer as the bytes of its JSON text.
+        let answer = answer.map(|text| {
+            let bytes: Vec<u8> = serde_json::from_str(&text).unwrap();
+            serde_json::from_slice(&bytes).unwrap()
+        });
+        (operation, answer)
+    })
+    .collect()
 }
 async fn exercise(recording_failure: bool) {
     exercise_with_journal(recording_failure, false).await;
@@ -211,7 +256,7 @@ async fn exercise_with_journal(recording_failure: bool, journal_catch_up: bool) 
         drain(&audio).await;
         let db = rusqlite::Connection::open(&f.config.database).unwrap();
         if recording_failure {
-            db.execute_batch("CREATE TRIGGER isolated_sdk_future_record_failure BEFORE INSERT ON journal WHEN json_extract(NEW.data_json,'$.state')='completed' AND EXISTS(SELECT 1 FROM operations o WHERE o.operation_id=json_extract(NEW.data_json,'$.operation_id') AND o.command_type='stream.reconcile' AND o.connection_id='selection-target') BEGIN SELECT RAISE(ABORT,'isolated SDK automatic reconciliation recording failure'); END;").unwrap();
+            refuse_target_results(&db, "isolated_sdk_future_record_failure");
         }
         let camera = session
             .offer_connection(
@@ -250,7 +295,7 @@ async fn exercise_with_journal(recording_failure: bool, journal_catch_up: bool) 
                     .await
                     .unwrap()
                     .state,
-                sdk::OperationState::Preparing
+                sdk::OperationState::Committing
             );
             let error = target
                 .unsubscribe(
@@ -265,14 +310,7 @@ async fn exercise_with_journal(recording_failure: bool, journal_catch_up: bool) 
                 .err()
                 .unwrap();
             assert_eq!(error.kind, sdk::ErrorKind::Conflict);
-            let count: u64 = db
-                .query_row(
-                    "SELECT COUNT(*) FROM operations WHERE operation_id='future-sdk-competing'",
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            assert_eq!(count, 0);
+            assert_eq!(journal::mutations(&f, "future-sdk-competing"), 0);
             // A public read remains usable while the known native effect waits
             // for durable completion; it cannot adopt unrecorded new ports.
             origin.status(options()).await.unwrap();
@@ -329,14 +367,11 @@ async fn exercise_with_journal(recording_failure: bool, journal_catch_up: bool) 
         );
         media::decoded_audio(f.temp.path(), &captured.0);
         media::decoded_video(f.temp.path(), &captured.1.unwrap());
-        let effects: u64 = db
-            .query_row(
-                "SELECT COUNT(*) FROM operation_effects WHERE operation_record_id=?1",
-                [status.record_id.as_ref().unwrap().as_str()],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(effects, 1);
+        // The device was asked once for these parameters.
+        assert_eq!(
+            command_facts(&db, status.key.operation_id.as_str()).issued,
+            1
+        );
         origin.wait(options()).await.unwrap();
         assert_eq!(
             target
@@ -347,6 +382,7 @@ async fn exercise_with_journal(recording_failure: bool, journal_catch_up: bool) 
                 .get(),
             receipt.stream_revision.get()
         );
+        let receiver_credential = receiver_config.credential.clone();
         let fresh = Client::connect(receiver_config, "tnt_default".parse().unwrap())
             .await
             .unwrap();
@@ -381,7 +417,10 @@ async fn exercise_with_journal(recording_failure: bool, journal_catch_up: bool) 
             None
         };
         if recording_failure {
-            db.execute_batch("CREATE TRIGGER isolated_sdk_route_record_failure BEFORE INSERT ON journal WHEN json_extract(NEW.data_json,'$.state')='completed' AND EXISTS(SELECT 1 FROM operations o WHERE o.operation_id=json_extract(NEW.data_json,'$.operation_id') AND o.command_type='stream.reconcile' AND o.connection_id='selection-target') BEGIN SELECT RAISE(ABORT,'isolated SDK route-only recording failure'); END;").unwrap();
+            refuse_target_results(&db, "isolated_sdk_route_record_failure");
+            assert!(target_commands(&db)
+                .iter()
+                .all(|(_, answer)| answer.is_some()));
         }
         camera
             .end(
@@ -398,7 +437,9 @@ async fn exercise_with_journal(recording_failure: bool, journal_catch_up: bool) 
         if recording_failure {
             let limit = tokio::time::Instant::now() + Duration::from_secs(5);
             loop {
-                let pending:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM operations WHERE command_type='stream.reconcile' AND connection_id='selection-target' AND expected_revision=?1 AND state='preparing')",[receipt.stream_revision.get()],|r|r.get(0)).unwrap();
+                let pending = target_commands(&db)
+                    .iter()
+                    .any(|(_, answer)| answer.is_none());
                 if pending {
                     break;
                 }
@@ -456,7 +497,12 @@ async fn exercise_with_journal(recording_failure: bool, journal_catch_up: bool) 
                 status.key,
                 "dedicated hint was actually absent"
             );
-            let (original,record):(String,String)=db.query_row("SELECT operation_id,record_id FROM operations WHERE command_type='stream.reconcile' AND connection_id='selection-target' AND state='completed' AND expected_revision=?1 AND operation_id!=?2 ORDER BY rowid DESC LIMIT 1",rusqlite::params![receipt.stream_revision.get(),status.key.operation_id.as_str()],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+            let (original, answer) = target_commands(&db).pop().unwrap();
+            assert_ne!(original, status.key.operation_id.as_str());
+            let answer = answer.unwrap();
+            assert_eq!(answer["resources_changed"], false);
+            assert_eq!(answer["stream_revision"], receipt.stream_revision.get());
+            let record = operation_record(&f, &receiver_credential, &original).record_id;
             loop {
                 let event = tokio::time::timeout_at(deadline, events.next())
                     .await
@@ -500,20 +546,10 @@ async fn exercise_with_journal(recording_failure: bool, journal_catch_up: bool) 
                 }
             }
             if tokio::time::Instant::now() >= limit {
-                let mut statement=db.prepare("SELECT operation_id,state,expected_revision,result_json FROM operations WHERE command_type='stream.reconcile' AND connection_id='selection-target' ORDER BY rowid").unwrap();
-                let rows = statement
-                    .query_map([], |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, String>(1)?,
-                            r.get::<_, Option<u64>>(2)?,
-                            r.get::<_, Option<String>>(3)?,
-                        ))
-                    })
-                    .unwrap()
-                    .collect::<rusqlite::Result<Vec<_>>>()
-                    .unwrap();
-                eprintln!("Controlled routing journal state: {rows:?}");
+                eprintln!(
+                    "Controlled routing journal state: {:?}",
+                    target_commands(&db)
+                );
             }
             assert!(
                 tokio::time::Instant::now() < limit,
@@ -580,14 +616,11 @@ async fn exercise_with_journal(recording_failure: bool, journal_catch_up: bool) 
             camera_receive.receive_packet(RequestOptions::new(Duration::from_millis(450)).unwrap())
         );
         assert!(matches!(absent,Err(e) if e.kind==sdk::ErrorKind::Deadline));
-        let effects: u64 = db
-            .query_row(
-                "SELECT COUNT(*) FROM operation_effects WHERE operation_record_id=?1",
-                [route.record_id.as_ref().unwrap().as_str()],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(effects, 1);
+        // New routing alone asks the device for nothing.
+        assert_eq!(
+            command_facts(&db, route.key.operation_id.as_str()).issued,
+            0
+        );
         eprintln!("SDK route-only journal {algorithm}, recording_failure={recording_failure}, journal_catch_up={journal_catch_up}, old={}, new={}, no new parameters, continued decoded audio, no camera, one effect",receipt.stream_revision.get(),routed.stream_revision.get());
         eprintln!("SDK automatic reconciliation {algorithm}, recording_failure={recording_failure}, generation={}, revision={}, one effect, decoded audio/video",receipt.connection_generation,receipt.stream_revision.get());
         #[cfg(feature = "test-support")]

@@ -1,5 +1,6 @@
 //! Actual consent, same physical native source and unchanged held signal intent.
 use super::*;
+use crate::sdk_handles::journal;
 use connect_client::application::ApplicationClient;
 use connect_client::canonical::PublicNativeAudio;
 use connect_protocol::user_delegation::*;
@@ -174,10 +175,7 @@ async fn step_up_signal(signal_only: bool, forbid_rtp: bool) {
             .await
             .is_err());
         assert_eq!(source.step_up_required(), None);
-        let db = rusqlite::Connection::open(&f.config.database).unwrap();
-        let before:(u64,u64)=db.query_row("SELECT (SELECT count(*) FROM native_media_credential_bindings),(SELECT count(*) FROM operations WHERE operation_id='step-up-original-signal')",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-        assert_eq!(before, (0, 0));
-        drop(db);
+        assert_eq!(journal::mutations(&f, "step-up-original-signal"), 0);
         dtmf::bind_fixture_successor(
             &f,
             &f.client,
@@ -200,8 +198,9 @@ async fn step_up_signal(signal_only: bool, forbid_rtp: bool) {
         assert_eq!(source.stream_revision(), 1);
         let db = rusqlite::Connection::open(&f.config.database).unwrap();
         let original:(String,u64)=db.query_row(signal_evidence!("SELECT record_id,revision FROM signals WHERE operation_id='step-up-original-signal'"),[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-        let epoch:(String,u64,u64,String,u64)=db.query_row("SELECT b.state,b.epoch,b.core_credential_revision,b.credential_id,b.stream_revision FROM native_media_credential_bindings b JOIN operations o ON o.record_id=b.parent_record_id WHERE o.connection_id='step-up-source'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap();
-        assert_eq!(epoch, ("applied".into(), 1, 2, issued.credential_id, 1));
+        let listed = listed_connection(&f, &cid, "step-up-source").await;
+        assert_eq!(listed["generation"], 1);
+        assert_eq!(listed["stream_revision"], 1);
         let observed:(String,u64)=db.query_row(signal_evidence!("SELECT json_extract(observation_json,'$.envelope_id'),json_extract(observation_json,'$.credential_revision') FROM sent_signals WHERE operation_record_id=?1"),[&original.0],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
         assert_eq!(
             observed,
@@ -219,7 +218,9 @@ async fn step_up_signal(signal_only: bool, forbid_rtp: bool) {
         assert_eq!(repeated.0, original.0);
         let effects: u64 = db
             .query_row(
-                "SELECT count(*) FROM operation_effects WHERE operation_record_id=?1",
+                signal_evidence!(
+                    "SELECT count(*) FROM sent_targets WHERE operation_record_id=?1 AND attempted"
+                ),
                 [&original.0],
                 |r| r.get(0),
             )
@@ -306,9 +307,7 @@ async fn step_up_signal(signal_only: bool, forbid_rtp: bool) {
                 matches!(denied, Err(ClientError::Application(ref error)) if error.code == "forbidden"),
                 "signal consent did not produce an explicit audio permission refusal: {denied:?}"
             );
-                let db = rusqlite::Connection::open(&f.config.database).unwrap();
-                let count:u64 = db.query_row("SELECT count(*) FROM operations WHERE operation_id='signal-only-audio-refused'", [], |r|r.get(0)).unwrap();
-                assert_eq!(count, 0);
+                assert_eq!(journal::mutations(&f, "signal-only-audio-refused"), 0);
             }
             source.close();
         } else {
@@ -346,7 +345,7 @@ async fn production_owned_native_step_up_keeps_authentication_separate_from_orig
         )
         .await;
         let db = rusqlite::Connection::open(&f.config.database).unwrap();
-        db.execute_batch("CREATE TRIGGER refuse_held_signal BEFORE INSERT ON operations WHEN NEW.operation_id='step-up-refused-signal' BEGIN SELECT RAISE(ABORT,'controlled original signal refusal'); END;").unwrap();
+        db.execute_batch("CREATE TRIGGER refuse_held_signal BEFORE INSERT ON durable_journal_facts WHEN NEW.mutation_id='step-up-refused-signal' BEGIN SELECT RAISE(ABORT,'controlled original signal refusal'); END;").unwrap();
         assert!(
             matches!(source.send_dtmf("step-up-refused-signal",Some(1),"2",100,"info").await,Err(ClientError::Application(error)) if error.code=="step-up-required")
         );
@@ -357,8 +356,7 @@ async fn production_owned_native_step_up_keeps_authentication_separate_from_orig
             "authentication is not the original mutation outcome"
         );
         assert_eq!(source.step_up_required(), None);
-        let facts:(u64,u64)=db.query_row("SELECT (SELECT count(*) FROM native_media_credential_bindings WHERE state='applied' AND epoch=1 AND core_credential_revision=2),(SELECT count(*) FROM operations WHERE operation_id='step-up-refused-signal')",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-        assert_eq!(facts, (1, 0));
+        assert_eq!(journal::mutations(&f, "step-up-refused-signal"), 0);
         db.execute_batch("DROP TRIGGER refuse_held_signal").unwrap();
         // Explicit fresh-envelope retry keeps the caller's logical mutation ID.
         // It uses the committed assurance and never repeats media rotation.
@@ -367,8 +365,21 @@ async fn production_owned_native_step_up_keeps_authentication_separate_from_orig
             .await
             .unwrap();
         receive_signal(&mut target, "step-up-refused-signal").await;
-        let facts:(u64,u64,u64)=db.query_row("SELECT (SELECT count(*) FROM native_media_credential_bindings),(SELECT count(*) FROM operations WHERE operation_id='step-up-refused-signal'),(SELECT count(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id='step-up-refused-signal')",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
-        assert_eq!(facts, (1, 1, 1));
+        assert_eq!(journal::mutations(&f, "step-up-refused-signal"), 1);
+        // One target was asked once, under the credential that the one
+        // completed rotation installed.
+        let sent: (u64, u64) = db
+            .query_row(
+                signal_evidence!(
+                    "SELECT (SELECT count(*) FROM sent_targets t WHERE t.operation_record_id=s.record_id AND attempted),
+                            json_extract(s.sent,'$.credential_revision')
+                     FROM signals s WHERE operation_id='step-up-refused-signal'"
+                ),
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(sent, (1, 2));
         drop(db);
         source.shutdown().await.unwrap();
         target.shutdown().await.unwrap();

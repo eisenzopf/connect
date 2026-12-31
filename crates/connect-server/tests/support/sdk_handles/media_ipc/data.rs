@@ -364,25 +364,8 @@ async fn managed_typed_data_preserves_full_payload_original_ids_recovery_and_aut
             };
             assert_eq!(rejected.kind, sdk::ErrorKind::Authentication);
             assert_eq!(rejected.certainty, sdk::Certainty::ReadOnly);
-            let db = rusqlite::Connection::open(&f.config.database).unwrap();
-            assert_eq!(
-                db.query_row(
-                    "SELECT COUNT(*) FROM operation_effects WHERE operation_record_id=?1",
-                    [record.as_str().unwrap()],
-                    |r| r.get::<_, u64>(0)
-                )
-                .unwrap(),
-                1
-            );
-            assert_eq!(
-                db.query_row(
-                    "SELECT COUNT(*) FROM messages WHERE id='ipc-data-changed'",
-                    [],
-                    |r| r.get::<_, u64>(0)
-                )
-                .unwrap(),
-                0
-            );
+            crate::sdk_handles::journal::message_absent(&f, "ipc-data-changed");
+            assert_eq!(attempts(&f, record.as_str().unwrap()), 1);
             observer.close(options()).await.unwrap();
             target_owner.close(options()).await.unwrap();
             source_owner.close(options()).await.unwrap();
@@ -408,4 +391,18 @@ async fn managed_typed_data_preserves_full_payload_original_ids_recovery_and_aut
             );
         }
     }
+}
+
+/// How often the sending of one data command was begun.
+fn attempts(f: &Fixture, record: &str) -> u64 {
+    rusqlite::Connection::open(&f.config.database)
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM durable_journal_facts
+             WHERE json_extract(CAST(body AS TEXT),'$.data.record')=?1
+               AND json_extract(CAST(body AS TEXT),'$.data.change.begin') IS NOT NULL",
+            [record],
+            |r| r.get(0),
+        )
+        .unwrap()
 }

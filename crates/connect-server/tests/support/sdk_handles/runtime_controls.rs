@@ -238,15 +238,17 @@ pub(super) async fn exercise(
         error.operation.as_ref().unwrap().operation_id.as_str(),
         "sdk-runtime-stale"
     );
-    let db = rusqlite::Connection::open(&f.config.database).unwrap();
-    let effects:i64=db.query_row("SELECT COUNT(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id='sdk-runtime-stale'",[],|r|r.get(0)).unwrap();
-    assert_eq!(effects, 0, "stale failure reserves no engine effect");
-    let interval:u64=db.query_row("SELECT json_extract(readiness_json,'$.quality_interval_ms') FROM connections WHERE id=?1",[connection.id().as_str()],|r|r.get(0)).unwrap();
+    use crate::canonical_native_connections::{last_control, operation_record};
+    let record = operation_record(&f, &f.client.credential, "sdk-runtime-stale");
+    assert!(
+        record.effects.is_empty(),
+        "stale failure reserves no engine effect"
+    );
+    let interval = last_control(&f, connection.id().as_str()).unwrap();
     assert_eq!(
-        interval, 250,
+        interval["quality_interval_ms"], 250,
         "stale quality update cannot replace the actual setting"
     );
-    drop(db);
     let fresh = Client::connect(f.client.clone(), "tnt_default".parse().unwrap())
         .await
         .unwrap();

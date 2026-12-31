@@ -52,12 +52,8 @@ async fn observe(
     );
     observed.expect("observe same original operation")
 }
-fn target_state(f: &Fixture) -> (bool, u64, String, String) {
-    rusqlite::Connection::open_with_flags(&f.config.database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .unwrap().query_row(
-        "SELECT state IN ('ready','active'),generation,observed_runtime_id,readiness_json FROM connections WHERE id='quarantine-target'",
-        [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
-    ).unwrap()
+async fn target_state(f: &Fixture, cid: &str) -> Value {
+    listed_connection(f, cid, "quarantine-target").await
 }
 
 async fn scenario(withdraw_video: bool) {
@@ -101,7 +97,7 @@ async fn scenario(withdraw_video: bool) {
     let vh = local_handle(&source_answer, "quarantine-camera");
     let mut clients = vec![source, target];
     assert_audio_reaches_other_participant(&mut clients, sh, &[th], 41000).await;
-    let before = target_state(&f);
+    let before = target_state(&f, &cid).await;
     let credential = f
         .server
         .store
@@ -158,7 +154,7 @@ async fn scenario(withdraw_video: bool) {
         3
     );
     assert_eq!(
-        target_state(&f),
+        target_state(&f, &cid).await,
         before,
         "unanswered resource preparation cannot publish a new route"
     );
@@ -295,7 +291,7 @@ async fn scenario(withdraw_video: bool) {
         assert_eq!(after.effects[0].attempt, 1);
         assert_eq!(after.effects[0].submission_generation, 1);
         assert_eq!(
-            target_state(&f),
+            target_state(&f, &cid).await,
             before,
             "refused activation leaves old bindings/generation intact"
         );
@@ -330,18 +326,14 @@ async fn scenario(withdraw_video: bool) {
     }
     assert_audio_reaches_other_participant(&mut clients, sh, &[th], 41400).await;
     wait_slots(&f, 2).await;
-    let db = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
-    let counts: (u64,u64) = db.query_row("SELECT COUNT(DISTINCT o.record_id),COUNT(e.id) FROM operations o LEFT JOIN operation_effects e ON e.operation_record_id=o.record_id WHERE o.operation_id='quarantine-add-video'", [], |r|Ok((r.get(0)?,r.get(1)?))).unwrap();
     assert_eq!(
-        counts,
-        (1, 1),
-        "same original logical reservation and effect only"
+        crate::sdk_handles::journal::mutations(&f, "quarantine-add-video"),
+        1,
+        "same original logical reservation"
     );
-    drop(db);
+    let saved = operation_record(&f, &f.client.credential, "quarantine-add-video");
+    assert_eq!(saved.record_id, preparing.record_id);
+    assert_eq!(saved.effects.len(), 1, "same original effect only");
     for client in clients {
         client.shutdown().await.unwrap();
     }

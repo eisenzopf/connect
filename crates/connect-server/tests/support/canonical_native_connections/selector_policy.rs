@@ -158,18 +158,17 @@ async fn heterogeneous(algorithm: &str) {
     )
     .await;
     assert_audio_reaches_other_participant(&mut clients, sh, &[th], 31200).await;
-    let c = rusqlite::Connection::open(&f.config.database).unwrap();
-    let effects:u64=c.query_row("SELECT COUNT(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id IN ('hetero-missing-stream','hetero-missing-participant','hetero-incompatible-video')",[],|r|r.get(0)).unwrap();
-    assert_eq!(effects, 0);
-    let state: String = c
-        .query_row(
-            "SELECT state FROM operations WHERE operation_id='hetero-wildcard'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(state, "completed");
-    drop(c);
+    for refused in [
+        "hetero-missing-stream",
+        "hetero-missing-participant",
+        "hetero-incompatible-video",
+    ] {
+        reached_no_device(&f, refused);
+    }
+    assert_eq!(
+        operation_record(&f, &f.client.credential, "hetero-wildcard").state,
+        connect_protocol::transitions::OperationState::Completed
+    );
     for client in clients {
         client.close();
     }
@@ -203,11 +202,16 @@ async fn production_native_disjoint_data_formats_refuse_488_without_allocating_a
         488,
     )
     .await;
-    let c = rusqlite::Connection::open(&f.config.database).unwrap();
-    let effects:u64=c.query_row("SELECT COUNT(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id='hetero-no-common-format'",[],|r|r.get(0)).unwrap();
-    assert_eq!(effects, 0);
-    drop(c);
+    reached_no_device(&f, "hetero-no-common-format");
     source.close();
     target.close();
     f.server.shutdown().await.unwrap();
+}
+
+/// A refused selection: nothing was submitted and no device was asked.
+fn reached_no_device(f: &Fixture, operation: &str) {
+    let record = operation_record(f, &f.client.credential, operation);
+    assert!(record.effects.is_empty(), "{operation}: {record:?}");
+    let c = rusqlite::Connection::open(&f.config.database).unwrap();
+    assert_eq!(command_facts(&c, operation).issued, 0, "{operation}");
 }
