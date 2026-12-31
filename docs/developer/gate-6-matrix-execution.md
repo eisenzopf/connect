@@ -15,6 +15,13 @@ The remaining cells keep all their checks: 16 cells, 216 required checks. See th
 
 ### December 30 Linux qualification
 
+The 22:41 UTC run at `d97c8ea50` finished December 31. It passed
+[38/38 prerequisites](../evidence/gate-6/g6-058-linux-components-d97c8ea50.json)
+and [214/216 transport checks](../evidence/gate-6/g6-058-linux-full-d97c8ea50.json).
+All cells ran. Remote Firefox failed [audio identity and video cadence](../releases/v0.1.1.md#combined-linux-run-at-2241-utc).
+The [48 sender checks](../evidence/gate-6/g6-058-publications-d97c8ea50.json)
+passed independently. G6-058 remains open.
+
 The 19:12 UTC run at `7bd7698c3` passed [37 of 38 prerequisites](../evidence/gate-6/g6-058-linux-components-7bd7698c3.json)
 and [215 of 216 transport checks](../evidence/gate-6/g6-058-linux-full-7bd7698c3.json).
 The [second handoff and local Firefox ES256 video](../releases/v0.1.1.md#integrated-result-at-1912-utc)

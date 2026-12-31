@@ -1,0 +1,38 @@
+{
+  "source": "d97c8ea50077fec7a2aeec282fa0900dde78543d",
+  "cell": "G6-058/ubuntu24-arm64/remote-profile-fixture/firefox-wss-webrtc/ES256",
+  "component_sha256": "f1b463b24daa7cccea55c7350f249b60fc54fb1fd02cf4215b018f2b4021f3cf",
+  "pcap_sha256": "21c2c14abb4b378fae8a9040393e8bffecb4af3e6d9ea861e7ce8ddb1fb9ad47",
+  "server_log_sha256": "28f4bf019d0f0f91d9766bfce8611b263438821562ba87006971ddc471782dbb",
+  "cycle": 1,
+  "route": 4,
+  "cut_ms": 42130.77333333334,
+  "second_start_ms": 42000,
+  "changing": 21,
+  "required": 24,
+  "maximum_clean_gap_ms": 331,
+  "input_ssrc": 3632346593,
+  "receiver_ssrc": 1547221071,
+  "timestamp": 211811415,
+  "input": [
+    15723,
+    15724,
+    15725,
+    15726,
+    15727,
+    15728,
+    15729
+  ],
+  "output": [
+    15723,
+    15724,
+    15726,
+    15727,
+    15728,
+    15729
+  ],
+  "missing_sequence": 15725,
+  "input_time": "2026-12-31T01:47:36.436474+00:00",
+  "nearby_refusal": "2026-12-31T01:47:36.436637Z Video core-publish Authority",
+  "scope": "Captured original and retained receiver RTP headers. The refusal is 163 microseconds after arrival. It has no packet identifier and does not prove which packet or guard was involved."
+}

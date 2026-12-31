@@ -1,0 +1,49 @@
+{
+  "revision": "d97c8ea50077fec7a2aeec282fa0900dde78543d",
+  "cell": "G6-058/ubuntu24-arm64/remote-profile-fixture/firefox-wss-webrtc/EdDSA",
+  "scope": "Public Firefox decoded audio. These samples do not identify the exact mixer input or a packet-to-PCM mapping. All original failures retained.",
+  "events": [
+    {
+      "cycle": 1,
+      "route": 5,
+      "source_route": 4,
+      "expected_hz": 440,
+      "callback_seconds": 17.21658666666666,
+      "original_timestamp_us": 21734667,
+      "ms_after_render_cut": 60.0,
+      "dominance": 7.1294,
+      "minimum_exclusive": 8,
+      "phase_delta_degrees_across_three_rows": 124.38,
+      "identified_seconds": 59.979979166666666,
+      "maximum_clean_gap_ms": 46,
+      "bad_identity_frames": 1,
+      "duplicates": 0
+    },
+    {
+      "cycle": 3,
+      "route": 1,
+      "source_route": 0,
+      "expected_hz": 440,
+      "callback_seconds": 41.81185999999996,
+      "original_timestamp_us": 48056000,
+      "ms_after_render_cut": 60.0,
+      "dominance": 5.8157,
+      "minimum_exclusive": 8,
+      "phase_delta_degrees_across_three_rows": 145.94,
+      "identified_seconds": 59.98,
+      "maximum_clean_gap_ms": 45,
+      "bad_identity_frames": 1,
+      "duplicates": 0
+    }
+  ],
+  "capture": {
+    "sha256": "56defa940dcacc5ab90cddac5624c2d6ba2c68e27c69b73c24785281638422f8",
+    "scope": "IPv4 UDP RTP payload type 109, grouped by SSRC and directed UDP ports within this captured cell. RTP headers do not establish delivery or decoded content.",
+    "flows": 60,
+    "packets": 122727,
+    "sequence_discontinuities": 0,
+    "timestamp_deltas": {
+      "960": 122667
+    }
+  }
+}
