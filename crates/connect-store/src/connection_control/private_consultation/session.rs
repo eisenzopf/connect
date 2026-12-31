@@ -88,6 +88,51 @@ fn native_slot(
     }))
 }
 
+/// Who is on a connection that the original names.
+struct Place {
+    participant: String,
+    identity: String,
+    epoch: u64,
+    endpoint: String,
+    generation: u64,
+}
+
+/// Admission, the consultant's answer and the private leg ask here, so they
+/// cannot disagree about who may be on which kind of connection. A telephone
+/// that the server called can be either of the agent and the one who waits.
+fn place(
+    store: &Store,
+    owner: &Arc<crate::InstallationOwnership>,
+    parent: &Parent,
+    id: &str,
+) -> Result<Option<Place>> {
+    if let Some(slot) = native_slot(owner, parent, id)? {
+        return Ok(Some(Place {
+            participant: slot.participant,
+            identity: slot.identity,
+            epoch: slot.epoch,
+            endpoint: slot.endpoint,
+            generation: slot.generation,
+        }));
+    }
+    let Some(slot) = sip::issued_by_owner(owner, id, store.runtime_epoch())? else {
+        return Ok(None);
+    };
+    if !slot.retained
+        || slot.tenant != parent.admission.tenant
+        || slot.session != parent.progress.session
+    {
+        return Err(Error::forbidden());
+    }
+    Ok(Some(Place {
+        participant: slot.participant,
+        identity: slot.identity,
+        epoch: slot.epoch,
+        endpoint: slot.endpoint,
+        generation: slot.generation,
+    }))
+}
+
 pub(crate) fn current_parent(
     store: &Store,
     record: &str,
@@ -168,32 +213,10 @@ pub(crate) fn current_parent(
     }
     for (id, generation) in &a.connections {
         scopes.push(AuthorityScope::connection(id, AuthorityMode::Read)?);
-        let (pid, identity, epoch, endpoint, current) =
-            if let Some(slot) = native_slot(&owner, &parent, id)? {
-                (
-                    slot.participant,
-                    slot.identity,
-                    slot.epoch,
-                    slot.endpoint,
-                    slot.generation,
-                )
-            } else {
-                let slot = sip::issued_by_owner(&owner, id, store.runtime_epoch())?
-                    .ok_or_else(Error::forbidden)?;
-                if !slot.retained || slot.tenant != a.tenant || slot.session != p.session {
-                    return Err(Error::forbidden());
-                }
-                (
-                    slot.participant,
-                    slot.identity,
-                    slot.epoch,
-                    slot.endpoint,
-                    slot.generation,
-                )
-            };
-        if current != *generation
-            || !a.endpoints.contains_key(&endpoint)
-            || a.members.get(&pid) != Some(&(identity, epoch))
+        let at = place(store, &owner, &parent, id)?.ok_or_else(Error::forbidden)?;
+        if at.generation != *generation
+            || !a.endpoints.contains_key(&at.endpoint)
+            || a.members.get(&at.participant) != Some(&(at.identity, at.epoch))
         {
             return Err(Error::forbidden());
         }
@@ -234,6 +257,7 @@ fn asked(parent: &Parent) -> Result<Asked> {
 
 /// The one candidate that this original allows on this Endpoint.
 fn leg(
+    store: &Store,
     owner: &Arc<crate::InstallationOwnership>,
     parent: &Parent,
     credential: &str,
@@ -253,7 +277,7 @@ fn leg(
     {
         return Err(Error::forbidden());
     }
-    let source = native_slot(owner, parent, primary)?.ok_or_else(Error::forbidden)?;
+    let source = place(store, owner, parent, primary)?.ok_or_else(Error::forbidden)?;
     let mut audience = Vec::new();
     for pid in &asked(parent)?.private {
         let (who, epoch) = admission.members.get(pid).ok_or_else(Error::forbidden)?;
@@ -317,7 +341,8 @@ fn require_free(
         if !floor.candidate {
             return Err(conflict());
         }
-        let source = native_slot(owner, parent, primary)?.ok_or_else(Error::forbidden)?;
+        // Only a device can be the consultant of an earlier talk here.
+        let source = native_slot(owner, parent, primary)?.ok_or_else(conflict)?;
         let retained = asked(parent)?.retained;
         let other = native_slot(owner, parent, &retained)?.ok_or_else(conflict)?;
         let cut = crate::runtime_membership::topology::attempts::occupancy::session_pair(
@@ -382,7 +407,7 @@ fn invited(
             device,
             &intent.endpoint_transport()?,
         )?;
-        let (leg, audience) = leg(&owner, &parent, &credential, intent, &target)?;
+        let (leg, audience) = leg(store, &owner, &parent, &credential, intent, &target)?;
         let directory = owner
             .session_directories
             .live(&parent.progress.conversation)?
@@ -615,7 +640,7 @@ pub(super) fn register(
         .endpoint_directory()?
         .verified(endpoint)
         .ok_or_else(Error::forbidden)?;
-    let (leg, _) = leg(&owner, &parent, &origin.credential, intent, &target)?;
+    let (leg, _) = leg(store, &owner, &parent, &origin.credential, intent, &target)?;
     if let Some((record, prior)) =
         private_media::session_invitation(&owner, store.runtime_epoch(), &intent.connection_id)?
     {
