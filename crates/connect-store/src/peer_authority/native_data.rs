@@ -45,6 +45,11 @@ fn source(
         return Err(Error::forbidden());
     }
     let p = &view.connection;
+    // Somebody who only listens is a source of nothing, messages included.
+    // Admission and the delivery of an admitted message both read this.
+    if !connect_protocol::session_control::role_permits_rtp_source(&p.presence_role) {
+        return Err(Error::forbidden());
+    }
     if !data_floor(p) {
         return Err(denied());
     }

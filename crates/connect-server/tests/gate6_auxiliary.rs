@@ -17,49 +17,6 @@ use std::path::Path;
 #[path = "support/canonical_listener_fixture.rs"]
 mod canonical_listener_fixture;
 use canonical_listener_fixture::*;
-fn bind(f: &Fixture, credential: &str, revision: u64, operation: &str) -> u64 {
-    let der = std::fs::read(&f.client.signing_private_key).unwrap();
-    let key = rcgen::KeyPair::try_from(der.as_slice()).unwrap();
-    let admin = f.server.store.authenticate(&f.admin).unwrap();
-    let current = f.server.store.authenticate(&f.client.credential).unwrap();
-    let bound = f
-        .server
-        .store
-        .resolve_peer_signing_key(
-            &current.credential_id,
-            "tnt_default",
-            &f.client.signing_key_id,
-            &f.client.signing_algorithm,
-        )
-        .unwrap();
-    let ProvisioningOutcome::SigningKey { revision, .. } = f
-        .server
-        .store
-        .execute_provisioning(
-            &admin.credential_id,
-            ProvisioningCommand::SigningKey {
-                operation_id: operation.into(),
-                identity_id: f.client.identity_id.clone(),
-                credential_id: credential.into(),
-                device_id: f.client.device_id.clone(),
-                key_id: f.client.signing_key_id.clone(),
-                algorithm: if f.client.signing_algorithm == "ES256" {
-                    SigningAlgorithm::ES256
-                } else {
-                    SigningAlgorithm::EdDSA
-                },
-                public_key: URL_SAFE_NO_PAD.encode(key.public_key_raw()),
-                not_before: bound.not_before,
-                expires_at: bound.expires_at,
-                expected_revision: Some(revision),
-            },
-        )
-        .unwrap()
-    else {
-        panic!()
-    };
-    revision
-}
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn public_signed_refresh_preserves_owner_and_narrows_scope_beyond_the_predecessor_expiry() {
     for algorithm in ["EdDSA", "ES256"] {
@@ -139,6 +96,141 @@ async fn public_signed_refresh_preserves_owner_and_narrows_scope_beyond_the_pred
         assert_eq!(ack.kind(), "ack");
         assert_eq!(ack.original()["in_reply_to"], keepalive);
         client.close();
+        f.server.shutdown().await.unwrap();
+    }
+}
+
+/// A login renewed to one that may no longer watch the conversation ends the
+/// watching it had started. What it may still do, it still does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refresh_to_a_narrower_credential_ends_the_live_subscription_and_keeps_the_rest() {
+    use connect_client::{
+        application::ApplicationClientConfig,
+        canonical::{CanonicalHttpClient, CommandScope},
+        MessageDraft,
+    };
+    for algorithm in ["EdDSA", "ES256"] {
+        let mut f = Fixture::with_membership_scope(algorithm, 8, true).await;
+        let store = f.server.store.clone();
+        let mut watcher = CanonicalClient::open(f.client.clone()).await.unwrap();
+        let mut input = connect_client::conversations::CreateRequest::persistent(vec![f
+            .peer
+            .identity_id
+            .clone()]);
+        input.tenant_id = Some("tnt_default".into());
+        let room = watcher
+            .create_conversation("narrowed-live-room", input)
+            .await
+            .unwrap();
+        let live = || {
+            serde_json::from_value(serde_json::json!({"live":true,"limit":10,"lease_seconds":30}))
+                .unwrap()
+        };
+        watcher
+            .subscribe_conversation(&room.id, live())
+            .await
+            .unwrap();
+        let mut writer = CanonicalHttpClient::open(ApplicationClientConfig {
+            endpoint: f.server.http_address.unwrap(),
+            credential: f.peer.credential.clone(),
+            expires_at: chrono::Utc::now() + chrono::Duration::minutes(5),
+            timeout_ms: 8000,
+        })
+        .await
+        .unwrap();
+        writer
+            .send_message(
+                "before-narrowing",
+                &room.id,
+                "before-narrowing-message",
+                MessageDraft::text_all("sent while watching"),
+            )
+            .await
+            .unwrap();
+        // The subscription works: the message is pushed to the watcher.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !watcher
+                .receive()
+                .await
+                .unwrap()
+                .original()
+                .to_string()
+                .contains("before-narrowing-message")
+            {}
+        })
+        .await
+        .expect("the live subscription delivers before the refresh");
+
+        let next = store
+            .issue(
+                &f.client.identity_id,
+                Scope::communications(vec!["*".into()]),
+                chrono::Utc::now().timestamp() + 300,
+            )
+            .unwrap();
+        f.key_revision = bind(&f, &next.id, f.key_revision, "narrower-binding");
+        watcher.refresh_credential(next.token).await.unwrap();
+        writer
+            .send_message(
+                "after-narrowing",
+                &room.id,
+                "after-narrowing-message",
+                MessageDraft::text_all("sent after the narrowing"),
+            )
+            .await
+            .unwrap();
+        // Long enough for a push; the one before the refresh took far less.
+        tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+        // Everything the server pushed up to its answer to this keepalive.
+        let keepalive = watcher.keepalive().await.unwrap();
+        loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(5), watcher.receive())
+                .await
+                .expect("the keepalive is answered")
+                .unwrap();
+            assert!(
+                !frame
+                    .original()
+                    .to_string()
+                    .contains("after-narrowing-message"),
+                "the old subscription borrowed the narrower credential: {frame:?}"
+            );
+            if frame.original()["in_reply_to"] == keepalive {
+                break;
+            }
+        }
+        // The same connection still reads what the new credential may read.
+        let history = watcher
+            .history(
+                &room.id,
+                serde_json::from_value(serde_json::json!({"limit":10})).unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(history
+            .messages
+            .iter()
+            .any(|m| m.msg_id.as_str() == "after-narrowing-message"));
+        // Watching again is refused, and the refusal shows no conversation.
+        let batch = watcher
+            .request_value(
+                "conversation.subscribe",
+                serde_json::json!({"live":true}),
+                CommandScope {
+                    conversation_id: Some(room.id.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(batch.ack(), Err(ClientError::Application(error)) if error.code == "forbidden")
+        );
+        assert!(batch
+            .frames
+            .iter()
+            .all(|frame| frame.kind() != "conversation.snapshot"));
+        watcher.close();
         f.server.shutdown().await.unwrap();
     }
 }
