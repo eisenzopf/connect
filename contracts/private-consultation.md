@@ -62,6 +62,15 @@ refused, cancelled or times out before its switch nothing was interrupted.
 When the consultation names a telephone or an AI, the call closes when the
 consultation is prepared.
 
+The person who waits may be on a telephone to which they moved the call. That
+telephone can only wait: it is refused as the primary, and its person as one of
+the private pair. The consultation is admitted and the consulted person may
+answer it. It is not switched yet: it ends `failed` with
+`native-consultation-not-applied` when that person's device is ready, or at once
+when the server itself would call or start the consultant. If nobody answers it
+ends with its time or its cancel, and if that telephone leaves the call it ends
+then. In each case the call stays open and goes on as it was.
+
 ## Switch the intended bridge
 
 `plan_private_consultation` names the primary, retained remote, consulting
