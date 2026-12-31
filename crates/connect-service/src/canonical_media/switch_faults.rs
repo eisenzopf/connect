@@ -33,6 +33,26 @@ pub struct SwitchFaults {
     slow_cleanup: Mutex<Option<std::time::Duration>>,
     notices: Mutex<Vec<std::sync::Weak<dyn std::any::Any + Send + Sync>>>,
     cut_hold: Mutex<Option<Arc<CutHold>>>,
+    while_sealing: Mutex<Vec<Sealing>>,
+    revoke_while_sealing: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+/// One stream of a move, and whether its next packet would be let in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Arriving {
+    pub medium: Medium,
+    /// Sent by the new device, or else by the person who stays.
+    pub from_new_device: bool,
+    pub admitted: bool,
+}
+
+/// What happened to arriving packets in the owner turn that sealed one move,
+/// before that turn published its routes.
+#[derive(Clone, Debug, Default)]
+pub struct Sealing {
+    pub packets: Vec<Arriving>,
+    /// The same streams in the same turn, after the armed revocation.
+    pub after_revocation: Option<Vec<Arriving>>,
 }
 
 /// One device move that is held where a try to switch was refused.
@@ -131,6 +151,38 @@ impl SwitchFaults {
     pub fn registered_for_notices(&self) -> usize {
         let notices = self.notices.lock().unwrap();
         notices.iter().filter(|n| n.strong_count() > 0).count()
+    }
+    /// Every device move so far that reached its seal.
+    pub fn sealed(&self) -> Vec<Sealing> {
+        self.while_sealing.lock().unwrap().clone()
+    }
+    /// `revoke` takes the login of the person who stays while the next move is
+    /// being sealed. That turn goes on once their packets are refused, or after
+    /// five seconds.
+    pub fn revoke_while_sealing(&self, revoke: impl FnOnce() + Send + 'static) {
+        *self.revoke_while_sealing.lock().unwrap() = Some(Box::new(revoke));
+    }
+    /// Inside the owner turn, so nothing here may need the Session.
+    pub(crate) fn sealing(&self, ask: impl Fn() -> Vec<Arriving>) {
+        let mut sealing = Sealing {
+            packets: ask(),
+            after_revocation: None,
+        };
+        let revoke = self.revoke_while_sealing.lock().unwrap().take();
+        if let Some(revoke) = revoke {
+            // It may wait for this very Session after its first effect.
+            std::thread::spawn(revoke);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let mut packets = ask();
+            while packets.iter().any(|p| p.admitted && !p.from_new_device)
+                && std::time::Instant::now() < until
+            {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                packets = ask();
+            }
+            sealing.after_revocation = Some(packets);
+        }
+        self.while_sealing.lock().unwrap().push(sealing);
     }
     /// The media of the next Session that the server ends takes this long.
     pub fn slow_next_cleanup(&self, time: std::time::Duration) {

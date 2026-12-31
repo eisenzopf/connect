@@ -821,6 +821,11 @@ impl Successor {
         {
             return false;
         }
+        #[cfg(feature = "test-support")]
+        if let Some(runtime) = root.runtime.upgrade() {
+            let faults = &runtime.media.switch_faults;
+            faults.sealing(|| publication.pair.arriving_packets());
+        }
         owner.project_bound_owner(
             self.id.clone(),
             &target.connection_id,

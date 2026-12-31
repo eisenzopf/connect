@@ -13,6 +13,9 @@ enum Moment {
     Between,
     /// It has said so, and the switch waits for its turn.
     Turn,
+    /// The owner is sealing the switch and has not yet published its routes.
+    /// Only the login of the person who stays can be taken there.
+    Sealing,
     /// The streams are switched and nothing is saved.
     Switched,
     /// The result is saved, and the ordinary routes do not yet hold the call.
@@ -79,8 +82,7 @@ impl Room {
         match change {
             Change::Revoked(who) => {
                 self.host.revoke(&self.people[who].credential).await;
-                self.sound.retain(|(from, to)| ![*from, *to].contains(&who));
-                self.sight.retain(|(from, to)| ![*from, *to].contains(&who));
+                self.nobody_hears_or_sees(who);
             }
             Change::Unwatches(who, whom) => {
                 let stream = self.people[whom].camera.clone();
@@ -194,6 +196,12 @@ impl Room {
         }
     }
 
+    /// Neither does this person hear or see anybody.
+    fn nobody_hears_or_sees(&mut self, who: usize) {
+        self.sound.retain(|(from, to)| ![*from, *to].contains(&who));
+        self.sight.retain(|(from, to)| ![*from, *to].contains(&who));
+    }
+
     fn own_scope(&self, who: usize, operation: &str, revision: Option<u64>) -> CommandScope {
         CommandScope {
             conversation_id: Some(self.cid.clone()),
@@ -277,6 +285,14 @@ impl Room {
                     .with_canonical_replacement_coordinator_for_test(&[SESSION], turn)
                     .await
                     .unwrap();
+            }
+            Moment::Sealing => {
+                assert_eq!(change, Change::Revoked(retained));
+                let revoke = self.host.revocation(&self.people[retained].credential);
+                let faults = service.switch_faults_for_test().unwrap();
+                faults.revoke_while_sealing(revoke);
+                confirm(&mut next, &ready).await;
+                self.nobody_hears_or_sees(retained);
             }
             Moment::Between | Moment::Switched | Moment::Saved => {
                 if moment == Moment::Between {
@@ -457,6 +473,29 @@ changes! {
         ends_either_way EVERYBODY PICTURES Turn Change::Leaves(2),
     somebody_who_chose_the_camera_during_the_move_sees_the_new_one:
         completes EVERYBODY WITHOUT_ONE Decoded Change::Watches(2, 0),
+}
+
+/// A packet that arrives while the owner seals the switch is let in, and the
+/// next one of the same stream is not once its sender's login is revoked, in
+/// that same turn and before its routes are published.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_login_revoked_while_a_move_is_being_sealed_sends_nothing_more() {
+    let mut room = Room::open(3, &EVERYBODY, &PICTURES).await;
+    let end = room
+        .move_through(1, Moment::Sealing, Change::Revoked(1))
+        .await;
+    let faults = room.host.server().service.switch_faults_for_test().unwrap();
+    let sealed = faults.sealed();
+    assert_eq!(sealed.len(), 1, "{sealed:?}");
+    let of_the_revoked = |packets: &[connect_service::Arriving]| {
+        let theirs = packets.iter().filter(|packet| !packet.from_new_device);
+        theirs.map(|packet| packet.admitted).collect::<Vec<_>>()
+    };
+    let after = sealed[0].after_revocation.as_ref().unwrap();
+    assert_eq!(of_the_revoked(&sealed[0].packets), [true; 2], "{sealed:?}");
+    assert_eq!(of_the_revoked(after), [false; 2], "{sealed:?}");
+    room.check(&format!("revoked while sealing, {end}")).await;
+    room.close().await;
 }
 
 /// Nobody notices that a move was called off. It ends when the change comes

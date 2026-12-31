@@ -596,6 +596,42 @@ impl Pair {
         Ok(pair)
     }
 
+    /// Whether a packet that arrives right now is let in: from either person of
+    /// the switch, and from the new device to whoever came along. Asked in the
+    /// owner turn that seals the pair, before it has published its routes.
+    #[cfg(feature = "test-support")]
+    pub(in crate::canonical_media) fn arriving_packets(&self) -> Vec<switch_faults::Arriving> {
+        let sending = |(at, (routes, program)): (usize, &(Arc<Routes>, Arc<Program>))| {
+            let scope = MediaScope {
+                connection: program.owner.connection.connection(),
+                conversation: program.owner.member.conversation(),
+                session: program.owner.presence.session(),
+                principal: &program.principal,
+                purpose: MediaPurpose::Publish,
+            };
+            let pair = program
+                .outgoing
+                .iter()
+                .filter(|_| program.send.get().is_some());
+            let others = program.others.iter().map(|other| &other.edge.source);
+            pair.chain(others.filter(|port| &port.connection == scope.connection))
+                .map(|port| {
+                    let admitted = matches!(
+                        routes.admit(&scope, port.transport, &port.binding),
+                        Some(Ok(lease)) if lease.packet_epoch().is_some_and(|e| e.current())
+                    );
+                    switch_faults::Arriving {
+                        medium: port.binding.negotiated.requested.medium,
+                        // The programme of the new device is staged first.
+                        from_new_device: at == 0,
+                        admitted,
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        self.programs.iter().enumerate().flat_map(sending).collect()
+    }
+
     /// Called in the same owner turn that installs the published edges.
     pub(in crate::canonical_media) fn seal(&self, session: &Session) -> bool {
         // Somebody who came along may have left since the switch. That ends

@@ -1007,6 +1007,40 @@ async fn a_move_that_names_no_stream_for_a_watched_camera_is_refused() {
     room.close().await;
 }
 
+/// Nobody's packet is refused while the owner seals a switch. The routes of
+/// that turn are published only at its end, and a packet that arrives before
+/// then still belongs to the switch. One lost fragment of a picture freezes it
+/// until the next whole one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_packet_is_refused_while_a_move_is_being_sealed() {
+    use connect_service::Arriving;
+    use rvoip_core::stream_lifecycle::Medium;
+    let mut room = Room::open(4, &RING, &RING).await;
+    let faults = room.host.server().service.switch_faults_for_test().unwrap();
+    for (step, asks) in [("video-next", Asks::Signed), ("video-last", Asks::Http)] {
+        let before = faults.sealed().len();
+        room.move_to(step, 3, asks).await;
+        let sealed = faults.sealed().split_off(before);
+        assert_eq!(sealed.len(), 1, "{step}: {sealed:?}");
+        // The person who stays, and the new device to the one who came along.
+        for medium in [Medium::Audio, Medium::Video] {
+            for from_new_device in [false, true] {
+                let expected = Arriving {
+                    medium,
+                    from_new_device,
+                    admitted: true,
+                };
+                assert!(sealed[0].packets.contains(&expected), "{step}: {sealed:?}");
+            }
+        }
+        assert!(
+            sealed[0].packets.iter().all(|packet| packet.admitted),
+            "{step}: {sealed:?}"
+        );
+    }
+    room.close().await;
+}
+
 /// Two people, as before this rule.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_video_call_of_two_moves_as_before() {

@@ -339,18 +339,23 @@ impl Host {
 
     /// Revoke a credential through operator administration.
     pub async fn revoke(&self, token: &str) {
+        // Revocation waits for current authority; keep it off the runtime
+        // threads that are driving native IO.
+        tokio::task::spawn_blocking(self.revocation(token))
+            .await
+            .unwrap();
+    }
+
+    /// Takes this login once it is called, on a thread that may block.
+    pub fn revocation(&self, token: &str) -> impl FnOnce() + Send + 'static {
         let store = self.server().store.clone();
         let admin = self.admin.clone();
         let token = token.to_owned();
-        // Revocation waits for current authority; keep it off the runtime
-        // threads that are driving native IO.
-        tokio::task::spawn_blocking(move || {
+        move || {
             let admin = store.authenticate(&admin).unwrap();
             let credential = store.authenticate(&token).unwrap().credential_id;
             store.revoke(&admin, &credential).unwrap();
-        })
-        .await
-        .unwrap();
+        }
     }
 
     /// Enrol another native device for `identity`, signed and verified.
