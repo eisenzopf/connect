@@ -217,6 +217,7 @@ pub(super) async fn setup(connector: &str, account_reference: &str) -> Setup {
         accounts: vec![MessageAccount {
             connector: connector.into(),
             secret_reference: account_reference.into(),
+            receive_only: false,
         }],
         endpoints: vec![ProviderMessageEndpoint {
             route_id: "contributed-route".into(),
