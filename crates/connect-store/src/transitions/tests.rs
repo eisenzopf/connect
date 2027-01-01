@@ -455,28 +455,26 @@ fn stable_owner_replay_conflict_current_scope_and_connection_epoch_are_enforced(
             .code,
         "conflict"
     );
-    let lease = f.claim("one");
-    assert_eq!(
-        f.store
-            .advance_transition(&rotated, &lease, OperationState::Ready)
+    // A signed admission has no ledger worker. The owner runs it under this
+    // same check, which a changed connection ends.
+    assert!(f
+        .store
+        .claim_transition(&rotated, "one", 60)
+        .unwrap()
+        .is_none());
+    let execution = || {
+        let c = f.store.connection().unwrap();
+        let actor = actor_from_connection(&c, &rotated).unwrap();
+        rows::for_authority(&c, &accepted.record_id)
             .unwrap()
-            .state,
-        OperationState::Ready
-    );
-    fixture_write(&f.store, &f.cid)
-        .execute(
-            "UPDATE connections SET generation=generation+1 WHERE id='conn-bob'",
-            [],
-        )
-        .changed();
-    assert_eq!(
-        f.store
-            .advance_transition(&rotated, &lease, OperationState::Ready)
-            .unwrap_err()
-            .code,
-        "forbidden"
-    );
+            .require_execution(&c, &actor, &f.store)
+            .map_err(|e| e.code)
+    };
+    assert_eq!(execution(), Ok(()));
+    f.offers[1].retire();
+    assert_eq!(execution(), Err("forbidden".into()));
 }
+
 #[test]
 fn concurrent_workers_and_duplicate_submission_have_one_external_attempt() {
     let f = Fixture::new();
@@ -795,13 +793,17 @@ fn confirmed_creation_requires_explicit_compensation_before_cancel_reconciliatio
 }
 #[test]
 fn full_effect_budget_keeps_a_separate_bounded_compensation_lane() {
-    let f = Fixture::new();
-    f.admit("full");
-    let lease = f.claim("full");
+    // Ledger workers run only the movements of an earlier installation.
+    crate::authority_facts::retired_history::import(full_effect_budget);
+}
+fn full_effect_budget() {
+    let (f, request) = authority_tests::prior_admission();
+    let full = request.operation_id.as_str();
+    let lease = f.claim(full);
     for n in 0..32 {
         let effect = f.effect(&lease, &format!("create-{n}"));
         f.observe(
-            "full",
+            full,
             &effect,
             &format!("created-{n}"),
             EffectState::Confirmed,
@@ -822,10 +824,10 @@ fn full_effect_budget_keeps_a_separate_bounded_compensation_lane() {
             .code,
         "capacity-exceeded"
     );
-    f.cancel("cancel-full", "full");
+    f.cancel("cancel-full", full);
     let cleanup = f
         .store
-        .claim_transition_cleanup(&f.keys[0], "full", 60)
+        .claim_transition_cleanup(&f.keys[0], full, 60)
         .unwrap()
         .unwrap();
     for n in 0..32 {
@@ -846,13 +848,13 @@ fn full_effect_budget_keeps_a_separate_bounded_compensation_lane() {
             .begin_transition_effect(&f.keys[0], &cleanup, &id)
             .unwrap();
         f.observe(
-            "full",
+            full,
             &effect,
             &format!("compensated-{n}"),
             EffectState::Confirmed,
         );
     }
-    assert_eq!(f.get("full").effects.len(), 64);
+    assert_eq!(f.get(full).effects.len(), 64);
     assert_eq!(
         f.store
             .prepare_transition_effect(
@@ -872,7 +874,7 @@ fn full_effect_budget_keeps_a_separate_bounded_compensation_lane() {
         .store
         .record_transition_evidence(
             &f.keys[0],
-            "full",
+            full,
             "full-cleanup-proof",
             EvidenceSource::ProviderStatus,
             ReconcileOutcome::Cancelled,
@@ -884,16 +886,16 @@ fn full_effect_budget_keeps_a_separate_bounded_compensation_lane() {
             &f.keys[0],
             OperationAction::Reconcile {
                 operation_id: "settle-full".into(),
-                target_operation_id: "full".into(),
+                target_operation_id: full.into(),
                 outcome: ReconcileOutcome::Cancelled,
                 evidence_id: evidence,
                 release: None,
             },
         )
         .unwrap();
-    assert_eq!(f.get("full").state, OperationState::Cancelled);
+    assert_eq!(f.get(full).state, OperationState::Cancelled);
     assert!(f
-        .get("full")
+        .get(full)
         .effects
         .iter()
         .all(|effect| effect.state == EffectState::Confirmed));
@@ -1185,7 +1187,19 @@ fn process_crashes_cover_durable_boundaries_without_duplicate_callbacks_or_parti
             continue;
         }
         assert_eq!(committed(&restored, &record.record_id), 0, "{stage}");
-        assert_ne!(record.state, OperationState::Completed);
+        // Once the switch itself is recorded, the restart completes the
+        // consultation from that record (a_recorded_switch_completes_its_
+        // consultation_after_a_restart). Nothing is sent again.
+        if position(stage) >= position("effect-observe:after-commit") {
+            assert_eq!(record.state, OperationState::Completed, "{stage}");
+            assert!(record.result.is_some(), "{stage}");
+            assert_eq!(record.effects.len(), 1, "{stage}");
+            assert_eq!(record.effects[0].state, EffectState::Confirmed, "{stage}");
+            assert_eq!(record.effects[0].attempt, 1, "{stage}");
+            assert_eq!(crashed.calls(), 1, "{stage}");
+            continue;
+        }
+        assert_ne!(record.state, OperationState::Completed, "{stage}");
         assert!(record.result.is_none(), "{stage}");
         // Exactly the effect facts that committed before the death survive.
         let prepared = position(stage) >= position("effect-prepare:after-commit");
@@ -1564,6 +1578,10 @@ fn expired_unclaimed_work_settles_without_dispatch_and_tombstones_never_reuse_id
         .claim_transition(&f.keys[0], "one", 60)
         .unwrap()
         .is_none());
+    // Retention leaves tombstones only in the ledger of an earlier
+    // installation, whose journal was not mounted yet.
+    drop(f);
+    let (f, request) = authority_tests::prior_consult();
     {
         let c = fixture_write(&f.store, &f.cid);
         c.execute("UPDATE conversations SET closed=1 WHERE id=?1", [&f.cid])
@@ -1574,21 +1592,27 @@ fn expired_unclaimed_work_settles_without_dispatch_and_tombstones_never_reuse_id
         )
         .changed();
         c.execute(
-            "UPDATE operations SET updated_at=?1 WHERE operation_id='one'",
-            [crate::now() - 31 * 86400],
+            "UPDATE operations SET state='failed',revision=revision+1,lease_owner=NULL,
+             lease_expires_at=NULL,worker_runtime=NULL,updated_at=?1 WHERE operation_id=?2",
+            params![crate::now() - 31 * 86400, request.operation_id],
+        )
+        .changed();
+        c.execute(
+            "UPDATE operation_effects SET state='failed' WHERE operation_record_id='prior-record'",
+            [],
         )
         .changed();
     }
     assert_eq!(f.store.purge_transition_results(10).unwrap(), 1);
-    assert_eq!(
-        f.store
-            .admit_transition(&f.keys[0], request.clone())
-            .unwrap_err()
-            .code,
-        "gone"
-    );
+    // The owner publishes the roster again after the conversation changed.
+    authority_tests::publish_prior_roster(&f.store, &f.ids, &f.ids, &f.cid, &f.sid, 2);
+    let gone = f
+        .store
+        .admit_transition(&f.keys[0], request.clone())
+        .unwrap_err();
+    assert_eq!(gone.code, "gone", "{}", gone.message);
     let mut changed = request;
-    changed.expected_revision = 1;
+    changed.expected_revision += 1;
     assert_eq!(
         f.store
             .admit_transition(&f.keys[0], changed)
@@ -1635,20 +1659,10 @@ fn shared_capacity_keeps_room_for_a_terminal_cancel_decision_and_its_causal_even
     let f = Fixture::new();
     let admission = f.admit("one");
     let c = f.store.connection().unwrap();
-    let consumed: u64 = c
-        .query_row(
-            "SELECT (SELECT COUNT(*) FROM operations)+(SELECT COUNT(*) FROM task_requests)",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    let events: u64 = c
-        .query_row(
-            "SELECT (SELECT COUNT(*) FROM journal)+(SELECT COUNT(*) FROM task_events)",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let (events, receipts) = crate::tasks::budget::restore(&c).unwrap();
+    // What the running movement already holds for its own end is not free.
+    let (held_events, held_receipts) = crate::session_control::ending::budget::pending(&c);
+    let (events, consumed) = (events + held_events, receipts + held_receipts);
     drop(c);
     let tiny = Store::open_owned_for_test(
         &f.dir.path().join("state.sqlite3"),
@@ -2046,25 +2060,19 @@ fn one_principal_business_id_cannot_execute_in_both_core_receipt_families() {
 }
 #[test]
 fn full_journal_cannot_keep_an_old_worker_authorized_and_explicit_repair_uses_terminal_room() {
-    let mut f = Fixture::new();
-    let record = f.admit("one");
-    let old = f.claim("one");
-    let events: u64 = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT (SELECT COUNT(*) FROM journal)+(SELECT COUNT(*) FROM task_events)",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    // Ledger workers run only the movements of an earlier installation.
+    crate::authority_facts::retired_history::import(full_journal_keeps_no_worker);
+}
+fn full_journal_keeps_no_worker() {
+    let (mut f, request) = authority_tests::prior_admission();
+    let record = f.get(&request.operation_id);
+    let old = f.claim(&request.operation_id);
+    let (events, _) = crate::tasks::budget::restore(&f.store.connection().unwrap()).unwrap();
     let limits = Limits {
-        journal_events: events + 1,
+        journal_events: events.max(1),
         ..Limits::default()
     };
-    let tiny =
-        Store::open_owned_for_test(&f.dir.path().join("state.sqlite3"), limits.clone()).unwrap();
+    let tiny = Store::open(&f.dir.path().join("state.sqlite3"), limits.clone()).unwrap();
     assert_eq!(tiny.fence_transition_workers(1000).unwrap(), 1);
     assert_eq!(
         tiny.recover_transition_work(1000).unwrap_err().code,
@@ -2079,7 +2087,7 @@ fn full_journal_cannot_keep_an_old_worker_authorized_and_explicit_repair_uses_te
     );
     drop(tiny);
     assert_eq!(
-        Store::open_owned_for_test(&f.dir.path().join("state.sqlite3"), limits.clone())
+        Store::open(&f.dir.path().join("state.sqlite3"), limits.clone())
             .err()
             .unwrap()
             .code,
@@ -2087,7 +2095,11 @@ fn full_journal_cannot_keep_an_old_worker_authorized_and_explicit_repair_uses_te
     );
     let admin = Store::open_administration(f.store.path(), Limits::default()).unwrap();
     f.store = Arc::new(admin); // The simulated runtime is stopped before offline repair.
+                               // The same full limit: the repair uses the room kept for the end.
     let repair = Store::open_for_recovery(&f.dir.path().join("state.sqlite3"), limits).unwrap();
+    let _host = repair.session_host_for_test(); // Journal readers come from the Session owner.
+    repair.load_runtime_memberships().unwrap();
+    authority_tests::publish_prior_roster(&repair, &f.ids, &f.ids, &f.cid, &f.sid, 1);
     let decision = repair
         .settle_abandoned_transition(
             &f.keys[0],
@@ -2105,7 +2117,7 @@ fn full_journal_cannot_keep_an_old_worker_authorized_and_explicit_repair_uses_te
     );
     assert_eq!(decision.causal_event_ids.len(), 1);
     assert_eq!(
-        f.store
+        repair
             .advance_transition(&f.keys[0], &old, OperationState::Committing)
             .unwrap_err()
             .code,

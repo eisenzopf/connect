@@ -71,6 +71,7 @@ connect-server--setup_vault_auth
 connect-server--voice_flow
 connect-service--gate6_membership
 connect-service--lib
+connect-service--session_commands
 connect-session-runtime--connection_controls
 connect-session-runtime--lib
 connect-session-runtime--model

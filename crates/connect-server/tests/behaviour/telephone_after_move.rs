@@ -6,12 +6,18 @@ use connect_protocol::connection_control::OfferIntent;
 
 #[path = "telephone_consult_moved_phone.rs"]
 mod consult_moved_phone;
+#[path = "telephone_left_device.rs"]
+mod left_device;
 #[path = "telephone_moved_hang_up.rs"]
 mod moved_hang_up;
 #[path = "telephone_moved_identity.rs"]
 mod moved_identity;
+#[path = "telephone_moved_mute.rs"]
+mod moved_mute;
 #[path = "telephone_moved_recovery.rs"]
 mod moved_recovery;
+#[path = "telephone_stale_sound.rs"]
+mod stale_sound;
 #[path = "telephone_two_receivers.rs"]
 mod two_receivers;
 

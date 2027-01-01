@@ -294,6 +294,38 @@ impl SessionRuntime {
         });
     }
 
+    /// The line of a phone that somebody moved to keeps no registration here.
+    /// It asks for itself once its saved role has changed, and is recorded by
+    /// the same rule as a device: this attachment, its member and the Session
+    /// already stand at that change, with the right to speak that it leaves.
+    pub(crate) fn record_telephone_role(
+        &self,
+        slot: SlotRef,
+        connection: &ConnectionId,
+        generation: u64,
+        conversation: &str,
+        revision: u64,
+        role: &str,
+    ) -> bool {
+        let sends = connect_protocol::session_control::role_permits_rtp_source(role);
+        self.read(slot, |s| {
+            let stands = s.conversation() == Some(conversation)
+                && s.topology_revision() == revision
+                && s.attachment(connection).is_some_and(|a| {
+                    a.state == AttachmentState::Active
+                        && a.generation == generation
+                        && a.sends == sends
+                        && s.permit_of(&a.participant)
+                            .is_some_and(|p| p.epoch == a.membership_epoch && p.may_send == sends)
+                });
+            if stands {
+                self.project_role(connection.clone(), role);
+            }
+            stands
+        })
+        .unwrap_or(false)
+    }
+
     /// A published transfer advances the permissions of two existing
     /// attachments. Keep the new generation only on those same physical
     /// registrations. No late callback can discover a successor by name.

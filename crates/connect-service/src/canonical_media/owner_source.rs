@@ -1,6 +1,10 @@
 //! The source of a move is either one admitted device or the exact SIP
 //! programme that a completed move installed. A receipt alone is not a line.
-use super::{owner_program::renewal::Sender, owner_telephone::line::Line, *};
+use super::{
+    owner_program::renewal::Sender,
+    owner_telephone::line::{HeldRoles, Line},
+    *,
+};
 use crate::canonical_runtime::Runtime;
 use connect_protocol::{provisioning::EndpointTransport, Error, Result};
 use connect_session_runtime::{AttachmentState, ConnectionId as Attachment, SlotRef};
@@ -17,7 +21,7 @@ pub(crate) struct Source {
 
 enum Route {
     Native(Arc<Connection>),
-    Installed(Arc<Line>, Sender),
+    Installed(Arc<Line>, Sender, HeldRoles),
 }
 
 impl Runtime {
@@ -39,7 +43,7 @@ impl Runtime {
             .into_iter()
             .filter(|p| p.line.connection() == id);
         let p = published.next().ok_or_else(Error::forbidden)?;
-        if published.next().is_some() || !p.line.current() {
+        if published.next().is_some() || !p.line.published_present() {
             return Err(Error::forbidden());
         }
         let (_, account) =
@@ -76,6 +80,7 @@ impl Source {
         if !sender.beside(kept) {
             return Err(Error::forbidden());
         }
+        let roles = line.hold_roles().ok_or_else(Error::forbidden)?;
         let source = Self {
             origin,
             original_view: line
@@ -85,7 +90,7 @@ impl Source {
                 .ok_or_else(Error::forbidden)?,
             principal: sender.principal().clone(),
             physical_retirement: line.retirement.clone(),
-            route: Route::Installed(line, sender),
+            route: Route::Installed(line, sender, roles),
         };
         source.check_phone(runtime, slot, kept)?;
         Ok(source)
@@ -101,7 +106,41 @@ impl Source {
     pub(super) fn phone(&self) -> Option<&Arc<Line>> {
         match &self.route {
             Route::Native(_) => None,
-            Route::Installed(line, _) => Some(line),
+            Route::Installed(line, ..) => Some(line),
+        }
+    }
+
+    /// Whether the phone's account and both roles are still those this move
+    /// began with. None for a device.
+    pub(super) fn phone_authority(&self) -> Option<bool> {
+        match &self.route {
+            Route::Native(_) => None,
+            Route::Installed(line, _, roles) => Some(line.takeback_authority_current(roles)),
+        }
+    }
+
+    /// The same question without the source, for the guard of a writer.
+    pub(super) fn phone_guard(&self) -> Option<impl Fn() -> bool + Send + Sync + 'static> {
+        match &self.route {
+            Route::Native(_) => None,
+            Route::Installed(line, _, roles) => {
+                let (line, roles) = (line.clone(), roles.clone());
+                Some(move || line.published_present() && roles.current(&line))
+            }
+        }
+    }
+
+    /// Wait until this move may no longer leave the phone. Never for a device.
+    pub(super) fn phone_withdrawn(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let phone = match &self.route {
+            Route::Native(_) => None,
+            Route::Installed(line, _, roles) => Some((line.clone(), roles.clone())),
+        };
+        async move {
+            match phone {
+                Some((line, roles)) => line.takeback_withdrawn(&roles).await,
+                None => std::future::pending().await,
+            }
         }
     }
 
@@ -112,8 +151,9 @@ impl Source {
     pub(crate) fn current_phone(&self) -> bool {
         match &self.route {
             Route::Native(_) => true,
-            Route::Installed(line, _) => {
-                line.current()
+            Route::Installed(line, _, roles) => {
+                line.published_present()
+                    && roles.current(line)
                     && !self.principal.is_expired()
                     && self.origin.installed().is_some_and(|pin| pin.current())
             }
@@ -126,7 +166,7 @@ impl Source {
         slot: SlotRef,
         kept: &Arc<Connection>,
     ) -> Result<()> {
-        let Route::Installed(line, sender) = &self.route else {
+        let Route::Installed(line, sender, _) = &self.route else {
             return Err(Error::forbidden());
         };
         let old = Attachment::new(self.origin.runtime_connection_id()).map_err(denied_source)?;
@@ -137,7 +177,7 @@ impl Source {
             .ok_or_else(Error::forbidden)?
             .read(slot, |s| {
                 s.attachment(&old).is_some_and(|a| {
-                    line.in_slot(slot, a.generation)
+                    line.in_slot(slot, a.stay)
                         && a.state == AttachmentState::Active
                         && a.participant.as_str() == self.origin.participant_id()
                         && a.membership_epoch == self.origin.membership_epoch()
@@ -167,7 +207,7 @@ impl Source {
     pub(super) fn active(&self) -> ControlResult<MediaOwner> {
         match &self.route {
             Route::Native(entry) => owner_members::active(entry),
-            Route::Installed(line, sender)
+            Route::Installed(line, sender, _)
                 if self.current_phone()
                     && sender.installed(line)
                     && line.names(&sender.owner().connection) =>
@@ -181,7 +221,7 @@ impl Source {
     }
 
     pub(super) fn phone_stream(&self, source: &MediaSource) -> bool {
-        matches!(&self.route, Route::Installed(_, sender)
+        matches!(&self.route, Route::Installed(_, sender, _)
             if self.current_phone() && sender.matches_source(source))
     }
 
@@ -200,7 +240,7 @@ impl Source {
     pub(super) fn view(&self) -> Option<&Arc<connect_session_runtime::RouteView>> {
         match &self.route {
             Route::Native(device) => device.owner_view.get(),
-            Route::Installed(_, sender) => sender.view(),
+            Route::Installed(_, sender, _) => sender.view(),
         }
     }
 

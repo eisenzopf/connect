@@ -258,10 +258,28 @@ async fn installed_private_successor_return_keeps_public_pair_before_and_after_r
         .prepare_native_consultation_return(read, plan.clone())
         .unwrap()
         .unwrap();
-    let read = store
-        .native_consultation_return_attempt_read(&lease)
-        .unwrap();
-    let (attempt, held) = store.begin_native_consultation_return(lease, read).unwrap();
+    // The service begins a return as here: one original lease, a current read
+    // that lets its readers finish, and another try only after the answer
+    // that nothing was begun.
+    let lease = std::sync::Arc::new(lease);
+    let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(1));
+    let mut until = lease.expires_at();
+    let (attempt, held) = loop {
+        let read = store
+            .native_consultation_return_attempt_read_with_wait(&lease, &mut until, &wait)
+            .unwrap();
+        let begun = store
+            .try_begin_native_consultation_return_with_wait(
+                lease.clone(),
+                read.drain_readers_on_contention(),
+                until,
+                &wait,
+            )
+            .unwrap();
+        if let Some(begun) = begun {
+            break begun;
+        }
+    };
     let audio =
         std::collections::BTreeSet::from([
             crate::EstablishedRtpFormat::new("audio", "opus").unwrap()

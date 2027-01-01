@@ -75,6 +75,9 @@ number of the call, so each call has its own receipt. An old call never resumes,
 also not when the person who joined has left again. Without a confirmed end no
 new call starts, and the job stops as unconfirmed.
 
+After a server crash, Connect does not end the old provider call and does not
+know whether it ended. A new invitation starts a new one.
+
 If the new call cannot start, the assistant stays present and silent and the job
 reports `Paused` with the problem code. The host does not retry by itself; the
 next change of the group starts a new attempt. A first call that cannot start

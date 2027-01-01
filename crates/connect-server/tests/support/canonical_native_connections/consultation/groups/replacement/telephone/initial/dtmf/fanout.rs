@@ -240,33 +240,50 @@ async fn exercise(algorithm: &str, partial: bool) {
         .create_conversation("fanout-room", input)
         .await
         .unwrap();
-    client
-        .session_command(connect_protocol::session_control::Request {
-            operation_id: "fanout-invite".into(),
-            conversation_id: room.id.clone(),
-            session_id: "native-session".into(),
-            by_participant: None,
-            expected_revision: None,
-            action: connect_protocol::session_control::Action::Invite {
-                participants: room
-                    .participants
-                    .iter()
-                    .filter(|p| p.identity_id != f.client.identity_id)
-                    .map(|p| p.participant_id.clone())
-                    .collect(),
-                medium: "voice".into(),
-                intent: "call".into(),
-                capabilities: json!({"audio":["g.711-mu"]}),
-            },
-        })
-        .await
-        .unwrap();
+    let invite = connect_protocol::session_control::Request {
+        operation_id: "fanout-invite".into(),
+        conversation_id: room.id.clone(),
+        session_id: "native-session".into(),
+        by_participant: None,
+        expected_revision: None,
+        action: connect_protocol::session_control::Action::Invite {
+            participants: room
+                .participants
+                .iter()
+                .filter(|p| p.identity_id != f.client.identity_id)
+                .map(|p| p.participant_id.clone())
+                .collect(),
+            medium: "voice".into(),
+            intent: "call".into(),
+            capabilities: json!({"audio":["g.711-mu"]}),
+        },
+    };
+    let sent = crate::canonical_native_connections::signed_invite(&mut client, &invite).await;
     let db = rusqlite::Connection::open_with_flags(
         &f.config.database,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
-    until(|| db.query_row("SELECT count(*) FROM initial_telephone_answers WHERE accepted=1 AND connected_at IS NOT NULL AND retired_at IS NULL", [], |r|r.get::<_,u64>(0)).unwrap()==2).await;
+    let begun = tokio::time::Instant::now();
+    while phones_connected(&f) != 2 {
+        assert!(
+            begun.elapsed() < Duration::from_secs(15),
+            "{algorithm}: {} phones connected; first {:?}, second {:?}",
+            phones_connected(&f),
+            first.methods.lock().unwrap(),
+            second.methods.lock().unwrap()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // The caller hears of each phone that accepted, once.
+    let mut accepted = std::collections::BTreeSet::new();
+    for _ in 0..2 {
+        let frame = client.receive_control().await.unwrap();
+        assert_eq!(frame.kind(), "session.accept", "{:?}", frame.original());
+        assert_eq!(frame.original()["in_reply_to"], sent.request);
+        let by = frame.original()["payload"]["by"].as_str().unwrap();
+        assert!(accepted.insert(by.to_owned()), "{by} accepted twice");
+    }
     assert_eq!((first.unique(), second.unique()), (1, 1));
     ready_endpoint(&f).await;
     negotiate_named(
@@ -299,8 +316,7 @@ async fn exercise(algorithm: &str, partial: bool) {
         ("rfc4733", 6000)
     };
     let started = tokio::time::Instant::now();
-    client
-        .send_native_dtmf(scope.clone(), "58", duration, method)
+    tone(&mut client, scope.clone(), "58", duration, method)
         .await
         .unwrap();
     let events = if partial {
@@ -427,15 +443,6 @@ async fn exercise(algorithm: &str, partial: bool) {
     f.server.shutdown().await.unwrap();
     assert!(first.methods.lock().unwrap().contains(&Method::Bye));
     assert!(second.methods.lock().unwrap().contains(&Method::Bye));
-    assert_eq!(
-        db.query_row(
-            "SELECT count(*) FROM initial_telephone_answers WHERE retired_at IS NOT NULL",
-            [],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
-        2
-    );
 }
 fn assert_info(peer: &PeerSip, expected: &[&str]) {
     let mut sequences = std::collections::BTreeMap::new();

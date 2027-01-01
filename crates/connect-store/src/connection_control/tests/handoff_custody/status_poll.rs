@@ -38,6 +38,7 @@ fn peer_get(
 #[test]
 fn accepted_handoff_get_and_planner_share_readers_and_get_uses_no_sql_writer() {
     let (f, sources, origin) = fixture(OutgoingDisposition::Observe);
+    let accepted = status(&f, &origin);
     let read = f.store.try_native_handoff_read(&origin, &sources).unwrap();
     let (claim, peer) = peer_get(&f, origin.request());
     drop(read);
@@ -57,7 +58,7 @@ fn accepted_handoff_get_and_planner_share_readers_and_get_uses_no_sql_writer() {
     let record = view.operation;
     assert_eq!(record.record_id, origin.record_id());
     assert_eq!(record.state, OperationState::Accepted);
-    assert_eq!(record.revision, 0);
+    assert_eq!(record.revision, accepted.revision);
     assert!(record.effects.is_empty());
     let wrong = PeerOperationClaim {
         session_id: Some("foreign-session".into()),

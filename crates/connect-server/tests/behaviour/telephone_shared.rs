@@ -320,6 +320,12 @@ pub async fn wait_connection(
 
 /// Both native parties reconnect after a restart and talk both ways.
 pub async fn rejoin(host: &Host, call: Call, tag: &str) {
+    close(rejoined(host, call, tag).await).await;
+}
+
+/// The same call once both native parties are back after a restart. Their
+/// connections are `{tag}-old` and `{tag}-remote`.
+pub async fn rejoined(host: &Host, call: Call, tag: &str) -> Call {
     let _ = call.old.client.shutdown().await;
     let _ = call.remote.client.shutdown().await;
     let mut old = CanonicalClient::open(host.owner.clone()).await.unwrap();
@@ -379,8 +385,11 @@ pub async fn rejoin(host: &Host, call: Call, tag: &str) {
     let mut remote = Party::new(remote, &remote_conn, remote_handle, 0x7265_6d03);
     assert!(hears(&mut remote, &mut old).await, "rejoined remote→old");
     assert!(hears(&mut old, &mut remote).await, "rejoined old→remote");
-    let _ = old.client.shutdown().await;
-    let _ = remote.client.shutdown().await;
+    Call {
+        old,
+        remote,
+        ..call
+    }
 }
 
 pub async fn close(call: Call) {

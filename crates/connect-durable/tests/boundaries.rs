@@ -209,6 +209,112 @@ fn one_writer_module_per_table() {
     }
 }
 
+/// The code of a source file without its test modules. rustfmt closes a
+/// module on a line of its own, at the indentation of its first line.
+fn without_tests(text: &str) -> String {
+    let mut code = String::new();
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        let bare = line.trim_start();
+        if bare.starts_with("//") {
+            continue;
+        }
+        if !bare.starts_with("#[cfg(test)]") && !bare.starts_with("#[cfg(all(test") {
+            code.push_str(line);
+            code.push('\n');
+            continue;
+        }
+        let Some(item) = lines.find(|l| !l.trim_start().starts_with("#[")) else {
+            break;
+        };
+        if item.contains("mod ") && item.ends_with('{') {
+            let end = format!("{}}}", &item[..item.len() - item.trim_start().len()]);
+            let _ = lines.find(|l| *l == end);
+        } else if !item.ends_with(';') {
+            // Another item for tests only. Reading it too is the safe side.
+            code.push_str(item);
+            code.push('\n');
+        }
+    }
+    code
+}
+
+/// The statement that changes or removes a saved journal fact, if there is one.
+fn changes_history(code: &str) -> Option<String> {
+    let plain = code.replace(['"', '`', '\\'], " ").to_uppercase();
+    let words: Vec<_> = plain.split_whitespace().collect();
+    words.iter().enumerate().find_map(|(at, word)| {
+        let table = word.strip_prefix("MAIN.").unwrap_or(word);
+        let table = table
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .next();
+        if table != Some("DURABLE_JOURNAL_FACTS") {
+            return None;
+        }
+        let before = &words[at.saturating_sub(3)..at];
+        let verb = match before {
+            [.., "UPDATE"] | [.., "DELETE", "FROM"] | [.., "REPLACE", "INTO"] => true,
+            [.., "UPDATE", "OR", _] => true,
+            _ => false,
+        };
+        verb.then(|| format!("{} {word}", before.join(" ")))
+    })
+}
+
+/// History is append-only in the crates that hold the same database too. The
+/// schema has no trigger that would refuse a change, so the source must not
+/// contain one.
+#[test]
+fn no_code_of_the_store_or_the_service_changes_a_saved_journal_fact() {
+    for changed in [
+        "c.execute(\"UPDATE durable_journal_facts SET body=?1\")",
+        "\"UPDATE\n    main.durable_journal_facts SET body=?1\"",
+        "\"update or ignore durable_journal_facts set body=?1\"",
+        "\"DELETE FROM durable_journal_facts WHERE seq=?1\"",
+        "\"INSERT OR REPLACE INTO durable_journal_facts(seq) VALUES(1)\"",
+    ] {
+        assert!(changes_history(changed).is_some(), "{changed}");
+        let module = format!("fn a() {{}}\n#[cfg(test)]\nmod tests {{\n    {changed};\n}}\n");
+        assert_eq!(changes_history(&without_tests(&module)), None);
+        let after = format!("{module}fn b() {{\n    {changed};\n}}\n");
+        assert!(changes_history(&without_tests(&after)).is_some());
+    }
+    assert_eq!(changes_history("SELECT 1 FROM durable_journal_facts"), None);
+
+    for name in ["connect-store", "connect-service"] {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join(name)
+            .join("src");
+        let (mut paths, mut read, mut naming) = (vec![root], 0, 0);
+        while let Some(path) = paths.pop() {
+            let stem = path.file_stem().unwrap().to_str().unwrap();
+            if stem == "tests" || stem.ends_with("_tests") {
+                continue;
+            }
+            if path.is_dir() {
+                let entries = std::fs::read_dir(&path).expect("src");
+                paths.extend(entries.map(|entry| entry.expect("entry").path()));
+                continue;
+            }
+            if !path.extension().is_some_and(|e| e == "rs" || e == "sql") {
+                continue;
+            }
+            let code = without_tests(&std::fs::read_to_string(&path).expect("read"));
+            read += 1;
+            naming += usize::from(code.contains("durable_journal_facts"));
+            if let Some(statement) = changes_history(&code) {
+                panic!("{} changes history: {statement}", path.display());
+            }
+        }
+        assert!(read > 50, "{name}: only {read} files");
+        assert!(
+            name != "connect-store" || naming > 0,
+            "{name} names the table"
+        );
+    }
+}
+
 #[tokio::test]
 async fn the_schema_has_no_triggers_or_views_and_refuses_them() {
     let path = db("schema-rules");

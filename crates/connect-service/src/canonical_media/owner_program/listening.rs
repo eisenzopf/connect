@@ -133,7 +133,7 @@ impl Listening {
         };
         owner.read(slot, |s| {
             s.attachment(&from).is_some_and(|a| {
-                self.line.in_slot(slot, a.generation)
+                self.line.in_slot(slot, a.stay)
                     && a.state == AttachmentState::Active
                     && a.participant.as_str() == member.participant_id
                     && a.membership_epoch == member.membership_epoch

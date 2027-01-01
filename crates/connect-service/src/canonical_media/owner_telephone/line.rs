@@ -30,7 +30,10 @@ pub(crate) struct Line {
     pub(super) attachment: AttachmentId,
     pub(super) slot: SlotRef,
     pub(super) issued: u64,
-    pub(super) active: OnceLock<u64>,
+    /// This phone's stay in the call (`Attachment::stay`). A changed right to
+    /// speak advances the attachment's generation and never its stay, so a
+    /// person who is muted for a while stays on this same line.
+    pub(super) stay: OnceLock<u64>,
     pub(super) public: String,
     pub(super) record: String,
     pub(super) credential: RuntimeCredentialWitness,
@@ -44,24 +47,45 @@ pub(crate) struct Line {
     pub(super) membership: Arc<RuntimeControllerMembership>,
     pub(super) host: BackRef<crate::canonical_runtime::Runtime>,
 }
+
+/// A move away from a phone is decided for these two roles. Any later change
+/// of either one ends it. They give no permission to send.
+#[derive(Clone)]
+pub(in crate::canonical_media) struct HeldRoles([connect_store::RuntimeTelephoneRole; 2]);
+impl HeldRoles {
+    pub(in crate::canonical_media) fn current(&self, line: &Line) -> bool {
+        line.membership.telephone_role_current(true, &self.0[0])
+            && line.membership.telephone_role_current(false, &self.0[1])
+    }
+    async fn changed(&self) {
+        tokio::select! {
+            _=self.0[0].changed()=>{},
+            _=self.0[1].changed()=>{},
+        }
+    }
+}
+
 impl Line {
     pub(in crate::canonical_media) fn installed_controller(
         &self,
     ) -> Option<Arc<rvoip_core::staged_streams::StreamController>> {
-        self.controller.get()?.upgrade().filter(|_| self.current())
+        self.controller
+            .get()?
+            .upgrade()
+            .filter(|_| self.published_present())
     }
 
     pub(crate) fn covers(
         &self,
         slot: SlotRef,
         attachment: &AttachmentId,
-        active: u64,
+        stay: u64,
         target: &connect_protocol::events::ConnectionState,
         record: &str,
     ) -> bool {
         self.slot == slot
             && &self.attachment == attachment
-            && self.active.get() == Some(&active)
+            && self.stay.get() == Some(&stay)
             && self.public == target.connection_id
             && self.generation == target.generation
             && self.endpoint.id == target.endpoint_id
@@ -73,11 +97,11 @@ impl Line {
     /// A role change can fence transmission while the same connection
     /// remains present. Public connection snapshots carry no send grant.
     pub(crate) fn published_present(&self) -> bool {
-        self.active.get().is_some() && self.route_current() && self.membership.telephone_present()
+        self.stay.get().is_some() && self.route_current() && self.membership.telephone_present()
     }
     fn route_current(&self) -> bool {
         !self.stop.is_cancelled()
-            && (self.active.get().is_some() || self.membership.current())
+            && (self.stay.get().is_some() || self.membership.current())
             && self.credential.current()
             && !self.endpoint.withdrawn()
             && self
@@ -131,7 +155,7 @@ impl Line {
                 && a.membership_epoch == target.membership_epoch
                 && matches!(a.state, connect_session_runtime::AttachmentState::Active)
                 && a.generation > self.issued
-                && self.active.set(a.generation).is_ok()
+                && self.stay.set(a.stay).is_ok()
         })
     }
     pub(super) fn active(&self) -> bool {
@@ -139,7 +163,7 @@ impl Line {
             && self.session.upgrade().is_some_and(|session| {
                 session.read(self.slot, |s| {
                     s.attachment(&self.attachment).is_some_and(|a| {
-                        self.active.get() == Some(&a.generation)
+                        self.stay.get() == Some(&a.stay)
                             && matches!(a.state, connect_session_runtime::AttachmentState::Active)
                     })
                 }) == Ok(true)
@@ -186,8 +210,28 @@ impl Line {
             self.endpoint.clone(),
         )
     }
-    pub(in crate::canonical_media) fn in_slot(&self, slot: SlotRef, generation: u64) -> bool {
-        self.slot == slot && self.active.get() == Some(&generation)
+    pub(in crate::canonical_media) fn in_slot(&self, slot: SlotRef, stay: u64) -> bool {
+        self.slot == slot && self.stay.get() == Some(&stay)
+    }
+
+    /// The generation of this phone's attachment now, while it is the same
+    /// stay. Read from the Session, so never during one of its turns.
+    pub(in crate::canonical_media) fn generation_now(&self) -> Option<u64> {
+        let owner = self.session.upgrade()?;
+        self.generation_in(&owner)
+    }
+
+    fn generation_in(&self, owner: &SessionRuntime) -> Option<u64> {
+        owner
+            .read(self.slot, |s| {
+                s.attachment(&self.attachment)
+                    .filter(|a| {
+                        self.stay.get() == Some(&a.stay)
+                            && a.state != connect_session_runtime::AttachmentState::Retired
+                    })
+                    .map(|a| a.generation)
+            })
+            .ok()?
     }
 
     /// The receipt comes only from SessionRuntime::published_telephones.
@@ -213,7 +257,7 @@ impl Line {
         let origin = self.origin.get().ok_or_else(deny)?;
         let f = origin.facts();
         if !origin.current()
-            || !self.current()
+            || !self.published_present()
             || f.route_credential_id != account.route.credential_id
             || f.connection_id != p.target.connection_id
             || f.generation != p.target.generation
@@ -228,6 +272,9 @@ impl Line {
         Ok(origin.clone())
     }
 
+    pub(in crate::canonical_media) fn slot(&self) -> SlotRef {
+        self.slot
+    }
     pub(crate) fn connection(&self) -> &ConnectionId {
         &self.connection
     }
@@ -248,17 +295,31 @@ impl Line {
     pub(crate) fn tone_start(&self) -> CancellationToken {
         self.tone_start.clone()
     }
+    /// The two roles at the start of a move away from this phone. They can
+    /// differ from those the phone came with, as after a mute.
+    pub(in crate::canonical_media) fn hold_roles(&self) -> Option<HeldRoles> {
+        Some(HeldRoles([
+            self.membership.telephone_role(true)?,
+            self.membership.telephone_role(false)?,
+        ]))
+    }
     /// Independent of the physical dialog. A peer BYE alone must not be
-    /// mistaken for a withdrawn route credential or a lost send role.
-    pub(in crate::canonical_media) fn takeback_authority_current(&self) -> bool {
-        self.origin.get().is_some_and(|pin| pin.current())
-            && self.membership.telephone_duplex_current()
+    /// mistaken for a withdrawn route credential or a changed role.
+    pub(in crate::canonical_media) fn takeback_authority_current(&self, held: &HeldRoles) -> bool {
+        self.origin.get().is_some_and(|pin| pin.current()) && held.current(self)
     }
 
     pub(in crate::canonical_media) async fn withdrawn(&self) {
         tokio::select! {
             _=self.retired()=>{},
             _=self.membership.telephone_role_changed()=>{},
+        }
+    }
+    /// As `withdrawn`, for a move that holds the roles of its own start.
+    pub(in crate::canonical_media) async fn takeback_withdrawn(&self, held: &HeldRoles) {
+        tokio::select! {
+            _=self.retired()=>{},
+            _=held.changed()=>{},
         }
     }
     pub(crate) async fn retired(&self) {
@@ -398,7 +459,7 @@ impl Line {
                         &plan.original,
                         &self.attachment,
                         active,
-                        self.takeback_authority_current(),
+                        plan.source.phone_authority() == Some(true),
                     ),
                 )
             });
@@ -409,24 +470,38 @@ impl Line {
         if let Some(host) = self.host.upgrade() {
             self.retirement.before_detach(&host.stop).await;
         }
-        if let (Some(owner), Some(&active)) = (self.session.upgrade(), self.active.get()) {
-            self.end_takeback(&owner, active).await;
-            if owner
-                .project_disconnect(self.slot, &self.attachment, active)
-                .is_err()
-            {
+        if let (Some(owner), Some(&stay)) = (self.session.upgrade(), self.stay.get()) {
+            if let Some(active) = self.generation_in(&owner) {
+                self.end_takeback(&owner, active).await;
+            }
+            // A change of role can pass between the look and the end. It is
+            // still the same stay, so the end is told with the new generation.
+            let mut told = stay;
+            while let Some(active) = self.generation_in(&owner) {
+                told = active;
+                if owner
+                    .project_disconnect(self.slot, &self.attachment, active)
+                    .is_ok()
+                {
+                    break;
+                }
                 // Publication can lose its route between Core's cut and its projection.
-                let _ = owner.turn(self.slot, |s| {
+                let moved_on = owner.turn(self.slot, |s| {
                     if s.attachment(&self.attachment)
                         .is_none_or(|a| a.generation != active)
-                        || owner.public_of(&self.attachment).is_some()
                     {
-                        return ((), Vec::new());
+                        return (true, Vec::new());
                     }
-                    ((), s.detach(&self.attachment))
+                    if owner.public_of(&self.attachment).is_some() {
+                        return (false, Vec::new());
+                    }
+                    (false, s.detach(&self.attachment))
                 });
+                if moved_on != Ok(true) {
+                    break;
+                }
             }
-            self.report_gone(&owner, active);
+            self.report_gone(&owner, told);
         }
         if let Some(host) = self.host.upgrade() {
             // The admitted route now belongs to Core. Never end a different

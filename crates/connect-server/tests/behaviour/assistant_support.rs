@@ -47,6 +47,8 @@ pub(super) struct Provider {
     pub(super) refuse: Arc<std::sync::atomic::AtomicBool>,
     /// Take the call's socket and close it before anything is said.
     pub(super) hang_up: Arc<std::sync::atomic::AtomicBool>,
+    /// Lose the running call's socket without a word about its end.
+    pub(super) vanish: Arc<tokio::sync::Notify>,
     /// What each call was told and how much it heard, by creation number.
     calls: Arc<std::sync::Mutex<BTreeMap<usize, Record>>>,
     recorded: Arc<tokio::sync::Notify>,
@@ -153,7 +155,14 @@ async fn socket(s: Provider, call: usize, mut ws: WebSocket) {
     if s.hang_up.load(Ordering::SeqCst) {
         return;
     }
-    while let Some(Ok(frame)) = ws.recv().await {
+    loop {
+        let frame = tokio::select! {
+            _ = s.vanish.notified() => return,
+            frame = ws.recv() => match frame {
+                Some(Ok(frame)) => frame,
+                _ => return,
+            },
+        };
         match frame {
             Message::Text(text) => {
                 let v: Value = serde_json::from_str(&text).unwrap_or_default();
