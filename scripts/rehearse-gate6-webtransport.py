@@ -106,7 +106,7 @@ def main():
         assert step('dependencies', ['bash', 'scripts/prepare-dependencies.sh']) == 0
         assert step('compiler', ['rustc', '--version', '--verbose']) == 0
         assert step('openapi', ['python3', 'scripts/generate-canonical-http-openapi.py', '--check']) == 0
-        assert step('build', ['cargo', 'test', '-p', 'connect-server', '--lib', '--test', 'gate6_canonical_webtransport', '--no-run', '--release', '--locked', '--offline', '-j' + str(args.jobs), '--target-dir', str(args.target_dir.resolve()), '--message-format=json'], True) == 0
+        assert step('build', ['cargo', 'test', '-p', 'connect-server', '--lib', '--test', 'gate6_canonical_webtransport', '--features', 'test-support', '--no-run', '--release', '--locked', '--offline', '-j' + str(args.jobs), '--target-dir', str(args.target_dir.resolve()), '--message-format=json'], True) == 0
         rows = [json.loads(line) for line in (directory / 'build.jsonl').read_text().splitlines()]
         artifacts = [r for r in rows if r.get('reason') == 'compiler-artifact' and r.get('executable') and r['target']['name'] in ('connect_server', 'gate6_canonical_webtransport') and r['profile']['test']]
         assert len(artifacts) == 2, 'Expected exact server unit and WebTransport integration executables'
