@@ -193,7 +193,7 @@ async fn reads_write_nothing_and_stop_with_the_right_to_read() {
             seen.refresh(options()),
         )
         .await;
-    assert!(denied.is_err());
+    because_told(denied, FORBIDDEN);
     let denied = meter
         .step(
             "TX-020 signed status after removal",
@@ -201,7 +201,7 @@ async fn reads_write_nothing_and_stop_with_the_right_to_read() {
             theirs.status(options()),
         )
         .await;
-    assert!(denied.is_err());
+    because_told(denied, FORBIDDEN);
     let (body, scope) = query("theirs-send");
     let denied = meter
         .step(
@@ -210,7 +210,7 @@ async fn reads_write_nothing_and_stop_with_the_right_to_read() {
             web.request_value("operation.get", body, scope),
         )
         .await;
-    assert!(denied.map(|batch| batch.ack().is_err()).unwrap_or(true));
+    because(denied.and_then(|batch| batch.ack().map(drop)), "forbidden");
     f.server.shutdown().await.unwrap();
 }
 
@@ -256,7 +256,7 @@ async fn a_decision_is_one_append_and_its_replay_is_none() {
             theirs.request_value("operation.cancel", asked, scope),
         )
         .await;
-    assert!(denied.map(|batch| batch.ack().is_err()).unwrap_or(true));
+    because(denied.and_then(|batch| batch.ack().map(drop)), "forbidden");
     drop(theirs);
     let wrong = meter
         .step("TX-018 reconcile with foreign evidence", &[], async {
@@ -370,7 +370,7 @@ async fn history_pages_keep_their_order_and_write_nothing() {
             ),
         )
         .await;
-    assert!(denied.is_err());
+    because_told(denied, FORBIDDEN);
     f.server.shutdown().await.unwrap();
 }
 
@@ -466,6 +466,6 @@ async fn a_quiet_subscriber_costs_nothing_and_resumes_from_its_cursor() {
             again.snapshot(),
         )
         .await;
-    assert!(denied.is_err(), "a removed person subscribed");
+    because_told(denied, FORBIDDEN);
     t.f.server.shutdown().await.unwrap();
 }

@@ -163,7 +163,7 @@ async fn a_file_costs_one_append_per_decision_and_repeats_are_none() {
         ),
     ] {
         let result = meter.step(what, appends, mine.run(operation)).await;
-        assert!(result.is_err(), "{what}: {result:?}");
+        because(result, "\"conflict\"");
     }
     let foreign = nobody.piece("foreign-piece", &file, 5, &content[5..]);
     let result = meter
@@ -173,7 +173,7 @@ async fn a_file_costs_one_append_per_decision_and_repeats_are_none() {
             nobody.run(foreign),
         )
         .await;
-    assert!(result.is_err());
+    because(result, "forbidden");
     // The named recipient may see that a file is coming, but none of its bytes.
     let coming = theirs.inspect(&file);
     assert_eq!(theirs.run(coming).await.unwrap().state, "uploading");
@@ -187,7 +187,7 @@ async fn a_file_costs_one_append_per_decision_and_repeats_are_none() {
                 .execute(ApplicationOperation::try_from(early).unwrap()),
         )
         .await;
-    assert!(early.is_err(), "bytes before the publication: {early:?}");
+    because(early, "forbidden");
     let foreign = nobody.finish("foreign-publish", &file);
     let result = meter
         .step(
@@ -196,7 +196,7 @@ async fn a_file_costs_one_append_per_decision_and_repeats_are_none() {
             nobody.run(foreign),
         )
         .await;
-    assert!(result.is_err());
+    because(result, "forbidden");
     let last = mine.piece("piece-2", &file, 5, &content[5..]);
     meter
         .step("TX-017/JRN-044 last piece", &[1], mine.run(last.clone()))
@@ -218,10 +218,7 @@ async fn a_file_costs_one_append_per_decision_and_repeats_are_none() {
     let shown = theirs.inspect(&file);
     theirs.run(shown).await.unwrap();
     let hidden = nobody.inspect(&file);
-    assert!(
-        nobody.run(hidden).await.is_err(),
-        "a member sees another member's private file"
-    );
+    because(nobody.run(hidden).await, "forbidden");
 
     // Wrong bytes are never published.
     let begin_wrong = mine.begin("wrong", &to, b"right");
@@ -236,13 +233,27 @@ async fn a_file_costs_one_append_per_decision_and_repeats_are_none() {
             mine.run(publish),
         )
         .await;
-    assert!(result.is_err());
+    // This client does not know the code "digest-mismatch". The journal has it.
+    because(result, "Protocol");
+    let journal = rusqlite::Connection::open(&f.config.database).unwrap();
+    let saved: u32 = journal
+        .query_row(
+            "SELECT count(*) FROM durable_journal_facts
+             WHERE instr(CAST(body AS TEXT), 'digest-mismatch')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(saved, 1);
+    drop(journal);
     let hidden = theirs.bytes(&wrong);
-    assert!(theirs
-        .app
-        .execute(ApplicationOperation::try_from(hidden).unwrap())
-        .await
-        .is_err());
+    because(
+        theirs
+            .app
+            .execute(ApplicationOperation::try_from(hidden).unwrap())
+            .await,
+        "forbidden",
+    );
 
     // The same through an upload link: each piece has its own receipt there too,
     // and a repeat on the direct route finds it. The key that a link is sealed
@@ -341,10 +352,12 @@ async fn a_file_costs_one_append_per_decision_and_repeats_are_none() {
         .await
         .unwrap();
     let gone = theirs.bytes(&file);
-    assert!(theirs
-        .app
-        .execute(ApplicationOperation::try_from(gone).unwrap())
-        .await
-        .is_err());
+    because(
+        theirs
+            .app
+            .execute(ApplicationOperation::try_from(gone).unwrap())
+            .await,
+        "forbidden",
+    );
     f.server.shutdown().await.unwrap();
 }

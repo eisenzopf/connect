@@ -155,10 +155,7 @@ async fn an_invitation_is_one_append_and_its_replay_is_none() {
             invite(&room, "call", first, "sales", "first"),
         )
         .await;
-    assert!(
-        again.is_err(),
-        "a revoked credential replayed its invitation"
-    );
+    because_told(again, "(Authentication, Refused, None)");
     f.server.shutdown().await.unwrap();
 }
 
@@ -280,7 +277,7 @@ async fn one_answer_to_an_invitation_is_one_append_and_the_loser_writes_nothing(
             accept(&session, topology, "host-accept"),
         )
         .await;
-    assert!(uninvited.is_err(), "the caller answered for the guest");
+    because_told(uninvited, FORBIDDEN);
     meter
         .step(
             "TX-002/JRN-003 accept",

@@ -71,7 +71,7 @@ async fn a_change_of_a_running_call_is_one_append_and_its_replay_is_none() {
     ] {
         let wanted = role("not-allowed", revision, "observer");
         let answer = meter.step(case, &[], client.session_command(wanted)).await;
-        assert!(answer.is_err(), "{case}");
+        because(answer, "forbidden");
     }
     let wanted = role("changed-role", revision, "observer");
     meter
@@ -98,7 +98,7 @@ async fn a_change_of_a_running_call_is_one_append_and_its_replay_is_none() {
             owner.session_command(other_intent),
         )
         .await;
-    assert!(answer.is_err());
+    because(answer, "\"conflict\"");
     let revision = owner_revision(&r.f, &r.cid).await;
     let codec = Action::Renegotiate {
         codec_preferences: vec!["g.711-mu".into()],

@@ -33,7 +33,7 @@ use canonical_listener_fixture::*;
 mod identities;
 #[path = "support/transaction_meter.rs"]
 mod transaction_meter;
-use transaction_meter::Meter;
+use transaction_meter::{because, Meter};
 #[path = "support/transaction_costs/people.rs"]
 mod people;
 use people::*;

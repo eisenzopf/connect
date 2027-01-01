@@ -54,7 +54,7 @@ use private_support::*;
 
 #[path = "support/transaction_meter.rs"]
 mod transaction_meter;
-use transaction_meter::{Lookups, Meter};
+use transaction_meter::{because, Lookups, Meter};
 
 /// The caller goes to a prepared agent, and the first agent leaves.
 /// Each stage asks for each of the three connections, in three statements,
@@ -328,13 +328,13 @@ async fn a_move_to_another_device_saves_each_attempt_before_its_result() {
                 async { mover.transition(other.clone()).await },
             )
             .await;
-        assert!(refused.is_err(), "one name for two moves");
+        because(refused, "\"conflict\"");
         let refused = meter
             .step("TX-009 refusal of somebody else's move", &[], async {
                 stranger.transition(command.clone()).await
             })
             .await;
-        assert!(refused.is_err(), "the other person moved this device");
+        because(refused, "forbidden");
         next.device.shutdown().await.unwrap();
         command
     };

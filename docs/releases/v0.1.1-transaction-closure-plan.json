@@ -653,7 +653,7 @@
       },
       "absent": {
         "JRN-054": {
-          "why": "A change of authority addresses nobody. In a call the people hear of it by the removal that follows, which is counted as JRN-036.",
+          "why": "A change of authority addresses nobody. Outside a call nobody is told that somebody lost access; that is missing and stands in the follow-ups. In a call the people hear of it by the removal that follows, which is counted as JRN-036.",
           "file": "crates/connect-store/src/provisioning/journal.rs",
           "code": "deliveries: vec![],",
           "case": "TX-023/JRN-053 new identity"
@@ -740,7 +740,7 @@
         },
         {
           "suite": "behaviour_session_end",
-          "test": "left_notice::a_revoked_person_reads_nothing_about_the_withdrawal",
+          "test": "left_notice::a_crash_before_the_list_knows_leaves_the_true_notice_to_the_next_start",
           "shows": [
             "authorization"
           ]

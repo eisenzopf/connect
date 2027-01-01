@@ -23,6 +23,17 @@ pub(super) struct Lookups {
     pub(super) turns: u64,
 }
 
+/// Refused for exactly this reason. A busy server or a broken request is none.
+#[allow(dead_code)]
+#[track_caller]
+pub(super) fn because<T, E: std::fmt::Debug>(answer: Result<T, E>, reason: &str) {
+    let Err(error) = answer else {
+        panic!("accepted what must be refused");
+    };
+    let told = format!("{error:?}");
+    assert!(told.contains(reason), "{told}");
+}
+
 pub(super) struct Meter {
     pilot: PilotRun,
     probe: statement_probe::Probe,

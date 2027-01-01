@@ -24,6 +24,13 @@ pub(super) fn one<T>(first: T) -> NonEmpty<T> {
 pub(super) fn ok<T>(result: sdk::Result<T>) -> T {
     result.unwrap_or_else(|e| panic!("{e:?} {:?} {:?}", e.problem, e.observation))
 }
+/// How a client tells that the server said "forbidden".
+pub(super) const FORBIDDEN: &str = "code: 403, category: \"auth\", reason: \"forbidden\"";
+/// Refused by the server for exactly this reason.
+#[track_caller]
+pub(super) fn because_told<T>(answer: sdk::Result<T>, reason: &str) {
+    because(answer.map_err(|e| (e.kind, e.certainty, e.problem)), reason);
+}
 /// A refusal that the server answered, not a lost answer.
 pub(super) fn refused<T>(result: sdk::Result<T>) -> sdk::Error {
     let Err(error) = result else {

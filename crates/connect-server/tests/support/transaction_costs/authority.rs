@@ -142,7 +142,10 @@ async fn a_change_of_authority_is_one_append_and_its_replay_is_none() {
             admin.issue_scoped_credential(issue.clone()),
         )
         .await;
-    assert!(f.server.store.authenticate(&issued.credential).is_err());
+    because(
+        f.server.store.authenticate(&issued.credential),
+        "unauthorized",
+    );
 
     let newcomer = person(&f, "newcomer");
     let admit = ProvisioningCommand::Participant {
@@ -184,11 +187,13 @@ async fn a_change_of_authority_is_one_append_and_its_replay_is_none() {
         .await
         .unwrap();
     // Gone everywhere, and the replay brought nothing back.
-    assert!(guest
-        .conversation_by_id(room.id().clone())
-        .refresh(options())
-        .await
-        .is_err());
+    because_told(
+        guest
+            .conversation_by_id(room.id().clone())
+            .refresh(options())
+            .await,
+        "(Authentication, Refused, None)",
+    );
     let left = room.refresh(options()).await.unwrap().participants;
     assert!(!left
         .iter()
@@ -206,11 +211,10 @@ async fn a_change_of_authority_is_one_append_and_its_replay_is_none() {
         )
         .await
         .unwrap();
-    assert!(f
-        .server
-        .store
-        .authenticate(&member_config.credential)
-        .is_err());
+    because(
+        f.server.store.authenticate(&member_config.credential),
+        "unauthorized",
+    );
 }
 
 const TASKS: [&str; 3] = ["task_create", "task_get", "task_cancel"];

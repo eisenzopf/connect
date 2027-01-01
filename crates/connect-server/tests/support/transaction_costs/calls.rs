@@ -220,14 +220,14 @@ async fn ending_a_session_releases_every_device_once() {
         operation_id: "end-again".into(),
         ..end.clone()
     };
-    meter
+    let twice = meter
         .step(
             "TX-004 refusal to end it twice",
             &[],
             r.host.session_command(other),
         )
-        .await
-        .unwrap_err();
+        .await;
+    because(twice, "\"conflict\"");
     let (f, credential) = (restart(r.f).await, end);
     let mut again = CanonicalClient::open(f.client.clone()).await.unwrap();
     meter

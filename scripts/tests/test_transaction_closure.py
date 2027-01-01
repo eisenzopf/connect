@@ -154,7 +154,22 @@ class Closure(unittest.TestCase):
         self.damaged(lambda c: c[0][0].update(vm_steps=[0], by_store=1), "No cost")
         self.damaged(lambda c: c[0].__setitem__(0, case(c[0][0]["case"], [3])), "More than two writes")
         self.damaged(lambda c: c[0].__setitem__(0, case(c[0][0]["case"], [2, 2])), "not measured at its budget")
-        self.damaged(lambda c: c[1].__setitem__(0, case(f"{TX} replay after a restart", [1])), "refusal wrote")
+        self.damaged(lambda c: c[1].__setitem__(0, case(f"{TX} replay after a restart", [1])), "A write without a path")
+
+    def test_a_write_names_its_path(self):
+        for name in ("second sending by a new member", "replay", "idle", "refusal"):
+            self.damaged(lambda c: c[1].append(case(f"{TX} {name}", [2, 2, 2])), "A write without a path")
+
+    def test_only_a_start_is_free_of_limits_and_every_start_is_alike(self):
+        setup = {"opening": True, "reads": 99, "other": 9, "triggers": 7}
+        for name in (f"{TX} replay", f"{TX} start of the call", f"{TX} restart after a crash"):
+            self.damaged(lambda c: c[1].append({**case(name, []), **setup}), "Not a start of a server")
+        starts = [{**case(f"{TX} {name}", []), **setup} for name in ("next start", "start after a crash")]
+        self.cases[1] += starts
+        self.write()
+        self.judge()
+        for what in ("other", "triggers"):
+            self.damaged(lambda c: c[1][-1].update({what: 10}), "different set-up")
 
     def test_a_missing_path_or_repeat_is_refused(self):
         self.damaged(lambda c: c[0].pop(), "not measured at its budget")
@@ -175,7 +190,7 @@ class Closure(unittest.TestCase):
             checker["parts"](case("TX-012/JRN-033+JRN-099 close", [1, 2]), "JRN-033+JRN-099", scope)
 
     def test_only_a_planned_case_reads_the_journal_and_only_as_often(self):
-        reading = {**case(f"{TX} delivery", [2]), "path": None, "reads": 3}
+        reading = {**case(f"{TX} delivery", []), "path": None, "reads": 3}
         checker["check_case"](reading, {reading["case"]: {"count": 3}})
         for reads in ({}, {reading["case"]: {"count": 2}}, {"another": {"count": 3}}):
             with self.assertRaisesRegex(ValueError, "Journal read"):
@@ -232,7 +247,7 @@ class Closure(unittest.TestCase):
             if good:
                 checker["check_case"](one, {})
             else:
-                with self.assertRaisesRegex(ValueError, "refusal wrote"):
+                with self.assertRaisesRegex(ValueError, "A write without a path"):
                     checker["check_case"](one, {})
 
     def test_a_plan_must_show_everything(self):

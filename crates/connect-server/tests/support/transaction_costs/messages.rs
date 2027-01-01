@@ -206,7 +206,7 @@ async fn a_message_and_each_report_are_one_append_and_repeats_are_none() {
             send(&outside, &to, "outside", "let me in"),
         )
         .await;
-    assert!(denied.is_err(), "an outsider sent a message");
+    because_told(denied, FORBIDDEN);
     let denied = meter
         .step("TX-015 refusal of an outsider's read report", &[], async {
             outside
@@ -217,7 +217,7 @@ async fn a_message_and_each_report_are_one_append_and_repeats_are_none() {
                 .map(drop)
         })
         .await;
-    assert!(denied.is_err(), "an outsider reported a message as read");
+    because_told(denied, FORBIDDEN);
 
     // Somebody joins later. A private answer shows them nothing.
     let now = room.refresh(options()).await.unwrap().revision;

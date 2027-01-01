@@ -112,7 +112,7 @@ async fn opening_and_closing_are_one_append_each_and_survive_a_restart() {
             close(&theirs, "finished", "their-close"),
         )
         .await;
-    assert!(denied.is_err(), "a plain member closed the Conversation");
+    because_told(denied, FORBIDDEN);
     meter
         .step(
             "TX-012/JRN-033+JRN-008+JRN-008 close with two invitations",
@@ -193,7 +193,7 @@ async fn removal_and_return_are_one_append_each_and_an_old_removal_cannot_reach_
             },
         )
         .await;
-    assert!(denied.is_err(), "a plain member removed the owner");
+    because_told(denied, FORBIDDEN);
     let remove = async |room: &Conversation| {
         room.participant_by_id(old.clone())
             .remove(before.revision, mutation("remove"))
@@ -206,10 +206,7 @@ async fn removal_and_return_are_one_append_each_and_an_old_removal_cannot_reach_
         .step("TX-013/JRN-035 remove", &[2], remove(&room))
         .await
         .unwrap();
-    assert!(
-        seen.refresh(options()).await.is_err(),
-        "a removed person still reads the Conversation"
-    );
+    because_told(seen.refresh(options()).await, FORBIDDEN);
     meter
         .step("TX-013 replay of a removal", &[], remove(&room))
         .await

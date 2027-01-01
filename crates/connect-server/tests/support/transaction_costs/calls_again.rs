@@ -66,6 +66,8 @@ async fn a_step_of_a_call_asked_again_or_without_the_right_writes_nothing() {
         let pending = begin_offer(client, &r.cid, &conn, &op, &voice).await;
         confirm(client, &pending).await;
     }
+    // A voice can be chosen once its offer is saved, a moment after the answer.
+    tokio::time::sleep(Duration::from_secs(1)).await;
     subscribe(&mut r.host, &r.cid, "host-conn", "hears", "guest-voice").await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     meter.clear();

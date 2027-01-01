@@ -65,14 +65,16 @@ async fn a_peer_comes_renews_and_goes_without_a_journal_row() {
         .await;
     known.unwrap_or_else(|e| panic!("{e:?}"));
     // The key belongs to other credentials, so the peer keeps its last one.
-    assert!(meter
-        .step(
-            "TX-024 refusal of a credential without the key",
-            &[],
-            peer.refresh_credential(unbound.token.clone()),
-        )
-        .await
-        .is_err());
+    because(
+        meter
+            .step(
+                "TX-024 refusal of a credential without the key",
+                &[],
+                peer.refresh_credential(unbound.token.clone()),
+            )
+            .await,
+        "forbidden",
+    );
     meter
         .step("TX-024/JRN-055 disconnect", &[], async { drop(peer) })
         .await;
@@ -84,10 +86,10 @@ async fn a_peer_comes_renews_and_goes_without_a_journal_row() {
         ("TX-024 refusal of a wrong signature", wrong_key),
         ("TX-024 refusal of a revoked credential", revoked.clone()),
     ] {
-        assert!(meter
-            .step(case, &[], CanonicalClient::open(config))
-            .await
-            .is_err());
+        because(
+            meter.step(case, &[], CanonicalClient::open(config)).await,
+            "Authentication",
+        );
     }
 
     let config = f.client.clone();
@@ -101,13 +103,15 @@ async fn a_peer_comes_renews_and_goes_without_a_journal_row() {
         )
         .await
         .unwrap();
-    assert!(meter
-        .step(
-            "TX-024 refusal of a revoked credential after a restart",
-            &[],
-            CanonicalClient::open(revoked),
-        )
-        .await
-        .is_err());
+    because(
+        meter
+            .step(
+                "TX-024 refusal of a revoked credential after a restart",
+                &[],
+                CanonicalClient::open(revoked),
+            )
+            .await,
+        "Authentication",
+    );
     drop(f);
 }

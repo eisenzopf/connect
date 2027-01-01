@@ -38,6 +38,7 @@ SOURCES = ("crates", "patches", "dependencies", "contracts", "Cargo.toml", "Carg
            "orchestration/connect.yaml", PLAN, "scripts/prepare-dependencies.sh",
            "scripts/collect-transaction-closure.py", "scripts/check-transaction-closure.py")
 COLLECTOR = runpy.run_path(str(ROOT / "scripts/collect-transaction-closure.py"))
+START = re.compile(r"(?:(?:next|second) )?start(?: (?:after|without) .+)?")
 CASE = re.compile(r"(TX-\d{3})(?:/(JRN-\d{3}(?:\+JRN-\d{3})*))? (.+)")
 PASSED = re.compile(r"test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; \d+ filtered out; finished in [\d.]+s")
 
@@ -129,11 +130,10 @@ def check_case(case, reads):
     require(len(case["vm_steps"]) == len(case["append_us"]) == len(writes)
             and sum(not value for value in case["vm_steps"]) <= case["by_store"]
             and (not case["by_store"] or case["store_vm_steps"] > 0) and case["answered_us"] > 0, "No cost of " + name)
-    if case["path"] is None:
-        # A refusal that is an answer of its own is saved, privately.
-        saved = " saved refusal " in name
-        require(writes == [1] if saved else not re.search(r"\b(replay|refus|idle)", name) or not writes,
-                "A repeat or refusal wrote: " + name)
+    require(not case["opening"] or START.fullmatch(CASE.fullmatch(name)[3]), "Not a start of a server: " + name)
+    # Only a refusal that is an answer of its own is saved without a path, and privately.
+    if case["path"] is None and writes:
+        require(" saved refusal " in name and writes == [1], "A write without a path: " + name)
 
 
 def parts(case, path, scope):
@@ -155,6 +155,8 @@ def qualify(plan, runs, scope):
     check_plan(plan, scope)
     results = {(run["suite"], run["test"]): run["measured"] for run in runs}
     require(list(results) == COLLECTOR["selectors"](plan) and len(results) == len(runs), "Incomplete or repeated tests")
+    starts = {(case["other"], case["triggers"]) for run in results.values() for case in run if case["opening"]}
+    require(len(starts) < 2, "Starts with different set-up statements")
     found = {}
     for tx, item in plan["transactions"].items():
         if "open" in item:
