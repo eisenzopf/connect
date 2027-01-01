@@ -560,9 +560,13 @@ impl Runtime {
         let Some(line) = lines.next() else {
             return Ok(None);
         };
-        // Right after a move a person can have two lines. Never pick one.
+        // Right after a move a person can have two lines. Never pick one. It
+        // passes, so the answer is the one that is worth asking again.
         if lines.next().is_some() {
-            return Err(Error::forbidden());
+            return Err(Error::new(
+                "authority-busy",
+                "The telephone is being replaced",
+            ));
         }
         let route = line.line.route_reference().ok_or_else(Error::forbidden)?;
         let (_, account) = self.telephone_account(route)?;

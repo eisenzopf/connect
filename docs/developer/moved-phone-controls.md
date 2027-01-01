@@ -132,8 +132,8 @@ the primary as supported.
 call and nothing is stored. `transitions/waiting_telephone.rs` asks the live
 Session through `ConsultationOwner::moved_telephone`, at admission and again when
 the consulted person answers. The service answers from the published line
-(`canonical_consultation/live.rs`), and refuses if two lines carry the name. The
-Store then checks by itself that the line belongs to this Session and
+(`canonical_consultation/live.rs`), and answers `authority-busy` while two lines
+carry the name, which passes. The Store then checks by itself that the line belongs to this Session and
 conversation, that it is the party that waits, and that its route account,
 endpoint, device and member are current. No other command asks for it there.
 

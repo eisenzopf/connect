@@ -68,8 +68,8 @@ the private pair. The consultation is admitted and the consulted person may
 answer it. It is not switched yet: it ends `failed` with
 `native-consultation-not-applied` when that person's device is ready, or at once
 when the server itself would call or start the consultant. If nobody answers it
-ends with its time or its cancel, and if that telephone leaves the call it ends
-then. In each case the call stays open and goes on as it was.
+ends with its time or its cancel. In each of these cases the call stays open and
+goes on as it was. If that telephone leaves the call the consultation ends then.
 
 ## Switch the intended bridge
 
