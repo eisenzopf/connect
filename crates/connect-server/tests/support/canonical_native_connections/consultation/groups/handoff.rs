@@ -798,6 +798,7 @@ async fn handoff_case_with_pilot(
             .await;
             assert_eq!(observed["record_id"], group.record);
         }
+        read_silence(&mut peers).await;
         handoff_probe(
             &f,
             &case_context,
@@ -1023,6 +1024,7 @@ async fn handoff_case_with_pilot(
         assert_eq!(pending.expires_at, admitted.expires_at);
         assert_eq!(pending.expected_revision, admitted.expected_revision);
         assert_eq!(pending.revision, admitted.revision);
+        read_silence(&mut peers).await;
         handoff_probe(
             &f,
             &case_context,
