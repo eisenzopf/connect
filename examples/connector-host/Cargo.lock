@@ -631,14 +631,14 @@ dependencies = [
 
 [[package]]
 name = "connect-call-settlement"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "connect-orchestration",
 ]
 
 [[package]]
 name = "connect-client"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -668,7 +668,7 @@ dependencies = [
 
 [[package]]
 name = "connect-connector-api"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "serde",
@@ -690,7 +690,7 @@ dependencies = [
 
 [[package]]
 name = "connect-connector-http"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytes",
  "connect-connector-api",
@@ -708,7 +708,7 @@ dependencies = [
 
 [[package]]
 name = "connect-connector-template"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "connect-connector-api",
@@ -721,7 +721,7 @@ dependencies = [
 
 [[package]]
 name = "connect-connectors"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -742,7 +742,7 @@ dependencies = [
 
 [[package]]
 name = "connect-durable"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "connect-orchestration",
  "hmac",
@@ -757,7 +757,7 @@ dependencies = [
 
 [[package]]
 name = "connect-mcp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "axum",
@@ -776,7 +776,7 @@ dependencies = [
 
 [[package]]
 name = "connect-media"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "connect-protocol",
  "connect-session-runtime",
@@ -785,7 +785,7 @@ dependencies = [
 
 [[package]]
 name = "connect-orchestration"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -794,7 +794,7 @@ dependencies = [
 
 [[package]]
 name = "connect-protocol"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -810,7 +810,7 @@ dependencies = [
 
 [[package]]
 name = "connect-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -866,7 +866,7 @@ dependencies = [
 
 [[package]]
 name = "connect-service"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -901,7 +901,7 @@ dependencies = [
 
 [[package]]
 name = "connect-session-runtime"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "arc-swap",
  "connect-call-settlement",
@@ -910,7 +910,7 @@ dependencies = [
 
 [[package]]
 name = "connect-store"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "arc-swap",
  "base64 0.22.1",
