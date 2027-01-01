@@ -1,0 +1,398 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/audience.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+@@ -1792,6 +1792,7 @@ impl GuardedMediaScene {
+             }
+             if let Some(adoption)=&prepared.audio_adoption {adoption.commit_cut(&mut routes);}
+             for (role,speaks) in &prepared.roles {consumers.commit_role(role,*speaks,&mut routes);}
++            if let Some(adoption)=&prepared.audio_adoption {adoption.settle();}
+             for (target,state) in prepared.targets.iter().zip(states.iter_mut()) {
+                 let leave=plan.handoff.as_ref().is_some_and(|handoff|handoff.request.old_disposition==super::handoff::OldHandoffDisposition::Leave&&handoff.outgoing.contains_key(&target.controller.connection))
+                     // A negotiated bounded drain keeps the replaced device as a
+@@ -3333,12 +3334,15 @@ impl GuardedMediaScene {
+                     commit.commit(target.direct.as_ref().expect("staged direct replacement"));
+                 }
+             }
+-            if let Some(adoption) = audio_adoption {
++            if let Some(adoption) = &audio_adoption {
+                 adoption.commit();
+             }
+             for (role, speaks) in roles {
+                 role.commit(speaks);
+             }
++            if let Some(adoption) = &audio_adoption {
++                adoption.settle();
++            }
+             if let Some(handoff) = &plan.handoff {
+                 if handoff.request.old_disposition == super::handoff::OldHandoffDisposition::Leave {
+                     for (target, state) in
+--- a/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions/preroll.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions/preroll.rs
+@@ -32,6 +32,8 @@ pub(super) struct AudioPrerollBinding {
+     original: SubscriptionStamp,
+     old: Weak<StreamController>,
+     adopted: std::sync::atomic::AtomicBool,
++    // When the switch had installed every generation of the public programme.
++    settled: std::sync::OnceLock<Instant>,
+     delivered: std::sync::atomic::AtomicBool,
+     delivered_changed: tokio::sync::Notify,
+     target: Weak<StreamController>,
+@@ -66,6 +68,36 @@ impl AudioPrerollBinding {
+     pub(super) fn adopted(&self) -> bool {
+         self.adopted.load(Ordering::Acquire)
+     }
++    /// Sound that reached Core before this listener moved to the new device and
++    /// that no tick had mixed yet. This programme was current without a break
++    /// from its start to the switch, so the listener already had the right to
++    /// each of its sources when the sound arrived. Without this the switch
++    /// loses one quantum, because every new generation starts at the switch.
++    ///
++    /// It holds only for the generations that the switch itself installed.
++    /// `target_started` is the latest start of the target's port, role and
++    /// programme: any later change of one of them ends it. It grants nothing:
++    /// selection, source and target still pass current admission.
++    fn carries(
++        &self,
++        target: &Arc<StreamController>,
++        port: &Arc<Port>,
++        target_started: Instant,
++        source: &Contribution,
++        admitted_at: Instant,
++    ) -> bool {
++        self.adopted()
++            && self.settled.get().is_some_and(|switch| {
++                self.started <= admitted_at && admitted_at <= *switch && target_started <= *switch
++            })
++            && Weak::ptr_eq(&self.target, &Arc::downgrade(target))
++            && Weak::ptr_eq(&self.target_port, &Arc::downgrade(port))
++            && self.sources.iter().any(|original| {
++                Weak::ptr_eq(&original.port, &Arc::downgrade(&source.source))
++                    && original.ticket.same_generation(&source.ticket)
++                    && original.current()
++            })
++    }
+     pub(super) fn is_current(&self) -> bool {
+         !self.adopted.load(Ordering::Acquire)
+             && !self.cancel.is_cancelled()
+@@ -347,6 +379,7 @@ impl GuardedMediaScene {
+             original,
+             old: Arc::downgrade(old),
+             adopted: std::sync::atomic::AtomicBool::new(false),
++            settled: std::sync::OnceLock::new(),
+             delivered: std::sync::atomic::AtomicBool::new(false),
+             delivered_changed: tokio::sync::Notify::new(),
+             target: Arc::downgrade(target),
+@@ -398,6 +431,36 @@ impl GuardedMediaScene {
+     }
+ }
+ 
++/// The adopted programme of a moved listener, kept with one captured quantum.
++#[derive(Clone)]
++pub(in crate::staged_streams) struct CarriedProgramme {
++    binding: Arc<AudioPrerollBinding>,
++    target_started: Instant,
++}
++impl CarriedProgramme {
++    pub(in crate::staged_streams) fn covers(
++        &self,
++        target: &Arc<StreamController>,
++        port: &Arc<Port>,
++        source: &Contribution,
++        admitted_at: Instant,
++    ) -> bool {
++        self.binding
++            .carries(target, port, self.target_started, source, admitted_at)
++    }
++}
++impl SubscriptionGate {
++    pub(in crate::staged_streams) fn carried_programme(
++        &self,
++        target_started: Instant,
++    ) -> Option<CarriedProgramme> {
++        self.private_audio
++            .load_full()
++            .filter(|binding| binding.adopted())
++            .map(|binding| CarriedProgramme { binding, target_started })
++    }
++}
++
+ /// Captured before any model/programme publication. This structural marker is
+ /// not an authorization lease; actual publication already holds those grants.
+ pub(in crate::staged_streams) struct AudioAdoption(Arc<AudioPrerollBinding>);
+@@ -418,7 +481,12 @@ impl AudioAdoption {
+         self.0.adopted.store(true,Ordering::Release);self.0.cancel.cancel();tickets.retire_if_current(&self.0.ticket);
+     }
+ 
+-    pub(in crate::staged_streams) fn commit(self) {
++    /// Last step of the switch: ports, programme and role have their new start.
++    pub(in crate::staged_streams) fn settle(&self) {
++        let _ = self.0.settled.set(Instant::now());
++    }
++
++    pub(in crate::staged_streams) fn commit(&self) {
+         self.0.adopted.store(true, Ordering::Release);
+         self.0.cancel.cancel();
+         self.0.ticket.retire_if_current();
+--- a/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions.rs
+@@ -4,7 +4,7 @@ use super::media_scene::{GuardedMediaScene, SceneMember};
+ use super::control_snapshot::MemberRead;
+ use super::*;
+ mod preroll;
+-pub(super) use preroll::AudioAdoption;
++pub(super) use preroll::{AudioAdoption, CarriedProgramme};
+ use crate::ids::ParticipantId;
+ use preroll::AudioPrerollBinding;
+ pub use preroll::{AudioReplacementPreparation, AudioReplacementPreparationAttempt};
+--- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/pending_target.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/pending_target.rs
+@@ -1,4 +1,5 @@
+ //! Original target PCM survives temporary admission contention, never authority.
++use super::super::audio_subscriptions::CarriedProgramme;
+ use super::super::audio_subscriptions::SubscriptionDelivery;
+ use super::super::audio_subscriptions::SubscriptionStamp;
+ use super::*;
+@@ -62,6 +63,7 @@ pub(super) struct PendingAudioQuantum {
+     target_consumer: Option<ConsumerStamp>,
+     target_scene: Option<scene_consumer::SceneStamp>,
+     subscription: SubscriptionStamp,
++    carried: Option<CarriedProgramme>,
+     admitted_at: Instant,
+     deadline: tokio::time::Instant,
+     fallback_timestamp: u32,
+@@ -92,18 +94,25 @@ impl PendingAudioQuantum {
+         let mut oldest = Instant::now();
+         let mut bound = tokio::time::Instant::now() + Duration::from_millis(200);
+         let mut covered_overlap = None;
++        let target_started = member.target_started.max(subscription.started);
++        let mut carried = None;
+         for (participant, segments) in inputs.values() {
+             if participant == &member.participant {
+                 continue;
+             }
+             for segment in segments {
+-                let before_start = segment.admitted_at < member.target_started.max(subscription.started);
++                let before_start = segment.admitted_at < target_started;
+                 let cut = (before_start || segment.began_after_private_overlap)
+                     .then(|| segment.origin.custody.0.successor.get())
+                     .flatten()
+                     .filter(|proof| proof.target_matches(&member.controller, &member.port, &member.stamp,
+                         &subscription, &target_ticket, &segment.origin.source));
+-                if before_start && cut.is_none() {
++                let carry = (before_start && cut.is_none())
++                    .then(|| member.subscriptions.carried_programme(target_started))
++                    .flatten()
++                    .filter(|programme| programme.covers(
++                        &member.controller, &member.port, &segment.origin, segment.admitted_at));
++                if before_start && cut.is_none() && carry.is_none() {
+                     member.observations.note(
+                         AudioStage::TargetBeforeStart,
+                         None,
+@@ -135,6 +144,9 @@ impl PendingAudioQuantum {
+                     );
+                     continue;
+                 };
++                if carry.is_some() {
++                    carried = carry;
++                }
+                 // This is privately retained selection intent. Publication still
+                 // requires every exact source and target grant below, and again
+                 // in QueuedMedia. No target grant is inferred from selection.
+@@ -195,6 +207,7 @@ impl PendingAudioQuantum {
+             target_consumer,
+             target_scene,
+             subscription,
++            carried,
+             admitted_at: oldest,
+             deadline: bound,
+             fallback_timestamp: member
+@@ -246,6 +259,8 @@ impl PendingAudioQuantum {
+                 .is_none_or(|stamp| stamp.active_at(self.admitted_at)
+                     || stamp.is_current() && self.sources.iter().all(|source|
+                         source.admitted_at >= stamp.started
++                        || self.carried.as_ref().is_some_and(|programme|
++                            programme.covers(target, &self.target, &source.origin, source.admitted_at))
+                         || source.origin.custody.0.successor.get().is_some_and(|proof|
+                             proof.target_matches(target, &self.target, stamp, &self.subscription,
+                                 &self.target_ticket, &source.origin.source))))
+@@ -514,6 +529,7 @@ impl AudioMember {
+             target_consumer,
+             target_scene,
+             subscription,
++            carried: _,
+             admitted_at: oldest,
+             deadline: bound,
+             fallback_timestamp,
+--- /dev/null
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/replacement/audio_preroll/adoption_quantum/carried_listener.rs
+@@ -0,0 +1,138 @@
++//! Sound that waits for the mixer while its listener moves to another device.
++use super::*;
++
++/// Alice's new device is ready. Bob is heard on both devices.
++async fn ready_to_move() -> (Move, AudioReplacementPreparation) {
++    let mut f = Move::for_audio_preroll().await;
++    f.io().await;
++    f.confirm().await;
++    let prepared = prepare(&f, deadline(), CancellationToken::new()).await;
++    f.room.publish("bob", 6000).unwrap();
++    one_original_audio_tick(&f);
++    f.room.heard("device", 6000).await;
++    assert!(prepared.has_delivered_remote_audio());
++    f.room.publish("device", 5200).unwrap();
++    drain_outputs(&mut f);
++    (f, prepared)
++}
++
++/// The existing actual model and media switch. No mixer tick runs in it.
++async fn switch(f: &mut Move) {
++    let owner = {
++        let read = f.room.domain.base.0.read().await;
++        f.room
++            .domain
++            .resource_owner(&read, read.owners["device"].clone())
++            .unwrap()
++    };
++    let logical = f
++        .model
++        .stage_replacement(
++            &owner.member,
++            &owner.member,
++            f.pending.intent().clone(),
++            &f.pending,
++            &owner.endpoint,
++        )
++        .unwrap();
++    let plan = f.plan().unwrap();
++    f.commit(plan).await.unwrap();
++    f.model.commit_replacement(logical);
++    f.room
++        .domain
++        .base
++        .0
++        .write()
++        .await
++        .owners
++        .insert("device".into(), owner);
++}
++
++async fn finish(f: Move, work: std::thread::Result<()>) {
++    let cleanup = close_originals(&f).await;
++    assert!(
++        cleanup
++            .iter()
++            .all(|(_, joined, outstanding)| *joined && *outstanding == 0),
++        "{cleanup:?}"
++    );
++    if let Err(error) = work {
++        resume_unwind(error);
++    }
++}
++
++#[tokio::test]
++async fn a_moved_listener_loses_no_sound_that_waited_at_the_switch() {
++    let (mut f, prepared) = ready_to_move().await;
++    let work = catch_original(async {
++        f.room.publish("bob", 7000).unwrap();
++        switch(&mut f).await;
++        one_original_audio_tick(&f);
++        f.room.heard("device", 7000).await;
++        // The next quantum follows once and in order.
++        f.room.publish("bob", 7800).unwrap();
++        one_original_audio_tick(&f);
++        f.room.heard("device", 7800).await;
++        f.room.silent(&["device"]);
++    })
++    .await;
++    drop(prepared);
++    finish(f, work).await;
++}
++
++#[tokio::test]
++async fn a_changed_choice_after_the_switch_ends_the_carried_sound() {
++    let (mut f, prepared) = ready_to_move().await;
++    let work = catch_original(async {
++        f.room.publish("bob", 7000).unwrap();
++        switch(&mut f).await;
++        // The same person is chosen again. The choice is new, so its sound
++        // starts at the choice, as for any other listener.
++        let bob = AudioSubscription::Connection(ConnectionId::from_string("bob"));
++        let device = f.room.nodes["device"].controller.clone();
++        f.room
++            .scene
++            .change_subscriptions(
++                &device.connection,
++                device.revision(),
++                AudioSubscriptionChange::Clear,
++                deadline(),
++                CancellationToken::new(),
++                None,
++            )
++            .await
++            .unwrap();
++        f.room.select("device", vec![bob]).await;
++        one_original_audio_tick(&f);
++        f.room.silent(&["device"]);
++        f.room.publish("bob", 7800).unwrap();
++        one_original_audio_tick(&f);
++        f.room.heard("device", 7800).await;
++        f.room.silent(&["device"]);
++    })
++    .await;
++    drop(prepared);
++    finish(f, work).await;
++}
++
++#[tokio::test]
++async fn sound_from_before_the_private_programme_is_not_carried() {
++    let mut f = Move::for_audio_preroll().await;
++    let work = catch_original(async {
++        f.io().await;
++        f.confirm().await;
++        // Nobody has decided yet that the new device may hear this sound.
++        f.room.publish("bob", 7000).unwrap();
++        let prepared = prepare(&f, deadline(), CancellationToken::new()).await;
++        f.room.publish("device", 5200).unwrap();
++        switch(&mut f).await;
++        one_original_audio_tick(&f);
++        f.room.silent(&["device"]);
++        f.room.publish("bob", 7800).unwrap();
++        one_original_audio_tick(&f);
++        f.room.heard("device", 7800).await;
++        drop(prepared);
++    })
++    .await;
++    finish(f, work).await;
++}
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/replacement/audio_preroll/adoption_quantum.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/replacement/audio_preroll/adoption_quantum.rs
+@@ -447,3 +447,6 @@ async fn controlled_replacement_tick_distinguishes_fresh_ordinary_input_from_pri
+ #[cfg(feature = "opus")]
+ #[path = "adoption_quantum/opus_cut.rs"]
+ mod opus_cut;
++
++#[path = "adoption_quantum/carried_listener.rs"]
++mod carried_listener;
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum.rs
+@@ -1617,6 +1617,11 @@ async fn managed_root_private_pcm_stays_private_without_fresh_input_on_forward_a
+                 root: grant.clone(),
+                 plan: plan.media().audience().clone(),
+             };
++            // Bob speaks on through the switch. The first sound tells that the
++            // mixer just ran, so the second one is still unmixed at the switch.
++            room.nodes.get_mut(&retained).unwrap().publish(7000).unwrap();
++            room.nodes.get_mut(&candidate).unwrap().hear(7000).await;
++            room.nodes.get_mut(&retained).unwrap().publish(7800).unwrap();
+             let (outcome, _successor) = room
+                 .orch
+                 .commit_staged_device_replacement_with_held(plan, &held)
+@@ -1659,6 +1664,9 @@ async fn managed_root_private_pcm_stays_private_without_fresh_input_on_forward_a
+                     probe_operation: None,
+                 },
+             );
++            // The moved listener could hear Bob without a break, so no quantum
++            // of Bob is lost at the switch.
++            room.nodes.get_mut(&candidate).unwrap().hear(7800).await;
+             let actual_decoder = room
+                 .orch
+                 .staged_media_weak_owners_for_test(&room.session, &candidate)
