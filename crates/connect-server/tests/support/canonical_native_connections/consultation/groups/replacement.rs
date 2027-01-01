@@ -886,9 +886,10 @@ enum ActivationAudit {
     CameraReturns,
     #[cfg(feature = "test-support")]
     CameraRenews,
-    /// Then the other person moves too, with the voice alone.
+    /// Then the other person moves too, with the voice alone, perhaps as
+    /// somebody who may only listen.
     #[cfg(feature = "test-support")]
-    BothMove,
+    BothMove(bool),
 }
 impl ActivationAudit {
     fn data_observer(self) -> bool {
@@ -2420,7 +2421,7 @@ async fn replacement_with_av_transfer_body(
                         | ActivationAudit::CameraOfListener
                         | ActivationAudit::CameraReturns
                         | ActivationAudit::CameraRenews
-                        | ActivationAudit::BothMove
+                        | ActivationAudit::BothMove(_)
                 ) {
                     let receipt = done.result.as_ref().unwrap();
                     if matches!(activation_audit, ActivationAudit::CameraWaitsRevoked) {
@@ -2429,9 +2430,10 @@ async fn replacement_with_av_transfer_body(
                             &f, &mut peers, &cid, candidate, key, receipt,
                         )
                         .await;
-                    } else if matches!(activation_audit, ActivationAudit::BothMove) {
+                    } else if let ActivationAudit::BothMove(listens) = activation_audit {
                         let camera = replacement_video_handle.unwrap();
-                        av::the_other_moves_too(&f, &mut peers, &cid, candidate, camera).await;
+                        av::the_other_moves_too(&f, &mut peers, &cid, candidate, camera, listens)
+                            .await;
                     } else {
                         let camera = replacement_video_handle.unwrap();
                         let people = (owner.as_str(), remote.as_str());

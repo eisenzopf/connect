@@ -228,16 +228,18 @@ impl RuntimeOffer {
             return Err(Error::forbidden());
         };
         if self.command.name() != intent.command.name() {
-            if matches!(
-                self.command,
-                RuntimeConnectionCommand::Offer | RuntimeConnectionCommand::Reconcile(_)
-            ) || intent.operation_id != self.operation
+            if matches!(self.command, RuntimeConnectionCommand::Reconcile(_))
+                || intent.operation_id != self.operation
                 || intent.conversation_id != self.conversation
                 || intent.session_id != self.session
                 || intent.connection_id != self.source
             {
                 return Err(Error::forbidden());
             }
+            // The audience of an offer was made before its connection was
+            // published, so it names no origin. The exact published owner of
+            // this connection is compared below all the same.
+            let offered = self.command == RuntimeConnectionCommand::Offer;
             // A settled operation may no longer have a registered worker.
             // Its acceptance still has to pass the usual audience checks.
             let generation = self.current(store, c, meta, None)?;
@@ -251,18 +253,23 @@ impl RuntimeOffer {
                 || self
                     .observed_generation
                     .is_some_and(|g| g != origin.generation())
-                || self
-                    .audience
-                    .as_ref()
-                    .is_some_and(|a| a.control_origin().is_none_or(|o| !Arc::ptr_eq(&o, &origin)))
+                || !offered
+                    && self.audience.as_ref().is_some_and(|a| {
+                        a.control_origin().is_none_or(|o| !Arc::ptr_eq(&o, &origin))
+                    })
             {
                 return Err(Error::forbidden());
             }
-            let (mut scopes, until, live) = origin.control_grant(store, meta, request)?;
+            let (needed, until, live) = origin.control_grant(store, meta, request)?;
             if !live.as_ref().is_some_and(Generation::current) {
                 return Err(Error::forbidden());
             }
-            scopes.extend(self.scopes_in(AuthorityMode::Read)?);
+            let mut scopes = self.scopes_in(AuthorityMode::Read)?;
+            // The refusal of a control under an offer's name rests on the
+            // offer's own receipt: nothing of the connection is changed or told.
+            if !offered {
+                scopes.extend(needed);
+            }
             return Ok((
                 scopes,
                 until.min(meta.actor.expires_at),

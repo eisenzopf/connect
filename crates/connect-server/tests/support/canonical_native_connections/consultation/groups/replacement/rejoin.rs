@@ -87,6 +87,12 @@ pub(super) async fn both_ways(peers: &mut [Peer], returned: usize, other: usize,
     probe(peers, returned, &[other], &format!("{name}-is-heard")).await;
 }
 
+/// One of the two may only listen: that person hears the other and is not heard.
+pub(super) async fn listens_only(peers: &mut [Peer], listener: usize, other: usize, name: &str) {
+    probe(peers, other, &[listener], &format!("{name}-hears")).await;
+    probe(peers, listener, &[], &format!("{name}-is-not-heard")).await;
+}
+
 /// Renew the sign-in on the same connection. `config` is the one it opened with.
 pub(super) async fn renews_sign_in(f: &Fixture, peer: &mut Peer, config: &CanonicalClientConfig) {
     let store = &f.server.store;
