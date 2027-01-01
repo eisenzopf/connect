@@ -228,6 +228,17 @@ impl NativeMove {
             .get()
             .ok_or(StreamControlError::Authority)?
             .read(self.slot, |s| {
+                // Someone who only listens has no stream to hear. A saved choice
+                // of them stays as it is or goes along with the move, if whoever
+                // made it may still receive, and admits nothing until the
+                // listener's role speaks. Whoever chose the person and not one
+                // device still names the old one until the switch.
+                let silent = || {
+                    self.private.is_none()
+                        && medium == Medium::Audio
+                        && (s.permits_silence(&from, &to)
+                            || s.permits_replacement_silence(&self.original, &from, &to))
+                };
                 if pair {
                     let selected = self.edges.current(s, &from, &to, &track);
                     let permitted =
@@ -238,15 +249,6 @@ impl NativeMove {
                             phase = ?s.phase(&self.original),
                             "Private replacement direction refused");
                     }
-                    // Someone who only listens has no stream to hear. The
-                    // retained person's saved choice of them goes along with
-                    // the move, if they may still receive, and admits nothing
-                    // until the listener's role speaks.
-                    let silent = || {
-                        self.private.is_none()
-                            && medium == Medium::Audio
-                            && s.permits_replacement_silence(&self.original, &from, &to)
-                    };
                     (selected && permitted) || silent()
                 } else if from == new || to == new {
                     // The new device takes over what the replaced one had with
@@ -261,9 +263,11 @@ impl NativeMove {
                     others.chose(&from, &to, &track)
                         || (others.holds(s, &was(&from), &was(&to), &track)
                             && s.permits_replacement_receive(&self.original, &from, &to, &track))
+                        || silent()
                 } else {
                     s.directed_witness(&from, &to, &track)
                         .is_some_and(|edge| edge.current())
+                        || silent()
                 }
             })
             .map_err(denied)?;

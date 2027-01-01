@@ -333,7 +333,9 @@ Store unit tests ported off the old device-move set-up (28 December)
 - Phone audio without a source clock; rvoip tests of payload numbers and four test ports; the rvoip
   rebind slot; bounds in time for the missing-packet patch and for the delivery of a terminal event
   (P3).
-- A listener whom others chose to hear blocks device moves (needs an rvoip patch).
+- Device moves that the repair for listeners does not cover: beside somebody who may only listen and
+  did not choose to hear the person who moves, and to or from a phone beside somebody who may only
+  listen.
 - A programme with a third person on a phone: a test. Somebody who joins while a call sits on a
   moved-to phone is not heard.
 - A move saved as "unknown" keeps people silent; a refused save of a move waits for the next write

@@ -628,6 +628,126 @@ fn a_silent_mover_is_admitted_only_to_someone_who_may_still_receive() {
 }
 
 #[test]
+fn a_listener_who_stays_keeps_being_chosen_and_speaks_to_nobody() {
+    let (mut s, _) = silent_move();
+    // The listener's old device, to somebody who may hear the call.
+    assert!(s.permits_silence(&c("a"), &c("r")));
+    // A speaker is never silent, nobody chooses themselves, and a device that
+    // is not in the call yet is the business of its own move.
+    for (source, receiver) in [("r", "a"), ("a", "a"), ("phone", "r"), ("a", "phone")] {
+        assert!(!s.permits_silence(&c(source), &c(receiver)));
+    }
+    assert!(s
+        .directed_witness(&c("a"), &c("r"), &TrackId::new("audio").unwrap())
+        .is_none_or(|edge| !edge.current()));
+    let may = |s: &mut Session, who: &str, may_send, may_receive| {
+        s.permit(
+            &p(who),
+            Some(Permit {
+                epoch: 1,
+                may_send,
+                may_receive,
+            }),
+        );
+        s.permits_silence(&c("a"), &c("r"))
+    };
+    assert!(!may(&mut s, "customer", true, false));
+    assert!(may(&mut s, "customer", true, true));
+    assert!(!may(&mut s, "agent", true, true));
+    assert!(may(&mut s, "agent", false, true));
+    s.set_floor(&c("r"), Some(Floor::Private(o("talk"))));
+    assert!(!s.permits_silence(&c("a"), &c("r")));
+}
+
+/// The agent moves and speaks. The customer stays and may only listen, and so
+/// may the supervisor, whom the agent also chose. The consultant speaks.
+fn move_beside_listeners() -> (Session, OriginalId) {
+    let mut s = session();
+    for (source, receiver) in [("a", "r"), ("r", "a"), ("x", "a"), ("b", "a"), ("a", "b")] {
+        s.subscribe(e(source, receiver)).unwrap();
+    }
+    for who in ["customer", "supervisor"] {
+        s.permit(
+            &p(who),
+            Some(Permit {
+                epoch: 1,
+                may_send: false,
+                may_receive: true,
+            }),
+        );
+    }
+    let original = o("beside-listeners");
+    s.admit_replacement(MoveRequest {
+        engagement: crate::SessionEngagement::Active,
+        expected_revision: 1,
+        original: original.clone(),
+        digest: "intent".into(),
+        variant: MoveVariant::ReplaceAttachment {
+            participant: p("agent"),
+            old: c("a"),
+            new: c("phone"),
+        },
+        required: vec![TrackKey {
+            track: TrackId::new("audio").unwrap(),
+            direction: Direction::Receive,
+        }],
+        deadline: 10,
+        drain: None,
+        durable: false,
+        successor_may_receive: BTreeSet::new(),
+    })
+    .unwrap();
+    (s, original)
+}
+
+#[test]
+fn a_choice_of_somebody_who_only_listens_moves_along_and_admits_no_route() {
+    let (s, original) = move_beside_listeners();
+    let track = TrackId::new("audio").unwrap();
+    for listener in ["r", "x"] {
+        assert!(s.permits_replacement_silence(&original, &c(listener), &c("phone")));
+        // It is no right to send: the ordinary permission stays refused, and
+        // the Session holds no route from them to either device.
+        assert!(!s.permits_replacement_receive(&original, &c(listener), &c("phone"), &track));
+        assert!(!s.edges().any(|edge| edge.source == c(listener)));
+        // Nor does it say anything about the device that is replaced.
+        assert!(!s.permits_replacement_silence(&original, &c(listener), &c("a")));
+        assert!(!s.permits_replacement_silence(&o("other"), &c(listener), &c("phone")));
+    }
+    // Everybody who may speak needs the ordinary permission, the mover too.
+    for (source, receiver) in [("b", "phone"), ("phone", "r"), ("phone", "x"), ("r", "x")] {
+        assert!(!s.permits_replacement_silence(&original, &c(source), &c(receiver)));
+    }
+}
+
+#[test]
+fn a_silent_choice_ends_with_the_right_to_listen_and_with_the_listening_role() {
+    let silent = |change: &dyn Fn(&mut Session)| {
+        let (mut s, original) = move_beside_listeners();
+        change(&mut s);
+        s.permits_replacement_silence(&original, &c("r"), &c("phone"))
+    };
+    assert!(silent(&|_| ()));
+    assert!(!silent(&|s| {
+        s.permit(&p("customer"), full(1));
+    }));
+    assert!(!silent(&|s| {
+        s.permit(&p("customer"), None);
+    }));
+    assert!(!silent(&|s| {
+        let next = s.epoch(&p("customer")) + 1;
+        s.withdraw(&p("customer"), Withdrawal::Send, next);
+    }));
+    assert!(!silent(&|s| {
+        let next = s.epoch(&p("agent")) + 1;
+        s.withdraw(&p("agent"), Withdrawal::Receive, next);
+    }));
+    assert!(!silent(&|s| {
+        s.set_floor(&c("r"), Some(Floor::Private(o("consult"))));
+    }));
+}
+
+#[test]
 fn a_private_replacement_cannot_extend_the_incumbents_authorized_audience() {
     let mut s = session();
     s.subscribe(e("r", "a")).unwrap();

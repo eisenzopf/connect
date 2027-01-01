@@ -561,20 +561,20 @@ impl Program {
     }
 
     /// The switch has nothing left of this medium for this purpose. A changed
-    /// role or a new choice ended the direction it selected, or the mover only
-    /// listened and got none.
+    /// role or a new choice ended the direction it selected, or the one who
+    /// would send only listened at the switch and got none.
     fn direction_ended(&self, scope: &MediaScope<'_>, medium: Medium) -> bool {
         let none_left = |tracks: &Tracks| match medium {
             Medium::Audio => tracks.audio.ended(),
             Medium::Video => tracks.video.as_ref().is_some_and(|picture| picture.ended()),
             _ => false,
         };
-        let voice = medium == Medium::Audio;
+        let sent = matches!(medium, Medium::Audio | Medium::Video);
         let ended = match scope.purpose {
-            MediaPurpose::Publish => self.send.get().map_or(voice, none_left),
+            MediaPurpose::Publish => self.send.get().map_or(sent, none_left),
             MediaPurpose::Receive { source } => {
                 source.connection == *self.peer.connection.connection()
-                    && ((voice && self.incoming.is_empty()) || none_left(&self.epoch))
+                    && ((sent && self.incoming.is_empty()) || none_left(&self.epoch))
             }
             MediaPurpose::Control => false,
         };

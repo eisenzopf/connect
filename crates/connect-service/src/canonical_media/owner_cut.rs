@@ -103,12 +103,15 @@ impl NativeMove {
                     issued.switch_sources.iter().all(further)
                 }
         };
-        let heard_now = if phone {
+        // Somebody who may only listen has no voice that the switch could join
+        // to the new device. Everybody else who speaks is matched below.
+        let silent = self.beside_silence();
+        let heard_now = if phone || silent {
             !self.receives_video() && issued.add_receivers.iter().all(further)
         } else {
             exact(&issued.add_receivers, remote, new, self.receives_video())
         };
-        let removed = if phone {
+        let removed = if phone || silent {
             issued.remove.iter().all(further)
         } else if self.video_overlap().is_some() {
             // This profile drains old audio only. Video stops at the cut.

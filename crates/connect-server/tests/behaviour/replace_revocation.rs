@@ -56,19 +56,29 @@ fn device(host: &Host, name: &str, operations: &[&str]) -> Device {
 
 /// The owner lets this person only listen and watch from now on.
 async fn only_listens(host: &Host, reader: &CanonicalClientConfig, cid: &str, person: String) {
+    give_role(host, reader, cid, person, "observer").await;
+}
+
+async fn give_role(
+    host: &Host,
+    reader: &CanonicalClientConfig,
+    cid: &str,
+    person: String,
+    role: &str,
+) {
     let key = host.issue(&host.owner.identity_id, &["session.update"]);
     connect_client::canonical::CanonicalHttpClient::open(host.http_config(&key.token))
         .await
         .unwrap()
         .session_command(connect_client::session_control::Request {
-            operation_id: "only-listens".into(),
+            operation_id: format!("only-{role}"),
             conversation_id: cid.to_owned(),
             session_id: SESSION.into(),
             by_participant: None,
             expected_revision: Some(topology_revision(reader, cid).await),
             action: connect_client::session_control::Action::Role {
                 participant_id: person,
-                role: "observer".into(),
+                role: role.into(),
             },
         })
         .await
