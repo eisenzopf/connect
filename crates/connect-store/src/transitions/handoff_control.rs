@@ -203,10 +203,10 @@ pub(super) fn due(
     if !admission::untouched_handoff(row) {
         return Err(Error::storage());
     }
-    if original.model.is_some()
-        && original.runtime != store.runtime_epoch()
-        && store.recover_foreign_runtime
-    {
+    // Nobody can carry on what a lost process admitted and never began: the
+    // connections it named went with that process. This holds whoever asked,
+    // also for a handoff that no consultation prepared (it has no model).
+    if original.runtime != store.runtime_epoch() && store.recover_foreign_runtime {
         return Ok(Some(Some(
             serde_json::json!({"source":"native-handoff","code":"runtime-interrupted"}),
         )));
