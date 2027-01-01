@@ -73,13 +73,17 @@ try{
         check(['accepted','completed'].includes(command.expectedState),'known observation state');
         const result=await page.evaluate(async command=>{
             const c=window.liveRecovery,check=(ok,message)=>{if(!ok)throw Error(message);};
-            c.enrollment.credential=command.credential;
+            const renewed=c.enrollment.credential!==command.credential;c.enrollment.credential=command.credential;
             if(!c.owner)c.owner=await c.BrowserTransportClient.connect({identityId:c.enrollment.identityId,deviceId:c.enrollment.device.id,endpoints:{webtransport:c.endpoint},allowFallback:false,timeoutMs:5000,attemptTimeoutMs:3000,resolveEnrollment:async()=>c.enrollment});
             else await c.owner.reconnect();
             check(c.owner.status.selectedTransport==='webtransport','actual WT control selected');
             const reference=command.reference,cid=reference.scope.conversationId;
             if(!c.cursors.has(cid)){
                 const initial=await c.owner.recoverConversation({conversationId:cid,limit:32});check(initial.kind==='snapshot','initial current authorized snapshot');c.cursors.set(cid,initial.cursor);
+            }else if(renewed){
+                // Another credential has other rights. The old cursor gives it
+                // a fresh authorized snapshot, never the old reader's events.
+                const fresh=await c.owner.recoverConversation({conversationId:cid,cursor:c.cursors.get(cid),limit:32});check(fresh.kind==='snapshot','changed rights read a fresh authorized snapshot');c.cursors.set(cid,fresh.cursor);
             }
             const original=await c.owner.recoverOperation(reference),rounds=[];
             check(original.state===command.expectedState,'original live operation state');

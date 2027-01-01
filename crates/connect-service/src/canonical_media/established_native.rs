@@ -611,7 +611,7 @@ pub(super) fn core_rtp_metadata_error(
     }
 }
 
-fn established_preparation_error(error: StreamControlError) -> connect_protocol::Error {
+pub(super) fn established_preparation_error(error: StreamControlError) -> connect_protocol::Error {
     match error {
         StreamControlError::NotReady | StreamControlError::MetadataBusy => {
             connect_protocol::Error::new("authority-busy", "Native QUIC binding is not ready")
@@ -1351,6 +1351,14 @@ impl Connection {
     /// still decides about each pair.
     pub(super) fn may_pair_with_installed_sip(&self) -> bool {
         self.has_ordinary_established_rtp() || self.origin.runtime_successor_current() == Some(true)
+    }
+
+    /// This device took over a call with its voice alone. Its camera came
+    /// along closed, and no packet of it has a route yet.
+    pub(super) fn moved_with_voice_alone(&self) -> bool {
+        self.established_quic
+            .as_ref()
+            .is_some_and(|s| s.post_cut_video)
     }
 
     pub(crate) fn has_ordinary_established_rtp(&self) -> bool {

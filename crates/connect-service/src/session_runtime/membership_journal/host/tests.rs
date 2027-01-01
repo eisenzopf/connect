@@ -218,3 +218,47 @@ async fn a_call_command_or_its_status_publishes_the_list_while_the_renewal_is_sl
     call.reads("ok").await;
     call.service.drain_canonical_runtime().await.unwrap();
 }
+
+/// Where a waiting read ends: it looks again after each notice.
+async fn settled(host: &Host, cid: &str) -> ReadState {
+    loop {
+        let state = host.read_settles(cid).await;
+        if !matches!(state, ReadState::Changing) {
+            return state;
+        }
+    }
+}
+
+/// A reader that waits must hear of the renewal although its owner holds
+/// nothing of the room while it loads the new list, and must not be told
+/// that nobody is coming.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_waits_while_the_renewal_loads_the_list_and_hears_of_its_end() {
+    let call = Call::open().await;
+    let cid = call.world.conversation.clone();
+    let host = &call.server().membership_writer().unwrap().host;
+    assert!(matches!(host.read_state(&cid), ReadState::Ready));
+    let slow = host.renewal.lock().await;
+    call.add("first").await;
+    assert!(!call.room().tally().held(), "nobody holds the room");
+    assert!(matches!(host.read_state(&cid), ReadState::Changing));
+    let mut settles = std::pin::pin!(settled(host, &cid));
+    let early = tokio::time::timeout(Duration::from_millis(100), &mut settles).await;
+    assert!(early.is_err(), "told before the list was there");
+    drop(slow);
+    let state = tokio::time::timeout(Duration::from_secs(10), settles).await;
+    assert!(matches!(state, Ok(ReadState::Ready)));
+
+    // An owner that gives up ends the wait, and nobody waits after that.
+    let slow = host.renewal.lock().await;
+    let last = call.room().lock().await.as_ref().unwrap().provision.clone();
+    call.add("second").await;
+    let mut settles = std::pin::pin!(settled(host, &cid));
+    let early = tokio::time::timeout(Duration::from_millis(100), &mut settles).await;
+    assert!(early.is_err(), "told before the owner gave up");
+    call.server().abandon_membership(&last).await.unwrap();
+    let state = tokio::time::timeout(Duration::from_secs(10), settles).await;
+    assert!(matches!(state, Ok(ReadState::Unready)));
+    drop(slow);
+    call.service.drain_canonical_runtime().await.unwrap();
+}

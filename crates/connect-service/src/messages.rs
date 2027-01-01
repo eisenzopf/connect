@@ -143,7 +143,7 @@ impl Service {
             ),
         };
         loop {
-            read_wait.before(&self.store);
+            read_wait.before_in(&self.store, &cid);
             let store = self.store.clone();
             let (credential, conversation) = (credential.clone(), cid.clone());
             let (query, authority) = (query.clone(), authority.as_ref().map(|a| a.retained()));

@@ -7,6 +7,23 @@ use connect_protocol::{Error, Result};
 use connect_store::{PreparedControl, RuntimeOffer};
 use rvoip_uctp::v2::auth_dispatch::ResourceActivationAuthority;
 
+/// The signed unmute of a device that took over a call with its voice alone.
+/// Its camera has no route yet, and only this command installs one.
+fn moved_camera_gate<'a>(
+    plan: &'a Plan,
+    connection: &Connection,
+) -> Option<&'a rvoip_uctp::v2::native_control::NativeControlPlan> {
+    match plan {
+        Plan::Gates(plan)
+            if plan.action() == rvoip_core::stream_lifecycle::StreamGateAction::Unmute
+                && connection.moved_with_voice_alone() =>
+        {
+            Some(plan)
+        }
+        _ => None,
+    }
+}
+
 impl StreamInvocation {
     pub(crate) fn selection_current(&self) -> Result<()> {
         self.current().map_err(|_| Error::forbidden())?;
@@ -51,7 +68,6 @@ impl Policy {
             .authority::<StoreInvocationAuthority>()
             .and_then(|grant| grant.peer_guard())
             .ok_or_else(Error::forbidden)?;
-        let target = control.local_update_read(&self.store, proof)?;
         if !connect_protocol::native_gates::is_gate(&control.intent().payload)
             || plan.gate_revision() != Some(control.stream_revision())
         {
@@ -62,6 +78,11 @@ impl Policy {
         if !Arc::ptr_eq(&connection.origin, control.origin()) {
             return Err(Error::forbidden());
         }
+        let target = if moved_camera_gate(&plan, &connection).is_some() {
+            control.camera_update_read(&self.store, proof)?
+        } else {
+            control.local_update_read(&self.store, proof)?
+        };
         let invocation = Arc::new(StreamInvocation {
             policy: self.clone(),
             connection,
@@ -231,5 +252,47 @@ impl Policy {
         });
         invocation.current().map_err(|_| Error::forbidden())?;
         Ok(invocation)
+    }
+}
+
+impl StreamInvocation {
+    /// The camera of a device that took over a call with its voice alone has
+    /// no route until its own signed unmute. That command installs exactly the
+    /// cameras it names, under its own held read and before their gate opens.
+    /// Dropping the result without a commit takes the routes back.
+    pub(crate) fn stage_moved_camera(
+        &self,
+        controller: &rvoip_core::staged_streams::StreamController,
+    ) -> Result<Option<impl rvoip_core::staged_streams::StagedRtpAuthority>> {
+        use rvoip_core::stream_lifecycle::StreamDirection;
+        let Some(plan) = moved_camera_gate(&self.plan, &self.connection) else {
+            return Ok(None);
+        };
+        let named = |binding: &rvoip_core::stream_lifecycle::ReadyMediaBinding| {
+            let stream = &binding.negotiated.requested;
+            stream.medium == Medium::Video
+                && stream.direction != StreamDirection::Send
+                && plan.streams().contains(&stream.logical_id)
+        };
+        let cameras: Vec<_> = controller
+            .try_selected_rtp_publishers()
+            .map_err(established_native::established_preparation_error)?
+            .into_iter()
+            .filter(|port| named(&port.binding))
+            .collect();
+        if cameras.len()
+            != controller
+                .active_bindings()
+                .iter()
+                .filter(|b| named(b))
+                .count()
+        {
+            return Err(Error::forbidden());
+        }
+        if cameras.is_empty() {
+            return Ok(None);
+        }
+        self.connection
+            .stage_selected_rtp(&self.policy.store, Some(&self.target), &cameras, [])
     }
 }

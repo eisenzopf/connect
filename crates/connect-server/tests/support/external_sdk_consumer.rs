@@ -147,31 +147,18 @@ async fn external_public_crate_message_session_invitation_and_independently_deco
             result["summary"]["media"]["decoded_rgb_bytes"],
             640 * 360 * 3
         );
-        let db = rusqlite::Connection::open(&f.config.database).unwrap();
-        assert_eq!(
-            db.query_row(
-                "SELECT COUNT(*) FROM messages WHERE id='external-message'",
-                [],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
-            1
-        );
+        // One saved original, under the name that the program gave its command.
+        let room = result["summary"]["conversation_id"].as_str().unwrap();
+        super::sdk_handles::journal::sent(&f, room, "external-send", "external-message");
         let until = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {
-            let active = db
-                .query_row(
-                    "SELECT COUNT(*) FROM native_connection_lifetimes WHERE retired=0",
-                    [],
-                    |r| r.get::<_, u64>(0),
-                )
-                .unwrap();
-            if active == 0 {
+            let runtime = f.server.service.canonical_runtime_snapshot().unwrap();
+            if runtime.connections == 0 && runtime.physical_peers == 0 {
                 break;
             }
             assert!(
                 tokio::time::Instant::now() < until,
-                "external process left native ownership"
+                "external process left live connections: {runtime:?}"
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }

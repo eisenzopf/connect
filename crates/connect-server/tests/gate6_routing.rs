@@ -1,47 +1,113 @@
-//! Native SDK and HTTP exercise the same participant selection service.
+//! Which of a person's devices the server picks, over HTTP, and what a caller
+//! of another tenant is told.
 #![allow(clippy::unwrap_used)]
-use connect_client::{ClientConfig, ConnectClient};
-use connect_protocol::{provisioning::*, routing::*, Operation, Response};
+use connect_client::ClientConfig;
+use connect_protocol::{provisioning::*, routing::*, Operation, Outcome, Response};
 use connect_server::{cli::init, config::ServerConfig, runtime::RunningServer};
 use connect_store::{EndpointObservation, ObservationSource, Scope};
 
+/// Choosing a person's device over HTTP: the caller learns which device and
+/// why, and never where it is. The provisioned addresses are private.
 #[tokio::test]
-async fn sdk_and_http_select_current_participant_devices_without_private_route_addresses() {
+async fn http_selects_current_participant_devices_and_never_shows_their_private_addresses() {
     let dir = tempfile::tempdir().unwrap();
     let directory = dir.path().join("state");
     init::initialize(&directory, true, "127.0.0.1:0".parse().unwrap()).unwrap();
-    let server = RunningServer::start_local(
-        ServerConfig::load(&directory.join("server.toml")).unwrap(),
-        Some("127.0.0.1:0".parse().unwrap()),
-        false,
-    )
-    .await
-    .unwrap();
+    let start = || async {
+        RunningServer::start_local(
+            ServerConfig::load(&directory.join("server.toml")).unwrap(),
+            Some("127.0.0.1:0".parse().unwrap()),
+            false,
+        )
+        .await
+        .unwrap()
+    };
+    let server = start().await;
     let admin = ClientConfig::load(&directory.join("operator.toml")).unwrap();
-    let mut config = ClientConfig::load(&directory.join("reviews.toml")).unwrap();
-    config.endpoint = server.address;
+    let caller = ClientConfig::load(&directory.join("reviews.toml")).unwrap();
     let peer = ClientConfig::load(&directory.join("agent.toml")).unwrap();
+    let expires = chrono::Utc::now().timestamp() + 600;
     let key = server
         .store
         .issue(
-            &config.identity_id,
+            &caller.identity_id,
             Scope::collaboration(vec![peer.identity_id.clone()]),
-            chrono::Utc::now().timestamp() + 600,
+            expires,
         )
         .unwrap();
-    config.credential = key.token.clone();
-    config.credential_id = key.id;
-    let mut client = ConnectClient::open(config.clone()).await.unwrap();
-    let conversation = client
-        .create("conversation", vec![peer.identity_id.clone()])
-        .await
-        .unwrap();
-    let participant_id = client
-        .capabilities("connect:agent@local", Some(&conversation.id))
-        .await
+    let Outcome::Conversation(room) = server
+        .store
+        .execute(
+            &key.id,
+            &Operation::Create {
+                request_id: "conversation".into(),
+                request: connect_protocol::conversations::CreateRequest::persistent(vec![peer
+                    .identity_id
+                    .clone()]),
+            },
+        )
         .unwrap()
-        .participant_id
-        .unwrap();
+    else {
+        panic!("conversation")
+    };
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let address = server.http_address.unwrap();
+    // Every answer of this test passes through here, refusals included.
+    let ask = |address: std::net::SocketAddr, token: String, ask: serde_json::Value| {
+        let http = http.clone();
+        async move {
+            let response = http
+                .post(format!("http://{address}/v1/operations"))
+                .bearer_auth(token)
+                .json(&ask)
+                .send()
+                .await
+                .unwrap();
+            let status = response.status().as_u16();
+            let headers = format!("{:?}", response.headers());
+            let text = response.text().await.unwrap();
+            for secret in ["private-", "quic://", "route_id", "local-fixture-proof"] {
+                assert!(
+                    !text.contains(secret) && !headers.contains(secret),
+                    "{secret} was shown: {status} {text}"
+                );
+            }
+            (status, text)
+        }
+    };
+    let route = |request: &ParticipantRouteRequest| {
+        serde_json::to_value(Operation::ParticipantRoute {
+            request: request.clone(),
+        })
+        .unwrap()
+    };
+    let chosen = |(status, text): (u16, String)| {
+        assert_eq!(status, 200, "{text}");
+        let response: Response = serde_json::from_str(&text).unwrap();
+        let Outcome::ParticipantRoute(route) = response.result.unwrap() else {
+            panic!("route: {text}")
+        };
+        route
+    };
+    let (status, text) = ask(
+        address,
+        key.token.clone(),
+        serde_json::to_value(Operation::Capabilities {
+            address: "connect:agent@local".into(),
+            conversation_id: Some(room.id.clone()),
+        })
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(status, 200, "{text}");
+    let Outcome::Capabilities(known) = serde_json::from_str::<Response>(&text)
+        .unwrap()
+        .result
+        .unwrap()
+    else {
+        panic!("capabilities: {text}")
+    };
+    let participant_id = known.participant_id.unwrap();
     let mut endpoints = vec![];
     for (device, address) in [
         ("laptop", "quic://private-laptop.example:4433"),
@@ -83,8 +149,22 @@ async fn sdk_and_http_select_current_participant_devices_without_private_route_a
             .unwrap();
         endpoints.push(endpoint_id);
     }
+    let observe = |endpoint: &str, sequence, state| {
+        let now = chrono::Utc::now().timestamp();
+        server.service.observe_endpoint(EndpointObservation {
+            installation_id: server.store.installation_id().unwrap(),
+            runtime_epoch: server.service.endpoint_observation_epoch().into(),
+            endpoint_id: endpoint.into(),
+            endpoint_revision: 1,
+            sequence,
+            observed_at: now,
+            expires_at: now + 60,
+            state,
+            source: ObservationSource::LocalFixture,
+        })
+    };
     let mut request = ParticipantRouteRequest {
-        conversation_id: conversation.id,
+        conversation_id: room.id,
         participant_id,
         purpose: RoutePurpose::Session,
         direction: RouteDirection::Outgoing,
@@ -94,40 +174,33 @@ async fn sdk_and_http_select_current_participant_devices_without_private_route_a
         failover: FailoverPolicy::None,
         reachability: ReachabilityPolicy::RequireFresh,
     };
-    assert_eq!(
-        client
-            .participant_route(request.clone())
-            .await
-            .unwrap()
-            .reason,
-        RouteReason::Unknown
-    );
+    let unknown = chosen(ask(address, key.token.clone(), route(&request)).await);
+    assert_eq!(unknown.reason, RouteReason::Unknown);
+    assert!(unknown.selected.is_none());
     for endpoint in &endpoints {
-        let now = chrono::Utc::now().timestamp();
-        server
-            .service
-            .observe_endpoint(EndpointObservation {
-                installation_id: server.store.installation_id().unwrap(),
-                runtime_epoch: server.service.endpoint_observation_epoch().into(),
-                endpoint_id: endpoint.clone(),
-                endpoint_revision: 1,
-                sequence: 1,
-                observed_at: now,
-                expires_at: now + 60,
-                state: EndpointReachability::Reachable,
-                source: ObservationSource::LocalFixture,
-            })
+        observe(endpoint, 1, EndpointReachability::Reachable)
             .await
             .unwrap();
     }
-    let selected = client.participant_route(request.clone()).await.unwrap();
-    assert_eq!(
-        selected.selected.as_ref().unwrap().endpoint_id,
-        endpoints[0]
-    );
-    let mut peer_config = peer.clone();
-    peer_config.endpoint = server.address;
-    let peer_key = server
+    let answer = ask(address, key.token.clone(), route(&request)).await;
+    if let Some(path) = std::env::var_os("CONNECT_GATE6_ROUTING_SAMPLES") {
+        let path = std::path::PathBuf::from(path);
+        std::fs::create_dir_all(&path).unwrap();
+        let body: serde_json::Value = serde_json::from_str(&answer.1).unwrap();
+        std::fs::write(
+            path.join("selected.json"),
+            serde_json::to_vec_pretty(
+                &serde_json::json!({"request":route(&request),"response":body}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    }
+    let selected = chosen(answer).selected.unwrap();
+    assert_eq!(selected.endpoint_id, endpoints[0]);
+    assert_eq!(selected.device_id, "laptop");
+    // The person asks about their own devices and is not shown them either.
+    let own = server
         .store
         .issue(
             &peer.identity_id,
@@ -139,119 +212,48 @@ async fn sdk_and_http_select_current_participant_devices_without_private_route_a
                 ],
                 recipients: vec![],
             },
-            chrono::Utc::now().timestamp() + 600,
+            expires,
         )
         .unwrap();
-    peer_config.credential = peer_key.token;
-    peer_config.credential_id = peer_key.id;
-    let mut receiver = ConnectClient::open(peer_config).await.unwrap();
     let mut incoming = request.clone();
     incoming.direction = RouteDirection::Incoming;
     assert_eq!(
-        receiver
-            .participant_route(incoming)
-            .await
-            .unwrap()
+        chosen(ask(address, own.token, route(&incoming)).await)
             .selected
             .unwrap()
             .endpoint_id,
         endpoints[0]
     );
-    receiver.close().await;
-    let http = reqwest::Client::builder().no_proxy().build().unwrap();
-    let operation = Operation::ParticipantRoute {
-        request: request.clone(),
-    };
-    let response = http
-        .post(format!(
-            "http://{}/v1/operations",
-            server.http_address.unwrap()
-        ))
-        .bearer_auth(&config.credential)
-        .json(&operation)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 200);
-    let body: serde_json::Value = response.json().await.unwrap();
-    assert!(!body.to_string().contains("private-") && !body.to_string().contains("route_id"));
-    let response: Response = serde_json::from_value(body.clone()).unwrap();
-    let connect_protocol::Outcome::ParticipantRoute(from_http) = response.result.unwrap() else {
-        panic!("route")
-    };
-    assert_eq!(from_http, selected);
-    if let Some(path) = std::env::var_os("CONNECT_GATE6_ROUTING_SAMPLES") {
-        let path = std::path::PathBuf::from(path);
-        std::fs::create_dir_all(&path).unwrap();
-        std::fs::write(
-            path.join("selected.json"),
-            serde_json::to_vec_pretty(&serde_json::json!({"request":operation,"response":body}))
-                .unwrap(),
-        )
-        .unwrap();
+    // The caller cannot add a reachability assertion to the public request,
+    // nor ask for the address by name.
+    for (field, value) in [
+        ("reachability", serde_json::json!("reachable")),
+        ("include_address", serde_json::json!(true)),
+    ] {
+        let mut forged = route(&request);
+        forged["request"][field] = value;
+        let (status, text) = ask(address, key.token.clone(), forged).await;
+        assert!((400..500).contains(&status), "{field}: {status} {text}");
     }
-    // The caller cannot add a reachability assertion to the public request.
-    let mut forged = serde_json::to_value(&operation).unwrap();
-    forged["request"]["reachability"] = serde_json::json!("reachable");
-    let response = http
-        .post(format!(
-            "http://{}/v1/operations",
-            server.http_address.unwrap()
-        ))
-        .bearer_auth(&config.credential)
-        .json(&forged)
-        .send()
+    observe(&endpoints[0], 2, EndpointReachability::Offline)
         .await
         .unwrap();
-    assert!(!response.status().is_success());
-    let now = chrono::Utc::now().timestamp();
-    server
-        .service
-        .observe_endpoint(EndpointObservation {
-            installation_id: server.store.installation_id().unwrap(),
-            runtime_epoch: server.service.endpoint_observation_epoch().into(),
-            endpoint_id: endpoints[0].clone(),
-            endpoint_revision: 1,
-            sequence: 2,
-            observed_at: now,
-            expires_at: now + 60,
-            state: EndpointReachability::Offline,
-            source: ObservationSource::LocalFixture,
-        })
-        .await
-        .unwrap();
-    assert_eq!(
-        client
-            .participant_route(request.clone())
-            .await
-            .unwrap()
-            .reason,
-        RouteReason::Offline
-    );
+    let offline = chosen(ask(address, key.token.clone(), route(&request)).await);
+    assert_eq!(offline.reason, RouteReason::Offline);
+    assert!(offline.selected.is_none());
     request.failover = FailoverPolicy::OtherAvailableDevice;
-    assert_eq!(
-        client
-            .participant_route(request.clone())
-            .await
-            .unwrap()
-            .selected
-            .unwrap()
-            .endpoint_id,
-        endpoints[1]
-    );
-    client.close().await;
+    let other = chosen(ask(address, key.token.clone(), route(&request)).await);
+    assert_eq!(other.selected.unwrap().endpoint_id, endpoints[1]);
     server.shutdown().await.unwrap();
     // Provisioning survives restart; ephemeral observation hints do not.
-    let server = RunningServer::start(ServerConfig::load(&directory.join("server.toml")).unwrap())
-        .await
-        .unwrap();
-    config.endpoint = server.address;
-    let mut client = ConnectClient::open(config).await.unwrap();
-    assert_eq!(
-        client.participant_route(request).await.unwrap().reason,
-        RouteReason::Unknown
-    );
-    client.close().await;
+    let server = start().await;
+    let restarted = ask(
+        server.http_address.unwrap(),
+        key.token.clone(),
+        route(&request),
+    )
+    .await;
+    assert_eq!(chosen(restarted).reason, RouteReason::Unknown);
     server.shutdown().await.unwrap();
 }
 
@@ -352,7 +354,7 @@ async fn a_person_of_another_tenant_is_refused_through_the_server_even_with_wild
     // function on the installation; no listener offers it. An operator
     // credential names every recipient, and still binds nothing to a
     // Conversation of another tenant.
-    let connect_protocol::Outcome::Conversation(foreign_room) = server
+    let Outcome::Conversation(foreign_room) = server
         .store
         .execute(
             &foreign_key.id,

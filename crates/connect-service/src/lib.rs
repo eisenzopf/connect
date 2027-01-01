@@ -92,7 +92,7 @@ mod session_runtime;
 #[cfg(feature = "test-support")]
 pub use canonical_media::registry_probe::RegistryProbe;
 #[cfg(feature = "test-support")]
-pub use canonical_media::switch_faults::{CutHold, SwitchFault, SwitchFaults};
+pub use canonical_media::switch_faults::{Arriving, CutHold, Sealing, SwitchFault, SwitchFaults};
 #[cfg(feature = "test-support")]
 pub use canonical_native_streams::selection_probe::SelectionReplyProbe;
 #[cfg(feature = "test-support")]

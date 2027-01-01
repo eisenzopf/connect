@@ -74,7 +74,7 @@ impl RuntimeSessionDirectory {
 
     /// Whether somebody answers for the rosters of this generation once a
     /// provisioning change retires it.
-    pub(crate) fn watched(&self) -> bool {
+    pub fn watched(&self) -> bool {
         self.watched.load(std::sync::atomic::Ordering::Acquire)
     }
 

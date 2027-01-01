@@ -6,6 +6,8 @@ in a clean checkout. Use --additional for the separate follow-up selectors,
 --linked for signed handoff and replay, or --settled for a pending device move
 at the end of a private consultation. Use --revoked for both signed handoffs
 whose incoming credential is revoked after physical publication.
+Use --renew once on a frozen revision whose sources differ from the reviewed
+receipts. It runs all of these sets again from one build, open rules or not.
 Exit 0 means the selected tests produced attributable traces. Unobserved rules
 stay open. Collection never edits the proof list or master index.
 """
@@ -114,7 +116,30 @@ SETTLED_ROWS = (*LINKED_SETUP, "ORCH-RETURN/begin", "ORCH-RETURN/restored-with-a
 MODULES = {
     ("behaviour_private_consultation", "private_switch_faults"): "behaviour/private_switch_faults.rs",
     ("behaviour_consultation_reservation", "reservation_loss"): "behaviour/reservation_loss.rs",
+    ("behaviour_reservation_order", "reservation_order"): "behaviour/reservation_order.rs",
+    ("behaviour_reservation_order", "reservation_overtaken"): "behaviour/reservation_overtaken.rs",
 }
+# The conversation's write lock orders every other command before or after the
+# save of a consultation. Only a renewed capture has these tests.
+ORDERED = {
+    "behaviour_reservation_order": [
+        "reservation_order::a_cancel_sent_while_a_consultation_is_saved_ends_it_after_the_save",
+        "reservation_order::a_cancel_sent_while_a_consultation_is_saved_finds_nothing_when_the_save_fails",
+        "reservation_order::a_removal_sent_while_a_consultation_is_saved_ends_it_after_the_save",
+        "reservation_order::a_removal_sent_while_a_consultation_is_saved_stands_when_the_save_fails",
+        "reservation_overtaken::a_cancel_waits_until_the_session_hears_of_the_saved_consultation",
+        "reservation_overtaken::a_lost_right_keeps_its_locks_when_its_client_is_gone",
+        "reservation_overtaken::no_consultation_starts_before_the_session_hears_of_a_lost_right",
+    ],
+}
+
+
+RENEWED = {**CASES, **ADDITIONAL, **LINKED, **SETTLED, **REVOKED, **ORDERED}
+
+
+def renewal_mode(suite):
+    """The exact order demanded of a test stays the one of its own set."""
+    return {"linked": suite in LINKED, "settled": suite in SETTLED, "revoked": suite in REVOKED}
 
 
 def binding(suite, selector, cases=CASES):
@@ -181,6 +206,15 @@ def artifacts(output, cases=CASES):
     if missing := cases.keys() - binaries.keys():
         raise ValueError(f"Missing test suites: {sorted(missing)}")
     return binaries
+
+
+def build_command(cases, renewed=False):
+    """A renewed run also stops the server between a save and its answer."""
+    build = ["cargo", "test", "--locked", "-p", "connect-server", "--features",
+             "test-support,fault-injection" if renewed else "test-support", "--no-run", "--message-format=json"]
+    for suite in cases:
+        build.extend(["--test", suite])
+    return build
 
 
 def exact_order(found, expected):
@@ -276,9 +310,11 @@ def decisions(raw, selector, live, *, linked=False, settled=False, revoked=False
     return found
 
 
-def cohort(additional=False, linked=False, settled=False, revoked=False):
-    if sum((additional, linked, settled, revoked)) > 1:
+def cohort(additional=False, linked=False, settled=False, revoked=False, renew=False):
+    if sum((additional, linked, settled, revoked, renew)) > 1:
         raise ValueError("Mixed consultation case sets")
+    if renew:
+        return "renewed", RENEWED
     if revoked:
         return "revoked", REVOKED
     if settled:
@@ -288,12 +324,12 @@ def cohort(additional=False, linked=False, settled=False, revoked=False):
     return ("additional", ADDITIONAL) if additional else (None, CASES)
 
 
-def collect(directory, report, additional=False, *, linked=False, settled=False, revoked=False):
-    case_set, cases = cohort(additional, linked, settled, revoked)
+def collect(directory, report, additional=False, *, linked=False, settled=False, revoked=False, renew=False):
+    case_set, cases = cohort(additional, linked, settled, revoked, renew)
     if case_set:
         report["case_set"] = case_set
     commit = report["commit"] = revision()
-    live, pending = rules()
+    live, pending = rules(require_open=not renew)
     if linked and pending.intersection(LINKED_ROWS) != {PHYSICAL}:
         raise ValueError("Expected only the linked physical admission open in this case")
     if settled and pending.intersection(SETTLED_ROWS) != {ALONE}:
@@ -311,11 +347,7 @@ def collect(directory, report, additional=False, *, linked=False, settled=False,
     env = {**os.environ, "RUST_LOG": TARGET + "=debug"}
     env.pop("RUST_TEST_NOCAPTURE", None)
     report["environment"] = {k: env.get(k) for k in ("RUST_LOG", "RUST_MIN_STACK", "CARGO_NET_OFFLINE")}
-    build = ["cargo", "test", "--locked", "-p", "connect-server", "--features", "test-support",
-             "--no-run", "--message-format=json"]
-    for suite in cases:
-        build.extend(["--test", suite])
-    report["build"] = build
+    build = report["build"] = build_command(cases, renew)
     with (directory / "cargo.jsonl").open("wb") as out, (directory / "cargo.stderr").open("wb") as err:
         status = subprocess.run(build, cwd=ROOT, env=env, stdout=out, stderr=err).returncode
     report["build_exit"] = status
@@ -344,9 +376,8 @@ def collect(directory, report, additional=False, *, linked=False, settled=False,
                                                  stdout=output, stderr=subprocess.STDOUT, timeout=180).returncode
                 if run["exit"]:
                     raise ValueError(f"Exit {run['exit']}")
-                rows = run["decision_lines"] = decisions(
-                    log.read_text(), selector, live, linked=linked, settled=settled,
-                    revoked=revoked, seen=seen)
+                mode = renewal_mode(suite) if renew else dict(linked=linked, settled=settled, revoked=revoked)
+                rows = run["decision_lines"] = decisions(log.read_text(), selector, live, **mode, seen=seen)
                 for row in pending.intersection(rows):
                     candidates.setdefault(row, []).append(source)
             except (ValueError, subprocess.TimeoutExpired) as error:
@@ -374,6 +405,7 @@ def main():
     group.add_argument("--settled", action="store_true", help="Collect only the pending move at return")
     group.add_argument("--linked", action="store_true", help="Collect only the signed linked handoff")
     group.add_argument("--additional", action="store_true", help="Collect the separate follow-up suite only")
+    group.add_argument("--renew", action="store_true", help="Run every reviewed case again on this revision")
     args = parser.parse_args()
     base = ROOT / ".local"
     base.mkdir(exist_ok=True)
@@ -383,7 +415,7 @@ def main():
               "started": time.time(), "complete": False}
     try:
         collect(directory, report, args.additional, linked=args.linked,
-                settled=args.settled, revoked=args.revoked)
+                settled=args.settled, revoked=args.revoked, renew=args.renew)
         report["complete"] = True
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         report["error"] = str(error)

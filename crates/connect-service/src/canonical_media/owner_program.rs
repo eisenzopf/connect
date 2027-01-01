@@ -289,6 +289,40 @@ impl Direction {
         })
     }
 
+    // The owner seals the exact edge inside Runtime::turn, which publishes
+    // current routes on return and only then withdraws the pending table.
+    // Packet readers can see a witness before the matching current table.
+    // Keep enrollment and credential rotation on their stricter selected()
+    // path. Neither a witness alone nor a different cut can admit media.
+    fn packet_selected(&self) -> bool {
+        let current = || self.view.admits(&self.from, &self.to, &self.track);
+        if let Some(edge) = self.granted.get() {
+            if current() {
+                return edge.current();
+            }
+        }
+        if let Some(routes) = self.view.pending(&self.attempt) {
+            let admits = |table: &connect_session_runtime::RouteTable| {
+                table.admits(&self.from, &self.to, &self.track)
+            };
+            // A turn may republish the same attempt with fewer edges.
+            // Presence of its key alone cannot confirm this selection.
+            if admits(&routes)
+                && self
+                    .view
+                    .pending(&self.attempt)
+                    .is_some_and(|latest| Arc::ptr_eq(&latest, &routes) || admits(&latest))
+            {
+                return self.granted.get().is_none_or(DirectedEdgeWitness::current);
+            }
+        }
+        // Publication may have crossed either load. Only a live sealed edge
+        // and the current route can authorize this final observation.
+        self.granted
+            .get()
+            .is_some_and(|edge| current() && edge.current())
+    }
+
     fn selected(&self) -> bool {
         if let Some(edge) = self.granted.get() {
             return edge.current() && self.view.admits(&self.from, &self.to, &self.track);
@@ -301,7 +335,7 @@ impl Direction {
 
 impl PacketEpoch for Direction {
     fn current(&self) -> bool {
-        self.publication.is_published() && self.selected() && self.authorized()
+        self.publication.is_published() && self.packet_selected() && self.authorized()
     }
 }
 

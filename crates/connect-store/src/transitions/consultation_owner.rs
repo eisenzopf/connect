@@ -71,6 +71,17 @@ pub trait ConsultationOwner: Send + Sync {
     /// does not say whom the consultation asks for. It reads only live state
     /// and never waits.
     fn invitation(&self, session: &str, consultation: &str, person: &str) -> Option<String>;
+    /// The live telephone that a completed move put on the call under this
+    /// public connection. `None` when there is no such line now: it was never
+    /// one, its move is not recorded yet, or it has ended. It reads only live
+    /// state and never waits. The Store proves every right of the line itself.
+    fn moved_telephone(
+        &self,
+        _session: &str,
+        _connection: &str,
+    ) -> Result<Option<Arc<crate::InstalledTelephoneOrigin>>> {
+        Ok(None)
+    }
     /// A cancel was recorded for a consultation that may have asked the
     /// media engine already, so the record keeps waiting for that answer.
     /// Whoever still waits to ask can stop waiting.
@@ -193,6 +204,8 @@ impl Decision {
     }
 
     pub(crate) fn kept(&self) {
+        #[cfg(feature = "test-support")]
+        self.untold_for_test();
         match self.moment {
             Moment::Admitted => self.owner.recorded(&self.turn, ConsultationRecord::Kept),
             Moment::Ended { cancelled } => self.owner.ended(&self.turn, cancelled),
@@ -224,14 +237,17 @@ mod reservation_fixture {
     use std::cell::Cell;
 
     type BeforeCommit = Box<dyn FnOnce(&str) -> bool>;
+    type BeforeKept = Box<dyn FnOnce(&str)>;
     thread_local! {
         static BEFORE_COMMIT: Cell<Option<BeforeCommit>> = const { Cell::new(None) };
+        static BEFORE_KEPT: Cell<Option<BeforeKept>> = const { Cell::new(None) };
     }
 
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
             BEFORE_COMMIT.take();
+            BEFORE_KEPT.take();
         }
     }
 
@@ -253,9 +269,35 @@ mod reservation_fixture {
             let _reset = Reset;
             self.admit_transition(credential, request)
         }
+
+        /// The callback receives the reservation ID after its COMMIT, when
+        /// other writers are free again and the Session is still to be told.
+        pub fn admit_consultation_untold_for_test(
+            &self,
+            credential: &str,
+            request: TransitionRequest,
+            before_kept: impl FnOnce(&str) + 'static,
+        ) -> Result<OperationRecord> {
+            if !matches!(request.intent, TransitionIntent::Consult { .. }) {
+                return Err(Error::forbidden());
+            }
+            assert!(BEFORE_KEPT.replace(Some(Box::new(before_kept))).is_none());
+            let _reset = Reset;
+            self.admit_transition(credential, request)
+        }
     }
 
     impl Decision {
+        pub(super) fn untold_for_test(&self) {
+            if matches!(self.moment, Moment::Admitted)
+                && matches!(self.turn.command, ConsultationCommand::Consult { .. })
+            {
+                if let Some(hold) = BEFORE_KEPT.take() {
+                    hold(&self.turn.record);
+                }
+            }
+        }
+
         pub(crate) fn roll_back_reservation_for_test(&self) -> bool {
             matches!(self.moment, Moment::Admitted)
                 && matches!(self.turn.command, ConsultationCommand::Consult { .. })

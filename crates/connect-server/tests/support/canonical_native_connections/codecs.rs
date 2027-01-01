@@ -964,21 +964,6 @@ async fn production_native_main_session_end_and_successor_cancel_follow_explicit
         .unwrap()
         .participant_id
         .clone();
-    let refused = clients[1]
-        .close_conversation(
-            "close-active-native-room",
-            &cid,
-            CloseOptions {
-                expected_revision: Some(room.revision),
-                ..Default::default()
-            },
-        )
-        .await;
-    assert!(
-        matches!(refused,Err(connect_client::ClientError::Application(ref e)) if e.code=="conflict"),
-        "{:?}",
-        refused
-    );
     assert_audio_reaches_other_participant(&mut clients, sh, &[th], 32000).await;
     let end = Request {
         operation_id: "end-main-native-session".into(),
@@ -1027,12 +1012,6 @@ async fn production_native_main_session_end_and_successor_cancel_follow_explicit
     };
     assert!(update.session.is_main);
     assert_eq!(update.session.state, "invited");
-    let refused = clients[1]
-        .close_conversation("close-invited-native-room", &cid, CloseOptions::default())
-        .await;
-    assert!(
-        matches!(refused,Err(connect_client::ClientError::Application(ref e)) if e.code=="conflict")
-    );
     clients[1]
         .session_command(Request {
             operation_id: "cancel-successor-session".into(),
@@ -1088,14 +1067,10 @@ async fn production_native_main_session_end_and_successor_cancel_follow_explicit
     .unwrap()
     .unwrap()
     .unwrap();
-    let state: String = rusqlite::Connection::open(&f.config.database)
+    let state = session_item(&mut clients[1], &cid, "rejected-successor").await["state"]
+        .as_str()
         .unwrap()
-        .query_row(
-            "SELECT state FROM sessions WHERE id='rejected-successor'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+        .to_owned();
     assert_eq!(
         state, "invited",
         "credential setup must not settle the pending invitation"
@@ -1177,5 +1152,106 @@ async fn production_native_admissions_keep_equal_owner_scoped_operation_ids_dist
     for client in clients {
         client.close();
     }
+    f.server.shutdown().await.unwrap();
+}
+
+/// The Session as a member reads it in the Conversation's snapshot.
+async fn session_item(client: &mut CanonicalClient, cid: &str, sid: &str) -> Value {
+    client
+        .conversation_snapshot(cid, serde_json::from_value(json!({})).unwrap())
+        .await
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|item| item["kind"] == "session" && item["data"]["id"] == sid)
+        .map(|item| item["data"].clone())
+        .unwrap()
+}
+
+// connect-uctp.md: an explicit `conversation.close` blocks new work and ends
+// owned Sessions.
+#[tokio::test]
+async fn production_native_conversation_close_ends_its_live_session_and_sound_and_blocks_new_work()
+{
+    use connect_client::conversations::CloseOptions;
+    use rvoip_uctp::substrate::{
+        pack_rtp_datagram, unpack_rtp_datagram, RtpDatagram, RtpMediaPayload,
+    };
+    let Running {
+        f,
+        mut clients,
+        cid,
+        sh,
+        th,
+    } = setup().await;
+    assert_audio_reaches_other_participant(&mut clients, sh, &[th], 32000).await;
+    let closed = clients[1]
+        .close_conversation("close-live-native-room", &cid, CloseOptions::default())
+        .await
+        .unwrap();
+    assert!(closed.closed);
+    // No packet of either person reaches the other any more.
+    for (from, handle) in [(0usize, sh), (1usize, th)] {
+        for seq in 40000..40030u32 {
+            let packet = pack_rtp_datagram(&RtpDatagram {
+                flags: 0,
+                stream_local_id: handle,
+                seq,
+                rtp: RtpMediaPayload {
+                    payload: vec![0x80; 160].into(),
+                    payload_type: 0,
+                    sequence_number: seq as u16,
+                    timestamp: seq * 160,
+                    ssrc: 0x4736_0001,
+                },
+            })
+            .unwrap();
+            let _ = clients[from].send_native_media_datagram(&packet);
+            let arrival = tokio::time::timeout(
+                Duration::from_millis(20),
+                clients[1 - from].receive_native_media_datagram(),
+            )
+            .await;
+            // Packets sent before the close may still be queued at the receiver.
+            if let Ok(Ok(bytes)) = arrival {
+                assert!(
+                    unpack_rtp_datagram(&bytes).unwrap().seq < 40000,
+                    "sound from person {from} arrived after the close"
+                );
+            }
+        }
+    }
+    let counts = f.server.service.canonical_runtime_snapshot().unwrap();
+    assert_eq!(counts.connections, 0);
+    assert_eq!(counts.live_sessions, 0);
+    // A member who connects afresh reads the ended Session with its reason.
+    let mut member = CanonicalClient::open(f.client.clone()).await.unwrap();
+    let session = session_item(&mut member, &cid, "native-session").await;
+    assert_eq!(session["state"], "ended");
+    assert_eq!(session["ended_reason"], "explicit closure");
+    // The closed Conversation takes no new call.
+    let mut http = CanonicalHttpClient::open(canonical_http_config(&f))
+        .await
+        .unwrap();
+    let refused = http
+        .session_command(Request {
+            operation_id: "invite-after-close".into(),
+            conversation_id: cid.clone(),
+            session_id: "after-close".into(),
+            by_participant: None,
+            expected_revision: None,
+            action: Action::Invite {
+                participants: vec![f.peer.identity_id.clone()],
+                medium: "voice".into(),
+                intent: "conference".into(),
+                capabilities: json!({"audio":["g.711-mu"]}),
+            },
+        })
+        .await;
+    assert!(
+        matches!(refused, Err(connect_client::ClientError::Application(ref e)) if e.code == "conversation-closed"),
+        "{refused:?}"
+    );
+    member.close();
     f.server.shutdown().await.unwrap();
 }

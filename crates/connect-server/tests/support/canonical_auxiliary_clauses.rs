@@ -515,7 +515,7 @@ async fn production_auxiliary_conversation_clauses_0069_through_0080() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn production_auxiliary_session_identity_targets_keep_current_authority_and_original_intent()
 {
     use connect_client::session_control::{Action, Request};

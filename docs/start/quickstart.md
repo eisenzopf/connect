@@ -1,8 +1,8 @@
 # Your first Connect conversation
 
 This guide uses the v0.1.1 review kit for **Ubuntu 24.04 ARM64**. The kit contains the runtime, public Node SDK archives and local reference
-app. It is an unpublished review artifact; the published v0.1 demo has a different
-API. Use one matching kit throughout this guide.
+app. Use the kit you were given, or one from the [releases page](https://github.com/eisenzopf/connect/releases) if it lists one.
+The v0.1 demo has a different API. Use one matching kit throughout this guide.
 
 Have these prerequisites installed before starting:
 
@@ -15,7 +15,7 @@ No Rust compiler, source checkout, model account or communications provider is
 needed. The participants are local synthetic people; changing perspective lets
 you send the reply yourself. Start the first-conversation timer after the listed
 prerequisites and archive are available. The target is under ten minutes through
-the message and reply; three-developer usability qualification is separate.
+the message and reply. That is a target, not a measured result.
 
 ## Install the kit
 

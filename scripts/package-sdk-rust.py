@@ -57,12 +57,21 @@ def main():
                                      else source.relative_to(ROOT.resolve()).as_posix())
         prepared.append(record)
         pending.extend(dependencies)
-    lock = tomllib.loads((ROOT / 'Cargo.lock').read_text())
-    checksums = {(p['name'], p['version'], p.get('source')): p.get('checksum') for p in lock['package']}
-    registry = []
-    for item in metadata['packages']:
-        if item['source'] is None:
+    # The example is a workspace of its own and may pin versions the root lock lacks.
+    example_root = ROOT / 'examples/rust-sdk-journey'
+    example_metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--locked', '--offline', '--format-version', '1',
+        '--manifest-path', 'examples/rust-sdk-journey/Cargo.toml'], cwd=ROOT, timeout=120))
+    checksums = {}
+    for path in (ROOT / 'Cargo.lock', example_root / 'Cargo.lock'):
+        for p in tomllib.loads(path.read_text())['package']:
+            identity = (p['name'], p['version'], p.get('source'))
+            if checksums.setdefault(identity, p.get('checksum')) != p.get('checksum'):
+                raise ValueError('The two locked checksums of one registry package differ')
+    registry = []; registered = set()
+    for item in metadata['packages'] + example_metadata['packages']:
+        if item['source'] is None or item['id'] in registered:
             continue
+        registered.add(item['id'])
         if not item['source'].startswith('registry+'):
             raise ValueError('Unsupported unrecorded source kind')
         identity = item['name'] + '-' + item['version']
@@ -79,8 +88,8 @@ def main():
     config = output / '.cargo'; config.mkdir()
     write_toml(config / 'config.toml', {'source': {'crates-io': {'replace-with': 'connect-candidate'}, 'connect-candidate': {'directory': 'vendor'}}})
     example = output / 'examples/rust-sdk-journey'
-    shutil.copytree(ROOT / 'examples/rust-sdk-journey/src', example / 'src')
-    example_manifest = tomllib.loads((ROOT / 'examples/rust-sdk-journey/Cargo.toml').read_text())
+    shutil.copytree(example_root / 'src', example / 'src')
+    example_manifest = tomllib.loads((example_root / 'Cargo.toml').read_text())
     example_manifest.pop('patch', None)
     example_manifest['dependencies']['connect-client'] = '=' + package['version']
     write_toml(example / 'Cargo.toml', example_manifest)
@@ -98,7 +107,7 @@ def main():
             shutil.copyfile(path, destination)
     (output / 'README.md').write_text('''# Connect Rust SDK candidate
 
-Unpublished candidate source. `archives/` contains registry-format `.crate`
+Source bundle. `archives/` contains registry-format `.crate`
 archives, including exact modified upstream sources and original manifests.
 `vendor/` is a checksummed Cargo directory source. The source replacement in
 `.cargo/config.toml` resolves ordinary version dependencies without a repository,
@@ -111,7 +120,8 @@ Run from this directory with Rust 1.97.1 and the documented native prerequisites
 The example communicates through the public connect-client API. Its execution
 requires the matching server/helper candidate and private endpoint configuration.
 Source assembly is not a native build, runtime or full SDK qualification.
-No publication is authorized; every prepared crate disables publication.
+Every prepared crate forbids upload to a registry. Published versions are listed at
+https://github.com/eisenzopf/connect/releases
 ''')
     files = {p.relative_to(output).as_posix(): sha256(p) for p in output.rglob('*') if p.is_file()}
     record = {'format': 'connect/rust-sdk-source-candidate/1', 'source_revision': revision,

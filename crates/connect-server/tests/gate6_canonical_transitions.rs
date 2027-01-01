@@ -70,15 +70,26 @@ struct Device {
     native: CanonicalClient,
     http: CanonicalHttpClient,
     credential: String,
+    config: CanonicalClientConfig,
 }
 async fn device(call: &Call, index: usize, operations: &[&str], recipients: Vec<String>) -> Device {
+    let identity = call.f.client.identity_id.clone();
+    device_of(call, &identity, index, operations, recipients).await
+}
+async fn device_of(
+    call: &Call,
+    identity: &str,
+    index: usize,
+    operations: &[&str],
+    recipients: Vec<String>,
+) -> Device {
     let mut scope = Scope::collaboration(recipients);
     scope
         .operations
         .extend(operations.iter().map(|name| (*name).to_owned()));
     let config = canonical_native_connections::party_with_scope(
         &call.f,
-        &call.f.client.identity_id,
+        identity,
         index,
         vec!["audio".into()],
         scope,
@@ -86,7 +97,8 @@ async fn device(call: &Call, index: usize, operations: &[&str], recipients: Vec<
     Device {
         native: CanonicalClient::open(config.clone()).await.unwrap(),
         http: replace_support::http_as(&call.f, &config.credential).await,
-        credential: config.credential,
+        credential: config.credential.clone(),
+        config,
     }
 }
 /// A two-party call with audio, a consulted person who accepted, and the
@@ -270,6 +282,27 @@ fn refused<T: std::fmt::Debug>(reply: &Result<T, ClientError>, code: &str) {
         matches!(reply, Err(ClientError::Application(e)) if e.code == code),
         "expected {code}: {reply:?}"
     );
+}
+/// The one place this file counts rows: a refusal must not write a fact, a
+/// delivery or an operation, and no status read can show that.
+fn written(line: &Line) -> [u64; 4] {
+    let c = rusqlite::Connection::open_with_flags(
+        line.call.f.server.store.path(),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    [
+        "durable_journal_facts",
+        "durable_journal_deliveries",
+        "journal",
+        "operations",
+    ]
+    .map(|table| {
+        c.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| {
+            r.get::<_, u64>(0)
+        })
+        .unwrap()
+    })
 }
 /// The same operation, whatever its progress since.
 #[track_caller]
@@ -580,8 +613,15 @@ async fn http_first_transition_retains_original_expiry_and_lost_source_policy_bl
     let expiry = line.record("http-first").expires_at.unwrap();
     assert!(expiry > now && expiry <= now + MAX_OPERATION_TTL);
 
-    // Departure does not erase an otherwise authorized owner's receipt.
+    // The consulted person's departure ends the question for good. It does not
+    // erase an otherwise authorized owner's receipt, which now says so.
     line.desk.remove_consulted(&line.call).await;
+    line.ended("http-first").await;
+    let ended = line.read("http-first").await;
+    assert_eq!(ended["state"], "failed");
+    assert_eq!(ended["problem"]["code"], "private-leg-ended");
+    same_operation(&ended, &first);
+    assert_eq!(line.record("http-first").expires_at, Some(expiry));
     // While the removal is applied to the call a request can be answered
     // `authority-busy`, which says to ask again with the same operation ID.
     let until = Instant::now() + Duration::from_secs(5);
@@ -594,10 +634,10 @@ async fn http_first_transition_retains_original_expiry_and_lost_source_policy_bl
             answer => break answer,
         }
     };
-    assert_eq!(value(replayed.unwrap()), first);
+    assert_eq!(value(replayed.unwrap()), ended);
     assert_eq!(
         value(line.agent.http.transition(command.clone()).await.unwrap()),
-        first
+        ended
     );
     // Another credential of the same owner with every right reads the receipt.
     assert_eq!(
@@ -608,7 +648,7 @@ async fn http_first_transition_retains_original_expiry_and_lost_source_policy_bl
                 .await
                 .unwrap()
         ),
-        first
+        ended
     );
     // One whose policy no longer reaches the other people is told nothing,
     // on either transport, for the replay, the status and a new request.
@@ -650,7 +690,7 @@ async fn http_first_transition_retains_original_expiry_and_lost_source_policy_bl
     refused(&narrowed.http.transition(fresh).await, "forbidden");
     line.unrecorded("lost-source").await;
     // The refusals changed nothing of the one operation.
-    assert_eq!(line.read("http-first").await, first);
+    assert_eq!(line.read("http-first").await, ended);
     assert_eq!(line.record("http-first").expires_at, Some(expiry));
     let _ = narrowed.native.shutdown().await;
     line.close().await;
@@ -660,27 +700,6 @@ async fn http_first_transition_retains_original_expiry_and_lost_source_policy_bl
 async fn signed_transition_invalid_resource_and_missing_permission_have_no_ledger_effect() {
     let mut line = Line::new().await;
     let before = line.revision().await;
-    // The one place this file counts rows: a refusal must not write a fact,
-    // a delivery or an operation, and no status read can show that.
-    let written = |line: &Line| {
-        let c = rusqlite::Connection::open_with_flags(
-            line.call.f.server.store.path(),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .unwrap();
-        [
-            "durable_journal_facts",
-            "durable_journal_deliveries",
-            "journal",
-            "operations",
-        ]
-        .map(|table| {
-            c.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| {
-                r.get::<_, u64>(0)
-            })
-            .unwrap()
-        })
-    };
     // Provisioning a device is a write of its own, so both come first.
     let mut reduced = device(&line.call, 225, &["operation.get"], vec!["*".into()]).await;
     let mut invalid = line.replace("invalid-replacement", 230).await;
@@ -803,4 +822,281 @@ async fn signed_and_http_transition_extensions_share_exact_original_intent_and_r
         );
         line.close().await;
     }
+}
+
+/// One command on both transports of a device: the HTTP answer, the signed one.
+async fn both(
+    device: &mut Device,
+    scope: &CommandScope,
+    kind: &str,
+    payload: Value,
+    id: &str,
+) -> [Result<Value, ClientError>; 2] {
+    let scope = CommandScope {
+        operation_id: Some(id.into()),
+        ..scope.clone()
+    };
+    let http = device
+        .http
+        .request_value(kind, payload.clone(), scope.clone())
+        .await
+        .unwrap();
+    let signed = device
+        .native
+        .request_value(kind, payload, scope)
+        .await
+        .unwrap();
+    [http, signed].map(|batch| {
+        batch.ack().map(drop)?;
+        Ok(batch.frames.last().unwrap().original()["payload"].clone())
+    })
+}
+
+/// Who may do what to an operation is the same before and after refusals and
+/// a reconnect: its owner repeats a cancellation and is told the same, nobody
+/// changes it under the same name or settles it on their own word, and a
+/// person outside the conversation learns nothing and leaves nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn refusals_and_a_reconnect_change_nobodys_rights_to_an_operation() {
+    let mut line = Line::new().await;
+    let command = line.consult("kept-rights").await;
+    let first = value(line.agent.native.transition(command.clone()).await.unwrap());
+    assert_eq!(first["state"], "accepted");
+    // Every right and every recipient of the tenant, in no conversation.
+    let stranger = line.call.f.server.durable_identity("stranger").await.id;
+    let every = [EVERY, &["operation.reconcile"]].concat();
+    let mut stranger = device_of(&line.call, &stranger, 226, &every, vec!["*".into()]).await;
+    let mut operator = device(&line.call, 227, &every, vec!["*".into()]).await;
+    let scope = line.scope();
+    let cancel = json!({"operation_id":"kept-rights","reason":"cancel pending intent"});
+    let changed = json!({"operation_id":"kept-rights","reason":"another reason"});
+    let settle =
+        json!({"operation_id":"kept-rights","outcome":"cancelled","evidence_id":"unattributed"});
+
+    let mut cancelled = None;
+    for round in ["open", "cancelled", "reconnected"] {
+        if round == "reconnected" {
+            line.agent.native.shutdown().await.unwrap();
+            line.agent.native = CanonicalClient::open(line.agent.config.clone())
+                .await
+                .unwrap();
+        }
+        let before = line.read("kept-rights").await;
+        let rows = written(&line);
+        for scope in [scope.clone(), CommandScope::default()] {
+            let asks = [
+                ("operation.get", json!({"operation_id":"kept-rights"})),
+                ("operation.cancel", cancel.clone()),
+                ("operation.reconcile", settle.clone()),
+            ];
+            for (kind, payload) in asks {
+                for answer in both(&mut stranger, &scope, kind, payload, "stranger-asks").await {
+                    refused(&answer, "forbidden");
+                }
+            }
+        }
+        refused(
+            &stranger.native.transition(command.clone()).await,
+            "forbidden",
+        );
+        refused(
+            &stranger.http.transition(command.clone()).await,
+            "forbidden",
+        );
+        for answer in both(
+            &mut operator,
+            &CommandScope::default(),
+            "operation.reconcile",
+            settle.clone(),
+            "own-word",
+        )
+        .await
+        {
+            assert!(
+                matches!(&answer, Err(ClientError::Application(_))),
+                "settled without evidence: {answer:?}"
+            );
+        }
+        if cancelled.is_some() {
+            for answer in both(
+                &mut line.agent,
+                &scope,
+                "operation.cancel",
+                changed.clone(),
+                "kept-rights-cancel",
+            )
+            .await
+            {
+                refused(&answer, "conflict");
+            }
+        }
+        assert_eq!(written(&line), rows, "{round}: a refusal wrote something");
+        assert_eq!(line.read("kept-rights").await, before, "{round}");
+
+        // The owner's own cancellation, given once and then repeated.
+        let answers = both(
+            &mut line.agent,
+            &scope,
+            "operation.cancel",
+            cancel.clone(),
+            "kept-rights-cancel",
+        )
+        .await
+        .map(Result::unwrap);
+        line.ended("kept-rights").await;
+        assert_eq!(answers[0], answers[1], "{round}");
+        match &cancelled {
+            None => {
+                assert_ne!(written(&line), rows, "the count sees a cancellation");
+                cancelled = Some(answers[0].clone());
+            }
+            Some(first) => {
+                assert_eq!(&answers[0], first, "{round}");
+                assert_eq!(written(&line), rows, "{round}: a repeat wrote something");
+            }
+        }
+        assert_eq!(line.read("kept-rights").await["state"], "cancelled");
+    }
+    let ended = line.read("kept-rights").await;
+    same_operation(&ended, &first);
+    let _ = stranger.native.shutdown().await;
+    let _ = operator.native.shutdown().await;
+    line.close().await;
+}
+
+/// A backup taken in the middle of a call. A server started from the copy has
+/// the same conversation, the same private messages for the same people and
+/// the same operation, and nothing of the call: no connection, no Session and
+/// no consultation that still waits. The original goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_copy_started_from_a_backup_keeps_names_and_audiences_and_no_live_claim() {
+    use connect_client::MessageDraft;
+    use connect_protocol::messages::MessageAudience;
+    use connect_store::Store;
+    let mut line = Line::new().await;
+    let command = line.consult("waiting-at-backup").await;
+    let first = value(line.agent.native.transition(command.clone()).await.unwrap());
+    assert_eq!(first["state"], "accepted");
+    let cid = line.call.cid.clone();
+    let directory = tempfile::tempdir().unwrap();
+    let earlier = directory.path().join("earlier.sqlite3");
+    let earlier = line.call.f.server.store.backup(&earlier).unwrap();
+    line.agent
+        .http
+        .send_message(
+            "private-send",
+            &cid,
+            "private-at-backup",
+            MessageDraft::text(
+                MessageAudience::Participants(vec![line.call.peer_participant.clone()]),
+                "only for the caller",
+            ),
+        )
+        .await
+        .unwrap();
+    let f = &line.call.f;
+    let busy = f.server.service.canonical_runtime_snapshot().unwrap();
+    assert!(busy.live_sessions > 0 && busy.connections > 0, "{busy:?}");
+
+    let saved = directory.path().join("saved.sqlite3");
+    let snapshot = f.server.store.backup(&saved).unwrap();
+    assert!(Store::inspect_snapshot(&saved).unwrap() == snapshot);
+    let bytes = std::fs::read(&saved).unwrap();
+    let restored = directory.path().join("restored.sqlite3");
+    // The digest is of the whole state: equal for equal state, and another one
+    // for a message that only one person may read.
+    assert!(f.server.store.backup(&restored).unwrap() == snapshot);
+    assert_ne!(earlier.digest, snapshot.digest);
+    // The installation's private file goes with every copy of its database.
+    let private = connect_service::durable_installation_for_backup(&f.config.database)
+        .unwrap()
+        .unwrap();
+    std::fs::copy(
+        private,
+        directory
+            .path()
+            .join("restored.sqlite3.durable-installation"),
+    )
+    .unwrap();
+
+    let mut config = f.config.clone();
+    config.database = restored;
+    let copy = RunningCanonicalServer::start(config).await.unwrap();
+    assert_eq!(
+        copy.store.installation_id().unwrap(),
+        f.server.store.installation_id().unwrap()
+    );
+    assert_ne!(copy.store.runtime_epoch(), f.server.store.runtime_epoch());
+    let idle = copy.service.canonical_runtime_snapshot().unwrap();
+    assert_eq!((idle.live_sessions, idle.connections), (0, 0), "{idle:?}");
+    let at_copy = |credential: &str| {
+        let mut config = canonical_http_config(f);
+        config.endpoint = copy.http_address.unwrap();
+        config.credential = credential.into();
+        CanonicalHttpClient::open(config)
+    };
+    let mut agent = at_copy(&line.agent.credential).await.unwrap();
+    // The same operation under the same record, and no longer waiting.
+    let scope = line.scope();
+    let ended = value(
+        agent
+            .operation_get("waiting-at-backup", scope.clone())
+            .await
+            .unwrap(),
+    );
+    assert_eq!(ended["record_id"], first["record_id"]);
+    assert!(
+        matches!(
+            ended["state"].as_str(),
+            Some("failed" | "interrupted" | "unknown")
+        ),
+        "the copy still holds the consultation: {ended}"
+    );
+    assert!(ended.get("result").is_none(), "{ended}");
+    assert_eq!(
+        value(agent.transition(command.clone()).await.unwrap()),
+        ended
+    );
+    // A new one is not admitted: the copy has no call to consult in.
+    let mut fresh = command.clone();
+    fresh.operation_id = "asked-of-the-copy".into();
+    let refused_there = agent.transition(fresh).await;
+    assert!(
+        matches!(&refused_there, Err(ClientError::Application(_))),
+        "{refused_there:?}"
+    );
+    // The private message is there for the two people it belongs to.
+    let whole = || serde_json::from_value(json!({"limit":100})).unwrap();
+    for (credential, reads) in [
+        (line.agent.credential.clone(), true),
+        (line.call.f.peer.credential.clone(), true),
+        (line.desk.config.credential.clone(), false),
+    ] {
+        let mut there = at_copy(&credential).await.unwrap();
+        let mut here = replace_support::http_as(f, &credential).await;
+        let there = there.history(&cid, whole()).await.unwrap().messages;
+        let here = here.history(&cid, whole()).await.unwrap().messages;
+        assert_eq!(
+            there
+                .iter()
+                .filter(|m| m.msg_id.as_str() == "private-at-backup")
+                .count(),
+            usize::from(reads)
+        );
+        assert_eq!(value(&there), value(&here));
+    }
+    copy.shutdown().await.unwrap();
+
+    // The backup is as it was, and the original call goes on waiting.
+    assert_eq!(std::fs::read(&saved).unwrap(), bytes);
+    assert!(Store::inspect_snapshot(&saved).unwrap() == snapshot);
+    let still = line.call.f.server.service.canonical_runtime_snapshot();
+    let still = still.unwrap();
+    assert_eq!(
+        (still.live_sessions, still.connections),
+        (busy.live_sessions, busy.connections)
+    );
+    assert_eq!(line.read("waiting-at-backup").await, first);
+    line.cancel_signed("waiting-at-backup").await;
+    line.close().await;
 }

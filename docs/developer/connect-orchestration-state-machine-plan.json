@@ -913,7 +913,7 @@
     },
     {
       "path": "orchestration-readiness/contract-bindings.json",
-      "sha256": "b1d814fcdf589b8815eb30f72f95e63878fc99f0c64bce60aa5089c2a7dfedce"
+      "sha256": "75e3049842ba69a6a0388b52748b7db86770582135862b84b66f6e5601a4f5aa"
     },
     {
       "path": "orchestration-readiness/design-reviews.json",
@@ -11938,7 +11938,7 @@
     "alignment_status": "53 tracked findings. 53 corrected at source. 0 remain open, including 0 P1s. No gate change.",
     "validation_plan": "connect-journal-validation-plan.md",
     "validation_requirements": "connect-action-expectations.json",
-    "validation_requirements_sha256": "08cfa99378d6c5b794192717fb9ed1f864481e0e180979e073d7858a29077905",
+    "validation_requirements_sha256": "c0a9d9c730979171f007e01726514e42aa09e1e9c93672fec47455593129e6ee",
     "checkpoint_view": "connect-contract-master.html#checkpoints",
     "checkpoint_source": "connect-journal-checkpoints.json",
     "checkpoint_export": "connect-journal-checkpoints.csv",

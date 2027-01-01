@@ -494,6 +494,17 @@ pub(crate) async fn show(cameras: &[(&CanonicalClient, u16)]) {
 }
 
 async fn call_of(extra: &[&str], cameras: bool) -> (Call, Option<Cameras>) {
+    call_watched(extra, cameras, |_, _| {}).await
+}
+
+/// The call of `call_of`. `created` is told the conversation and the sign-in
+/// of one of its two people as soon as the Session exists, before anybody
+/// has offered media.
+pub(crate) async fn call_watched(
+    extra: &[&str],
+    cameras: bool,
+    created: impl FnOnce(&str, &CanonicalClientConfig),
+) -> (Call, Option<Cameras>) {
     let media = || -> Vec<String> {
         let video = cameras.then(|| "video".to_owned());
         std::iter::once("audio".to_owned()).chain(video).collect()
@@ -519,6 +530,7 @@ async fn call_of(extra: &[&str], cameras: bool) -> (Call, Option<Cameras>) {
         .await
         .unwrap();
     let (cid, owner_id, peer_id) = session(&f, &mut old, &mut retained, cameras).await;
+    created(&cid, &retained_config);
     let (old_handle, old_camera) = offer_streams(
         &mut old,
         &cid,

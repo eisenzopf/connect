@@ -307,7 +307,7 @@ impl Service {
         let mut read_wait =
             crate::read_wait::ReadWait::until(tokio::time::Instant::now() + Duration::from_secs(2));
         let (page, receipts) = loop {
-            read_wait.before(&self.store);
+            read_wait.before_in(&self.store, &command.conversation_id);
             let store = self.store.clone();
             let (credential, asked) = (credential.clone(), command.clone());
             let read = tokio::task::spawn_blocking(move || {
@@ -616,7 +616,7 @@ impl crate::CanonicalHandler {
         let lease = authority.peer_guard().ok_or_else(Error::forbidden)?;
         let mut read_wait = crate::read_wait::ReadWait::signed(lease.expires_at());
         let (page, source) = loop {
-            read_wait.before(&self.service.store);
+            read_wait.before_in(&self.service.store, &command.conversation_id);
             let store = self.service.store.clone();
             let held = authority.retained();
             let (start, credential) = (command.clone(), credential.clone());
