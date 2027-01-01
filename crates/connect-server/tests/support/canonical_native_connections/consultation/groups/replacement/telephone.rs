@@ -196,6 +196,10 @@ fn with_audio_answer(
 impl PeerSip {
     /// Pick up the ringing phone. Again with the same tag, it repeats its 200.
     async fn answer(&self, tag: &str) {
+        // From here on a CANCEL changes nothing (RFC 3261 section 9.2): an
+        // answered phone doesn't refuse the same INVITE with a 487 as well.
+        self.picked_up
+            .store(true, std::sync::atomic::Ordering::Release);
         let (invite, from) = self
             .ringing
             .lock()
