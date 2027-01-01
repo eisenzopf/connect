@@ -4657,6 +4657,12 @@
       "path": "patches/rvoip/connect-answered-phone-admitted-beside-a-join.patch",
       "sha256": "cbf67ea70880661bd14de0ecd45a6a2d4e4cc4f8aad73a4a949ef06e7c0f2ee3",
       "source": "Dialed phone: the final admission of an answered outbound call is no longer refused as a conflict because somebody else joined, left or changed role since the host read the revision. It is prepared at the current revision and carried at the commit, which still refuses when the joining person's own place changed. With one test."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-received-tone-waits-for-busy-metadata.patch",
+      "sha256": "1909adc1761c2ade5acc8a6ac6476848467f469848b633bb770f681d0bd49b1e",
+      "source": "Keep a managed SIP tone that meets a held metadata lock in its place and seal it once after that exact release, within two seconds of its reception. A tone from before an audience or membership change is still dropped."
     }
   ]
 }
