@@ -18,6 +18,7 @@ pub use initial_telephone::{
 };
 pub(crate) mod consultation_owner;
 pub(crate) mod consultation_source;
+pub(crate) mod waiting_telephone;
 pub use consultation_source::{
     NativeConsultationOrigin, NativeConsultationTarget, RuntimeConsultationJoin,
 };

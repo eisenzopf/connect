@@ -66,11 +66,22 @@ fn endpoint(
 }
 
 pub(super) fn call() -> Call {
+    answered_call(false)
+}
+
+/// With `later`, the AI joins only by an invitation of its own, which the
+/// phone was not called for.
+fn answered_call(later: bool) -> Call {
     let dir = tempfile::tempdir().unwrap();
     let store =
         Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
             .unwrap();
     let offer = json!({"audio":["opus"],"video":["vp8"]});
+    let (invited, accepting): (&[usize], &[usize]) = if later {
+        (&[PHONE, COLLEAGUE], &[COLLEAGUE])
+    } else {
+        (&[PHONE, TAKES, COLLEAGUE], &[TAKES, COLLEAGUE])
+    };
     let mut f = Fixture::provisioned_accepting(
         (dir, store),
         vec!["audio".into(), "video".into()],
@@ -83,8 +94,22 @@ pub(super) fn call() -> Call {
         "voice",
         offer.clone(),
         json!({"audio":["opus"]}),
-        &[2, 3],
+        invited,
+        accepting,
     );
+    if later {
+        let participants = vec![f.pids[TAKES].clone()];
+        let invite = Action::Invite {
+            participants,
+            medium: "voice".into(),
+            intent: "conference".into(),
+            capabilities: offer.clone(),
+        };
+        f.session_control(GIVES, "invite-later", 1, invite).unwrap();
+        let capabilities = json!({"audio":["opus"]});
+        f.session_control(TAKES, "accept-later", 2, Action::Accept { capabilities })
+            .unwrap();
+    }
     for actor in 0..4 {
         let identity = f.store.revalidate(&f.keys[actor]).unwrap().identity_id;
         let mut scope = Scope::collaboration(vec!["*".into()]);
@@ -123,7 +148,7 @@ pub(super) fn call() -> Call {
         by_participant: None,
         expected_revision: None,
         action: Action::Invite {
-            participants: f.pids[1..].to_vec(),
+            participants: invited.iter().map(|&i| f.pids[i].clone()).collect(),
             medium: "voice".into(),
             intent: "conference".into(),
             capabilities: offer,
@@ -371,6 +396,13 @@ impl Call {
         operations.retain(|operation| operation != without);
         self.f.set_operations(key, &operations);
     }
+}
+
+#[test]
+fn somebody_the_phone_was_not_called_for_neither_gets_its_keys_nor_sends_any() {
+    let call = answered_call(true);
+    assert_eq!(call.keys(&call.gives), [true, true], "who called the phone");
+    assert_eq!(call.keys(&call.takes), [false, false], "not invited to it");
 }
 
 #[test]

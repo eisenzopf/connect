@@ -76,6 +76,10 @@ Device moves and browser calls
 - The [stream worker review](../developer/stream-selection-routing.md) found no fresh
   selection producer for `ledger_stream_worker` on a mounted server. Check the listed
   cleanup candidates against retained receipt replay and the shared ICE and Data paths.
+- On that same Store path, a control that Core refuses records its result only if the conversation
+  is free at that moment (`CapturedStreamOutcome::settle`). Running media can keep it busy, and the
+  control then stays unfinished. Data messages wait for a limited time instead. Connections with a
+  Session offer do not use this path. Remove the path, or let it wait the same way.
 - The move refusal code named in the contract as the code sends it.
 - A test of the settled stream revision when a private candidate is revoked; "selection withdrawn"
   at the last step, one test.
@@ -92,6 +96,11 @@ Phones
 - A second phone call after a hang-up, and after a hang-up while answering: a test.
 - "Offered exactly once" after a retried answered invite: an assertion.
 - A private consultation call to a phone: a statement and a test of the refusal, or a stated limit.
+- **Before the carrier release:** hold a phone to which a call was moved while the other two talk in
+  private, and give the call back to it. Today such a consultation is admitted and ends
+  `native-consultation-not-applied` when the consulted person connects; the call is not touched.
+  Design: [moved phone controls](../developer/moved-phone-controls.md#private-consultation-with-a-phone-in-the-call).
+- A server restart while a private consultation waits beside a phone to which a call was moved: a test.
 - The media gap of a move to a phone: one measurement with a bound.
 - A moved phone: a test of its route account expiring during the call; a check of the BYE in the
   removal test and a stated limit for a later joiner's sound to a moved phone.

@@ -364,6 +364,26 @@ async fn with_live_media<F: std::future::Future>(
         }
     }
 }
+/// Read what reached each device during a long silence. The first silent
+/// frame after a talk still fades its last sound out, within a millisecond.
+/// Left unread, that frame would be charged to whoever talks next.
+async fn read_silence(peers: &mut [Peer]) {
+    use rvoip_uctp::substrate::unpack_rtp_datagram;
+    for peer in peers.iter_mut().filter(|p| p.live && p.handle != 0) {
+        let mut loud = 0;
+        let quiet = Duration::from_millis(100);
+        while let Ok(bytes) =
+            tokio::time::timeout(quiet, peer.client.receive_native_media_datagram()).await
+        {
+            let bytes = bytes.unwrap();
+            let packet = unpack_rtp_datagram(&bytes).unwrap();
+            assert_eq!(packet.stream_local_id, peer.handle);
+            let samples = packet.rtp.payload.iter();
+            loud += samples.filter(|b| !matches!(**b, 0xff | 0x7f)).count();
+        }
+        assert!(loud <= 8, "{} heard {loud} samples in a silence", peer.id);
+    }
+}
 async fn begin(
     f: &Fixture,
     peers: &mut [Peer],

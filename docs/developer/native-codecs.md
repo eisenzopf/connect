@@ -32,8 +32,8 @@ replacement of selected RTP streams preserves those unchanged data bindings.
 The HTTP reference names these historical shapes `NativeCodecBinding` and
 `NativeCodecResult`. Completion advances the stream revision and updates
 readiness only for the original still-live generation. Historical completion
-cannot revive a retired slot. The current schema 112 retains this command in
-the native control ledger; old pre-alpha databases are refused.
+cannot revive a retired slot. The native control ledger keeps
+this command; old pre-alpha databases are refused.
 
 Recording retry retains only the captured receipt and Store kernel, with no
 command, readers or physical peer. A public role writer can proceed while

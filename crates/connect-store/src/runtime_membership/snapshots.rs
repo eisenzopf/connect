@@ -113,7 +113,7 @@ impl Index {
             if let Some(before) = seen.sessions.get(id) {
                 return same_source(before, session)
                     .then_some(())
-                    .ok_or_else(unavailable);
+                    .ok_or_else(crate::events::admission::changed);
             }
             if seen.sessions.len() as u64 >= capacity {
                 return Err(load::capacity());
@@ -142,13 +142,15 @@ impl Index {
             EVENT_READ.with(|slot| {
                 if let Some(seen) = slot.borrow_mut().as_mut() {
                     let count = ids.map_or(0, BTreeSet::len);
-                    if seen.index != std::ptr::from_ref(self) as usize
-                        || seen
-                            .snapshot
-                            .as_ref()
-                            .is_some_and(|(room, size)| room != cid || *size != count)
-                    {
+                    if seen.index != std::ptr::from_ref(self) as usize {
                         return Err(unavailable());
+                    }
+                    if seen
+                        .snapshot
+                        .as_ref()
+                        .is_some_and(|(room, size)| room != cid || *size != count)
+                    {
+                        return Err(crate::events::admission::changed());
                     }
                     seen.snapshot.get_or_insert_with(|| (cid.to_owned(), count));
                 }
@@ -192,7 +194,7 @@ impl Index {
             }
             // A header and its roster must come from one topology revision.
             if expected.is_some_and(|header| header != &live.view.session) {
-                return Err(unavailable());
+                return Err(crate::events::admission::changed());
             }
             let mut entries = Vec::new();
             for (pid, member) in &live.original {
@@ -385,7 +387,7 @@ impl Index {
 #[track_caller]
 fn unavailable() -> Error {
     crate::events::admission::refused("roster changing");
-    Error::new("authority-busy", "Session roster is changing")
+    Error::new("authority-busy", crate::events::admission::ROSTER)
 }
 
 impl Index {

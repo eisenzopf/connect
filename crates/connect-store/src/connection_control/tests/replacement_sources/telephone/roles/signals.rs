@@ -378,3 +378,5 @@ fn a_listener_after_a_handoff_gets_the_keys_of_a_moved_phone_and_sends_none() {
     assert_eq!(exchange(&p, &phone, &p.sources[gives]), [false, true]);
     assert_eq!(exchange(&p, &phone, &p.sources[takes]), [true, true]);
 }
+
+mod waiting;

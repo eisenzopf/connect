@@ -4,6 +4,8 @@ use super::*;
 use connect_client::canonical::CanonicalHttpClient;
 use connect_protocol::connection_control::OfferIntent;
 
+#[path = "telephone_consult_moved_phone.rs"]
+mod consult_moved_phone;
 #[path = "telephone_moved_identity.rs"]
 mod moved_identity;
 #[path = "telephone_moved_recovery.rs"]
@@ -185,15 +187,16 @@ async fn tone(host: &Host, call: &mut Call, id: &str) -> Result<(), String> {
     }
 }
 
-/// The remote party consults the third person while `held` waits. Ok once the
-/// consultation has opened.
-async fn consult(
+/// The remote party asks for a consultation with the third person while `held`
+/// waits, and that person connects for it. Returns the asker's client and the
+/// stream of the private connection.
+async fn consulted_connects(
     host: &Host,
-    call: &mut Call,
+    (cid, asker, reader): (&str, &str, &CanonicalClientConfig),
     person: &mut Consulted,
     held: &str,
     id: &str,
-) -> Result<(), String> {
+) -> Result<(CanonicalHttpClient, u16), String> {
     let store = host.server().store.clone();
     let key = host.issue(
         &host.peer.identity_id,
@@ -205,13 +208,13 @@ async fn consult(
     let command = TransitionCommand {
         payload_extensions: Default::default(),
         operation_id: id.into(),
-        conversation_id: call.cid.clone(),
+        conversation_id: cid.to_owned(),
         session_id: SESSION.into(),
         connection_id: Some(REMOTE.into()),
-        expected_revision: topology_revision(&call.remote_config, &call.cid).await,
+        expected_revision: topology_revision(reader, cid).await,
         intent: TransitionIntent::Consult {
             retained_connid: held.into(),
-            private_participants: vec![call.remote_participant.clone(), person.participant.clone()],
+            private_participants: vec![asker.to_owned(), person.participant.clone()],
             hold_treatment: HoldTreatment::Silence,
         },
     };
@@ -233,7 +236,7 @@ async fn consult(
             &origin,
             OfferIntent {
                 operation_id: offer_id.clone(),
-                conversation_id: call.cid.clone(),
+                conversation_id: cid.to_owned(),
                 session_id: SESSION.into(),
                 connection_id: CONSULTED.into(),
                 by_participant: None,
@@ -244,7 +247,7 @@ async fn consult(
         )
         .map_err(|error| refused("private leg", error))?;
     let scope = CommandScope {
-        conversation_id: Some(call.cid.clone()),
+        conversation_id: Some(cid.to_owned()),
         session_id: Some(SESSION.into()),
         connection_id: Some(CONSULTED.into()),
         operation_id: Some(offer_id.clone()),
@@ -273,10 +276,28 @@ async fn consult(
         .answer_connection_offer(&callback, serde_json::from_value(reply).unwrap(), &scope)
         .await
         .map_err(failed("parameter answer"))?;
-    wait_completed(host, &person.config.credential, &call.cid, &offer_id).await;
+    wait_completed(host, &person.config.credential, cid, &offer_id).await;
     http.transition(command.clone())
         .await
         .map_err(failed("replay"))?;
+    Ok((http, handle))
+}
+
+/// The remote party consults the third person while `held` waits. Ok once the
+/// consultation has opened.
+async fn consult(
+    host: &Host,
+    call: &mut Call,
+    person: &mut Consulted,
+    held: &str,
+    id: &str,
+) -> Result<(), String> {
+    let asking = (
+        call.cid.as_str(),
+        call.remote_participant.as_str(),
+        &call.remote_config,
+    );
+    let (mut http, handle) = consulted_connects(host, asking, person, held, id).await?;
     // The consultation opens once both people have been heard.
     let mut voice = PrivateVoice::new(&person.client, handle);
     let until = Instant::now() + Duration::from_secs(20);
@@ -690,6 +711,39 @@ async fn tones_reach_the_phone_after_the_call_moved_to_it() {
     m.finish().await;
 }
 
+/// The person who stays may have chosen to hear the owner, whatever device they
+/// use, instead of one named stream. That choice goes along to the phone: the
+/// move completes, both hear each other, and the device from before is silent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn whoever_chose_to_hear_the_person_hears_them_on_the_phone_they_move_to() {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(true).await).await;
+    let mut call = establish_call(&host).await;
+    let (reader, _) = host.device(&host.owner.identity_id, "choice-reader", &[]);
+    let revision = listening_revision(&reader, &call.cid, REMOTE).await;
+    subscribe_to(
+        &mut call.remote.client,
+        &call.cid,
+        REMOTE,
+        "remote-chooses-the-owner",
+        revision,
+        &json!([{"from_participant":call.owner_participant,"kinds":["audio"]}]),
+        &pcmu_capabilities(),
+    )
+    .await;
+    both_heard(&mut call.old, &mut call.remote, "before the move").await;
+
+    let (_transfer, _) = transfer_to_phone(&host, &call, &route, "chosen-to-phone").await;
+    assert_eq!(route.phone.calls(), 1);
+    assert!(phone_hears(&mut call.remote, &route.phone).await > 30);
+    drain(&mut call.remote).await;
+    assert!(hears_phone(&route.phone, &mut call.remote).await > 30);
+    drain(&mut call.remote).await;
+    assert!(!hears(&mut call.old, &mut call.remote).await, "old device");
+    close(call).await;
+    host.finish().await;
+}
+
 /// Beside a phone that somebody moved to, the other person cannot change
 /// device. They are told no more than for a line that does not exist.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1099,7 +1153,7 @@ async fn a_moved_phone_without_send_permission_cannot_publish_a_tone() {
 /// The other person can also consult someone while the phone waits, and the
 /// owner can take the call back onto a device.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "contract: a moved phone waits during a private consultation and gives the call back; today forbidden and forbidden"]
+#[ignore = "contract: a moved phone waits during a private consultation and gives the call back; today native-consultation-not-applied and forbidden"]
 async fn a_private_consultation_and_taking_the_call_back_work_after_it_moved_to_a_phone() {
     let mut results = Vec::new();
     for case in ["consultation", "taking back"] {

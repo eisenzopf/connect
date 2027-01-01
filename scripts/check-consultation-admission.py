@@ -20,6 +20,11 @@ REGION = "Session.consultation"
 DIRECT = "ORCH-CONSULT/session.consult"
 DURABLE = "ORCH-CONSULT/session.consult-durable"
 RESERVED = "ORCH-CONSULT/consult.reserved"
+CANCELLED = "ORCH-CONSULT/cancel-reserving"
+WITHDRAWN = "ORCH-CONSULT/withdrawn-reserving"
+# The server orders the other command by the conversation's write lock, so
+# these two rules are exercised in the library only.
+LIBRARY = {"YAML-067": DIRECT, "YAML-187": CANCELLED, "YAML-193": WITHDRAWN}
 GUARDS = ["currentAuthority", "currentRevision", "privateScope", "finiteCapacity"]
 PREPARE = "adapter.preparePrivateLeg"
 RULES = {
@@ -44,6 +49,21 @@ SITES = {
     # The Store standing.rs use is inside #[cfg(test)].
     "store/src/transitions/private_execution/standing.rs": "4de43fdd8ada386c5370d3acd992ad6276ba50446ed9255cacd4dc6d78644779",
 }
+# Every place where the service tells a live Session that somebody's rights
+# changed. A new one needs the answer to one question: which lock keeps it out
+# while a consultation is being saved? None of these counts a test.
+TELLS = re.compile(r"\.(revoke_membership|fence_membership|finish_membership|withdraw)\(")
+JOURNAL = "service/src/session_runtime/membership_journal"
+TOLD = {
+    "service/src/canonical_media/owner_program/credential.rs": 1,
+    "service/src/canonical_media/owner_program/pair.rs": 1,
+    "service/src/canonical_native_dtmf.rs": 1,
+    JOURNAL + ".rs": 8,
+    # With a space for "_": the runner takes a bare name that is also a test program's for that program.
+    **{f"{JOURNAL}/{name.replace(' ', '_')}.rs": count for name, count in {
+        "consultation": 1, "host": 1, "races": 4, "receipt": 2, "recovery": 3, "replacement": 1,
+        "routed call": 1, "topology": 5, "withdrawal": 5}.items()},
+}
 TOKEN = re.compile(rb"\b(?:begin_consultation|SessionConsultDurable|SessionConsult)\b")
 RUNTIME = "2aa20eb2d7135c4d677cada100e082472986cfef"
 LOG_SHA = "fb597db1b7f2a8752f8016550cc21ab4a80409706ec4f5000554c72385f79ee4"
@@ -57,7 +77,25 @@ def read_json(path):
     return json.loads((ROOT / path).read_text(), object_pairs_hook=checker["unique"])
 
 
-def check_rules(transitions, retired, index):
+def library_only(root=ROOT):
+    """The commit whose reviewed run lets the library rules leave Open, or None.
+
+    The signed service always asks for the saved form, so only a direct user of
+    the Rust library reaches YAML-067. The conversation's write lock orders a
+    cancel (YAML-187) and a lost right (YAML-193) before or after the whole
+    save. That is said once a complete reviewed run on the present sources,
+    with the tests of that order in it, never observed one of these rules, and
+    only while the reviewed callers and locks are the only ones.
+    """
+    proof = read_json("docs/developer/connect-consultation-server-proof.json")
+    if "renewed" not in proof:
+        return None
+    check_sources(root)
+    check_server(proof, proof["renewed"]["rows"])
+    return proof["renewed"]["linux"]["commit"]
+
+
+def check_rules(transitions, retired, index, direct="Open"):
     active = [r for r in transitions if r["id"] not in retired]
     for code, (key, trigger, state, guards, target, effect) in RULES.items():
         candidates = [r for r in active if r["on"] == trigger and state in r["from"].get(REGION, [])]
@@ -73,10 +111,14 @@ def check_rules(transitions, retired, index):
         row = matches[0]
         links = json.loads(row["relationships"], object_pairs_hook=checker["unique"])
         require(row["code"] == code and row["original"] == key and row["title"] == trigger
-                and row["status"] == ("Open" if key == DIRECT else "Scope")
+                and row["status"] == (direct if key == DIRECT else "Scope")
                 and links["Transaction scope"] == ["TX-010"] and links["Proof"] == ["COS-T02"]
                 and "SDK-011" in links["SDK scope"]
                 and (key == RESERVED or links["UCTP scope"] == ["WIRE-058"]), code + ": review index")
+    for code, key in LIBRARY.items():
+        require(sum(r["id"] == key for r in active) == 1, code + ": absent rule")
+        require([r["status"] for r in index if r["code"] == code or r["original"] == key] == [direct],
+                code + ": review index")
     return {r["id"] for r in active if REGION in {*r["from"], *r["assign"]}}
 
 
@@ -96,6 +138,30 @@ def check_dispatch(root):
             and "let done = new.run(State::default(), event, guards)?;" in runtime
             and "Report::Reserved => self.run(plain, Event::ConsultReserved, applied(true))," in runtime,
             "Review Rust dispatch and reservation witness")
+    # A consultation holds the conversation from before its checks until the
+    # Session was told. So does a change of rights, in its own writer job.
+    admission = source("store/src/transitions/admission.rs")
+    require("vec![AuthorityScope::identity(owner, AuthorityMode::Write)?]; if let Some(cid) = cid { "
+            "result.push(AuthorityScope::conversation(cid, AuthorityMode::Write)?);" in admission
+            and "scopes(owner, Some(&request.conversation_id)) }" in admission,
+            "Review the locks of a consultation admission")
+    require("controls.publish(self.update); drop(controls); if let Some(session) = &self.session { session.kept(); } "
+            "Ok(())" in source("store/src/runtime_membership/topology/attempts/control.rs"),
+            "Review when the Session hears of a saved consultation")
+    require("self.hold_session_mode(cid, wait, &[], AuthorityMode::Write)" in source("store/src/session_admission.rs"),
+            "Review the locks of a Session command")
+    require("tx.guard_session_commit(move || { let authorized = current();" in source(
+                "service/src/session_runtime/membership_journal/receipt.rs")
+            and "for job in ready { if let Some(ticket) = job.issuance { ticket.store(true, Ordering::Release); } "
+                "let cost = if lone { begin_cost + job.cost + commit_cost } else { job.cost }; "
+                "(job.reply)(Ok((cost, group)));" in source("durable/src/worker_commit.rs"),
+            "Review how long a saved change keeps its locks")
+    service = root / "crates/connect-service/src"
+    told = {"service/src/" + path.relative_to(service).as_posix(): count for path in service.rglob("*.rs")
+            if "test" not in path.stem and "tests" not in path.parts
+            and (count := len(TELLS.findall(path.read_text())))}
+    changed = sorted(p for p in told.keys() | TOLD.keys() if told.get(p) != TOLD.get(p))
+    require(not changed, "Review which lock orders this loss of a right: " + ", ".join(changed))
 
 
 def check_sources(root):
@@ -129,10 +195,12 @@ def check_runtime(data):
 
 
 def check_server(proof, rows):
-    require(DIRECT not in rows and {DURABLE, RESERVED} <= rows.keys(), "Review server attribution")
+    require(not rows.keys() & set(LIBRARY.values()) and {DURABLE, RESERVED} <= rows.keys(), "Review server attribution")
     receipts = [proof, proof["supplement"], *proof["additional"], proof["linked"], proof["settled"], proof["revoked"]]
-    require(all(DIRECT not in run["decision_lines"] for r in receipts for run in r["linux"]["runs"]),
-            "Direct consultation observed on server, review applicability")
+    if "renewed" in proof:
+        receipts.append(proof["renewed"])
+    require(not any(run["decision_lines"].keys() & set(LIBRARY.values()) for r in receipts for run in r["linux"]["runs"]),
+            "Library rule observed on server, review applicability")
     run, = proof["settled"]["linux"]["runs"]
     lines = run["decision_lines"]
     require(lines[DURABLE] == [9] and lines[RESERVED] == [10] and lines["ORCH-CONSULT/consult.prepared"] == [12],
@@ -150,8 +218,10 @@ def audit(runtime_log=None, server_log_dir=None):
     superseded = read_json("orchestration/superseded-v2-rows.json")
     retired = set(superseded["history_only"]) | {r["id"] for r in superseded["rows"]}
     csv.field_size_limit(32 * 1024 * 1024)
+    commit = library_only()
     with (ROOT / "docs/developer/connect-top-down-validation.csv").open(newline="") as f:
-        live = check_rules(read_json("orchestration/connect.yaml")["transitions"], retired, list(csv.DictReader(f)))
+        live = check_rules(read_json("orchestration/connect.yaml")["transitions"], retired, list(csv.DictReader(f)),
+                           "Boundary" if commit else "Open")
     proof = read_json("docs/developer/connect-consultation-server-proof.json")
     if runtime_log is not None:
         check_runtime(runtime_log.read_bytes())
@@ -159,7 +229,8 @@ def audit(runtime_log=None, server_log_dir=None):
                 "Expected the signed pending-move capture")
     rows, _ = checker["verify"](proof, live, server_log_dir)
     check_server(proof, rows)
-    print("TX-010: signed admission uses YAML-181 then YAML-182. YAML-067 remains Open for server proof.")
+    print("TX-010: signed admission uses YAML-181 then YAML-182. "
+          + ", ".join(LIBRARY) + (" are library only." if commit else " remain Open."))
     if runtime_log is not None:
         print("Verified historical captures: two Rust library selectors at", RUNTIME,
               "and signed pending move at", proof["settled"]["linux"]["commit"])

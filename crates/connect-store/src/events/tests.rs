@@ -2646,7 +2646,15 @@ fn suspended_topology_refuses_snapshot_and_events_after_one_admission() {
     assert_eq!(refusal.code, "authority-busy");
     // No generation was captured. A standing suspension alone is not a
     // change across a page and does not authorize an immediate new plan.
-    assert_eq!(crate::ReadRefusal::of(&refusal), None);
+    // A reader waits until the writer has settled and the owner published.
+    assert_eq!(
+        crate::ReadRefusal::of(&refusal),
+        Some(crate::ReadRefusal::RosterChanging)
+    );
+    use std::future::Future;
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    let mut settles = std::pin::pin!(f.store.rosters_settle(&f.cid));
+    assert!(settles.as_mut().poll(&mut cx).is_pending());
 
     // Keep the same ticket suspended. Count real actor lookups, independent
     // of wall-clock speed, and require the original refusal, not a timeout.
@@ -2680,10 +2688,12 @@ fn suspended_topology_refuses_snapshot_and_events_after_one_admission() {
     assert!(f.store.events.snapshots.lock().unwrap().is_empty());
 
     // After settlement and publication, a new request can see the roster.
+    assert!(settles.as_mut().poll(&mut cx).is_pending());
     sessions.settle(&f.store.connection().unwrap(), pending, true);
     f.store
         .publish_runtime_roster(event_roster(&f, "blocked"))
         .unwrap();
+    assert_eq!(settles.as_mut().poll(&mut cx), std::task::Poll::Ready(true));
     assert!(f
         .snapshot(1, 100)
         .items

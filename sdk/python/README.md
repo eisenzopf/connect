@@ -10,7 +10,8 @@ protocol versions. Explicit HTTP clients use their configured endpoint directly.
 
 Install the candidate wheel with `python -m pip install --no-index ./rudeless_connect-0.1.1-py3-none-any.whl`.
 Use the SDK examples and documentation shipped alongside the matching candidate.
-Candidate packaging and complete platform qualification are still in progress.
+This page records no test result. Published versions, checksums and known limits
+are on the [releases page](https://github.com/eisenzopf/connect/releases).
 
 The Python participant client sends one bounded wait to its Rust helper for
 each quiet event or invitation read. Operation waits and reader waits share
