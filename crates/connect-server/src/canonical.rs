@@ -1102,6 +1102,7 @@ impl Drop for RunningCanonicalServer {
         }
         self.endpoint
             .close(0u32.into(), b"canonical server dropped");
+        self.datagram_io.finish_closing((*self.endpoint).clone());
         if let Some(task) = &self.intake {
             task.abort();
         }
