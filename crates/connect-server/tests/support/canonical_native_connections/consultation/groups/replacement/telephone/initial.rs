@@ -354,8 +354,8 @@ async fn configured_initial_at(
                 .unwrap()
                 .local_addr()
                 .unwrap(),
-            media_port_start: 20200,
-            media_port_end: 20263,
+            media_port_start: media_ports(2).0,
+            media_port_end: media_ports(2).1,
             outbound: None,
             routes: vec![],
             initial: vec![policy],
