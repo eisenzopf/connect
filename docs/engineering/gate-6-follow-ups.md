@@ -315,6 +315,11 @@ Store unit tests ported off the old device-move set-up (28 December)
 - Load: a read's hold on the authority grew from 9 to 42 ms with three scenes on four cores. A
   number to watch in the load test.
 - rvoip-sip: a double hang-up in the unstable phone transfer test.
+- rvoip-sip-dialog: a phone that rings and answers in the same instant makes the INVITE transaction
+  forget that it was answered: handling the 180 clears the Accepted request of the 200
+  (`AtomicTransactionState::set` in `transaction/state.rs`; RFC 6026 section 7.2). A 487 that wrongly
+  follows the 200 is then acknowledged, and the dial ends as refused. By reading, repeated answers
+  still wait for the record. Test first: both responses in the queue before the runner takes either.
 - Two Store tests of a refusal plan that fail without being linked to a contract row; the reviews
   differ on whether they show a product fault.
 - Three Store tests that fail only under load, by a ruling a fault of the tests; three outdated
