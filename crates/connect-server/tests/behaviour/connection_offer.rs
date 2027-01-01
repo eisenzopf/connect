@@ -1118,7 +1118,8 @@ async fn signed_idle_deadline_closes_only_the_due_conversation() {
 
 /// A selection that names a connection the Session does not hold, and one
 /// that reuses the operation name of the connection's own offer, are both
-/// refused. Neither leaves a journal fact or lets any sound through.
+/// refused. Only the offer's own caller, on that very connection, is told
+/// that the name is in use. None leaves a journal fact or lets sound through.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_selection_for_an_unknown_connection_or_under_a_reused_name_is_refused() {
     let mut r = room(guest_scope(), vec![]).await;
@@ -1152,12 +1153,18 @@ async fn a_selection_for_an_unknown_connection_or_under_a_reused_name_is_refused
     assert_eq!((before.0, before.1), (0, 0), "{before:?}");
     assert!(before.2 >= 1, "the offer's own fact is saved: {before:?}");
 
-    for (connection, operation) in [
-        ("no-such-conn", "unknown-select"),
-        ("host-conn", "host-offer"),
+    for (guest_asks, connection, operation) in [
+        (false, "no-such-conn", "unknown-select"),
+        (false, "no-such-conn", "host-offer"),
+        (true, "host-conn", "host-offer"),
+        (false, "host-conn", "host-offer"),
     ] {
-        let request = r
-            .host
+        let caller = if guest_asks {
+            &mut r.guest
+        } else {
+            &mut r.host
+        };
+        let request = caller
             .send_value(
                 "stream.subscribe",
                 json!({"subscriptions":[{"strm_id":"guest-voice"}]}),
@@ -1171,7 +1178,7 @@ async fn a_selection_for_an_unknown_connection_or_under_a_reused_name_is_refused
             )
             .await
             .unwrap();
-        let reply = next_control(&mut r.host).await;
+        let reply = next_control(caller).await;
         assert_eq!(
             reply.kind(),
             "error",
@@ -1179,14 +1186,17 @@ async fn a_selection_for_an_unknown_connection_or_under_a_reused_name_is_refused
             reply.original()
         );
         assert_eq!(reply.original()["in_reply_to"], request);
-        if connection == "no-such-conn" {
-            let problem = &reply.original()["payload"];
-            assert_eq!(
-                (&problem["code"], &problem["category"], &problem["reason"]),
-                (&json!(403), &json!("auth"), &json!("forbidden")),
-                "{connection} {operation}: {problem}"
-            );
-        }
+        let problem = &reply.original()["payload"];
+        let told = if connection == "host-conn" && !guest_asks {
+            (409, "conflict", "operation_conflict")
+        } else {
+            (403, "auth", "forbidden")
+        };
+        assert_eq!(
+            (&problem["code"], &problem["category"], &problem["reason"]),
+            (&json!(told.0), &json!(told.1), &json!(told.2)),
+            "{connection} {operation}: {problem}"
+        );
         assert_eq!(
             selections(&r.f),
             before,

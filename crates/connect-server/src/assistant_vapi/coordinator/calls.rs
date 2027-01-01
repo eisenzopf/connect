@@ -33,9 +33,28 @@ fn audible_now(group: Vec<String>, connected: impl Fn(&str) -> bool) -> (Vec<Str
     group.into_iter().partition(|member| connected(member))
 }
 
+/// Count the quiet people who are on a phone this peer never listened to.
+fn on_a_phone_unheard(quiet: &[String], listening: &[String], phones: &[String]) -> usize {
+    quiet
+        .iter()
+        .filter(|member| phones.contains(member) && !listening.contains(member))
+        .count()
+}
+
 #[cfg(test)]
 mod audible_tests {
-    use super::audible_now;
+    use super::{audible_now, on_a_phone_unheard};
+
+    #[test]
+    fn only_a_phone_that_was_never_listened_to_is_reported() {
+        let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        // "anna" is still connecting, "ben" moved before the assistant came,
+        // "cleo" moved during its call, "outsider" is not in its group.
+        let quiet = names(&["anna", "ben", "cleo"]);
+        let phones = names(&["ben", "cleo", "outsider"]);
+        assert_eq!(on_a_phone_unheard(&quiet, &names(&["cleo"]), &phones), 1);
+        assert_eq!(on_a_phone_unheard(&quiet, &[], &[]), 0);
+    }
 
     #[test]
     fn only_members_of_the_group_are_listened_to() {
@@ -329,6 +348,16 @@ impl Assistant {
         }
     }
 
+    /// How many of those without a connection of their own are in the call
+    /// all the same, on a phone that a move put there. Somebody this peer
+    /// listened to before they moved took its sound along to their phone. An
+    /// unreadable answer claims nothing: only the report depends on it.
+    fn unheard(&self, quiet: &[String], listening: &[String]) -> usize {
+        self.service
+            .participants_on_moved_telephones(&self.conversation, &self.session)
+            .map_or(0, |phones| on_a_phone_unheard(quiet, listening, &phones))
+    }
+
     /// Completes when somebody this call cannot hear has a connection.
     async fn audible(&self, quiet: Option<Quiet>) {
         let Some(Quiet {
@@ -416,7 +445,17 @@ impl Assistant {
                 };
                 if let Some(Ok(())) = context {
                     ready = true;
-                    self.state.send_replace(AssistantVapiStatus::ContextReady);
+                    let unheard = quiet
+                        .as_ref()
+                        .map_or(0, |quiet| self.unheard(&quiet.participants, listening));
+                    self.state.send_replace(if unheard == 0 {
+                        AssistantVapiStatus::ContextReady
+                    } else {
+                        stop_report::hears_partly(&self.conversation, &self.session, unheard);
+                        AssistantVapiStatus::HearsPartly {
+                            problem: stop_report::UNHEARD.into(),
+                        }
+                    });
                     // watch::wait_for tests the current state before awaiting a change.
                     // A stop preceding our first poll is therefore never lost.
                     let ended =

@@ -215,6 +215,10 @@ impl Directory {
     pub fn tenant_name(&self) -> String {
         self.tenant_label.clone()
     }
+    /// Whether the membership this was read from still stands.
+    fn provisioned(&self) -> bool {
+        self.provisioning.as_ref().is_none_or(|p| p.current())
+    }
     pub fn revision(&self) -> u64 {
         self.conversation_revision
     }

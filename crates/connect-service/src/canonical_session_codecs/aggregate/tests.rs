@@ -77,6 +77,26 @@ fn two_targets_preserve_refusal_and_lost_answer_without_exposing_a_completed_res
     assert!(state.record(&plan).is_err());
 }
 
+/// A real Session key is a hash, far above what canonical JSON can write.
+#[test]
+fn a_plan_read_from_the_journal_takes_its_session_key_from_the_row() {
+    let exact = 4_590_475_848_727_305_666;
+    let mut plan = plan();
+    plan.subject = exact;
+    let body = canonical(&plan).unwrap();
+    let saved: Plan = serde_json::from_slice(&body).unwrap();
+    assert_ne!(saved.subject, exact);
+    let mut row = plan.admission().unwrap();
+    row.session_k = Some(exact);
+    assert_eq!(saved.clone().read_from(&row), Some(plan));
+    // The saved text stays the same. A key with another text is refused.
+    assert_eq!(canonical(&saved).unwrap(), body);
+    row.session_k = Some(exact + 4096);
+    assert_eq!(saved.clone().read_from(&row), None);
+    row.session_k = None;
+    assert_eq!(saved.read_from(&row), None);
+}
+
 #[test]
 fn crossed_batch_reference_and_repeated_targets_fail_closed() {
     let mut plan = plan();

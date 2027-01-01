@@ -51,6 +51,17 @@ pub(crate) struct Host {
     /// A test holds back the renewal, so that only a request can publish.
     #[cfg(test)]
     renewal: tokio::sync::Mutex<()>,
+    /// A test lets every read of a member list fail, lets a renewal give up
+    /// sooner, and counts the attempts after that.
+    #[cfg(test)]
+    unread: std::sync::atomic::AtomicBool,
+    /// Or lets an activation fail after it withdrew people.
+    #[cfg(test)]
+    unwatched: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    limit: Mutex<Option<std::time::Duration>>,
+    #[cfg(test)]
+    owed: std::sync::atomic::AtomicUsize,
 }
 
 /// The named fault point after an end's private attempt is committed.
@@ -866,6 +877,13 @@ impl Writer {
             }
         }
         self.delivery.rebind(&directory).map_err(refused)?;
+        // At once, for what a Session could not save under the former directory:
+        // a later step can fail, and nobody would look again.
+        self.delivery.signal_all(&directory);
+        #[cfg(test)]
+        if self.host.unwatched.load(MemoryOrder::Acquire) {
+            return Err(Error::storage());
+        }
         // An activation that failed before this leaves nobody watching.
         runtime.media.store.watch_runtime_rosters(&input)?;
         *room = Some(Activated {
@@ -889,6 +907,7 @@ impl Writer {
                 if let Err(error) = server.abandon_membership(&input).await {
                     tracing::warn!(target:"connect_service::membership",code=%error.code,"Retired Session rosters keep their readers waiting");
                 }
+                server.owe_membership(&input).await;
             }
         });
     }
@@ -1078,11 +1097,20 @@ impl Server {
         #[cfg(test)]
         let _turn = self.membership_writer()?.host.renewal.lock().await;
         let until = tokio::time::Instant::now() + RENEWAL_LIMIT;
+        #[cfg(test)]
+        let until = match *self
+            .membership_writer()?
+            .host
+            .limit
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+        {
+            Some(limit) => tokio::time::Instant::now() + limit,
+            None => until,
+        };
         loop {
             let provision = answered(&self.media.store, &self.stop, until, || {
-                let store = self.media.store.clone();
-                let cid = conversation.to_owned();
-                store_call(move || store.runtime_session_directory(&cid))
+                self.provision_in_scope(conversation)
             })
             .await?;
             match self
@@ -1109,6 +1137,82 @@ impl Server {
             return Ok(());
         }
         self.media.store.abandon_runtime_rosters(last)
+    }
+
+    /// The renewal gave up and its readers were refused. The Sessions still owe
+    /// their records: who left, and the end of a call that everybody left.
+    /// Nobody in such a call would ask again. The next commit does, whatever it
+    /// is, or, when a lock was in the way, its release. There is no timer. An
+    /// attempt that withdrew people and then failed is followed by one more at
+    /// most, which finds nobody left to withdraw and so commits nothing.
+    async fn owe_membership(self: &Arc<Self>, last: &Provisioning) {
+        let mut commits = self.media.commits();
+        let mut locks = crate::canonical_consultation::MovementWait::new(&self.media.store);
+        loop {
+            commits.arm();
+            let armed = locks.arm();
+            if self.stop.is_cancelled() {
+                return;
+            }
+            // In this attempt's own release scope, so that what it lets go of
+            // itself does not bring the next one.
+            let error = match locks.turn(self.publish_owed(last)).await {
+                Ok(()) => return,
+                Err(error) => error,
+            };
+            // A lock that somebody holds is let go again. Whatever else refused
+            // it can pass too, but only a commit brings that try: the locks that
+            // another owed list lets go of must not, or the two would wake each
+            // other without end.
+            let held = armed.is_ok() && error.code == "authority-busy";
+            tokio::select! { biased;
+                _ = self.stop.cancelled() => return,
+                _ = commits.committed() => {}
+                _ = locks.changed(true), if held => {}
+            }
+        }
+    }
+
+    async fn publish_owed(self: &Arc<Self>, last: &Provisioning) -> ApiResult<()> {
+        let cid = &last.conversation;
+        let writer = self.membership_writer()?;
+        let settled = writer
+            .host
+            .room(cid)?
+            .lock()
+            .await
+            .as_ref()
+            .is_none_or(|active| {
+                // A newer activation watches the conversation itself.
+                active.provision.generation != last.generation
+                    // Only a restart can tell what was saved.
+                    || active
+                        .directory
+                        .propagation_failed
+                        .load(MemoryOrder::Acquire)
+            });
+        if settled {
+            return Ok(());
+        }
+        #[cfg(test)]
+        writer.host.owed.fetch_add(1, MemoryOrder::AcqRel);
+        let provision = self.provision_in_scope(cid).await?;
+        writer.activate(self, provision).await.map(drop)
+    }
+
+    async fn provision_in_scope(&self, conversation: &str) -> ApiResult<Provisioning> {
+        #[cfg(test)]
+        if self
+            .membership_writer()?
+            .host
+            .unread
+            .load(MemoryOrder::Acquire)
+        {
+            return Err(Error::storage());
+        }
+        let store = self.media.store.clone();
+        let cid = conversation.to_owned();
+        store_call(move || store.runtime_session_directory(&cid)).await
     }
 
     pub(crate) async fn activate_memberships(self: &Arc<Self>) -> ApiResult<()> {
@@ -1243,6 +1347,24 @@ impl crate::Service {
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
         writer.host.end_rows.set(sender).ok()?;
         Some(receiver)
+    }
+
+    /// The next withdrawal of a person from a Session fails at its commit.
+    #[cfg(feature = "fault-injection")]
+    pub fn fail_next_withdrawal_for_test(&self) -> Option<()> {
+        let writer = self
+            .canonical_runtime
+            .get()?
+            .session_owner
+            .get()?
+            .membership
+            .get()?;
+        writer.journal.fault_fail_next_commit(|facts| {
+            facts.iter().any(|fact| {
+                serde_json::from_slice::<super::withdrawal::Withdrawal>(&fact.body).is_ok()
+            })
+        });
+        Some(())
     }
 
     /// Stop the journal's thread once, between the COMMIT of the Session

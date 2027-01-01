@@ -420,6 +420,13 @@ impl Runtime {
         let prepared = 'prepared: {
             let caller = a.invocation_cancellation();
             let stops = [&self.stop, &caller];
+            #[cfg(feature = "test-support")]
+            {
+                let gate = self.tone_gate.lock().unwrap().clone();
+                if let Some(gate) = gate {
+                    gate.reading().await;
+                }
+            }
             let capture = async {
                 let listeners = self
                     .dtmf_listeners

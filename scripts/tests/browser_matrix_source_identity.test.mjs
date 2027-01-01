@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {matrixAudioProfile} from '../lib/browser_matrix_sources.mjs';
+import {matrixAudioLevels,matrixAudioPeak,matrixAudioProfile} from '../lib/browser_matrix_sources.mjs';
 import {pcmIdentity} from '../lib/browser_matrix_observation.mjs';
 import {AudioEnvelope} from '../video/audio_envelope.mjs';
 const tones=[440,660,880,1100];
@@ -26,6 +26,11 @@ test('the ramp of a level change keeps a source block far above the identity rul
  }
  // A hard step leaves 16 of the 8 that the rule asks for, before any codec.
  assert.ok(sweep(matrixAudioProfile.highPeak).minimumRatio<17);assert.ok(minimumRatio>40,String(minimumRatio));
+});
+test('the codec control and the programme use one and the same level change',()=>{
+ const {lowPeak,highPeak}=matrixAudioProfile,near=(a,b)=>assert.ok(Math.abs(a-b)<1e-9,a+' '+b);
+ for(const [seconds,peak]of[[-1,lowPeak],[-.0025,lowPeak],[0,(lowPeak+highPeak)/2],[.0025,highPeak],[.05,highPeak],[.1,(lowPeak+highPeak)/2],[.1025,lowPeak],[1,lowPeak]])near(matrixAudioPeak(seconds),peak);
+ for(const {from,to,startSeconds,endSeconds}of matrixAudioLevels(0)){near(matrixAudioPeak(startSeconds),from);near(matrixAudioPeak(endSeconds),to);}
 });
 test('source envelope keeps both existing RMS decisions and fixed100ms high interval',()=>{
  const envelope=new AudioEnvelope();for(let i=0;i<40;i++){const at=i*.02;envelope.sample(at,(at>=.3&&at<.4?matrixAudioProfile.highPeak:matrixAudioProfile.lowPeak)/Math.sqrt(2));}

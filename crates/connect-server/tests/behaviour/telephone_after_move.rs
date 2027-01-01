@@ -750,6 +750,295 @@ async fn whoever_chose_to_hear_the_person_hears_them_on_the_phone_they_move_to()
     host.finish().await;
 }
 
+/// The name of the voice that the finished move gave to the phone.
+async fn phone_voice(transfer: &mut Transfer) -> String {
+    let done = poll_status(&mut transfer.controller, &transfer.command).await;
+    done.result.as_ref().unwrap()["readiness"]["streams"][0]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// Ask for sound that must not be given. Returns the error code, whether the
+/// command was refused at once or its saved operation failed.
+async fn refused_sound(
+    client: &mut CanonicalClient,
+    cid: &str,
+    connection: &str,
+    operation: &str,
+    revision: u64,
+    subscriptions: Value,
+) -> String {
+    let scope = CommandScope {
+        conversation_id: Some(cid.into()),
+        session_id: Some(SESSION.into()),
+        connection_id: Some(connection.into()),
+        operation_id: Some(operation.into()),
+        expected_revision: Some(revision),
+    };
+    let read = CommandScope {
+        operation_id: None,
+        expected_revision: None,
+        ..scope.clone()
+    };
+    let mut request = client
+        .send_value(
+            "stream.subscribe",
+            json!({"subscriptions":subscriptions}),
+            scope,
+        )
+        .await
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(8);
+    loop {
+        let mut code = None;
+        let mut last = Value::Null;
+        loop {
+            let frame = receive_control(client)
+                .await
+                .unwrap_or_else(|e| panic!("{operation}: {e:?}"));
+            let payload = &frame.original()["payload"];
+            assert_ne!(frame.kind(), "connection.offer", "{operation}: {payload}");
+            assert_ne!(payload["state"], "completed", "{operation}: {payload}");
+            code = code.or_else(|| {
+                [
+                    &payload["problem"]["code"],
+                    &payload["code"],
+                    &payload["reason"],
+                ]
+                .into_iter()
+                .find_map(|c| c.as_str().map(|c| c.replace('_', "-")))
+            });
+            if frame.kind() == "operation.updated" {
+                last = payload.clone();
+            }
+            if matches!(frame.kind(), "ack" | "error")
+                && frame.original()["in_reply_to"] == request.as_str()
+            {
+                break;
+            }
+        }
+        if let Some(code) = code {
+            return code;
+        }
+        assert!(Instant::now() < until, "{operation}: no end: {last}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        request = client
+            .send_value(
+                "operation.get",
+                json!({"operation_id":operation}),
+                read.clone(),
+            )
+            .await
+            .unwrap();
+    }
+}
+
+/// The person who stays on a device can still choose what they hear once the
+/// other one is on a phone: the phone's voice by its name, the person behind
+/// it, silence, and the voice again. Every choice is proven by packets.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_person_who_stayed_can_choose_and_silence_a_phone_somebody_moved_to() {
+    let mut m = Moved::new().await;
+    let voice = phone_voice(&mut m.transfer).await;
+    let (cid, reader) = (m.call.cid.clone(), m.transfer.reader.clone());
+    let owner = m.call.owner_participant.clone();
+    let named = json!([{"strm_id":voice}]);
+    let remote = &mut m.call.remote;
+    for (operation, command, payload, heard) in [
+        (
+            "by-name",
+            "stream.subscribe",
+            json!({"subscriptions":named}),
+            true,
+        ),
+        (
+            "by-person",
+            "stream.subscribe",
+            json!({"subscriptions":[{"from_participant":owner,"kinds":["audio"]}]}),
+            true,
+        ),
+        // A named stop also beats the choice of the person that was kept.
+        (
+            "stop",
+            "stream.unsubscribe",
+            json!({"strm_ids":[voice]}),
+            false,
+        ),
+        (
+            "again",
+            "stream.subscribe",
+            json!({"subscriptions":named}),
+            true,
+        ),
+    ] {
+        let revision = listening_revision(&reader, &cid, REMOTE).await;
+        select_streams(
+            &mut remote.client,
+            &cid,
+            REMOTE,
+            operation,
+            revision,
+            (command, payload),
+            &pcmu_capabilities(),
+        )
+        .await;
+        drain(remote).await;
+        let packets = hears_phone(&m.route.phone, remote).await;
+        assert_eq!(packets > 30, heard, "{operation}: {packets} packets");
+        assert!(heard || packets == 0, "{operation}: {packets} packets");
+        // What this person says is not part of the choice.
+        assert!(
+            phone_hears(remote, &m.route.phone).await > 30,
+            "{operation}"
+        );
+    }
+    drain(remote).await;
+    assert!(!hears(&mut m.call.old, remote).await, "old device");
+    m.finish().await;
+}
+
+/// The choice ends with the line: neither a phone that hung up nor one whose
+/// route account was withdrawn can be chosen, and neither is heard.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_moved_phone_that_is_no_longer_entitled_to_the_call_cannot_be_chosen() {
+    for case in ["hung up", "route revoked"] {
+        let mut m = Moved::new().await;
+        let voice = phone_voice(&mut m.transfer).await;
+        let (cid, reader) = (m.call.cid.clone(), m.transfer.reader.clone());
+        if case == "hung up" {
+            m.route.phone.hang_up().await;
+            wait_connection(&reader, &cid, &m.phone, "retired", Duration::from_secs(5)).await;
+        } else {
+            m.host.revoke(&m.route.route_token).await;
+        }
+        let revision = listening_revision(&reader, &cid, REMOTE).await;
+        let remote = &mut m.call.remote;
+        let named = json!([{"strm_id":voice}]);
+        let code = refused_sound(
+            &mut remote.client,
+            &cid,
+            REMOTE,
+            "too-late",
+            revision,
+            named,
+        )
+        .await;
+        observe(&format!("choice after: {case}"), &code);
+        // A withdrawn route ends its line a moment later. Until then the
+        // phone may not be chosen, afterwards it is not there.
+        assert!(
+            matches!(code.as_str(), "not-found" | "forbidden"),
+            "{case}: {code}"
+        );
+        drain(remote).await;
+        assert_eq!(hears_phone(&m.route.phone, remote).await, 0, "{case}");
+        m.finish().await;
+    }
+}
+
+/// Somebody who joins with a device after the move has no sound path to the
+/// phone. They are told that this cannot be done, not that they may not do it.
+/// Somebody without the right to choose sound is still told that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn somebody_who_joins_beside_a_moved_phone_is_told_that_they_cannot_hear_it() {
+    let mut m = Moved::new().await;
+    let voice = phone_voice(&mut m.transfer).await;
+    let (cid, reader) = (m.call.cid.clone(), m.transfer.reader.clone());
+    let consulted = m.person.config.identity_id.clone();
+    let (muted, _) = m.host.device(&consulted, "listens-to-nobody", &[]);
+    let owner = m.call.owner_participant.clone();
+    let by_person = json!([{"from_participant":owner,"kinds":["audio"]}]);
+    for (name, config, expected) in [
+        ("late", m.person.config.clone(), "incompatible-capabilities"),
+        ("late-without-the-right", muted, "forbidden"),
+    ] {
+        let mut client = CanonicalClient::open(config.clone()).await.unwrap();
+        let offer = format!("{name}-offer");
+        let handle = join_audio(&mut client, &cid, &offer, name, &format!("{name}-voice")).await;
+        wait_completed(&m.host, &config.credential, &cid, &offer).await;
+        let mut late = Party::new(client, name, handle, 0x6c61_7465);
+        for (how, wanted) in [
+            ("name", json!([{"strm_id":voice}])),
+            ("person", by_person.clone()),
+        ] {
+            let revision = listening_revision(&reader, &cid, name).await;
+            let operation = format!("{name}-by-{how}");
+            let code =
+                refused_sound(&mut late.client, &cid, name, &operation, revision, wanted).await;
+            assert_eq!(code, expected, "{operation}");
+        }
+        drain(&mut late).await;
+        assert_eq!(hears_phone(&m.route.phone, &mut late).await, 0, "{name}");
+        let _ = late.client.shutdown().await;
+    }
+    drain(&mut m.call.remote).await;
+    assert!(hears_phone(&m.route.phone, &mut m.call.remote).await > 30);
+    m.finish().await;
+}
+
+/// During a private talk the person who stayed cannot choose the phone of the
+/// one outside it. Afterwards they can. No command opens such a talk beside a
+/// moved phone today, so this one is registered by the server's test support.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_moved_phone_cannot_be_chosen_out_of_a_private_talk() {
+    let mut m = Moved::new().await;
+    let voice = phone_voice(&mut m.transfer).await;
+    let (cid, reader) = (m.call.cid.clone(), m.transfer.reader.clone());
+    let owner = m.call.owner_participant.clone();
+    let mut client = CanonicalClient::open(m.person.config.clone())
+        .await
+        .unwrap();
+    join_audio(&mut client, &cid, "confidant-offer", CONSULTED, "confidant").await;
+    wait_completed(
+        &m.host,
+        &m.person.config.credential,
+        &cid,
+        "confidant-offer",
+    )
+    .await;
+    let named = json!([{"strm_id":voice}]);
+    let by_person = json!([{"from_participant":owner,"kinds":["audio"]}]);
+    let talk = m
+        .host
+        .server()
+        .service
+        .private_talk_for_test([REMOTE, CONSULTED])
+        .unwrap();
+    let remote = &mut m.call.remote;
+    for (operation, wanted) in [("private-name", &named), ("private-person", &by_person)] {
+        let revision = listening_revision(&reader, &cid, REMOTE).await;
+        let wanted = wanted.clone();
+        let code = refused_sound(
+            &mut remote.client,
+            &cid,
+            REMOTE,
+            operation,
+            revision,
+            wanted,
+        )
+        .await;
+        assert_eq!(code, "forbidden", "{operation}");
+    }
+    drop(talk);
+    let revision = listening_revision(&reader, &cid, REMOTE).await;
+    let can = pcmu_capabilities();
+    subscribe_to(
+        &mut remote.client,
+        &cid,
+        REMOTE,
+        "public",
+        revision,
+        &named,
+        &can,
+    )
+    .await;
+    drain(remote).await;
+    assert!(hears_phone(&m.route.phone, remote).await > 30);
+    let _ = client.shutdown().await;
+    m.finish().await;
+}
+
 /// Beside a phone that somebody moved to, the other person cannot change
 /// device. They are told no more than for a line that does not exist.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

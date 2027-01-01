@@ -873,7 +873,7 @@ pub(super) async fn establish_call(r: &mut Room) -> Call {
     }
 }
 
-fn rtp(handle: u16, sequence: u32) -> Vec<u8> {
+pub(super) fn rtp(handle: u16, sequence: u32) -> Vec<u8> {
     use rvoip_uctp::substrate::{pack_rtp_datagram, RtpDatagram, RtpMediaPayload};
     pack_rtp_datagram(&RtpDatagram {
         flags: 0,

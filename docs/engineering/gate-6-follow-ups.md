@@ -106,6 +106,13 @@ Phones
   removal test and a stated limit for a later joiner's sound to a moved phone.
   The [tone guide](../developer/telephone-replacement.md#tones-after-the-move) covers delivery
   in both directions and the effect of a failed signal subscription.
+- Whoever joins a call after somebody moved to a phone does not hear that phone, and the phone does
+  not hear them: the sound of a move is fixed between its two people at the switch. This is so for a
+  person and for a hosted assistant. A person who asks for the sound is refused with
+  `incompatible-capabilities`; an assistant reports the same word in its status and in the server's
+  log. An assistant who was the other end of the move keeps hearing the phone. When the person who
+  was the other end leaves, the phone is hung up, also with others invited. Recommendation: first
+  a rule for who may hear a phone they were not there for, then one way for everybody who joins later.
 - A phone's route account cannot be renewed while the server runs: a contract sentence, and how
   long the account lives.
 - The 21 phone-move tests that still read the earlier move path are rewritten for the current one,
@@ -156,6 +163,15 @@ Measurements
 - The hang-up of a moved phone, measured once up to the saved fact that the person left, with the
   main database's statements printed (six empty transactions were seen and are to be explained).
 - The whole measurement once more on the frozen head.
+
+Saved notices beside a change of members
+- The chart's ORCH-MEMBER/identity-revoked carries `notify.membershipFact`. Outside a call the
+  product saves the revocation and no such fact. Name the fact or take it out of the chart.
+- After a committed change of members the call's list is read again for 30 seconds, and after that
+  only at the next committed change. If no change follows, the notice waits for the next start.
+- A device move that is confirmed between a committed change of members and the reload of the
+  list checks the list's generation and not that it is current (`topology.rs`, `stage_movement`),
+  so its saved row can still name the person who is out among its recipients.
 
 Checks and records
 - The four contract checkers that are red on the integration branch are brought to green in the one
@@ -277,6 +293,8 @@ Store unit tests ported off the old device-move set-up (28 December)
 
 ## After the gate
 
+- When a damaged record in the saved history stops a start, the server log names that record. Today
+  the start ends with a general error and does not say which call or which record it was.
 - A branch in the cut step that reading cannot reach: a defence with a unit test that forces it; it
   ends the line and logs at error level.
 - The storage fault at dial begin also as a server-level test (P3).
@@ -362,10 +380,9 @@ None of these changes approved scope; each is a choice or a known limit to confi
   until the owner names others: only the owner's own numbers; at most 10 calls a day; 5 minutes a
   call; no automatic repeat; a new assistant only; the hour-long call asked separately; provider
   settings beyond the one moved test number, and buying a number, need the owner's yes.
-- A `stream.subscribe` can rarely be recorded as issued and then refused `busy`, mostly right after
-  a join: a few short locks in rvoip (the route installation and the current negotiation in
-  rvoip-uctp) do not name their holder, so nobody can wait for their release. Recommendation: give
-  them the release notice that Core's stream metadata has.
+- A `stream.subscribe` can in theory still be recorded as issued and then refused `busy`: Core's own
+  list of Sessions (`participant_sessions` in rvoip-core) does not name its holder. It is written only
+  when a Session starts or ends. The six other locks on that path name theirs.
 - A second review machine with more cores would shorten the hour-long service builds.
 - How a hosted assistant is bound to a conversation: in Gates 3 to 5 an operator bound it with a
   route written while the server was stopped; no public operation does it. Recommendation: a public

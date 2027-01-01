@@ -19,29 +19,14 @@ impl Call {
     async fn open() -> Self {
         let directory = tempfile::tempdir().unwrap();
         let world = TestStore::create(&directory.path().join("call.sqlite"));
+        Self::on(directory, world).await
+    }
+
+    async fn on(directory: tempfile::TempDir, world: TestStore) -> Self {
         let service = crate::Service::new(world.store.clone());
         service.install_canonical_runtime().unwrap();
         service.activate_session_journal().await.unwrap();
-        let cid = world.conversation.clone();
-        let room = world.store.runtime_session_directory(&cid).unwrap();
-        let guest = room
-            .members
-            .iter()
-            .find(|row| row.member.identity_id != world.owner)
-            .unwrap();
-        let invite = Request {
-            operation_id: "invite".into(),
-            conversation_id: cid,
-            session_id: "call".into(),
-            by_participant: None,
-            expected_revision: None,
-            action: Action::Invite {
-                participants: vec![guest.member.participant_id.clone()],
-                medium: "voice".into(),
-                intent: "conference".into(),
-                capabilities: serde_json::json!({"audio":["opus"]}),
-            },
-        };
+        let invite = Self::invitation(&world, &world.conversation, "call");
         let call = Self {
             world,
             service,
@@ -53,9 +38,35 @@ impl Call {
         call
     }
 
+    fn invitation(world: &TestStore, cid: &str, session: &str) -> Request {
+        let room = world.store.runtime_session_directory(cid).unwrap();
+        let guest = room
+            .members
+            .iter()
+            .find(|row| row.member.identity_id != world.owner)
+            .unwrap();
+        Request {
+            operation_id: format!("invite-{session}"),
+            conversation_id: cid.into(),
+            session_id: session.into(),
+            by_participant: None,
+            expected_revision: None,
+            action: Action::Invite {
+                participants: vec![guest.member.participant_id.clone()],
+                medium: "voice".into(),
+                intent: "conference".into(),
+                capabilities: serde_json::json!({"audio":["opus"]}),
+            },
+        }
+    }
+
     /// Sending it again returns the first answer.
     async fn command(&self) {
-        let (key, invite) = (self.world.key.clone(), self.invite.clone());
+        self.send(self.invite.clone()).await;
+    }
+
+    async fn send(&self, invite: Request) {
+        let key = self.world.key.clone();
         let sent = self
             .service
             .runtime_session_command(key, invite, None, None, || true);
@@ -88,8 +99,11 @@ impl Call {
 
     /// The answer a person in the call gets now.
     fn read(&self) -> String {
-        let (store, cid) = (&self.world.store, &self.world.conversation);
-        match store.session_view(&self.world.key, cid, "call") {
+        self.read_in(&self.world.conversation, "call")
+    }
+
+    fn read_in(&self, cid: &str, session: &str) -> String {
+        match self.world.store.session_view(&self.world.key, cid, session) {
             Ok(_) => "ok".into(),
             Err(error) => error.code,
         }
@@ -107,7 +121,11 @@ impl Call {
 
     /// Someone else joins the conversation, but not the call.
     async fn add(&self, name: &str) {
-        let (store, cid) = (&self.world.store, &self.world.conversation);
+        self.add_to(&self.world.conversation, name).await;
+    }
+
+    async fn add_to(&self, cid: &str, name: &str) {
+        let store = &self.world.store;
         let person = store.create_identity(&format!("later-{name}")).unwrap().id;
         let end = std::time::Instant::now() + Duration::from_secs(10);
         loop {
@@ -117,7 +135,7 @@ impl Call {
                     &self.world.key,
                     MembershipRequest {
                         operation_id: format!("add-{name}"),
-                        conversation_id: cid.clone(),
+                        conversation_id: cid.into(),
                         expected_revision: room.revision,
                         change: MembershipAction::Add {
                             identity_id: person.clone(),
@@ -217,6 +235,175 @@ async fn a_call_command_or_its_status_publishes_the_list_while_the_renewal_is_sl
     call.add("third").await;
     call.reads("ok").await;
     call.service.drain_canonical_runtime().await.unwrap();
+}
+
+impl Call {
+    fn host(&self) -> &Arc<Host> {
+        &self.server().membership_writer().unwrap().host
+    }
+
+    /// The renewals from now on give up after a moment.
+    fn impatient(&self) {
+        *self.host().limit.lock().unwrap() = Some(Duration::from_millis(200));
+    }
+
+    fn attempts(&self) -> usize {
+        self.host().owed.load(MemoryOrder::Acquire)
+    }
+
+    /// The attempts after the next event, once no more follow.
+    async fn rested(&self) -> usize {
+        let mut seen = self.attempts();
+        loop {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            let now = self.attempts();
+            if now == seen {
+                return now;
+            }
+            assert!(now < 20, "the attempts bring each other");
+            seen = now;
+        }
+    }
+}
+
+/// Nobody in a call that everybody left asks for its list again. A commit by
+/// anybody does, each brings a bounded try, and the readers hear one refusal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_that_could_not_be_read_is_asked_for_again_at_the_next_commit() {
+    let call = Call::open().await;
+    call.impatient();
+    call.host().unread.store(true, MemoryOrder::Release);
+    call.add("first").await;
+    call.reads("forbidden").await;
+    let first = call.rested().await;
+    assert!(first >= 1, "the list is still owed");
+    call.world.store.create_identity("unrelated").unwrap();
+    let second = call.rested().await;
+    assert!(second > first, "a commit brings the next try");
+    // A read lets a lock go, but that did not stand in the way.
+    assert_eq!(call.read(), "forbidden");
+    assert_eq!(
+        call.rested().await,
+        second,
+        "without a commit nothing tries"
+    );
+    call.host().unread.store(false, MemoryOrder::Release);
+    call.world.store.create_identity("another").unwrap();
+    call.reads("ok").await;
+    let done = call.rested().await;
+    // The next change has one watcher again, and the old one is gone.
+    call.add("second").await;
+    call.reads("ok").await;
+    assert_eq!(call.rested().await, done);
+    call.service.drain_canonical_runtime().await.unwrap();
+}
+
+/// An attempt that withdrew somebody and then failed must not wake itself
+/// over and over. The person stays out when the list is published at last.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_attempt_that_fails_after_its_withdrawal_rests() {
+    let call = Call::open().await;
+    let room = call
+        .world
+        .store
+        .runtime_session_directory(&call.world.conversation);
+    let guest = room
+        .unwrap()
+        .members
+        .iter()
+        .find(|row| row.member.identity_id != call.world.owner)
+        .unwrap()
+        .member
+        .identity_id
+        .clone();
+    call.impatient();
+    // The renewal itself cannot read, so the first attempt withdraws.
+    call.host().unread.store(true, MemoryOrder::Release);
+    call.host().unwatched.store(true, MemoryOrder::Release);
+    use connect_protocol::provisioning::ProvisioningCommand;
+    let revoke = ProvisioningCommand::RevokeIdentity {
+        operation_id: "revoke-guest".into(),
+        identity_id: guest.clone(),
+        expected_revision: 0,
+    };
+    let (key, service) = (call.world.key.clone(), call.service.clone());
+    service.execute_provisioning(key, revoke).await.unwrap();
+    call.reads("forbidden").await;
+    let before = call.rested().await;
+    call.host().unread.store(false, MemoryOrder::Release);
+    call.world.store.create_identity("unrelated").unwrap();
+    let after = call.rested().await;
+    println!("{} attempts for one commit", after - before);
+    assert!((1..=2).contains(&(after - before)), "{before} to {after}");
+    call.host().unwatched.store(false, MemoryOrder::Release);
+    call.world.store.create_identity("another").unwrap();
+    call.reads("ok").await;
+    let active = call.room().lock().await.as_ref().unwrap().directory.clone();
+    assert!(active.active_member(&guest).is_err());
+    call.service.drain_canonical_runtime().await.unwrap();
+}
+
+/// Two calls of one server both owe their list. Each attempt reads the Store,
+/// lets its locks go, and then fails. They must not wake each other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_calls_that_owe_their_lists_do_not_wake_each_other() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = TestStore::create(&directory.path().join("call.sqlite"));
+    let other = format!("conv_{}", uuid::Uuid::new_v4());
+    let guest = world.store.create_identity("beside").unwrap().id;
+    world
+        .store
+        .import_prior_room_for_test(&other, &world.owner, &guest);
+    let call = Call::on(directory, world).await;
+    call.send(Call::invitation(&call.world, &other, "beside"))
+        .await;
+    assert_eq!(call.read_in(&other, "beside"), "ok");
+    call.impatient();
+    // The renewals cannot read, so that both lists are owed.
+    call.host().unread.store(true, MemoryOrder::Release);
+    call.host().unwatched.store(true, MemoryOrder::Release);
+    call.add("first").await;
+    call.add_to(&other, "first-beside").await;
+    call.reads("forbidden").await;
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    while call.read_in(&other, "beside") != "forbidden" {
+        assert!(std::time::Instant::now() < end);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let before = call.rested().await;
+    assert!(before >= 2, "both lists are owed");
+    // From now on an attempt reads its list and fails after that.
+    call.host().unread.store(false, MemoryOrder::Release);
+    call.world.store.create_identity("unrelated").unwrap();
+    let after = call.rested().await;
+    println!("{} attempts of two calls for one commit", after - before);
+    assert!((2..=4).contains(&(after - before)), "{before} to {after}");
+    call.host().unwatched.store(false, MemoryOrder::Release);
+    call.world.store.create_identity("another").unwrap();
+    call.reads("ok").await;
+    while call.read_in(&other, "beside") != "ok" {
+        assert!(std::time::Instant::now() < end + Duration::from_secs(20));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    call.service.drain_canonical_runtime().await.unwrap();
+}
+
+/// A server that stops does not wait for a list that it still owes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_that_stops_gives_up_an_owed_list_at_once() {
+    let call = Call::open().await;
+    call.impatient();
+    call.host().unread.store(true, MemoryOrder::Release);
+    call.add("first").await;
+    call.reads("forbidden").await;
+    call.rested().await;
+    let began = std::time::Instant::now();
+    call.service.drain_canonical_runtime().await.unwrap();
+    assert!(
+        began.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        began.elapsed()
+    );
 }
 
 /// Where a waiting read ends: it looks again after each notice.

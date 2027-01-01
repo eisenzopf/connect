@@ -25,6 +25,8 @@ mod sip_harness;
 mod telephone_after_move;
 #[path = "telephone_before_switch.rs"]
 mod telephone_before_switch;
+#[path = "telephone_beside_assistant.rs"]
+mod telephone_beside_assistant;
 #[path = "telephone_handoff_support.rs"]
 mod telephone_handoff_support;
 #[path = "telephone_membership.rs"]
@@ -1966,6 +1968,47 @@ async fn the_phone_hears_and_is_heard_after_a_transfer_with_a_third_person_in_th
     assert!(
         hears(&mut call.remote, &mut third).await,
         "remote→third after the transfer"
+    );
+    let _ = third.client.shutdown().await;
+    close(call).await;
+    host.finish().await;
+}
+
+/// The person who stays had chosen the third person as well. That choice is no
+/// part of the move, so their sound goes on beside the phone, while the device
+/// that the phone replaced stays out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_person_who_stays_still_hears_the_third_after_a_move_to_a_phone() {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(true).await).await;
+    let (mut call, mut third, _) = three_person_call(&host).await;
+    subscribe(
+        &mut call.remote.client,
+        &call.cid,
+        REMOTE,
+        "remote-hears-third",
+        2,
+        "third-voice",
+    )
+    .await;
+    assert!(
+        hears(&mut third, &mut call.remote).await,
+        "third→remote before the transfer"
+    );
+    let _moved = transfer_to_phone(&host, &call, &route, "remote-keeps-third").await;
+    // Sound from before the move may still wait at the listener.
+    drain(&mut call.remote).await;
+    assert!(
+        hears(&mut third, &mut call.remote).await,
+        "third→remote after the transfer"
+    );
+    assert!(
+        hears_phone(&route.phone, &mut call.remote).await > 30,
+        "phone→remote"
+    );
+    assert!(
+        phone_hears(&mut call.remote, &route.phone).await > 30,
+        "remote→phone"
     );
     let _ = third.client.shutdown().await;
     close(call).await;

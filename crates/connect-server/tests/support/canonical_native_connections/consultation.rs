@@ -923,6 +923,9 @@ async fn private_candidate_case_with_auxiliary_checks(
                  BEGIN SELECT RAISE(ABORT,'fixture captured recording unavailable'); END;"
             )).unwrap();
         }
+        if dtmf_algorithm.is_some() {
+            super::dtmf::before_switch(&f, &mut probes, &cid).await;
+        }
         controller.transition(command.clone()).await.unwrap();
         if recording_outage {
             // Outlast the bounded Core interval and captured-recording retries.

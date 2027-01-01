@@ -572,6 +572,7 @@ impl Address {
                 return Err(invalid);
             }
             if let Some(plan) = body.codec {
+                let plan = plan.read_from(f).ok_or_else(|| invalid.clone())?;
                 if !plan.matches(&body.request, &body.issuer.identity, f) {
                     return Err(invalid);
                 }

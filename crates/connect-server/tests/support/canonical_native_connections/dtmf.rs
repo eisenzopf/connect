@@ -99,6 +99,47 @@ async fn complete(
     );
     r
 }
+/// Other work has the database for a moment, just when the tone looks up who
+/// hears it. The sender gets no refusal, and the key arrives once.
+#[cfg(feature = "test-support")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_native_dtmf_waits_for_a_busy_database_and_arrives_once() {
+    let mut s = fixture("EdDSA", true).await;
+    let gate =
+        s.f.server
+            .service
+            .stop_tones_for_test(connect_service::ToneStop::Reading)
+            .unwrap();
+    let store = s.f.server.store.clone();
+    let holder = tokio::spawn(async move {
+        gate.met(1).await;
+        tokio::task::spawn_blocking(move || {
+            store
+                .with_primary_sql_held_for_test(|| {
+                    gate.release();
+                    std::thread::sleep(Duration::from_millis(300));
+                })
+                .unwrap()
+        })
+        .await
+        .unwrap();
+    });
+    let scope = capabilities::scope(&s.cid, "signal-database-busy", 2);
+    s.clients[1]
+        .send_native_dtmf(scope, "7", 100, "info")
+        .await
+        .unwrap();
+    holder.await.unwrap();
+    let frame = received(&mut s.clients[0], "signal-database-busy").await;
+    assert_eq!(frame.original()["payload"]["digits"], "7");
+    let original = complete(&s, "signal-database-busy").await;
+    let recipients = original.result.unwrap()["recipients"].clone();
+    assert_eq!(recipients.as_array().unwrap().len(), 1);
+    assert_eq!(recipients[0]["frame_id"], frame.id());
+    barrier_without_signal(&mut s.clients[0]).await;
+    drop(s.clients);
+    s.f.server.shutdown().await.unwrap();
+}
 #[cfg(feature = "test-support")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::await_holding_lock)] // Deliberate actual Core metadata contention.
@@ -1128,6 +1169,58 @@ async fn barrier_without_signal(client: &mut CanonicalClient) {
         ));
     }
     panic!("missing private signal barrier")
+}
+/// The consultant's private leg is there, and the agent still talks in public.
+/// Neither may send the other a key before the switch.
+pub(super) async fn before_switch(f: &Fixture, probes: &mut [CanonicalClient], cid: &str) {
+    // Private consultant, primary, retained remote, public consultant.
+    let operation = "signal-before-switch";
+    let scope = capabilities::scope(
+        cid,
+        operation,
+        settled_stream_revision(f, "codec-target").await,
+    );
+    probes[1]
+        .send_native_dtmf(scope, "4", 100, "info")
+        .await
+        .unwrap();
+    received(&mut probes[2], operation).await;
+    let mut http = CanonicalHttpClient::open(canonical_http_config(f))
+        .await
+        .unwrap();
+    let outcome = http_settled(&mut http, f, cid, operation).await;
+    barrier_without_signal(&mut probes[0]).await;
+    tokio::time::timeout(Duration::from_secs(3), received(&mut probes[3], operation))
+        .await
+        .expect("the consultant hears the public call on the old device");
+    let mut early = capabilities::scope(
+        cid,
+        "signal-early-consultant",
+        settled_stream_revision(f, "private-consultant").await,
+    );
+    early.connection_id = Some("private-consultant".into());
+    let sent = probes[0].send_native_dtmf(early, "5", 100, "info").await;
+    for _ in 0..3 {
+        for probe in probes.iter_mut() {
+            barrier_without_signal(probe).await;
+        }
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+    assert!(
+        sent.as_ref()
+            .map_or(true, |op| op.state != OperationState::Completed),
+        "a key was sent from the private leg before the switch: {sent:?}"
+    );
+    assert_eq!(outcome.state, OperationState::Completed);
+    let summary = outcome.result.unwrap();
+    assert!(
+        summary["recipients"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["connection_id"] != "private-consultant"),
+        "the private leg counts as a listener of the public call: {summary}"
+    );
 }
 pub(super) async fn private(
     f: &Fixture,

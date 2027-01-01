@@ -61,6 +61,12 @@ impl AssistantVapiProfile {
 pub enum AssistantVapiStatus {
     Preparing,
     ContextReady,
+    /// Ready and talking, and somebody of its group is in the call whom it
+    /// cannot hear: a person whose call moved to a phone before the assistant
+    /// joined. `problem` is the word a person who joins later is refused with.
+    HearsPartly {
+        problem: String,
+    },
     Updating {
         delivery_id: String,
     },
