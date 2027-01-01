@@ -71,6 +71,17 @@ pub trait ConsultationOwner: Send + Sync {
     /// does not say whom the consultation asks for. It reads only live state
     /// and never waits.
     fn invitation(&self, session: &str, consultation: &str, person: &str) -> Option<String>;
+    /// The live telephone that a completed move put on the call under this
+    /// public connection. `None` when there is no such line now: it was never
+    /// one, its move is not recorded yet, or it has ended. It reads only live
+    /// state and never waits. The Store proves every right of the line itself.
+    fn moved_telephone(
+        &self,
+        _session: &str,
+        _connection: &str,
+    ) -> Result<Option<Arc<crate::InstalledTelephoneOrigin>>> {
+        Ok(None)
+    }
     /// A cancel was recorded for a consultation that may have asked the
     /// media engine already, so the record keeps waiting for that answer.
     /// Whoever still waits to ask can stop waiting.
