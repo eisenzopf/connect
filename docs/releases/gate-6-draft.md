@@ -1,11 +1,12 @@
-# Gate 6 breaking-change draft
+# Breaking changes since v0.1
 
-This is an unpublished pre-alpha handoff draft, not a release announcement.
-The current candidate uses `connect/2`, schema **118**, and the frozen package
-names/version recorded in the [SDK candidate evidence](../evidence/gate-6/sdk-candidates-verified.json).
+This page lists what changed for applications and operators. It is not a release
+announcement: published versions are on the [releases page](https://github.com/eisenzopf/connect/releases).
+The current source uses `connect/2` and its own database schema. The packages are
+`@rudeless/connect` and `rudeless-connect`; their version is in each package's manifest.
 The generic CLI result wrapper is `connect-control/1`; native signing and trusted
 provisioning retain their separately declared `connect/2` profiles.
-Gate 6 acceptance and owner release approval remain open.
+This page records no acceptance and no test result.
 
 - Signed canonical commands use enrolled Identity/Device/key bindings and pinned
   server signing trust. Ordinary SDK, HTTP and protocol responsibilities share
@@ -37,8 +38,5 @@ Known limits of this candidate:
   Over any other transport the server refuses the join.
 
 Use the [operations guide](../operations/README.md) for current commands and
-failure/recovery procedures. G6-054 media qualification remains deferred. Installed
-reference-app control flows pass on Node 22/Linux and macOS; negotiated browser
-capture remains unfinished. The final transport/SDK matrices, integrated journey,
-independent reviews, remote/live rehearsals and release sealing are still separate
-required Gate 6 tasks. Publication is not authorized by this draft.
+failure/recovery procedures. The [v0.1.1 page](v0.1.1.md) records the checks on
+development revisions and the checks each release still needs.

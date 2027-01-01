@@ -1,11 +1,12 @@
 # Current pre-alpha operations
 
-This guide targets the current signed `connect/2` contract and schema **118**.
+This guide targets the current signed `connect/2` contract and the database schema
+built into the matching server.
 The CLI's outer result envelope uses `connect-control/1`; trusted provisioning
 responses use `connect/2`. These identify the current layers of the interface.
-It is an unpublished Gate 6 operations draft. Gate 6 acceptance, remote/media
-qualification and publication remain separate. See the
-[breaking-change draft](../releases/gate-6-draft.md),
+It records no acceptance, media or remote result. Published versions are on the
+[releases page](https://github.com/eisenzopf/connect/releases). See the
+[breaking changes](../releases/gate-6-draft.md),
 [Ubuntu installation guide](../LINUX_INSTALL.md),
 [canonical HTTP reference](../../contracts/openapi-canonical-http.json) and
 [administrative HTTP reference](../developer/server-http.md).

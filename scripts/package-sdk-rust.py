@@ -107,7 +107,7 @@ def main():
             shutil.copyfile(path, destination)
     (output / 'README.md').write_text('''# Connect Rust SDK candidate
 
-Unpublished candidate source. `archives/` contains registry-format `.crate`
+Source bundle. `archives/` contains registry-format `.crate`
 archives, including exact modified upstream sources and original manifests.
 `vendor/` is a checksummed Cargo directory source. The source replacement in
 `.cargo/config.toml` resolves ordinary version dependencies without a repository,
@@ -120,7 +120,8 @@ Run from this directory with Rust 1.97.1 and the documented native prerequisites
 The example communicates through the public connect-client API. Its execution
 requires the matching server/helper candidate and private endpoint configuration.
 Source assembly is not a native build, runtime or full SDK qualification.
-No publication is authorized; every prepared crate disables publication.
+Every prepared crate forbids upload to a registry. Published versions are listed at
+https://github.com/eisenzopf/connect/releases
 ''')
     files = {p.relative_to(output).as_posix(): sha256(p) for p in output.rglob('*') if p.is_file()}
     record = {'format': 'connect/rust-sdk-source-candidate/1', 'source_revision': revision,
