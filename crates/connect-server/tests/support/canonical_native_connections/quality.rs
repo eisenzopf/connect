@@ -215,17 +215,23 @@ async fn production_native_quality_captured_result_recovers_journal_failure_with
 ) {
     let mut s = codecs::setup().await;
     let c = rusqlite::Connection::open(&s.f.config.database).unwrap();
-    c.execute_batch("CREATE TRIGGER controlled_quality_record_failure BEFORE INSERT ON journal WHEN json_extract(NEW.data_json,'$.operation_id')='quality-recover' AND json_extract(NEW.data_json,'$.state')='completed' BEGIN SELECT RAISE(ABORT,'controlled quality recording failure'); END;").unwrap();
+    refuse_fact(
+        &c,
+        "controlled_quality_record_failure",
+        "quality-recover",
+        "$.change.Device.Result",
+    );
     let command = scope(&s.cid, "quality-recover", 2);
     let pending = s.clients[1]
         .configure_native_quality(command.clone(), 800)
         .await
         .unwrap();
-    assert_eq!(pending.state, OperationState::Preparing);
+    assert_eq!(pending.state, OperationState::Committing);
     let after = chrono::Utc::now();
     assert_audio_reaches_other_participant(&mut s.clients, s.sh, &[s.th], 82000).await;
     sample(&mut s.clients[1], &s.cid, after, 800, "EdDSA").await;
-    assert!(readiness(&s.f).get("quality_interval_ms").is_none());
+    let told = gates::readiness(&s.f, &s.cid).await;
+    assert!(told["last_gate"].get("quality_interval_ms").is_none());
     let store = s.f.server.store.clone();
     let identity = s.f.client.identity_id.clone();
     tokio::task::spawn_blocking(move || {
@@ -245,25 +251,8 @@ async fn production_native_quality_captured_result_recovers_journal_failure_with
     .unwrap();
     c.execute_batch("DROP TRIGGER controlled_quality_record_failure")
         .unwrap();
-    drop(c);
-    let until = tokio::time::Instant::now() + Duration::from_secs(3);
-    loop {
-        let value = s.clients[1]
-            .operation_get(
-                "quality-recover",
-                CommandScope {
-                    conversation_id: Some(s.cid.clone()),
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
-        if value.state == OperationState::Completed {
-            break;
-        }
-        assert!(tokio::time::Instant::now() < until);
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    save_something(&s.f, &s.cid, "quality-recover", "saved-after-quality").await;
+    wait_native_operation(&s.f, &s.f.client.credential, &s.cid, "quality-recover").await;
     assert_eq!(
         s.clients[1]
             .configure_native_quality(command, 800)
@@ -272,10 +261,11 @@ async fn production_native_quality_captured_result_recovers_journal_failure_with
             .state,
         OperationState::Completed
     );
-    let count:u64=rusqlite::Connection::open(&s.f.config.database).unwrap().query_row("SELECT COUNT(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id='quality-recover'",[],|r|r.get(0)).unwrap();
-    assert_eq!(count, 1);
-    assert_eq!(readiness(&s.f)["quality_interval_ms"], 800);
-    assert_eq!(readiness(&s.f)["stream_revision"], 2);
+    let facts = command_facts(&c, "quality-recover");
+    assert_eq!((facts.accepted, facts.issued, facts.results), (1, 1, 1));
+    let told = gates::readiness(&s.f, &s.cid).await;
+    assert_eq!(told["last_gate"]["quality_interval_ms"], 800);
+    assert_eq!(told["stream_revision"], 2);
     for client in s.clients {
         client.shutdown().await.unwrap();
     }

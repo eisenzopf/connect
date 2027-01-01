@@ -7,7 +7,7 @@ use rvoip_uctp::v2::{
 };
 mod chart;
 use crate::{
-    canonical_native::{finish_journal, Reply},
+    canonical_native::{answered_save, attempt_journal, finish_journal, Owed, Reply, Saving},
     peer_authority::Grant,
     session_runtime::{
         durable_sink::{DurableKeys, OperationKey},
@@ -43,7 +43,46 @@ impl Initiator<'_> {
 pub(super) enum Start {
     Reply(Reply),
     Dispatch(Armed),
+    /// Refused before any effect. The caller lets go of the signed command
+    /// before it saves this, because the save may have to wait.
+    Settle(Settling),
 }
+
+/// A command whose outcome is decided and only has to be saved.
+pub(super) enum Settling {
+    Armed(Box<Armed>, Pending<durable::OperationRecord>),
+    /// It never became visible as a live operation.
+    Unregistered {
+        open: Open,
+        pending: Pending<durable::OperationRecord>,
+        capacity: StreamHold,
+        error: Error,
+        answer: Option<Answer>,
+    },
+}
+
+impl Settling {
+    pub(super) async fn finish(self, runtime: &Runtime) -> Result<Reply> {
+        match self {
+            Self::Armed(armed, pending) => armed.finish(runtime, pending).await,
+            Self::Unregistered {
+                open,
+                pending,
+                mut capacity,
+                error,
+                answer,
+            } => {
+                if let Some(answer) = answer {
+                    answer.send(Err(error.clone()));
+                }
+                finish_journal(runtime, &open, pending).await?;
+                capacity.completed(false)?;
+                Err(error)
+            }
+        }
+    }
+}
+
 pub(crate) struct Armed {
     pub(crate) prepared: PreparedControl,
     pub(crate) open: Open,
@@ -51,6 +90,8 @@ pub(crate) struct Armed {
     pub(crate) stop: CancellationToken,
     slot: ControlSlot,
     capacity: StreamHold,
+    /// The caller of a signed command. The server's own controls have none.
+    answer: Option<Answer>,
 }
 
 fn reply(record: OperationRecord) -> Reply {
@@ -257,18 +298,84 @@ impl Armed {
         pending: Pending<durable::OperationRecord>,
         catalog: Option<PreparedNativeCapability>,
     ) -> Result<(Reply, Option<NativeCapabilityDeclaration>)> {
-        self.settle_held(runtime, pending, catalog).await
+        let saving = self.attempt(runtime, pending).await?;
+        let committed = match saving {
+            Saving::Saved(row) => row,
+            Saving::Owed(owed) => {
+                let wanted = self.owe()?;
+                self.answer_owed();
+                self.save_owed(runtime, owed, wanted).await?
+            }
+        };
+        self.publish(runtime, committed, catalog)
     }
 
-    // A signed parameter exchange needs to observe this exact registration
-    // under a new policy read after publication, before dropping the slot.
-    pub(super) async fn settle_held(
-        &mut self,
+    /// Save in the order of the commands, then try the save at once.
+    pub(super) async fn attempt(
+        &self,
         runtime: &Runtime,
         pending: Pending<durable::OperationRecord>,
+    ) -> Result<Saving> {
+        if self.slot.behind()? {
+            // The end of a connection whose earlier result is still owed.
+            self.answer_owed();
+            self.slot.turn().await?;
+        }
+        attempt_journal(runtime, &self.open, pending).await
+    }
+
+    /// From now on the owner of this connection may end it, and nothing else.
+    pub(super) fn owe(&self) -> Result<Option<Arc<tokio::sync::Notify>>> {
+        self.slot.owe()
+    }
+
+    /// What this command has come to while its result is not saved. Nobody
+    /// else is given anything on the strength of it.
+    pub(super) fn owed_reply(&self) -> Result<Reply> {
+        self.registered
+            .status(&query(&self.prepared.intent().operation_id))
+            .map(reply)
+    }
+
+    fn answer_owed(&self) {
+        if let Some(answer) = &self.answer {
+            answer.send(self.owed_reply());
+        }
+    }
+
+    /// The same early answer, for a custodian that saves the release first.
+    pub(super) fn owed_answer(&self) -> Box<dyn FnOnce() + Send> {
+        let (answer, reply) = (self.answer.clone(), self.owed_reply());
+        Box::new(move || {
+            if let Some(answer) = answer {
+                answer.send(reply);
+            }
+        })
+    }
+
+    /// This worker is the one owner of the result from here on. The caller
+    /// has its answer, so only the shutdown can still be told of a loss.
+    pub(super) async fn save_owed(
+        &self,
+        runtime: &Runtime,
+        owed: Owed,
+        wanted: Option<Arc<tokio::sync::Notify>>,
+    ) -> Result<durable::OperationRecord> {
+        answered_save(
+            &runtime.retirement_failed,
+            owed.save(wanted, runtime, &self.open),
+        )
+        .await
+    }
+
+    /// Make a saved result visible. A signed parameter exchange observes this
+    /// registration once more afterwards, before the slot is dropped.
+    pub(super) fn publish(
+        &mut self,
+        runtime: &Runtime,
+        committed: durable::OperationRecord,
         catalog: Option<PreparedNativeCapability>,
     ) -> Result<(Reply, Option<NativeCapabilityDeclaration>)> {
-        let committed = finish_journal(runtime, &self.open, pending).await?;
         let mut installed = None;
         if let Some(prepared) = catalog {
             self.registered
@@ -326,6 +433,7 @@ impl Runtime {
         a: &AuthorizedEnvelope,
         physical: &Physical,
         credential: &str,
+        answer: &Answer,
     ) -> Result<Start> {
         let authority = a
             .authority::<StoreInvocationAuthority>()
@@ -357,6 +465,7 @@ impl Runtime {
             slot,
             Initiator::Signed(a, physical),
             a.invocation_cancellation().child_token(),
+            Some(answer),
         )
         .await
     }
@@ -372,11 +481,21 @@ impl Runtime {
     ) -> Result<Armed> {
         prepared.check_reconciliation(&self.media.store, source)?;
         match self
-            .start_prepared(prepared, slot, Initiator::Reconciliation(source), stop)
+            .start_prepared(
+                prepared,
+                slot,
+                Initiator::Reconciliation(source),
+                stop,
+                None,
+            )
             .await?
         {
             Start::Dispatch(armed) => Ok(armed),
             Start::Reply(_) => Err(Error::forbidden()),
+            Start::Settle(settling) => {
+                settling.finish(self).await?;
+                Err(Error::forbidden())
+            }
         }
     }
 
@@ -389,11 +508,15 @@ impl Runtime {
     ) -> Result<Armed> {
         prepared.check_runtime_codec(&self.media.store, source)?;
         match self
-            .start_prepared(prepared, slot, Initiator::Codec(source), stop)
+            .start_prepared(prepared, slot, Initiator::Codec(source), stop, None)
             .await?
         {
             Start::Dispatch(armed) => Ok(armed),
             Start::Reply(_) => Err(Error::forbidden()),
+            Start::Settle(settling) => {
+                settling.finish(self).await?;
+                Err(Error::forbidden())
+            }
         }
     }
 
@@ -403,6 +526,7 @@ impl Runtime {
         slot: ControlSlot,
         initiator: Initiator<'_>,
         stop: CancellationToken,
+        answer: Option<&Answer>,
     ) -> Result<Start> {
         let store = &self.media.store;
         let service = self.replacer.get().ok_or_else(Error::forbidden)?;
@@ -497,14 +621,14 @@ impl Runtime {
         let registered = match service.offers().register(key, &open, stop.clone()) {
             Ok(active) => active,
             Err(error) => {
-                finish_journal(
-                    self,
-                    &open,
-                    open.settle(store.clone(), OfferOutcome::Refused)?,
-                )
-                .await?;
-                capacity.completed(false)?;
-                return Err(error);
+                let pending = open.settle(store.clone(), OfferOutcome::Refused)?;
+                return Ok(Start::Settle(Settling::Unregistered {
+                    open,
+                    pending,
+                    capacity,
+                    error,
+                    answer: answer.cloned(),
+                }));
             }
         };
         let armed = Armed {
@@ -514,10 +638,11 @@ impl Runtime {
             stop,
             slot,
             capacity,
+            answer: answer.cloned(),
         };
         if !armed.prepared.revision_matches() {
             let pending = armed.open.stale_revision(store.clone())?;
-            return armed.finish(self, pending).await.map(Start::Reply);
+            return Ok(Start::Settle(Settling::Armed(Box::new(armed), pending)));
         }
         let current = || {
             !armed.stop.is_cancelled()
@@ -543,8 +668,8 @@ impl Runtime {
             }
         };
         if !begun {
-            let outcome = armed.refused();
-            return armed.fail(self, outcome).await.map(Start::Reply);
+            let pending = armed.open.settle(store.clone(), armed.refused())?;
+            return Ok(Start::Settle(Settling::Armed(Box::new(armed), pending)));
         }
         Ok(Start::Dispatch(armed))
     }

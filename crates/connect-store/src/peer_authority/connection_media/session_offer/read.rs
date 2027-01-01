@@ -672,8 +672,7 @@ impl SessionLifetime {
         if !self.current()
             || active.phase.load(Ordering::Acquire) != READY
             || active.revision()? != revision
-            || control.held.is_some()
-            || control.ice.is_some()
+            || control.open()
         {
             return Err(Error::new(
                 "conflict",

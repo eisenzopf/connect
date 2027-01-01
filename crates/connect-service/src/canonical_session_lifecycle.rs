@@ -131,6 +131,7 @@ pub(crate) fn operation_hint(change: &connect_store::OperationStateChange) -> Re
     Envelope::from_value(value).map_err(|_| Error::storage())
 }
 async fn push_operation_state(
+    runtime: &crate::back_reference::BackRef<Runtime>,
     routes: &rvoip_uctp::v2::reachability::ReachabilityRegistry,
     installation: &str,
     change: Arc<connect_store::OperationStateChange>,
@@ -157,11 +158,11 @@ async fn push_operation_state(
     };
     let handles = targets.select(&handles, &change);
     for (handle, target) in handles {
-        let delivery = delivery.clone();
+        let (runtime, delivery) = (runtime.clone(), delivery.clone());
         sends.spawn(async move {
             while let Some((_room, change, listener)) = target.next().await {
                 if let Err(phase) =
-                    send_operation_state(&handle, &change, listener, &delivery).await
+                    send_operation_state(&runtime, &handle, &change, listener, &delivery).await
                 {
                     tracing::debug!(target: "connect_service::operation_delivery", phase,
                         revision = change.revision, "Operation hint could not be delivered");
@@ -178,22 +179,35 @@ async fn push_operation_state(
 /// keep it busy for a while. Being busy is no loss: wait as long as one of its
 /// requests may take. A retired route ends the wait at once, and the writer
 /// checks the reader's current authority again just before the notice leaves.
+/// If that authority was replaced in between, ask for it once more: losing the
+/// notice would end the connection, and the call on it, for a change of roles.
 async fn send_operation_state(
+    runtime: &crate::back_reference::BackRef<Runtime>,
     route: &rvoip_uctp::v2::reachability::RouteHandle,
     change: &connect_store::OperationStateChange,
     listener: crate::peer_authority::operation_delivery::Listener,
     delivery: &Arc<crate::peer_authority::operation_delivery::Registry>,
 ) -> std::result::Result<(), &'static str> {
-    let frame = operation_hint(change).map_err(|_| "frame")?;
-    let _flight = delivery
-        .flight(listener, route, &frame, change)
-        .await
-        .ok_or("flight")?;
-    route
-        .submit(frame, tokio::time::Instant::now() + MAX_DISPATCH_WAIT)
-        .await
-        .map(|_| ())
-        .map_err(|_| "submit")
+    let deadline = tokio::time::Instant::now() + MAX_DISPATCH_WAIT;
+    loop {
+        let runtime = runtime.upgrade().ok_or("stopped")?;
+        let frame = operation_hint(change).map_err(|_| "frame")?;
+        let flight = delivery
+            .flight(&runtime, listener.clone(), route, &frame, change)
+            .await
+            .ok_or("flight")?;
+        drop(runtime);
+        let sent = route
+            .submit(frame, tokio::time::Instant::now() + MAX_DISPATCH_WAIT)
+            .await;
+        if sent.is_ok() {
+            return Ok(());
+        }
+        let outdated = !flight.current() && route.is_current();
+        if !outdated || tokio::time::Instant::now() >= deadline {
+            return Err("submit");
+        }
+    }
 }
 async fn push_session_state(
     routes: &rvoip_uctp::v2::reachability::ReachabilityRegistry,
@@ -285,6 +299,7 @@ impl Runtime {
             pushes.spawn({
                 let routes = routes.clone();
                 let installation = installation.clone();
+                let runtime = crate::back_reference::BackRef::from(callers.clone());
                 async move {
                     // Keep slow recipients off the normal queue. Drain a bounded
                     // number of independent operations, sharing each operation
@@ -312,8 +327,10 @@ impl Runtime {
                         let installation = installation.clone();
                         let readers = readers.clone();
                         let delivery = operation_delivery.clone();
+                        let runtime = runtime.clone();
                         lanes.spawn(async move {
                             push_operation_state(
+                                &runtime,
                                 &routes,
                                 &installation,
                                 change,

@@ -73,6 +73,19 @@ pub(crate) struct Grant {
     native_data: Mutex<Weak<crate::canonical_media::data::DataInvocation>>,
     _timing: Option<lifetime::CommandTiming>,
 }
+impl Grant {
+    /// What a later notice about this read operation is checked against.
+    pub(crate) fn notice(
+        &self,
+        record: &connect_protocol::transitions::OperationRecord,
+    ) -> Option<operation_delivery::Reading> {
+        let grant = self.proof.operation_delivery(record).ok()?;
+        Some(operation_delivery::Reading::new(
+            grant,
+            self.credential.clone(),
+        ))
+    }
+}
 mod credential_refresh;
 mod invitations;
 mod lifetime;

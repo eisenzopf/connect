@@ -88,6 +88,8 @@ mod solo;
 mod step_up;
 #[path = "canonical_native_connections/subscription_quarantine.rs"]
 mod subscription_quarantine;
+#[path = "canonical_native_connections/unsaved.rs"]
+mod unsaved;
 use super::*;
 
 // Control-focused cases consume validated asynchronous journal/lifecycle hints.
@@ -2130,7 +2132,12 @@ async fn native_stream_audio_case(recording_failure: bool) {
     }
     if recording_failure {
         let c = rusqlite::Connection::open(&f.config.database).unwrap();
-        c.execute_batch("CREATE TRIGGER isolated_stream_recording_failure BEFORE INSERT ON journal WHEN json_extract(NEW.data_json,'$.operation_id')='select-remote' AND json_extract(NEW.data_json,'$.state') IN ('committing','completed') BEGIN SELECT RAISE(ABORT,'isolated known outcome recording failure'); END;").unwrap();
+        refuse_fact(
+            &c,
+            "isolated_stream_recording_failure",
+            "select-remote",
+            "$.change.Device.Result",
+        );
     }
     let callback = stream_control_state(
         &mut target,
@@ -2141,7 +2148,7 @@ async fn native_stream_audio_case(recording_failure: bool) {
         "stream.subscribe",
         json!({"subscriptions":[{"strm_id":"remote-voice"}],"future_extension":{"retain":"exact"}}),
         if recording_failure {
-            "preparing"
+            "committing"
         } else {
             "completed"
         },
@@ -2170,93 +2177,26 @@ async fn native_stream_audio_case(recording_failure: bool) {
                 }
             }
         }
-        let credential = f
-            .server
-            .store
-            .authenticate(&f.client.credential)
-            .unwrap()
-            .credential_id;
-        let before = f
-            .server
-            .store
-            .execute_operation_action(
-                &credential,
-                connect_protocol::transitions::OperationAction::Get {
-                    operation_id: "select-remote".into(),
-                },
-            )
-            .unwrap();
+        let before = operation_status(&f, &cid, "select-remote").await;
+        let state = rvoip_uctp::v2::payloads::OperationState::Committing;
+        assert_eq!(before.state, state);
+        assert!(before.result.is_none());
+        let told = save_something(&f, &cid, "select-remote", "late-stream-cancel").await;
+        assert_eq!(told["target_operation_id"], "select-remote");
+        assert_eq!(told["state_at_decision"], "committing", "{told}");
         assert_eq!(
-            before.state,
-            connect_protocol::transitions::OperationState::Preparing
+            operation_status(&f, &cid, "select-remote").await.state,
+            state
         );
-        assert_eq!(before.effects.len(), 1);
-        let mut permission = Scope::collaboration(vec!["*".into()]);
-        permission
-            .operations
-            .extend(["operation.cancel".into(), "stream.subscribe".into()]);
-        let cancellation = f
-            .server
-            .store
-            .issue(
-                &f.client.identity_id,
-                permission,
-                chrono::Utc::now().timestamp() + 600,
-            )
+        let c = rusqlite::Connection::open(&f.config.database).unwrap();
+        assert_eq!(command_facts(&c, "select-remote").results, 0);
+        c.execute_batch("DROP TRIGGER isolated_stream_recording_failure")
             .unwrap();
-        let mut config = canonical_http_config(&f);
-        config.credential = cancellation.token;
-        let mut canceller = CanonicalHttpClient::open(config).await.unwrap();
-        canceller
-            .request(
-                payload("operation.cancel", json!({"operation_id":"select-remote"})),
-                CommandScope {
-                    conversation_id: Some(cid.clone()),
-                    operation_id: Some("late-stream-cancel".into()),
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
-        let cancelled = f
-            .server
-            .store
-            .execute_operation_action(
-                &credential,
-                connect_protocol::transitions::OperationAction::Get {
-                    operation_id: "select-remote".into(),
-                },
-            )
-            .unwrap();
-        assert_eq!(
-            cancelled.state,
-            connect_protocol::transitions::OperationState::Unknown
-        );
-        assert!(cancelled.cancel_requested);
-        rusqlite::Connection::open(&f.config.database)
-            .unwrap()
-            .execute_batch("DROP TRIGGER isolated_stream_recording_failure")
-            .unwrap();
-        let end = tokio::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            let after = f
-                .server
-                .store
-                .execute_operation_action(
-                    &credential,
-                    connect_protocol::transitions::OperationAction::Get {
-                        operation_id: "select-remote".into(),
-                    },
-                )
-                .unwrap();
-            assert_eq!(after.record_id, before.record_id);
-            assert_eq!(after.effects[0].id, before.effects[0].id);
-            if after.state == connect_protocol::transitions::OperationState::Completed {
-                break;
-            }
-            assert!(tokio::time::Instant::now() < end);
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        save_something(&f, &cid, "select-remote", "saved-after-selection").await;
+        wait_native_operation(&f, &f.client.credential, &cid, "select-remote").await;
+        let after = operation_status(&f, &cid, "select-remote").await;
+        assert_eq!(after.record_id, before.record_id);
+        assert_eq!(command_facts(&c, "select-remote").issued, 1);
     }
     // Audio uses the existing negotiated mix output when its format matches.
     let target_handle = match callback.as_ref() {
@@ -2288,23 +2228,9 @@ async fn native_stream_audio_case(recording_failure: bool) {
         .operation_get("select-remote", scope.clone())
         .await
         .unwrap();
-    let credential = f
-        .server
-        .store
-        .authenticate(&f.client.credential)
-        .unwrap()
-        .credential_id;
-    let durable = f
-        .server
-        .store
-        .execute_operation_action(
-            &credential,
-            connect_protocol::transitions::OperationAction::Get {
-                operation_id: "select-remote".into(),
-            },
-        )
-        .unwrap();
-    assert_eq!(durable.effects.len(), 1);
+    let c = rusqlite::Connection::open(&f.config.database).unwrap();
+    let facts = command_facts(&c, "select-remote");
+    assert_eq!((facts.issued, facts.results), (1, 1));
     assert_eq!(status.result.as_ref().unwrap()["stream_revision"], 2);
     assert!(stream_control(
         &mut target,
@@ -2347,40 +2273,28 @@ async fn native_stream_audio_case(recording_failure: bool) {
     assert_eq!(refused.kind(), "error");
     // Physical denial precedes durable admission, so it cannot reserve an ID
     // or fail an accepted original root owned by another physical peer.
-    let refused = f
-        .server
-        .store
-        .execute_operation_action(
-            &credential,
-            connect_protocol::transitions::OperationAction::Get {
-                operation_id: "foreign-physical-control".into(),
-            },
-        )
+    let foreign_scope = CommandScope {
+        conversation_id: Some(cid.clone()),
+        ..Default::default()
+    };
+    let refused = http
+        .operation_get("foreign-physical-control", foreign_scope)
+        .await
         .unwrap_err();
-    assert_eq!(refused.code, "forbidden");
+    let refused = format!("{refused:?}").to_lowercase();
+    assert!(refused.contains("forbidden"), "{refused}");
+    let foreign_facts = command_facts(&c, "foreign-physical-control");
     assert_eq!(
-        rusqlite::Connection::open(&f.config.database)
-            .unwrap()
-            .query_row(
-                "SELECT COUNT(*) FROM operations WHERE operation_id='foreign-physical-control'",
-                [],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
-        0
+        (
+            foreign_facts.accepted,
+            foreign_facts.issued,
+            foreign_facts.results
+        ),
+        (0, 0, 0)
     );
-    assert_eq!(
-        f.server
-            .store
-            .execute_operation_action(
-                &credential,
-                connect_protocol::transitions::OperationAction::Get {
-                    operation_id: "select-remote".into()
-                }
-            )
-            .unwrap(),
-        durable
-    );
+    // Neither the replay nor either refusal touched the original's record.
+    let facts = command_facts(&c, "select-remote");
+    assert_eq!((facts.issued, facts.results), (1, 1));
     drop(foreign);
     let mut clients = vec![source, target];
     assert_audio_reaches_other_participant(&mut clients, source_handle, &[target_handle], 9000)
@@ -2622,6 +2536,97 @@ async fn native_operation_changed(
     }
 }
 
+/// Facts of one command in today's journal: the accepted command, issues
+/// to the device and results.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct CommandFacts {
+    pub(crate) accepted: u64,
+    pub(crate) issued: u64,
+    pub(crate) results: u64,
+}
+pub(crate) fn command_facts(c: &rusqlite::Connection, operation: &str) -> CommandFacts {
+    let count = |path: &str| {
+        c.query_row(
+            "SELECT COUNT(*) FROM durable_journal_facts AS fact
+             WHERE (fact.mutation_id=?1
+                OR EXISTS(SELECT 1 FROM durable_journal_facts AS original
+                          WHERE original.seq=fact.original_seq AND original.mutation_id=?1))
+               AND json_extract(CAST(fact.body AS TEXT),?2) IS NOT NULL",
+            [operation, path],
+            |r| r.get::<_, u64>(0),
+        )
+        .unwrap()
+    };
+    CommandFacts {
+        accepted: count("$.change.Device.Accept"),
+        issued: count("$.change.Issue"),
+        results: count("$.change.Device.Result"),
+    }
+}
+/// Refuse the save of one kind of fact of one command.
+pub(crate) fn refuse_fact(c: &rusqlite::Connection, trigger: &str, operation: &str, path: &str) {
+    c.execute_batch(&format!(
+        "CREATE TRIGGER {trigger} BEFORE INSERT ON durable_journal_facts
+         WHEN json_extract(CAST(NEW.body AS TEXT),'{path}') IS NOT NULL
+           AND EXISTS(SELECT 1 FROM durable_journal_facts AS original
+                      WHERE original.seq=NEW.original_seq AND original.mutation_id='{operation}')
+         BEGIN SELECT RAISE(ABORT,'controlled storage failure'); END;"
+    ))
+    .unwrap();
+}
+/// What the owner of a command reads about it now.
+pub(crate) async fn operation_status(
+    f: &Fixture,
+    cid: &str,
+    operation: &str,
+) -> rvoip_uctp::v2::payloads::OperationUpdated {
+    let mut http = CanonicalHttpClient::open(canonical_http_config(f))
+        .await
+        .unwrap();
+    let scope = CommandScope {
+        conversation_id: Some(cid.into()),
+        ..Default::default()
+    };
+    http.operation_get(operation, scope).await.unwrap()
+}
+/// Any saved command wakes a result that waits; no timer does. This one is a
+/// cancel that comes too late to change anything. Returns what it was told.
+pub(crate) async fn save_something(f: &Fixture, cid: &str, late: &str, operation: &str) -> Value {
+    let mut permission = Scope::collaboration(vec!["*".into()]);
+    for name in [
+        "operation.cancel",
+        "connection.update",
+        "connection.end",
+        "capability.advertise",
+        "stream.subscribe",
+    ] {
+        if !permission.operations.iter().any(|held| held == name) {
+            permission.operations.push(name.into());
+        }
+    }
+    let until = chrono::Utc::now().timestamp() + 600;
+    let store = &f.server.store;
+    let key = store
+        .issue(&f.client.identity_id, permission, until)
+        .unwrap();
+    let mut config = canonical_http_config(f);
+    config.credential = key.token;
+    let mut http = CanonicalHttpClient::open(config).await.unwrap();
+    let scope = CommandScope {
+        conversation_id: Some(cid.into()),
+        operation_id: Some(operation.into()),
+        ..Default::default()
+    };
+    let input = payload("operation.cancel", json!({"operation_id":late}));
+    let answer = http.request(input, scope).await.unwrap();
+    answer.ack().unwrap();
+    let told = answer
+        .frames
+        .iter()
+        .find(|frame| frame.kind() == "operation.updated")
+        .expect("a cancel is told what it came to");
+    told.original()["payload"]["result"].clone()
+}
 pub(super) async fn wait_native_operation(f: &Fixture, credential: &str, cid: &str, id: &str) {
     use rvoip_uctp::v2::payloads::OperationState;
     let until = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -3444,14 +3449,19 @@ async fn live_video_upgrade_and_connection_end(recording_failure: bool) {
     wait_slots(&f, 4).await;
     drop(foreign);
     if recording_failure {
-        rusqlite::Connection::open(&f.config.database).unwrap().execute_batch("CREATE TRIGGER isolated_end_recording_failure BEFORE INSERT ON journal WHEN json_extract(NEW.data_json,'$.operation_id')='end-target-video' AND json_extract(NEW.data_json,'$.state') IN ('committing','completed') BEGIN SELECT RAISE(ABORT,'isolated captured end recording failure'); END;").unwrap();
+        refuse_fact(
+            &rusqlite::Connection::open(&f.config.database).unwrap(),
+            "isolated_end_recording_failure",
+            "end-target-video",
+            "$.change.Device.Result",
+        );
         end_native_connection(
             &mut clients[1],
             &cid,
             "upgrade-target-video",
             "end-target-video",
             None,
-            "preparing",
+            "committing",
         )
         .await;
         wait_slots(&f, 3).await;
@@ -3473,78 +3483,26 @@ async fn live_video_upgrade_and_connection_end(recording_failure: bool) {
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        let credential = f
-            .server
-            .store
-            .authenticate(&f.client.credential)
-            .unwrap()
-            .credential_id;
-        let get = || {
-            f.server
-                .store
-                .execute_operation_action(
-                    &credential,
-                    connect_protocol::transitions::OperationAction::Get {
-                        operation_id: "end-target-video".into(),
-                    },
-                )
-                .unwrap()
-        };
-        let before = get();
+        let before = operation_status(&f, &cid, "end-target-video").await;
+        let state = rvoip_uctp::v2::payloads::OperationState::Committing;
+        assert_eq!(before.state, state);
+        assert!(before.result.is_none());
+        let told = save_something(&f, &cid, "end-target-video", "late-end-cancel").await;
+        assert_eq!(told["target_operation_id"], "end-target-video");
+        assert_eq!(told["state_at_decision"], "committing", "{told}");
         assert_eq!(
-            before.state,
-            connect_protocol::transitions::OperationState::Preparing
+            operation_status(&f, &cid, "end-target-video").await.state,
+            state
         );
-        assert_eq!(before.effects.len(), 1);
-        let mut permission = Scope::collaboration(vec!["*".into()]);
-        permission
-            .operations
-            .extend(["connection.end".into(), "operation.cancel".into()]);
-        let cancellation = f
-            .server
-            .store
-            .issue(
-                &f.client.identity_id,
-                permission,
-                chrono::Utc::now().timestamp() + 600,
-            )
+        let c = rusqlite::Connection::open(&f.config.database).unwrap();
+        assert_eq!(command_facts(&c, "end-target-video").results, 0);
+        c.execute_batch("DROP TRIGGER isolated_end_recording_failure")
             .unwrap();
-        let mut config = canonical_http_config(&f);
-        config.credential = cancellation.token;
-        let mut http = CanonicalHttpClient::open(config).await.unwrap();
-        http.request(
-            payload(
-                "operation.cancel",
-                json!({"operation_id":"end-target-video"}),
-            ),
-            CommandScope {
-                conversation_id: Some(cid.clone()),
-                operation_id: Some("late-end-cancel".into()),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            get().state,
-            connect_protocol::transitions::OperationState::Unknown
-        );
-        rusqlite::Connection::open(&f.config.database)
-            .unwrap()
-            .execute_batch("DROP TRIGGER isolated_end_recording_failure")
-            .unwrap();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            let after = get();
-            assert_eq!(after.record_id, before.record_id);
-            assert_eq!(after.effects[0].id, before.effects[0].id);
-            if after.state == connect_protocol::transitions::OperationState::Completed {
-                assert!(after.cancel_requested);
-                break;
-            }
-            assert!(tokio::time::Instant::now() < deadline);
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        save_something(&f, &cid, "end-target-video", "saved-after-end").await;
+        wait_native_operation(&f, &f.client.credential, &cid, "end-target-video").await;
+        let after = operation_status(&f, &cid, "end-target-video").await;
+        assert_eq!(after.record_id, before.record_id);
+        assert_eq!(command_facts(&c, "end-target-video").issued, 1);
     }
     let ended = end_native_connection(
         &mut clients[1],

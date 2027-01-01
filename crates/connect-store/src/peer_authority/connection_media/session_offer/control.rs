@@ -306,6 +306,23 @@ impl PreparedControl {
     pub fn stream_revision(&self) -> u64 {
         self.stream_revision
     }
+    /// Whether this command may still act on a connection at `revision`. An
+    /// end that names no revision asks for none. One that was let past an
+    /// unsaved result keeps its place when that result is saved meanwhile.
+    pub(super) fn rests_on(&self, active: &Active) -> Result<bool> {
+        if active.revision()? == self.stream_revision {
+            return Ok(true);
+        }
+        if self.wire.command != Command::End {
+            return Ok(false);
+        }
+        let control = active.control.lock().map_err(|_| Error::storage())?;
+        Ok(self.wire.expected_revision.is_none()
+            || control
+                .ending
+                .as_ref()
+                .is_some_and(|own| own.ptr_eq(&Arc::downgrade(&self.audience))))
+    }
     pub fn revision_matches(&self) -> bool {
         self.wire
             .expected_revision
@@ -366,7 +383,7 @@ impl PreparedControl {
             || intent(&proof.request)? != &self.wire
             || self.until <= crate::now()
             || self.until > proof.expires_at()
-            || active.revision()? != self.stream_revision
+            || !self.rests_on(active)?
             || !store.authority_covers(&proof._scopes, &active.scopes)
         {
             return Err(Error::forbidden());

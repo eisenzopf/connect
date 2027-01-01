@@ -173,10 +173,18 @@ impl Runtime {
         a: Arc<AuthorizedEnvelope>,
         physical: Arc<Physical>,
         credential: &str,
+        answer: &Answer,
     ) -> Result<Reply> {
         let engine = Engine::of(self, &physical)?;
-        let mut armed = match self.start_control(&a, &physical, credential).await? {
+        let mut armed = match self
+            .start_control(&a, &physical, credential, answer)
+            .await?
+        {
             Start::Reply(reply) => return Ok(reply),
+            Start::Settle(settling) => {
+                drop(a);
+                return settling.finish(self).await;
+            }
             Start::Dispatch(armed) => armed,
         };
         let id = ConnectionId::from_string(armed.prepared.origin().runtime_connection_id());
@@ -191,6 +199,7 @@ impl Runtime {
         };
         let Ok(update) = target.prepare(&mut armed) else {
             let refusal = armed.refused();
+            drop(target);
             return armed.fail(self, refusal).await;
         };
         let Target {
@@ -203,14 +212,19 @@ impl Runtime {
         let mut confirmed = None;
         let pending = match update {
             // All returned errors precede this synchronous setter's mutation.
-            Update::Quality(policy) => match engine
-                .native()?
-                .configure_native_quality(&id, &signed, &policy)
-            {
-                Ok(interval) => armed.open.quality(store, plan, interval),
-                Err(NativeOfferError::Conflict) => armed.open.quality_conflict(store),
-                Err(_) => return armed.fail(self, OfferOutcome::Refused).await,
-            },
+            Update::Quality(policy) => {
+                let applied = engine
+                    .native()?
+                    .configure_native_quality(&id, &signed, &policy);
+                // A save that has to wait must not keep the signed command's
+                // rights. The other updates hand theirs to the adapter.
+                drop((policy, signed));
+                match applied {
+                    Ok(interval) => armed.open.quality(store, plan, interval),
+                    Err(NativeOfferError::Conflict) => armed.open.quality_conflict(store),
+                    Err(_) => return armed.fail(self, OfferOutcome::Refused).await,
+                }
+            }
             Update::Gates(invocation) => {
                 let camera = tokio::select! {
                     camera = self.stage_moved_camera(&engine, &id, &invocation, deadline) => camera,
@@ -220,6 +234,8 @@ impl Runtime {
                 // The gate is still closed, so the camera is still muted.
                 let Ok(mut camera) = camera else {
                     let refusal = armed.refused();
+                    // A save that has to wait must not keep these rights.
+                    drop((invocation, signed));
                     return armed.fail(self, refusal).await;
                 };
                 let result = tokio::select! {
