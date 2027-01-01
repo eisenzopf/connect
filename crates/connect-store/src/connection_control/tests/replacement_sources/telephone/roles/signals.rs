@@ -336,7 +336,7 @@ fn a_moved_phone_and_a_device_that_may_not_reach_each_other_exchange_no_keys() {
         );
         let directory = p.f.store.endpoint_directory().unwrap();
         let tenant = &directory.verified(&p.endpoint).unwrap().tenant;
-        let waits = phone.waits_for(&p.f.store, tenant, &other);
+        let waits = phone.consults_for(&p.f.store, tenant, &other);
         assert_eq!(waits.is_ok(), phone_reaches, "{name}");
     }
 
