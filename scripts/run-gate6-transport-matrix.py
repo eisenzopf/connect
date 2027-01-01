@@ -115,6 +115,8 @@ def browser_fixture_arguments(cell, args, directory, focused_cell):
         arguments += ["--rtc-source-frame-witness", "--firefox-native-source"]
     if args.rtc_audio_facts and transport.endswith("wss-webrtc"):
         arguments += ["--rtc-audio-facts"]
+    if getattr(args, "rtc_browser_audio_facts", False) and transport.endswith("wss-webrtc") and stage == "quality":
+        arguments += ["--rtc-browser-audio-facts"]
     if args.stage == "full":
         arguments += ["--resource-cycles", "3"]
     if focused_cell == cell["id"]:
@@ -355,6 +357,8 @@ def main():
                         help="Recorded full-run Firefox source-frame profile; every Firefox quality cell uses it")
     parser.add_argument("--rtc-audio-facts", action="store_true",
                         help="Opt in to bounded private WSS audio diagnostics; quality criteria are unchanged")
+    parser.add_argument("--rtc-browser-audio-facts", action="store_true",
+                        help="Keep the samples of refused sound in the browser; server and criteria are unchanged")
     parser.add_argument("--component-av-fixture-dir",
                         help="Folder in the guest with red.vp8, blue.vp8, green.vp8; vp8-sha256.json lies beside it "
                              "(made once by make-gate6-vp8-fixture-receipt.py). A full run without it fails")

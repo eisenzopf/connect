@@ -31,7 +31,12 @@ pub(super) async fn replace(
         .stream_local_id;
     let untouched = video.refresh(options()).await.unwrap();
     let db = rusqlite::Connection::open(&f.config.database).unwrap();
-    db.execute_batch("CREATE TRIGGER isolated_sdk_codec_record_failure BEFORE INSERT ON journal WHEN json_extract(NEW.data_json,'$.operation_id')='sdk-media-codec-pcma' AND json_extract(NEW.data_json,'$.state')='completed' BEGIN SELECT RAISE(ABORT,'isolated SDK codec recording failure'); END;").unwrap();
+    crate::canonical_native_connections::refuse_fact(
+        &db,
+        "isolated_sdk_codec_record_failure",
+        "sdk-media-codec-pcma",
+        "$.change.Device.Result",
+    );
     let operation = connection
         .update(
             input(audio),
@@ -43,7 +48,7 @@ pub(super) async fn replace(
     let saved = operation.reference_json();
     assert_eq!(
         operation.status(options()).await.unwrap().state,
-        sdk::OperationState::Preparing
+        sdk::OperationState::Committing
     );
     assert_eq!(
         connection
@@ -68,14 +73,7 @@ pub(super) async fn replace(
         .unwrap_err();
     assert_eq!(busy.kind, sdk::ErrorKind::Conflict);
     assert_eq!(busy.certainty, sdk::Certainty::NotSubmitted);
-    let busy_rows: i64 = db
-        .query_row(
-            "SELECT COUNT(*) FROM operations WHERE operation_id='sdk-media-codec-busy'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(busy_rows, 0);
+    assert_eq!(journal::mutations(f, "sdk-media-codec-busy"), 0);
     let current = session.refresh(options()).await.unwrap();
     let pid = connection.refresh(options()).await.unwrap().participant_id;
     tokio::time::timeout(Duration::from_secs(3), async {
@@ -99,6 +97,13 @@ pub(super) async fn replace(
     assert_eq!(room.id(), connection.conversation_id());
     db.execute_batch("DROP TRIGGER isolated_sdk_codec_record_failure")
         .unwrap();
+    crate::canonical_native_connections::save_something(
+        f,
+        room.id().as_str(),
+        "sdk-media-codec-pcma",
+        "saved-after-sdk-codec",
+    )
+    .await;
     let receipt = operation.wait(options()).await.unwrap().value;
     assert_eq!(receipt.stream_revision.get(), 8);
     let sdk::ConnectionUpdateOutcome::Codecs {
@@ -148,7 +153,8 @@ pub(super) async fn replace(
             .get(),
         8
     );
-    let effects:i64=db.query_row("SELECT COUNT(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id='sdk-media-codec-pcma'",[],|r|r.get(0)).unwrap();
+    let effects =
+        crate::canonical_native_connections::command_facts(&db, "sdk-media-codec-pcma").issued;
     assert_eq!(
         effects, 1,
         "same original codec effect after recording recovery and replay"

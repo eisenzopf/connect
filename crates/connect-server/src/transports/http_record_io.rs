@@ -28,6 +28,11 @@ use tokio_util::sync::CancellationToken;
 const HTTP_IDLE: std::time::Duration = std::time::Duration::from_secs(30);
 const HTTP_LIFETIME: std::time::Duration = std::time::Duration::from_secs(120);
 const HTTP_DRAIN_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+// A client can read nothing of a TLS record before all of it has arrived. In
+// records of 16 KiB, the default, the head of a large answer waits for the
+// start of its body, which takes a slow reader many seconds. One record fits
+// into one ordinary TCP segment, and the head is read with the first of them.
+const TLS_RECORD_BYTES: usize = 1400;
 
 /// The physical writer retains this owner even after Hyper consumes Body bytes.
 pub(super) trait ProtectedResponse: Send {
@@ -127,6 +132,12 @@ pub(super) struct GuardedListener {
     pub(super) tls: Option<Arc<rustls::ServerConfig>>,
     pub(super) handshakes: Arc<connect_service::resources::ResourceBudget>,
     pub(super) connections: Arc<connect_service::resources::ResourceBudget>,
+}
+/// The configuration of one HTTPS listener.
+pub(super) fn https(mut config: rustls::ServerConfig) -> Arc<rustls::ServerConfig> {
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    config.max_fragment_size = Some(TLS_RECORD_BYTES);
+    Arc::new(config)
 }
 type TlsStream = tokio_rustls::server::TlsStream<TcpStream>;
 enum Io {
@@ -302,22 +313,14 @@ impl AsyncWrite for GuardedStream {
 // It never reaches a route, holds no connection permit and is bounded in time.
 const REFUSAL_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 const REFUSAL_DRAIN_BYTES: usize = 64 * 1024;
+const REFUSAL_LINE_BYTES: usize = 1024;
 
 impl GuardedListener {
-    /// Answer `503 capacity-exceeded` to a connection that found every
+    /// Answer `capacity-exceeded` to a connection that found every
     /// connection permit taken. Each answer holds a handshake permit, so the
     /// answers in flight are bounded too; with none free the socket closes.
     fn refuse(&self, stream: TcpStream) {
         let Ok(slot) = self.handshakes.clone().try_acquire_owned() else {
-            return;
-        };
-        let Ok(body) = serde_json::to_vec(&connect_protocol::Response {
-            profile: connect_protocol::PROFILE.into(),
-            result: Err(Error::new(
-                "capacity-exceeded",
-                "HTTP connection limit reached",
-            )),
-        }) else {
             return;
         };
         let (tls, stop) = (self.tls.clone(), self.cancellation.clone());
@@ -325,12 +328,12 @@ impl GuardedListener {
             let _slot = slot;
             let answer = async {
                 match tls {
-                    None => refusal(stream, &body).await,
+                    None => refusal(stream).await,
                     Some(config) => {
                         let stream = tokio_rustls::TlsAcceptor::from(config)
                             .accept(stream)
                             .await?;
-                        refusal(stream, &body).await
+                        refusal(stream).await
                     }
                 }
             };
@@ -342,26 +345,49 @@ impl GuardedListener {
     }
 }
 
+/// The answer in the form of the route that was asked for. A client of the
+/// canonical API reads no other form than its own.
+fn over_the_limit(target: &str) -> Option<(axum::http::StatusCode, Vec<u8>)> {
+    use connect_protocol::{canonical_discovery, canonical_http as canonical};
+    let error = Error::new("capacity-exceeded", "HTTP connection limit reached");
+    let path = target.split('?').next().unwrap_or_default();
+    if matches!(path, "/v2/commands" | canonical_discovery::PATH)
+        || path.starts_with("/v2/record-references/")
+    {
+        let problem = canonical::Problem::from_error(&error);
+        let status = axum::http::StatusCode::from_u16(problem.code).ok()?;
+        let body = serde_json::to_vec(&canonical::Rejection {
+            profile: canonical::PROFILE.into(),
+            problem,
+        });
+        return Some((status, body.ok()?));
+    }
+    let body = serde_json::to_vec(&connect_protocol::Response {
+        profile: connect_protocol::PROFILE.into(),
+        result: Err(error),
+    });
+    Some((axum::http::StatusCode::SERVICE_UNAVAILABLE, body.ok()?))
+}
+
 /// Read the request head, write the answer, end our side, then read what
 /// the client still sends: closing over unread bytes would reset the
 /// connection and could take the answer with it.
-async fn refusal<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, body: &[u8]) -> io::Result<()> {
+async fn refusal<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S) -> io::Result<()> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let head = format!(
-        "HTTP/1.1 503 Service Unavailable\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-        body.len()
-    );
     // An HTTP/1 client treats bytes that arrive before its request as a
     // protocol fault, so answer only after the request head has been read.
     let mut sink = [0u8; 1024];
     let mut left = REFUSAL_DRAIN_BYTES;
     let mut tail = [0u8; 4];
+    // The start of the request line, enough to know the route.
+    let mut start = Vec::new();
     loop {
         let read = stream.read(&mut sink).await?;
         if read == 0 || read > left {
             return Ok(());
         }
         left -= read;
+        start.extend_from_slice(&sink[..read.min(REFUSAL_LINE_BYTES - start.len())]);
         let mut ended = false;
         for byte in &sink[..read] {
             tail = [tail[1], tail[2], tail[3], *byte];
@@ -371,8 +397,24 @@ async fn refusal<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, body: &[u8]) 
             break;
         }
     }
+    let line = start
+        .split(|byte| *byte == b'\r')
+        .next()
+        .unwrap_or_default();
+    let target = std::str::from_utf8(line)
+        .ok()
+        .and_then(|l| l.split(' ').nth(1));
+    let Some((status, body)) = over_the_limit(target.unwrap_or_default()) else {
+        return Ok(());
+    };
+    let head = format!(
+        "HTTP/1.1 {} {}\r\ncontent-type: application/json\r\ncache-control: no-store\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        status.as_u16(),
+        status.canonical_reason().unwrap_or_default(),
+        body.len()
+    );
     stream.write_all(head.as_bytes()).await?;
-    stream.write_all(body).await?;
+    stream.write_all(&body).await?;
     stream.shutdown().await?;
     // Let the client finish sending what it had started, within the budget,
     // so that closing does not reset the connection under the answer.
@@ -562,6 +604,94 @@ mod refusal_tests {
         served.stop.cancel();
     }
 
+    /// A client of the canonical API reads only its own form of a refusal.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_canonical_route_over_the_limit_is_answered_in_its_own_form() {
+        use connect_protocol::canonical_http::{Problem, Rejection, PROFILE};
+        let mut served = serve(None, 4).await;
+        let _occupied = served.occupy().await;
+        let problem = Problem::from_error(&Error::new("capacity-exceeded", "limit"));
+        for (target, canonical) in [
+            ("POST /v2/commands", true),
+            ("GET /v2/discovery", true),
+            ("GET /v2/record-references/token", true),
+            ("POST /v2/commands-of-another-kind", false),
+            ("POST /v1/operations", false),
+        ] {
+            let mut over = TcpStream::connect(served.address).await.unwrap();
+            let request = format!("{target} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+            over.write_all(request.as_bytes()).await.unwrap();
+            let answer = String::from_utf8(all(&mut over).await).unwrap();
+            if !canonical {
+                assert_refusal(answer.as_bytes()).await;
+                continue;
+            }
+            let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+            assert!(
+                head.starts_with(&format!("HTTP/1.1 {} ", problem.code)),
+                "{head}"
+            );
+            assert!(head.contains("cache-control: no-store"), "{head}");
+            let told: Rejection = serde_json::from_str(body).unwrap();
+            assert_eq!(told.profile, PROFILE, "{target}");
+            assert_eq!(told.problem, problem, "{target}");
+        }
+        served.stop.cancel();
+    }
+
+    /// No TLS record is larger than one TCP segment, so a slow reader sees
+    /// the head of an answer with the first bytes that reach it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_https_answer_leaves_in_records_of_one_segment() {
+        let (server, connector) = tls();
+        let (near, far) = tokio::io::duplex(1024 * 1024);
+        let (mut wire, tap) = tokio::io::duplex(1024 * 1024);
+        let answer = tokio::spawn(async move {
+            let mut stream = tokio_rustls::TlsAcceptor::from(server)
+                .accept(near)
+                .await
+                .unwrap();
+            stream.write_all(&[7; 64 * 1024]).await.unwrap();
+            stream.shutdown().await.unwrap();
+        });
+        // Pass the bytes on to the client and keep those of the server.
+        let relay = tokio::spawn(async move {
+            let (mut from_server, mut to_server) = tokio::io::split(far);
+            let (mut from_client, mut to_client) = tokio::io::split(&mut wire);
+            let back = async {
+                let _ = tokio::io::copy(&mut from_client, &mut to_server).await;
+            };
+            let there = async {
+                let (mut seen, mut buffer) = (Vec::new(), [0; 4096]);
+                while let Ok(read @ 1..) = from_server.read(&mut buffer).await {
+                    seen.extend_from_slice(&buffer[..read]);
+                    if to_client.write_all(&buffer[..read]).await.is_err() {
+                        break;
+                    }
+                }
+                seen
+            };
+            tokio::pin!(back);
+            tokio::pin!(there);
+            tokio::select! { seen = &mut there => seen, _ = &mut back => there.await }
+        });
+        let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+        let mut client = connector.connect(name, tap).await.unwrap();
+        let mut body = vec![0; 64 * 1024];
+        client.read_exact(&mut body).await.unwrap();
+        answer.await.unwrap();
+        drop(client);
+        let seen = relay.await.unwrap();
+        let (mut at, mut records) = (0, 0);
+        while at + 5 <= seen.len() {
+            let length = usize::from(u16::from_be_bytes([seen[at + 3], seen[at + 4]]));
+            assert!(length <= 1460, "a record of {length} bytes");
+            at += 5 + length;
+            records += 1;
+        }
+        assert!(records > 40, "{records}");
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn silent_connections_over_the_limit_end_in_time_and_a_freed_place_is_usable() {
         let mut served = serve(None, 4).await;
@@ -592,18 +722,17 @@ mod refusal_tests {
         let certificate = pair.cert.der().clone();
         let key =
             rustls::pki_types::PrivateKeyDer::try_from(pair.signing_key.serialize_der()).unwrap();
-        let mut server = rustls::ServerConfig::builder()
+        let server = rustls::ServerConfig::builder()
             .with_no_client_auth()
             .with_single_cert(vec![certificate.clone()], key)
             .unwrap();
-        server.alpn_protocols = vec![b"http/1.1".to_vec()];
         let mut roots = rustls::RootCertStore::empty();
         roots.add(certificate).unwrap();
         let client = rustls::ClientConfig::builder()
             .with_root_certificates(roots)
             .with_no_client_auth();
         (
-            Arc::new(server),
+            https(server),
             tokio_rustls::TlsConnector::from(Arc::new(client)),
         )
     }

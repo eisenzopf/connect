@@ -621,6 +621,17 @@ test('unidentified public PCM retention keeps the original caps flags discontinu
 });
 
 
+test('blocks with long zeros never use up the places of unrecognized sound',()=>{
+ const zeros=new Float32Array(960),sound=new Float32Array(960).fill(.125),diagnostics=rtcAudioBoundaryDiagnostics({retainSuspectPcm:true});
+ for(let i=0;i<20;i++)diagnostics.observe(boundaryInput(zeros,{}, {timestamp:i*20000,at:1200+i*20,sourceIdentified:false}));
+ for(let i=20;i<30;i++)diagnostics.observe(boundaryInput(sound,{}, {timestamp:i*20000,at:1200+i*20,sourceIdentified:false}));
+ const pcm=diagnostics.report().suspect_pcm,kept=pcm.events.filter(row=>row.current.samples[0]!==0);
+ assert.equal(kept.length,8);assert.deepEqual(kept[0].current.samples,Array.from(sound));assert.equal(kept[1].after_status,'captured');
+ assert.equal(pcm.events.length,16);assert.equal(pcm.omitted,14);assert.equal(pcm.omitted_unidentified_sound,2);assert.equal(pcm.complete,false);
+ diagnostics.close();
+});
+
+
 test('owned fixture diagnostic origin and exact source boolean retain ambiguous original PCM without verdict credit',()=>{
  const samples=new Float32Array(960);for(let i=832;i<960;i++)samples[i]=.15*Math.sin(2*Math.PI*660*(i-832)/48000);
  const original=samples.slice(),identity=pcmIdentity(samples,1);assert.equal(identity.identified,false);assert.equal(identity.source_identified,false);
@@ -632,7 +643,7 @@ test('owned fixture diagnostic origin and exact source boolean retain ambiguous 
  const decision=pcmIdentity(unknown,1);assert.equal(decision.source_identified,false);
  for(let i=0;i<12;i++)diagnostics.observe(boundaryInput(unknown,{}, {timestamp:(i+2)*20000,at:1240+i*20,sourceIdentified:decision.source_identified}));
  const report=diagnostics.report();assert.equal(report.suspect_pcm.event_limit,8);assert.equal(report.suspect_pcm.owner_limit,10);
- assert.equal(report.suspect_pcm.events.length,8);assert.ok(report.suspect_pcm.omitted>0);assert.equal(report.suspect_pcm.complete,false);
+ assert.equal(report.suspect_pcm.events.length,9,'One block with zeros and eight with unrecognized sound');assert.ok(report.suspect_pcm.omitted>0);assert.equal(report.suspect_pcm.complete,false);
  const retained=report.suspect_pcm.events.find(row=>row.trigger==='accepted-public-source-unidentified');
  assert.deepEqual(retained.current.samples,Array.from(unknown));assert.equal(retained.current.callback_performance_ms,1240);
  assert.deepEqual(samples,original);assert.deepEqual(pcmIdentity(samples,1),identity,'No diagnostic changes classifier or failed verdict');

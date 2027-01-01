@@ -76,6 +76,10 @@ Device moves and browser calls
 - The [stream worker review](../developer/stream-selection-routing.md) found no fresh
   selection producer for `ledger_stream_worker` on a mounted server. Check the listed
   cleanup candidates against retained receipt replay and the shared ICE and Data paths.
+- On that same Store path, a control that Core refuses records its result only if the conversation
+  is free at that moment (`CapturedStreamOutcome::settle`). Running media can keep it busy, and the
+  control then stays unfinished. Data messages wait for a limited time instead. Connections with a
+  Session offer do not use this path. Remove the path, or let it wait the same way.
 - The move refusal code named in the contract as the code sends it.
 - A test of the settled stream revision when a private candidate is revoked; "selection withdrawn"
   at the last step, one test.
@@ -92,6 +96,11 @@ Phones
 - A second phone call after a hang-up, and after a hang-up while answering: a test.
 - "Offered exactly once" after a retried answered invite: an assertion.
 - A private consultation call to a phone: a statement and a test of the refusal, or a stated limit.
+- **Before the carrier release:** hold a phone to which a call was moved while the other two talk in
+  private, and give the call back to it. Today such a consultation is admitted and ends
+  `native-consultation-not-applied` when the consulted person connects; the call is not touched.
+  Design: [moved phone controls](../developer/moved-phone-controls.md#private-consultation-with-a-phone-in-the-call).
+- A server restart while a private consultation waits beside a phone to which a call was moved: a test.
 - The media gap of a move to a phone: one measurement with a bound.
 - A moved phone: a test of its route account expiring during the call; a check of the BYE in the
   removal test and a stated limit for a later joiner's sound to a moved phone.
@@ -108,6 +117,10 @@ Phones
   person joining again after their phone hung up.
 - After a moved phone hangs up, the person's leaving is saved and the call can end. The repair is
   part of Gate 6; owed here is its measurement once it exists (see Measurements).
+- Everybody has hung up and one person comes back alone within the time to come back: the call still
+  ends, unless their device only sends. This is the written rule in
+  the [native lifecycle profile](../../contracts/native-lifecycle-profile.md); changing it needs the
+  owner's decision. `telephone_moved_hang_up.rs` records it for native devices. Browsers were not run.
 
 Contracts and guides
 - The refusal name for an unsupported feature in the contract against the code
@@ -251,6 +264,17 @@ Store unit tests ported off the old device-move set-up (28 December)
   place (today the call is renewed, so two people who connect one after the other cost two provider
   calls).
 
+- Every journal commit moves the progress counter that wakes an unsaved result. Review before the
+  release whether each commit is a fair sign that writes work again.
+- A `connection.offer` whose readiness cannot be saved still holds the commands of its physical peer
+  until a later save. The steps after it need the signed offer. Decide on an early answer for it.
+- A sign-in cannot be renewed on a connection while a result of it is unsaved; it is answered
+  `authority-busy`, and that refusal earns the result one more attempt. Decide whether the renewal
+  may pass, as `connection.end` does.
+- While a mute, hold or codec result is unsaved, a handoff or private consultation that starts from
+  this connection can be refused, because the Store still knows its older stream revision. The next
+  try works once the result is saved.
+
 ## After the gate
 
 - A branch in the cut step that reading cannot reach: a defence with a unit test that forces it; it
@@ -338,6 +362,10 @@ None of these changes approved scope; each is a choice or a known limit to confi
   until the owner names others: only the owner's own numbers; at most 10 calls a day; 5 minutes a
   call; no automatic repeat; a new assistant only; the hour-long call asked separately; provider
   settings beyond the one moved test number, and buying a number, need the owner's yes.
+- A `stream.subscribe` can rarely be recorded as issued and then refused `busy`, mostly right after
+  a join: a few short locks in rvoip (the route installation and the current negotiation in
+  rvoip-uctp) do not name their holder, so nobody can wait for their release. Recommendation: give
+  them the release notice that Core's stream metadata has.
 - A second review machine with more cores would shorten the hour-long service builds.
 - How a hosted assistant is bound to a conversation: in Gates 3 to 5 an operator bound it with a
   route written while the server was stopped; no public operation does it. Recommendation: a public

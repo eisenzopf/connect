@@ -51,6 +51,11 @@ extended when capture begins. Lost allocation or media responses require
 original-operation recovery; the SDK does not allocate another target or
 reconnect to start a new movement.
 
+A move hands over sound and picture, not data. After `completion`, the new Device
+unmutes its own data Stream with a connection `unmute` update and subscribes again
+to the data Streams it reads; its readers subscribe to the new Stream. See
+[the replacement contract](../../contracts/device-replacement.md).
+
 The advanced `BrowserMediaPeer.beginReplacementConnection` exposes the same
 separation as `prepared` and `completed` promises. Completion checks the original
 record, scope, target Device/Endpoint, retained/retired Connections and negotiated

@@ -80,12 +80,16 @@ mod selector_policy;
 mod session_activation;
 #[path = "canonical_native_connections/session_codecs.rs"]
 mod session_codecs;
+#[path = "canonical_native_connections/signals_only_member.rs"]
+mod signals_only_member;
 #[path = "canonical_native_connections/solo.rs"]
 mod solo;
 #[path = "canonical_native_connections/step_up.rs"]
 mod step_up;
 #[path = "canonical_native_connections/subscription_quarantine.rs"]
 mod subscription_quarantine;
+#[path = "canonical_native_connections/unsaved.rs"]
+mod unsaved;
 use super::*;
 
 // Control-focused cases consume validated asynchronous journal/lifecycle hints.
@@ -143,6 +147,7 @@ use connect_client::{
     canonical::CanonicalHttpClient,
     session_control::{Action, Request},
 };
+use rvoip_uctp::v2::payloads::OperationState;
 async fn ready_endpoint(f: &Fixture) {
     ready_endpoint_with_capabilities(f, vec!["audio".into(), "video".into()]).await;
 }
@@ -553,20 +558,6 @@ async fn production_native_offer_confirms_real_resources_admits_and_retires_only
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
-    let durable = f
-        .server
-        .store
-        .execute_operation_action(
-            &f.server
-                .store
-                .authenticate(&f.client.credential)
-                .unwrap()
-                .credential_id,
-            connect_protocol::transitions::OperationAction::Get {
-                operation_id: "actual-native-offer".into(),
-            },
-        )
-        .unwrap();
     let events = f
         .server
         .store
@@ -602,11 +593,10 @@ async fn production_native_offer_confirms_real_resources_admits_and_retires_only
         )
         .unwrap();
     }
-    assert_eq!(durable.effects.len(), 1);
-    assert_eq!(
-        serde_json::to_value(&durable.effects[0].state).unwrap(),
-        json!("confirmed")
-    );
+    let database = rusqlite::Connection::open(&f.config.database).unwrap();
+    let saved = command_facts(&database, "actual-native-offer");
+    assert_eq!((saved.accepted, saved.issued, saved.results), (1, 1, 1));
+    drop(database);
     assert_eq!(
         f.server
             .service
@@ -663,6 +653,78 @@ async fn production_native_offer_confirms_real_resources_admits_and_retires_only
     f.server.shutdown().await.unwrap();
 }
 
+/// What the issuer of a Session's command reads about it, with its effects.
+/// A Session's operations live with the Session, so the Store alone no longer
+/// answers for them.
+fn session_operation(
+    f: &Fixture,
+    credential: &str,
+    operation: &str,
+) -> Option<connect_protocol::transitions::OperationRecord> {
+    let credential = f
+        .server
+        .store
+        .authenticate(credential)
+        .unwrap()
+        .credential_id;
+    f.server
+        .service
+        .session_operation_for_test(&credential, operation)
+        .unwrap()
+}
+
+/// An ordinary offer that the server refuses before it admits it. The answer
+/// is an error for this request and the repeat is refused alike; nothing is
+/// saved under its operation ID, so the offer made no effect and holds no
+/// connection. Returns the refusal's payload.
+async fn refused_before_admission(
+    client: &mut CanonicalClient,
+    cid: &str,
+    operation: &str,
+    offer: serde_json::Value,
+    scope: CommandScope,
+) -> serde_json::Value {
+    let mut original: Option<serde_json::Value> = None;
+    for _ in 0..2 {
+        let request = client
+            .send_value("connection.offer", offer.clone(), scope.clone())
+            .await
+            .unwrap();
+        let refusal = client.receive_control().await.unwrap();
+        assert_eq!(refusal.kind(), "error", "{:?}", refusal.original());
+        assert_eq!(refusal.original()["in_reply_to"], request);
+        let payload = refusal.original()["payload"].clone();
+        let barrier = client.keepalive().await.unwrap();
+        loop {
+            let frame = client.receive_control().await.unwrap();
+            assert_eq!(frame.kind(), "ack", "{:?}", frame.original());
+            if frame.original()["in_reply_to"] == barrier {
+                break;
+            }
+            assert_eq!(frame.original()["in_reply_to"], request);
+        }
+        if let Some(original) = &original {
+            assert_eq!(&payload, original, "the repeat is refused alike");
+        } else {
+            original = Some(payload);
+        }
+        let unread = client
+            .operation_get(
+                operation,
+                CommandScope {
+                    conversation_id: Some(cid.into()),
+                    session_id: Some("native-session".into()),
+                    ..Default::default()
+                },
+            )
+            .await;
+        assert!(
+            matches!(&unread, Err(connect_client::ClientError::Application(error)) if error.code == "forbidden"),
+            "{unread:?}"
+        );
+    }
+    original.unwrap()
+}
 fn party(f: &Fixture, identity: &str, index: usize) -> CanonicalClientConfig {
     party_with_streams(f, identity, index, false)
 }
@@ -1259,30 +1321,22 @@ async fn production_restart_retires_confirmed_and_unconfirmed_native_slots_witho
     // Obtain actual allocated native parameters but withhold the signed peer
     // confirmation. This attempt must never become ready or be submitted twice.
     begin_negotiation(&mut client, &cid, "restart-pending", "restart-pending-slot").await;
-    let credential = f
-        .server
-        .store
-        .authenticate(&f.client.credential)
-        .unwrap()
-        .credential_id;
-    let record = |op: &str| {
-        f.server
-            .store
-            .execute_operation_action(
-                &credential,
-                connect_protocol::transitions::OperationAction::Get {
-                    operation_id: op.into(),
-                },
-            )
-            .unwrap()
+    let mut before = Vec::new();
+    for (operation, state) in [
+        ("restart-ready", OperationState::Completed),
+        ("restart-pending", OperationState::Preparing),
+    ] {
+        let read = operation_read(&f, &f.client.credential, &cid, operation).await;
+        let read = read.unwrap();
+        assert_eq!(read.state, state, "{operation}");
+        assert!(read.record_id.is_some(), "{operation}");
+        before.push(read.record_id);
+    }
+    let asked = |f: &Fixture, operation: &str| {
+        let database = rusqlite::Connection::open(&f.config.database).unwrap();
+        let saved = command_facts(&database, operation);
+        (saved.accepted, saved.issued)
     };
-    let before_ready = record("restart-ready");
-    let before_pending = record("restart-pending");
-    assert_eq!(before_pending.effects.len(), 1);
-    assert_eq!(
-        before_pending.state,
-        connect_protocol::transitions::OperationState::Preparing
-    );
     let epoch = f.server.store.runtime_epoch().to_owned();
     // Abrupt owner drop leaves durable native attempts for the successor;
     // no graceful drain is allowed to stand in for restart reconciliation.
@@ -1305,36 +1359,19 @@ async fn production_restart_retires_confirmed_and_unconfirmed_native_slots_witho
     };
     assert_ne!(epoch, f.server.store.runtime_epoch());
     f.client.endpoint = f.server.address;
-    let credential = f
-        .server
-        .store
-        .authenticate(&f.client.credential)
-        .unwrap()
-        .credential_id;
-    for (before, expected) in [
-        (
-            &before_ready,
-            connect_protocol::transitions::OperationState::Completed,
-        ),
-        (
-            &before_pending,
-            connect_protocol::transitions::OperationState::Failed,
-        ),
-    ] {
-        let after = f
-            .server
-            .store
-            .execute_operation_action(
-                &credential,
-                connect_protocol::transitions::OperationAction::Get {
-                    operation_id: before.operation_id.clone(),
-                },
-            )
-            .unwrap();
-        assert_eq!(after.record_id, before.record_id);
-        assert_eq!(after.state, expected);
-        assert_eq!(after.effects.len(), 1);
-        assert_eq!(after.effects[0].id, before.effects[0].id);
+    // The restart proves no failure of the offer that was answered and never
+    // confirmed, so it reads `unknown` (connect-operations.md, "`failed`
+    // requires known failure").
+    let after = [
+        ("restart-ready", OperationState::Completed),
+        ("restart-pending", OperationState::Unknown),
+    ];
+    for ((operation, state), record) in after.into_iter().zip(before) {
+        let read = operation_read(&f, &f.client.credential, &cid, operation).await;
+        let read = read.unwrap();
+        assert_eq!(read.state, state, "{operation}");
+        assert_eq!(read.record_id, record, "{operation}");
+        assert_eq!(asked(&f, operation), (1, 1), "{operation}");
     }
     let mut http = CanonicalHttpClient::open(canonical_http_config(&f))
         .await
@@ -1351,8 +1388,12 @@ async fn production_restart_retires_confirmed_and_unconfirmed_native_slots_witho
         .iter()
         .filter(|v| v["kind"] == "connection")
         .collect::<Vec<_>>();
-    assert_eq!(slots.len(), 2);
-    assert!(slots.iter().all(|v| v["data"]["state"] == "retired"));
+    // An offer that never became ready leaves no saved connection behind.
+    let slots = slots
+        .iter()
+        .map(|v| (&v["data"]["connection_id"], &v["data"]["state"]))
+        .collect::<Vec<_>>();
+    assert_eq!(slots, [(&json!("restart-ready-slot"), &json!("retired"))]);
     wait_slots(&f, 0).await;
     let mut client = CanonicalClient::open(f.client.clone()).await.unwrap();
     // A fresh signature preserving the original logical intent returns its old
@@ -1377,6 +1418,7 @@ async fn production_restart_retires_confirmed_and_unconfirmed_native_slots_witho
             response.original()
         );
         assert_eq!(client.receive_control().await.unwrap().kind(), "ack");
+        assert_eq!(asked(&f, op), (1, 1), "{op}: the device was asked again");
     }
     wait_slots(&f, 0).await;
     client.close();
@@ -1452,23 +1494,10 @@ async fn production_signed_parameter_mismatch_keeps_preparing_until_exact_confir
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     wait_slots(&f, 2).await;
-    let credential = f
-        .server
-        .store
-        .authenticate(&f.client.credential)
-        .unwrap()
-        .credential_id;
-    let record = f
-        .server
-        .store
-        .execute_operation_action(
-            &credential,
-            connect_protocol::transitions::OperationAction::Get {
-                operation_id: "bad-native".into(),
-            },
-        )
-        .unwrap();
-    assert_eq!(record.effects.len(), 1);
+    let database = rusqlite::Connection::open(&f.config.database).unwrap();
+    let saved = command_facts(&database, "bad-native");
+    assert_eq!((saved.accepted, saved.issued, saved.results), (1, 1, 1));
+    drop(database);
     let page = serde_json::to_value(
         http.conversation_snapshot(&cid, serde_json::from_value(json!({})).unwrap())
             .await
@@ -1545,13 +1574,18 @@ async fn production_cancelled_native_confirmation_cannot_admit_or_mark_ready_and
         )
         .await
         .unwrap();
-    assert_eq!(
-        http.operation_get("cancel-pending", status_scope.clone())
-            .await
-            .unwrap()
-            .state,
-        rvoip_uctp::v2::payloads::OperationState::Unknown
-    );
+    // Nothing was confirmed yet, so nothing can be uncertain.
+    let until = tokio::time::Instant::now() + Duration::from_secs(5);
+    let state = loop {
+        let read = http.operation_get("cancel-pending", status_scope.clone());
+        let state = read.await.unwrap().state;
+        if state != OperationState::Preparing {
+            break state;
+        }
+        assert!(tokio::time::Instant::now() < until, "still preparing");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(state, OperationState::Cancelled);
     let p = &callback.original()["payload"];
     let streams=p["substrate_setup"]["streams"].as_array().unwrap().iter().map(|s|json!({"id":s["strm_id"],"kind":s["kind"],"direction":"sendrecv","codec":s["codec"]})).collect::<Vec<_>>();
     let response=serde_json::from_value(json!({"by_participant":p["by_participant"],"substrate":p["substrate"],"capabilities":{"audio_codecs":[{"name":"pcmu","params":{"sample_rate":8000,"channels":1}}],"max_streams_per_connection":8,"identity_assurance_offered":"identified"},"streams_answered":streams,"substrate_setup":p["substrate_setup"]})).unwrap();
@@ -1600,7 +1634,7 @@ async fn production_cancelled_native_confirmation_cannot_admit_or_mark_ready_and
 #[tokio::test]
 async fn production_native_stream_source_uses_real_current_parent_without_creating_a_control_effect(
 ) {
-    let f = Fixture::with_native_stream_scope("EdDSA", 12).await;
+    let f = Fixture::with_native_dtmf_scope("EdDSA", 12).await;
     ready_endpoint(&f).await;
     let mut client = CanonicalClient::open(f.client.clone()).await.unwrap();
     let cid = session(&f, &mut client).await;
@@ -1655,13 +1689,13 @@ async fn production_native_stream_source_uses_real_current_parent_without_creati
                 connection_id: "native-stream-parent-slot".into(),
                 expected_revision: Some(1),
                 by_participant: None,
-                command: connect_protocol::native_streams::Command::Subscribe,
-                payload: json!({"subscriptions":[{"strm_id":"voice"}]}),
+                command: connect_protocol::native_streams::Command::Dtmf,
+                payload: json!({"digits":"5","duration_ms":100,"method":"info"}),
             },
         ),
     };
     // This backend source check uses the real signed parent's durable result.
-    // It does not submit a subscription or stand in for its public handler.
+    // It does not submit a signal or stand in for its public handler.
     let proof = f
         .server
         .store
@@ -1682,6 +1716,10 @@ async fn production_native_stream_source_uses_real_current_parent_without_creati
         .operation_get("source-projection-only", scope)
         .await
         .is_err());
+    assert_eq!(
+        crate::sdk_handles::journal::mutations(&f, "source-projection-only"),
+        0
+    );
     drop(proof);
     client.close();
     wait_slots(&f, 0).await;
@@ -2056,7 +2094,12 @@ async fn native_stream_audio_case(recording_failure: bool) {
     }
     if recording_failure {
         let c = rusqlite::Connection::open(&f.config.database).unwrap();
-        c.execute_batch("CREATE TRIGGER isolated_stream_recording_failure BEFORE INSERT ON journal WHEN json_extract(NEW.data_json,'$.operation_id')='select-remote' AND json_extract(NEW.data_json,'$.state') IN ('committing','completed') BEGIN SELECT RAISE(ABORT,'isolated known outcome recording failure'); END;").unwrap();
+        refuse_fact(
+            &c,
+            "isolated_stream_recording_failure",
+            "select-remote",
+            "$.change.Device.Result",
+        );
     }
     let callback = stream_control_state(
         &mut target,
@@ -2067,7 +2110,7 @@ async fn native_stream_audio_case(recording_failure: bool) {
         "stream.subscribe",
         json!({"subscriptions":[{"strm_id":"remote-voice"}],"future_extension":{"retain":"exact"}}),
         if recording_failure {
-            "preparing"
+            "committing"
         } else {
             "completed"
         },
@@ -2096,93 +2139,26 @@ async fn native_stream_audio_case(recording_failure: bool) {
                 }
             }
         }
-        let credential = f
-            .server
-            .store
-            .authenticate(&f.client.credential)
-            .unwrap()
-            .credential_id;
-        let before = f
-            .server
-            .store
-            .execute_operation_action(
-                &credential,
-                connect_protocol::transitions::OperationAction::Get {
-                    operation_id: "select-remote".into(),
-                },
-            )
-            .unwrap();
+        let before = operation_status(&f, &cid, "select-remote").await;
+        let state = rvoip_uctp::v2::payloads::OperationState::Committing;
+        assert_eq!(before.state, state);
+        assert!(before.result.is_none());
+        let told = save_something(&f, &cid, "select-remote", "late-stream-cancel").await;
+        assert_eq!(told["target_operation_id"], "select-remote");
+        assert_eq!(told["state_at_decision"], "committing", "{told}");
         assert_eq!(
-            before.state,
-            connect_protocol::transitions::OperationState::Preparing
+            operation_status(&f, &cid, "select-remote").await.state,
+            state
         );
-        assert_eq!(before.effects.len(), 1);
-        let mut permission = Scope::collaboration(vec!["*".into()]);
-        permission
-            .operations
-            .extend(["operation.cancel".into(), "stream.subscribe".into()]);
-        let cancellation = f
-            .server
-            .store
-            .issue(
-                &f.client.identity_id,
-                permission,
-                chrono::Utc::now().timestamp() + 600,
-            )
+        let c = rusqlite::Connection::open(&f.config.database).unwrap();
+        assert_eq!(command_facts(&c, "select-remote").results, 0);
+        c.execute_batch("DROP TRIGGER isolated_stream_recording_failure")
             .unwrap();
-        let mut config = canonical_http_config(&f);
-        config.credential = cancellation.token;
-        let mut canceller = CanonicalHttpClient::open(config).await.unwrap();
-        canceller
-            .request(
-                payload("operation.cancel", json!({"operation_id":"select-remote"})),
-                CommandScope {
-                    conversation_id: Some(cid.clone()),
-                    operation_id: Some("late-stream-cancel".into()),
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
-        let cancelled = f
-            .server
-            .store
-            .execute_operation_action(
-                &credential,
-                connect_protocol::transitions::OperationAction::Get {
-                    operation_id: "select-remote".into(),
-                },
-            )
-            .unwrap();
-        assert_eq!(
-            cancelled.state,
-            connect_protocol::transitions::OperationState::Unknown
-        );
-        assert!(cancelled.cancel_requested);
-        rusqlite::Connection::open(&f.config.database)
-            .unwrap()
-            .execute_batch("DROP TRIGGER isolated_stream_recording_failure")
-            .unwrap();
-        let end = tokio::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            let after = f
-                .server
-                .store
-                .execute_operation_action(
-                    &credential,
-                    connect_protocol::transitions::OperationAction::Get {
-                        operation_id: "select-remote".into(),
-                    },
-                )
-                .unwrap();
-            assert_eq!(after.record_id, before.record_id);
-            assert_eq!(after.effects[0].id, before.effects[0].id);
-            if after.state == connect_protocol::transitions::OperationState::Completed {
-                break;
-            }
-            assert!(tokio::time::Instant::now() < end);
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        save_something(&f, &cid, "select-remote", "saved-after-selection").await;
+        wait_native_operation(&f, &f.client.credential, &cid, "select-remote").await;
+        let after = operation_status(&f, &cid, "select-remote").await;
+        assert_eq!(after.record_id, before.record_id);
+        assert_eq!(command_facts(&c, "select-remote").issued, 1);
     }
     // Audio uses the existing negotiated mix output when its format matches.
     let target_handle = match callback.as_ref() {
@@ -2214,23 +2190,9 @@ async fn native_stream_audio_case(recording_failure: bool) {
         .operation_get("select-remote", scope.clone())
         .await
         .unwrap();
-    let credential = f
-        .server
-        .store
-        .authenticate(&f.client.credential)
-        .unwrap()
-        .credential_id;
-    let durable = f
-        .server
-        .store
-        .execute_operation_action(
-            &credential,
-            connect_protocol::transitions::OperationAction::Get {
-                operation_id: "select-remote".into(),
-            },
-        )
-        .unwrap();
-    assert_eq!(durable.effects.len(), 1);
+    let c = rusqlite::Connection::open(&f.config.database).unwrap();
+    let facts = command_facts(&c, "select-remote");
+    assert_eq!((facts.issued, facts.results), (1, 1));
     assert_eq!(status.result.as_ref().unwrap()["stream_revision"], 2);
     assert!(stream_control(
         &mut target,
@@ -2273,40 +2235,28 @@ async fn native_stream_audio_case(recording_failure: bool) {
     assert_eq!(refused.kind(), "error");
     // Physical denial precedes durable admission, so it cannot reserve an ID
     // or fail an accepted original root owned by another physical peer.
-    let refused = f
-        .server
-        .store
-        .execute_operation_action(
-            &credential,
-            connect_protocol::transitions::OperationAction::Get {
-                operation_id: "foreign-physical-control".into(),
-            },
-        )
+    let foreign_scope = CommandScope {
+        conversation_id: Some(cid.clone()),
+        ..Default::default()
+    };
+    let refused = http
+        .operation_get("foreign-physical-control", foreign_scope)
+        .await
         .unwrap_err();
-    assert_eq!(refused.code, "forbidden");
+    let refused = format!("{refused:?}").to_lowercase();
+    assert!(refused.contains("forbidden"), "{refused}");
+    let foreign_facts = command_facts(&c, "foreign-physical-control");
     assert_eq!(
-        rusqlite::Connection::open(&f.config.database)
-            .unwrap()
-            .query_row(
-                "SELECT COUNT(*) FROM operations WHERE operation_id='foreign-physical-control'",
-                [],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
-        0
+        (
+            foreign_facts.accepted,
+            foreign_facts.issued,
+            foreign_facts.results
+        ),
+        (0, 0, 0)
     );
-    assert_eq!(
-        f.server
-            .store
-            .execute_operation_action(
-                &credential,
-                connect_protocol::transitions::OperationAction::Get {
-                    operation_id: "select-remote".into()
-                }
-            )
-            .unwrap(),
-        durable
-    );
+    // Neither the replay nor either refusal touched the original's record.
+    let facts = command_facts(&c, "select-remote");
+    assert_eq!((facts.issued, facts.results), (1, 1));
     drop(foreign);
     let mut clients = vec![source, target];
     assert_audio_reaches_other_participant(&mut clients, source_handle, &[target_handle], 9000)
@@ -2548,6 +2498,172 @@ async fn native_operation_changed(
     }
 }
 
+/// Facts of one command in today's journal: the accepted command, issues
+/// to the device and results.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct CommandFacts {
+    pub(crate) accepted: u64,
+    pub(crate) issued: u64,
+    pub(crate) results: u64,
+}
+pub(crate) fn command_facts(c: &rusqlite::Connection, operation: &str) -> CommandFacts {
+    let count = |path: &str| {
+        c.query_row(
+            "SELECT COUNT(*) FROM durable_journal_facts AS fact
+             WHERE (fact.mutation_id=?1
+                OR EXISTS(SELECT 1 FROM durable_journal_facts AS original
+                          WHERE original.seq=fact.original_seq AND original.mutation_id=?1))
+               AND json_extract(CAST(fact.body AS TEXT),?2) IS NOT NULL",
+            [operation, path],
+            |r| r.get::<_, u64>(0),
+        )
+        .unwrap()
+    };
+    CommandFacts {
+        accepted: count("$.change.Device.Accept"),
+        issued: count("$.change.Issue"),
+        results: count("$.change.Device.Result"),
+    }
+}
+/// One command as its own sender reads it.
+pub(crate) async fn operation_read(
+    f: &Fixture,
+    credential: &str,
+    cid: &str,
+    operation: &str,
+) -> connect_client::Result<rvoip_uctp::v2::payloads::OperationUpdated> {
+    let mut config = canonical_http_config(f);
+    config.credential = credential.into();
+    let mut http = CanonicalHttpClient::open(config).await?;
+    let scope = CommandScope {
+        conversation_id: Some(cid.into()),
+        ..Default::default()
+    };
+    http.operation_get(operation, scope).await
+}
+/// Every connection of the Conversation, as a member reads it.
+pub(crate) async fn listed_connections(f: &Fixture, cid: &str) -> Vec<Value> {
+    let mut http = CanonicalHttpClient::open(canonical_http_config(f))
+        .await
+        .unwrap();
+    let page = http
+        .conversation_snapshot(cid, serde_json::from_value(json!({})).unwrap())
+        .await
+        .unwrap();
+    assert!(!page.has_more);
+    let mut found: Vec<_> = page
+        .items
+        .iter()
+        .filter(|item| item["kind"] == "connection")
+        .map(|item| item["data"].clone())
+        .collect();
+    found.sort_by_key(|item| item["connection_id"].to_string());
+    found
+}
+pub(crate) async fn listed_connection(f: &Fixture, cid: &str, connection: &str) -> Value {
+    let listed = listed_connections(f, cid).await;
+    listed
+        .iter()
+        .find(|item| item["connection_id"] == connection)
+        .unwrap_or_else(|| panic!("{connection} is not listed: {listed:?}"))
+        .clone()
+}
+/// `field` as the device last reported it in the saved answer to a control of
+/// this connection that succeeded.
+pub(crate) fn last_reported(f: &Fixture, connection: &str, field: &str) -> Option<Value> {
+    let c = rusqlite::Connection::open_with_flags(
+        &f.config.database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let mut query = c
+        .prepare(
+            "SELECT json_extract(CAST(fact.body AS TEXT),'$.change.Device.Result.payload')
+             FROM durable_journal_facts AS fact
+             JOIN durable_journal_facts AS original ON original.seq=fact.original_seq
+             WHERE json_extract(CAST(fact.body AS TEXT),'$.change.Device.Result.state')='Succeeded'
+               AND json_extract(CAST(original.body AS TEXT),'$.change.Device.Accept.seed.connection')=?1
+             ORDER BY fact.seq DESC",
+        )
+        .unwrap();
+    let mut rows = query.query([connection]).unwrap();
+    while let Some(row) = rows.next().unwrap() {
+        let Some(text) = row.get::<_, Option<String>>(0).unwrap() else {
+            continue;
+        };
+        // The journal keeps the answer as the bytes of its JSON text.
+        let bytes: Vec<u8> = serde_json::from_str(&text).unwrap();
+        let answer: Value = serde_json::from_slice(&bytes).unwrap();
+        if let Some(value) = answer.get(field) {
+            return Some(value.clone());
+        }
+    }
+    None
+}
+/// Refuse the save of one kind of fact of one command.
+pub(crate) fn refuse_fact(c: &rusqlite::Connection, trigger: &str, operation: &str, path: &str) {
+    c.execute_batch(&format!(
+        "CREATE TRIGGER {trigger} BEFORE INSERT ON durable_journal_facts
+         WHEN json_extract(CAST(NEW.body AS TEXT),'{path}') IS NOT NULL
+           AND EXISTS(SELECT 1 FROM durable_journal_facts AS original
+                      WHERE original.seq=NEW.original_seq AND original.mutation_id='{operation}')
+         BEGIN SELECT RAISE(ABORT,'controlled storage failure'); END;"
+    ))
+    .unwrap();
+}
+/// What the owner of a command reads about it now.
+pub(crate) async fn operation_status(
+    f: &Fixture,
+    cid: &str,
+    operation: &str,
+) -> rvoip_uctp::v2::payloads::OperationUpdated {
+    let mut http = CanonicalHttpClient::open(canonical_http_config(f))
+        .await
+        .unwrap();
+    let scope = CommandScope {
+        conversation_id: Some(cid.into()),
+        ..Default::default()
+    };
+    http.operation_get(operation, scope).await.unwrap()
+}
+/// Any saved command wakes a result that waits; no timer does. This one is a
+/// cancel that comes too late to change anything. Returns what it was told.
+pub(crate) async fn save_something(f: &Fixture, cid: &str, late: &str, operation: &str) -> Value {
+    let mut permission = Scope::collaboration(vec!["*".into()]);
+    for name in [
+        "operation.cancel",
+        "connection.update",
+        "connection.end",
+        "capability.advertise",
+        "stream.subscribe",
+    ] {
+        if !permission.operations.iter().any(|held| held == name) {
+            permission.operations.push(name.into());
+        }
+    }
+    let until = chrono::Utc::now().timestamp() + 600;
+    let store = &f.server.store;
+    let key = store
+        .issue(&f.client.identity_id, permission, until)
+        .unwrap();
+    let mut config = canonical_http_config(f);
+    config.credential = key.token;
+    let mut http = CanonicalHttpClient::open(config).await.unwrap();
+    let scope = CommandScope {
+        conversation_id: Some(cid.into()),
+        operation_id: Some(operation.into()),
+        ..Default::default()
+    };
+    let input = payload("operation.cancel", json!({"operation_id":late}));
+    let answer = http.request(input, scope).await.unwrap();
+    answer.ack().unwrap();
+    let told = answer
+        .frames
+        .iter()
+        .find(|frame| frame.kind() == "operation.updated")
+        .expect("a cancel is told what it came to");
+    told.original()["payload"]["result"].clone()
+}
 pub(super) async fn wait_native_operation(f: &Fixture, credential: &str, cid: &str, id: &str) {
     use rvoip_uctp::v2::payloads::OperationState;
     let until = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -2945,28 +3061,13 @@ async fn native_video_selection_case(
         .await;
     }
     if !endpoint_video {
-        clients[0].send_value("connection.offer",json!({"substrate":"quic","capabilities":av_capabilities(),"streams_offered":[{"id":"denied-camera","kind":"video","direction":"sendonly","codec_preferences":["vp8"]}]}),CommandScope{conversation_id:Some(cid.clone()),session_id:Some("native-session".into()),connection_id:Some("denied-video-slot".into()),operation_id:Some("denied-video-claim".into()),expected_revision:Some(0)}).await.unwrap();
-        let failed = clients[0].receive_control().await.unwrap();
-        assert_eq!(failed.kind(), "operation.updated");
-        assert_eq!(failed.original()["payload"]["state"], "failed");
-        assert_eq!(clients[0].receive_control().await.unwrap().kind(), "ack");
-        let credential = f
-            .server
-            .store
-            .authenticate(&source_config.credential)
-            .unwrap()
-            .credential_id;
-        let record = f
-            .server
-            .store
-            .execute_operation_action(
-                &credential,
-                connect_protocol::transitions::OperationAction::Get {
-                    operation_id: "denied-video-claim".into(),
-                },
-            )
-            .unwrap();
-        assert!(record.effects.is_empty());
+        let refusal = refused_before_admission(&mut clients[0], &cid, "denied-video-claim", json!({"substrate":"quic","capabilities":av_capabilities(),"streams_offered":[{"id":"denied-camera","kind":"video","direction":"sendonly","codec_preferences":["vp8"]}]}), CommandScope {conversation_id:Some(cid.clone()),session_id:Some("native-session".into()),connection_id:Some("denied-video-slot".into()),operation_id:Some("denied-video-claim".into()),expected_revision:Some(0)}).await;
+        // Another caller could be served this: the refusal is one of rights.
+        assert_eq!(
+            refusal,
+            json!({"code":403,"category":"auth","reason":"forbidden"})
+        );
+        assert!(session_operation(&f, &source_config.credential, "denied-video-claim").is_none());
         wait_slots(&f, 2).await;
         assert_audio_reaches_other_participant(
             &mut clients,
@@ -3385,14 +3486,19 @@ async fn live_video_upgrade_and_connection_end(recording_failure: bool) {
     wait_slots(&f, 4).await;
     drop(foreign);
     if recording_failure {
-        rusqlite::Connection::open(&f.config.database).unwrap().execute_batch("CREATE TRIGGER isolated_end_recording_failure BEFORE INSERT ON journal WHEN json_extract(NEW.data_json,'$.operation_id')='end-target-video' AND json_extract(NEW.data_json,'$.state') IN ('committing','completed') BEGIN SELECT RAISE(ABORT,'isolated captured end recording failure'); END;").unwrap();
+        refuse_fact(
+            &rusqlite::Connection::open(&f.config.database).unwrap(),
+            "isolated_end_recording_failure",
+            "end-target-video",
+            "$.change.Device.Result",
+        );
         end_native_connection(
             &mut clients[1],
             &cid,
             "upgrade-target-video",
             "end-target-video",
             None,
-            "preparing",
+            "committing",
         )
         .await;
         wait_slots(&f, 3).await;
@@ -3414,78 +3520,26 @@ async fn live_video_upgrade_and_connection_end(recording_failure: bool) {
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        let credential = f
-            .server
-            .store
-            .authenticate(&f.client.credential)
-            .unwrap()
-            .credential_id;
-        let get = || {
-            f.server
-                .store
-                .execute_operation_action(
-                    &credential,
-                    connect_protocol::transitions::OperationAction::Get {
-                        operation_id: "end-target-video".into(),
-                    },
-                )
-                .unwrap()
-        };
-        let before = get();
+        let before = operation_status(&f, &cid, "end-target-video").await;
+        let state = rvoip_uctp::v2::payloads::OperationState::Committing;
+        assert_eq!(before.state, state);
+        assert!(before.result.is_none());
+        let told = save_something(&f, &cid, "end-target-video", "late-end-cancel").await;
+        assert_eq!(told["target_operation_id"], "end-target-video");
+        assert_eq!(told["state_at_decision"], "committing", "{told}");
         assert_eq!(
-            before.state,
-            connect_protocol::transitions::OperationState::Preparing
+            operation_status(&f, &cid, "end-target-video").await.state,
+            state
         );
-        assert_eq!(before.effects.len(), 1);
-        let mut permission = Scope::collaboration(vec!["*".into()]);
-        permission
-            .operations
-            .extend(["connection.end".into(), "operation.cancel".into()]);
-        let cancellation = f
-            .server
-            .store
-            .issue(
-                &f.client.identity_id,
-                permission,
-                chrono::Utc::now().timestamp() + 600,
-            )
+        let c = rusqlite::Connection::open(&f.config.database).unwrap();
+        assert_eq!(command_facts(&c, "end-target-video").results, 0);
+        c.execute_batch("DROP TRIGGER isolated_end_recording_failure")
             .unwrap();
-        let mut config = canonical_http_config(&f);
-        config.credential = cancellation.token;
-        let mut http = CanonicalHttpClient::open(config).await.unwrap();
-        http.request(
-            payload(
-                "operation.cancel",
-                json!({"operation_id":"end-target-video"}),
-            ),
-            CommandScope {
-                conversation_id: Some(cid.clone()),
-                operation_id: Some("late-end-cancel".into()),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            get().state,
-            connect_protocol::transitions::OperationState::Unknown
-        );
-        rusqlite::Connection::open(&f.config.database)
-            .unwrap()
-            .execute_batch("DROP TRIGGER isolated_end_recording_failure")
-            .unwrap();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            let after = get();
-            assert_eq!(after.record_id, before.record_id);
-            assert_eq!(after.effects[0].id, before.effects[0].id);
-            if after.state == connect_protocol::transitions::OperationState::Completed {
-                assert!(after.cancel_requested);
-                break;
-            }
-            assert!(tokio::time::Instant::now() < deadline);
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        save_something(&f, &cid, "end-target-video", "saved-after-end").await;
+        wait_native_operation(&f, &f.client.credential, &cid, "end-target-video").await;
+        let after = operation_status(&f, &cid, "end-target-video").await;
+        assert_eq!(after.record_id, before.record_id);
+        assert_eq!(command_facts(&c, "end-target-video").issued, 1);
     }
     let ended = end_native_connection(
         &mut clients[1],
@@ -3687,28 +3741,13 @@ async fn native_screen_case(refusal: u8, participant_selector: bool) {
     )
     .await;
     if refusal != 0 {
-        clients[0].send_value("connection.offer",json!({"substrate":"quic","capabilities":av_capabilities(),"streams_offered":[{"id":"denied-screen","kind":"screen","direction":"sendonly","codec_preferences":["vp8"]}]}),CommandScope {conversation_id:Some(cid.clone()),session_id:Some("native-session".into()),connection_id:Some("denied-screen-slot".into()),operation_id:Some("denied-screen-offer".into()),expected_revision:Some(0)}).await.unwrap();
-        let failed = clients[0].receive_control().await.unwrap();
-        assert_eq!(failed.kind(), "operation.updated");
-        assert_eq!(failed.original()["payload"]["state"], "failed");
-        assert_eq!(clients[0].receive_control().await.unwrap().kind(), "ack");
-        let credential = f
-            .server
-            .store
-            .authenticate(&source_config.credential)
-            .unwrap()
-            .credential_id;
-        let failed = f
-            .server
-            .store
-            .execute_operation_action(
-                &credential,
-                connect_protocol::transitions::OperationAction::Get {
-                    operation_id: "denied-screen-offer".into(),
-                },
-            )
-            .unwrap();
-        assert!(failed.effects.is_empty());
+        let refusal = refused_before_admission(&mut clients[0], &cid, "denied-screen-offer", json!({"substrate":"quic","capabilities":av_capabilities(),"streams_offered":[{"id":"denied-screen","kind":"screen","direction":"sendonly","codec_preferences":["vp8"]}]}), CommandScope {conversation_id:Some(cid.clone()),session_id:Some("native-session".into()),connection_id:Some("denied-screen-slot".into()),operation_id:Some("denied-screen-offer".into()),expected_revision:Some(0)}).await;
+        // Another caller could be served this: the refusal is one of rights.
+        assert_eq!(
+            refusal,
+            json!({"code":403,"category":"auth","reason":"forbidden"})
+        );
+        assert!(session_operation(&f, &source_config.credential, "denied-screen-offer").is_none());
         wait_slots(&f, 2).await;
         assert_audio_reaches_other_participant(
             &mut clients,
@@ -3865,28 +3904,15 @@ async fn production_native_reliable_data_capability_cannot_grant_an_unknown_prot
         })
         .await
         .unwrap();
-    clients[0].send_value("connection.offer",json!({"substrate":"quic","capabilities":{"data_protocols":["not-an-installed-protocol"],"max_streams_per_connection":8,"identity_assurance_offered":"identified"},"streams_offered":[{"id":"application","kind":"data","direction":"sendonly","codec_preferences":["not-an-installed-protocol"]}]}),CommandScope {conversation_id:Some(cid.clone()),session_id:Some("native-session".into()),connection_id:Some("unknown-data-protocol".into()),operation_id:Some("unknown-data-protocol-offer".into()),expected_revision:Some(0)}).await.unwrap();
-    let failed = clients[0].receive_control().await.unwrap();
-    assert_eq!(failed.kind(), "operation.updated");
-    assert_eq!(failed.original()["payload"]["state"], "failed");
-    assert_eq!(clients[0].receive_control().await.unwrap().kind(), "ack");
-    let credential = f
-        .server
-        .store
-        .authenticate(&source_config.credential)
-        .unwrap()
-        .credential_id;
-    let record = f
-        .server
-        .store
-        .execute_operation_action(
-            &credential,
-            connect_protocol::transitions::OperationAction::Get {
-                operation_id: "unknown-data-protocol-offer".into(),
-            },
-        )
-        .unwrap();
-    assert!(record.effects.is_empty());
+    let refusal = refused_before_admission(&mut clients[0], &cid, "unknown-data-protocol-offer", json!({"substrate":"quic","capabilities":{"data_protocols":["not-an-installed-protocol"],"max_streams_per_connection":8,"identity_assurance_offered":"identified"},"streams_offered":[{"id":"application","kind":"data","direction":"sendonly","codec_preferences":["not-an-installed-protocol"]}]}), CommandScope {conversation_id:Some(cid.clone()),session_id:Some("native-session".into()),connection_id:Some("unknown-data-protocol".into()),operation_id:Some("unknown-data-protocol-offer".into()),expected_revision:Some(0)}).await;
+    // No caller could be given a protocol this installation does not have.
+    assert_eq!(
+        refusal,
+        json!({"code":501,"category":"unsupported","reason":"unsupported_feature"})
+    );
+    assert!(
+        session_operation(&f, &source_config.credential, "unknown-data-protocol-offer").is_none()
+    );
     wait_slots(&f, 2).await;
     assert_audio_reaches_other_participant(&mut clients, source_handle, &[target_handle], 23200)
         .await;

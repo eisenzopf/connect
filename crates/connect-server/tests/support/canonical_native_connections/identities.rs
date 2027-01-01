@@ -312,5 +312,6 @@ pub(crate) fn connection_now(
 /// One more change saved by the journal's own writer, which touches nobody's
 /// call: a new identity. An end that is still owed is written again after it.
 pub(crate) async fn another_saved_change(f: &Fixture) {
-    f.server.durable_identity("another-saved-change").await;
+    let alias = format!("saved-change-{}", chrono::Utc::now().timestamp_micros());
+    f.server.durable_identity(&alias).await;
 }

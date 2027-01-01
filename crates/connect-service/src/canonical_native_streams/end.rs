@@ -6,10 +6,7 @@ use super::{
 };
 use crate::{canonical_media::PhysicalRetirement, canonical_native::Reply};
 use connect_session_runtime::connection::{ConnectionFact, OfferOutcome};
-use std::{
-    future::Future,
-    sync::{Mutex, MutexGuard},
-};
+use std::sync::{Mutex, MutexGuard};
 use tokio::sync::oneshot;
 
 enum Observation {
@@ -36,8 +33,16 @@ pub(crate) trait Claim: Send {
     ) -> Result<connect_store::ControlOrigin>;
     fn begin(&mut self, runtime: &Runtime, physical: &Physical) -> Result<()>;
     fn released(self: Box<Self>, fact: ConnectionFact);
+    /// The signed command, while it still waits for this end's record.
+    fn waiting(&self) -> Waiting;
+}
+
+/// A signed end that waits until the release of its connection is saved.
+pub(crate) struct Waiting {
     /// The signed command's own deadline.
-    fn deadline(&self) -> Instant;
+    pub(crate) deadline: Instant,
+    /// Tells the caller that the release happened and its save is owed.
+    pub(crate) unsaved: Box<dyn FnOnce() + Send>,
 }
 
 struct Handoff {
@@ -94,10 +99,17 @@ impl Claim for Handoff {
         self.sent = true;
         Ok(())
     }
-    fn deadline(&self) -> Instant {
-        self.pending
-            .as_ref()
-            .map_or_else(Instant::now, |pending| pending.deadline)
+    fn waiting(&self) -> Waiting {
+        match &self.pending {
+            Some(pending) => Waiting {
+                deadline: pending.deadline,
+                unsaved: pending.armed.owed_answer(),
+            },
+            None => Waiting {
+                deadline: Instant::now(),
+                unsaved: Box::new(|| {}),
+            },
+        }
     }
     fn released(mut self: Box<Self>, fact: ConnectionFact) {
         if self.sent {
@@ -171,50 +183,40 @@ impl Drop for Custody {
     }
 }
 
-/// The waiting caller. It never outwaits its command: at the deadline it gets
-/// an uncertain answer, and the custodian keeps the original and settles it.
-pub(super) struct Answer(Option<oneshot::Sender<Result<Reply>>>);
-impl Answer {
-    pub(super) fn new(sender: oneshot::Sender<Result<Reply>>) -> Self {
-        Self(Some(sender))
-    }
-    pub(super) fn send(&mut self, reply: Result<Reply>) {
-        if let Some(sender) = self.0.take() {
-            let _ = sender.send(reply);
-        }
-    }
-    async fn no_later_than<T>(&mut self, deadline: Instant, work: impl Future<Output = T>) -> T {
-        tokio::pin!(work);
-        tokio::select! {
-            biased;
-            done = &mut work => return done,
-            _ = tokio::time::sleep_until(deadline) => {}
-        }
-        self.send(Err(Error::new(
-            "reconciliation-required",
-            "The end was requested but is not yet recorded; read the original operation",
-        )));
-        work.await
-    }
-}
-
 impl Runtime {
     pub(super) async fn session_end(
         &self,
         a: Arc<AuthorizedEnvelope>,
         physical: Arc<Physical>,
         credential: &str,
-        reply: &mut Answer,
+        reply: &Answer,
     ) -> Result<Reply> {
-        let armed = match self.start_control(&a, &physical, credential).await? {
+        // An end names only its own connection, which the admission has
+        // already established.
+        let armed = match self
+            .start_control(&a, &physical, credential, reply, |_| Ok(()))
+            .await?
+        {
             Start::Reply(result) => return Ok(result),
+            Start::Settle(settling) => {
+                drop(a);
+                return settling.finish(self).await;
+            }
+            Start::Refused(armed, _) => {
+                let refusal = armed.refused();
+                drop(a);
+                return armed.fail(self, refusal).await;
+            }
             Start::Dispatch(armed) => armed,
         };
         let origin = armed.prepared.origin();
         let id = ConnectionId::from_string(origin.runtime_connection_id());
         let notice = match self.media.entry(&id) {
             Ok(entry) if Arc::ptr_eq(origin, &entry.origin) => entry.physical_retirement.clone(),
-            _ => return armed.fail(self, OfferOutcome::Refused).await,
+            _ => {
+                drop(a);
+                return armed.fail(self, OfferOutcome::Refused).await;
+            }
         };
         let deadline = armed.deadline();
         let (sender, receive) = oneshot::channel();
@@ -260,45 +262,5 @@ impl Runtime {
                 armed.fail(self, reason).await
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used)]
-    use super::*;
-
-    #[tokio::test(start_paused = true)]
-    async fn an_unrecorded_end_answers_at_its_deadline_and_keeps_waiting_for_the_original() {
-        let (tx, mut rx) = oneshot::channel();
-        let (settle, settled) = oneshot::channel();
-        let mut answer = Answer::new(tx);
-        let start = Instant::now();
-        let work = answer.no_later_than(start + Duration::from_secs(30), settled);
-        tokio::pin!(work);
-        tokio::select! {
-            biased;
-            _ = &mut work => panic!("the original settled by itself"),
-            reply = &mut rx => {
-                let error = reply.unwrap().err().unwrap();
-                assert_eq!(error.code, "reconciliation-required");
-                assert_eq!(start.elapsed(), Duration::from_secs(30));
-            }
-        }
-        settle.send(7).unwrap();
-        assert_eq!(work.await.unwrap(), 7, "the original was abandoned");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_settled_end_answers_with_its_own_result_even_at_the_deadline() {
-        let (tx, mut rx) = oneshot::channel();
-        let mut answer = Answer::new(tx);
-        let done = answer
-            .no_later_than(Instant::now(), std::future::ready(7))
-            .await;
-        assert_eq!(done, 7);
-        assert!(rx.try_recv().is_err(), "answered before the real result");
-        answer.send(Err(Error::forbidden()));
-        assert_eq!(rx.await.unwrap().err().unwrap().code, "forbidden");
     }
 }

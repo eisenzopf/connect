@@ -167,7 +167,7 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        self.validate_native_dtmf_source_with_peer(source, proof, lease)?;
+        self.validate_native_dtmf_source_with_peer(source, proof, lease, Self::try_connection)?;
         let c = self.try_connection()?;
         let mut selected = Vec::new();
         for target in candidates {
@@ -234,7 +234,7 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        self.validate_native_dtmf_source_with_peer(&source, proof, lease)?;
+        self.validate_native_dtmf_source_with_peer(&source, proof, lease, Self::connection)?;
         // Nothing of this tone is recorded yet and its caller has a worker of
         // its own. The append below waits for this same connection as well.
         let tx = self.connection()?;

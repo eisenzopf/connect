@@ -1,6 +1,7 @@
 //! Actual managed SIP receive custody. Queues contain no permission readers.
 use crate::{
     canonical_native_dtmf::{
+        order::Place,
         wait::{self, metadata},
         Flight, Listener, Touch,
     },
@@ -30,11 +31,7 @@ use std::{
     time::Duration,
 };
 use tokio::time::Instant;
-use tokio_util::sync::{CancellationToken, DropGuard};
-
-mod turns;
-use turns::Turn;
-pub(crate) use turns::Turns;
+use tokio_util::sync::CancellationToken;
 
 fn observation(observed: &ReceivedDtmfObservation) -> Result<SourceObservation> {
     let input = observed.input();
@@ -69,7 +66,6 @@ impl Runtime {
         self: &Arc<Self>,
         leg: SipLeg,
         observed: ReceivedDtmfObservation,
-        turns: &mut Turns,
     ) -> Result<()> {
         let source = leg.origin().map_err(|_| Error::forbidden())?;
         if observed.disclosure().is_none()
@@ -108,10 +104,17 @@ impl Runtime {
                 "Received signal workers are at capacity",
             ));
         }
+        // Keys keep the order of this queue at each listener on its own.
+        let listeners = listeners
+            .into_iter()
+            .map(|(id, listener)| {
+                let place = listener.order.place();
+                (id, (listener, place))
+            })
+            .collect();
         let runtime = self.clone();
-        let turn = turns.next();
         work.spawn(async move {
-            if let Err(error) = runtime.received_dtmf_worker(leg, observed, facts, listeners, turn).await {
+            if let Err(error) = runtime.received_dtmf_worker(leg, observed, facts, listeners).await {
                 tracing::debug!(code=%error.code, "Received DTMF remains unsubmitted or awaits journal recovery");
             }
         });
@@ -122,17 +125,10 @@ impl Runtime {
         leg: SipLeg,
         observed: ReceivedDtmfObservation,
         facts: SourceObservation,
-        listeners: BTreeMap<String, Arc<Listener>>,
-        turn: Turn,
+        mut listeners: BTreeMap<String, (Arc<Listener>, Place)>,
     ) -> Result<()> {
         let source = leg.origin().map_err(|_| Error::forbidden())?;
         let deadline = Instant::now() + Duration::from_secs(2);
-        if !turn.begins(&self.stop, deadline).await {
-            return Err(Error::new(
-                "busy",
-                "An earlier signal of this telephone is still being delivered",
-            ));
-        }
         // Kept across the tries. It asks audio to let go until one succeeds.
         let mut wake = connect_store::NativeRecoveryWait::default();
         let batch = loop {
@@ -141,7 +137,7 @@ impl Runtime {
             }
             let candidates = listeners
                 .values()
-                .map(|v| NativeDtmfRecipient {
+                .map(|(v, _)| NativeDtmfRecipient {
                     origin: v.entry.origin.clone(),
                     registration_id: v.id.clone(),
                 })
@@ -171,26 +167,25 @@ impl Runtime {
             }
         };
         drop(wake);
-        let over = turn.over();
+        // Whoever does not get this tone must not hold up the next one.
+        listeners.retain(|id, _| batch.targets().iter().any(|t| t.registration_id() == id));
         let mut jobs = tokio::task::JoinSet::new();
         let mut recorded = true;
         for target in batch.targets() {
             if jobs.len() == rvoip_core::orchestrator::dtmf_routing::MAX_ACTIVE_DTMF_SEQUENCES {
                 recorded &= matches!(jobs.join_next().await, Some(Ok(true)));
             }
-            let listener = listeners
-                .get(target.registration_id())
-                .ok_or_else(Error::forbidden)?
-                .clone();
+            let (listener, place) = listeners
+                .remove(target.registration_id())
+                .ok_or_else(Error::forbidden)?;
             jobs.spawn(self.clone().deliver_received_dtmf(
                 leg.clone(),
                 observed.clone(),
                 target.clone(),
                 listener,
-                over.clone(),
+                place,
             ));
         }
-        drop(over);
         while let Some(result) = jobs.join_next().await {
             recorded &= matches!(result, Ok(true));
         }
@@ -212,7 +207,7 @@ impl Runtime {
         observed: ReceivedDtmfObservation,
         target: ReceivedDtmfTarget,
         listener: Arc<Listener>,
-        over: Arc<DropGuard>,
+        place: Place,
     ) -> bool {
         let deadline =
             wait::expiry(target.expires_at()).min(Instant::now() + Duration::from_secs(2));
@@ -227,7 +222,17 @@ impl Runtime {
             touched: Arc::new(AtomicBool::new(false)),
         });
         let cancel = self.stop.child_token();
+        let turn = place
+            .begins(
+                &self.tone_deliveries,
+                [&self.stop, &policy.listener.physical],
+                deadline,
+            )
+            .await;
         let result = async {
+            if let Err(error) = &turn {
+                return Err(*error);
+            }
             if !target.observation().forwardable() {
                 return Err(DtmfWriteError::Refused);
             }
@@ -259,7 +264,7 @@ impl Runtime {
         policy.flight.close();
         policy.flight.stopped().await;
         // The recipient is free again. Recording the outcome may take longer.
-        drop(over);
+        drop(turn);
         let disposition = match result {
             Ok(()) => D::LocalSubmitted,
             Err(DtmfWriteError::OutcomeUnknown) => D::OutcomeUnknown,

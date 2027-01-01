@@ -934,6 +934,10 @@ async fn initial_selected_signal_case(
     if signal == Some(received::busy::SIGNAL) {
         received::busy::exercise(&f, &peer, &mut native[0]).await;
     }
+    #[cfg(feature = "test-support")]
+    if signal == Some(received::busy::SLOW) {
+        received::busy::beside_a_slow_listener(&f, &peer, &mut native[0], &room.id).await;
+    }
     if signal == Some("received-rejected-timing") {
         received::rejected_timing(&f, &peer, &mut native[0], &room.id, algorithm).await;
     }
@@ -969,6 +973,7 @@ async fn initial_selected_signal_case(
                 | "matching-store-writer"
                 | "received-custody"
                 | "received-while-busy"
+                | "received-beside-slow"
                 | "received-rejected-timing"
                 | "received-authority"
                 | "received-outcome-recovery"

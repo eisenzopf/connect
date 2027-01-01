@@ -17,6 +17,16 @@ test('clean20ms source blocks remain independently identifiable across pulse off
  const actual=sweep(matrixAudioProfile.highPeak);assert.equal(actual.bad,0);assert.equal(actual.wrongAccepted,0);assert.ok(actual.minimumRatio>8);
  assert.equal(pcmIdentity(new Float32Array(960),0).identified,false);
 });
+test('the ramp of a level change keeps a source block far above the identity rule',()=>{
+ let minimumRatio=Infinity;const ramp=matrixAudioProfile.rampSeconds*48000;
+ for(const [id,hz]of tones.entries())for(const falling of[false,true])for(let phase=0;phase<16;phase++)for(let onset=-120;onset<=1080;onset+=8){
+  const samples=Float32Array.from({length:960},(_,i)=>{const part=Math.min(1,Math.max(0,(i-onset)/ramp+.5)),high=falling?1-part:part;
+   return (matrixAudioProfile.lowPeak+(matrixAudioProfile.highPeak-matrixAudioProfile.lowPeak)*high)*Math.sin(2*Math.PI*(hz*i/48000+phase/16));});
+  const powers=pcmIdentity(samples,id).powers;minimumRatio=Math.min(minimumRatio,powers[id]/Math.max(...powers.filter((_,i)=>i!==id)));
+ }
+ // A hard step leaves 16 of the 8 that the rule asks for, before any codec.
+ assert.ok(sweep(matrixAudioProfile.highPeak).minimumRatio<17);assert.ok(minimumRatio>40,String(minimumRatio));
+});
 test('source envelope keeps both existing RMS decisions and fixed100ms high interval',()=>{
  const envelope=new AudioEnvelope();for(let i=0;i<40;i++){const at=i*.02;envelope.sample(at,(at>=.3&&at<.4?matrixAudioProfile.highPeak:matrixAudioProfile.lowPeak)/Math.sqrt(2));}
  const report=envelope.report();assert.equal(report.status,'observer-valid');assert.deepEqual(report.accepted_edge_seconds,[.3]);

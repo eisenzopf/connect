@@ -141,7 +141,7 @@
         "recorded_status": "passed-recorded-local-profile",
         "report": "docs/evidence/gate-6/auxiliary-session-activation-mixed.json",
         "explicit_qualification_id": true,
-        "report_sha256": "fa8eb6333658ba1caeb6e7219763eceaa929eb7e2798d4714c3e220a09a5c079"
+        "report_sha256": "552c0953603b1126d9d8bec7f6eaac52e2d47b2685c6cf5c64334eb698214517"
       },
       {
         "case_id": "u6-req-0086",
@@ -246,7 +246,7 @@
         "recorded_status": "passed-recorded-local-profile",
         "report": "docs/evidence/gate-6/auxiliary-session-activation-mixed.json",
         "explicit_qualification_id": true,
-        "report_sha256": "fa8eb6333658ba1caeb6e7219763eceaa929eb7e2798d4714c3e220a09a5c079"
+        "report_sha256": "552c0953603b1126d9d8bec7f6eaac52e2d47b2685c6cf5c64334eb698214517"
       },
       {
         "case_id": "u6-req-0101",

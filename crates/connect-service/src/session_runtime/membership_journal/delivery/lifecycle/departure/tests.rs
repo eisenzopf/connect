@@ -183,3 +183,29 @@ fn transfers_and_withdrawals_only_close_the_correlated_outgoing_epoch() {
     assert_eq!(queue.sessions["s"].departures["in"], (3, Departure::Kicked));
     assert_eq!(Departure::Transfer.reason(), "transferred-out");
 }
+
+/// A connection may be told gone more than once, and by somebody who still
+/// holds an older generation of it. Only the first word for the generation
+/// that is current changes anything.
+#[test]
+fn a_connection_told_gone_counts_once_and_only_for_its_current_generation() {
+    let index = Arc::new(DeliveryIndex::default());
+    index.prepare();
+    let events = index.events.get().unwrap();
+    let mut live = Live::default();
+    live.flows.insert("b".into(), flow("two", 3));
+    events.restore("s", live);
+    let b = ConnectionId::new("b").unwrap();
+    let state = || {
+        let queue = events.lock();
+        let live = &queue.sessions["s"];
+        (live.flows.contains_key("b"), live.generation)
+    };
+    let (_, start) = state();
+    index.disconnected("s", &b, 12);
+    assert_eq!(state(), (true, start), "an older generation");
+    index.disconnected("s", &b, 13);
+    assert_eq!(state(), (false, start + 1), "the current generation");
+    index.disconnected("s", &b, 13);
+    assert_eq!(state(), (false, start + 1), "told again");
+}

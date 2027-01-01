@@ -429,16 +429,15 @@ async fn actual_quic_record_source_expiry_closes_partial_write_without_revoking_
         }),
     )
     .await;
-    let manifest: Vec<u8> = rusqlite::Connection::open(&r.f.config.database)
-        .unwrap()
-        .query_row(
-            "SELECT manifest FROM session_records WHERE uuid=?1",
-            [&r.uuid],
-            |r| r.get(0),
-        )
-        .unwrap();
-    let manifest: Value = serde_json::from_slice(&manifest).unwrap();
-    // The SQL scan index rounds up to a whole second. Authority uses the exact
+    let scope = connect_store::records::RecordScope {
+        tenant_id: "tnt_default".into(),
+        conversation_id: r.cid.clone(),
+        session_id: r.sid.clone(),
+    };
+    let record = r.f.server.store.read_record(&scope, Some(&r.uuid), None, None);
+    let record = record.unwrap().expect("the record is current");
+    let manifest: Value = serde_json::from_slice(&record.bytes.manifest).unwrap();
+    // The scan index rounds up to a whole second. Authority uses the exact
     // frozen source timestamp, so compare against the original manifest value.
     let document = manifest["sources"]
         .as_array()

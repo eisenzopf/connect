@@ -44,6 +44,27 @@ async fn production_replacement_cameras_go_on_when_both_people_renew_their_sign_
     THEN_RENEWS.scope(Renewed::WithCameras, moves).await;
 }
 
+/// The pictures moved with the device. Then each person in turn may only listen,
+/// and is not seen, and may speak again, and is seen without another choice.
+#[tokio::test]
+async fn production_replacement_moved_pictures_return_with_the_right_to_speak() {
+    let moves = exercise_replacement_with_av_transfer(
+        true,
+        true,
+        false,
+        true,
+        false,
+        None,
+        false,
+        Some((false, false, false)),
+        false,
+        true,
+        ActivationAudit::None,
+        true,
+    );
+    THEN_RENEWS.scope(Renewed::OnlyListens, moves).await;
+}
+
 /// The two cameras of the moved call: who sends and who receives.
 #[derive(Clone, Copy)]
 pub(in super::super) struct Cameras {

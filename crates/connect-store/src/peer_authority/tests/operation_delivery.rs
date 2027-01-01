@@ -55,6 +55,31 @@ fn signed_get_wake_reacquires_original_scope_without_sql_and_rejects_revocation(
     let mut wrong = record.clone();
     wrong.session_id = Some("s-other".into());
     assert!(proof.operation_delivery(&wrong).is_err());
+    // A later admission of the same signed Get renews the wake. Another
+    // signer's admission, or one of another operation, does not.
+    let again = f
+        .store
+        .admit_runtime_session_status(&request, &f.identity, &record, &wait())
+        .unwrap();
+    let renewed = again.renewed_operation_delivery(&mark).unwrap();
+    assert!(renewed.current() && renewed.signed_get().key_id == request.key_id);
+    let mut other = record.clone();
+    other.operation_id = "another".into();
+    let mut elsewhere = request.clone();
+    elsewhere.command = PeerCommand::Operation(PeerOperationClaim {
+        action: OperationAction::Get {
+            operation_id: other.operation_id.clone(),
+        },
+        conversation_id: record.conversation_id.clone(),
+        session_id: record.session_id.clone(),
+        connection_id: None,
+    });
+    let foreign = f
+        .store
+        .admit_runtime_session_status(&elsewhere, &f.identity, &other, &wait())
+        .unwrap();
+    assert!(foreign.renewed_operation_delivery(&mark).is_err());
+    drop((again, renewed, foreign));
     drop(proof);
     assert!(!alive());
     // ALIGN-049. Both signed decisions may observe a settled original under

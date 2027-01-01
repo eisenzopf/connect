@@ -1,4 +1,5 @@
-//! Real SIGKILL after durable capture, before any public replacement activation.
+//! Real SIGKILL after the switch and before its result is saved. The next
+//! server cannot know the outcome, so it says so and moves nothing again.
 use super::*;
 use crate::canonical_native_connections::crash_recovery::{Child, Scratch};
 use serde::{Deserialize, Serialize};
@@ -14,7 +15,6 @@ struct Captured {
     command: TransitionCommand,
     candidate: String,
     record: String,
-    effects: Value,
     epoch: String,
     installation: String,
 }
@@ -42,13 +42,14 @@ pub(crate) async fn pause_after_capture(
     controller.credential = credential.into();
     let actor = f.server.store.authenticate(credential).unwrap();
     let record = status(f, &actor.credential_id, &command.operation_id).await;
-    assert_eq!(record.state, OperationState::Preparing);
+    // The switch was issued, is heard, and its result cannot be saved.
+    assert_eq!(record.state, OperationState::Committing);
     assert!(record.result.is_none());
-    assert_eq!(record.effects.len(), 7);
-    assert!(record
-        .effects
-        .iter()
-        .all(|e| e.state == EffectState::Confirmed && e.attempt == 1));
+    let steps = movement_steps(f, &command.operation_id);
+    assert_eq!(steps.len(), 8);
+    confirmed_setup(&steps[..7], 3);
+    assert!(steps[7].change["Issue"].is_object(), "{:?}", steps[7].change);
+    assert!(!steps[7].terminal);
     super::unpublished(f, candidate, &record.record_id);
     let mut config = f.config.clone();
     config.bind = f.server.address;
@@ -58,7 +59,6 @@ pub(crate) async fn pause_after_capture(
         command: command.clone(),
         candidate: candidate.into(),
         record: record.record_id,
-        effects: serde_json::to_value(record.effects).unwrap(),
         epoch: f.server.store.runtime_epoch().into(),
         installation: f.server.store.installation_id().unwrap(),
     };
@@ -118,16 +118,17 @@ async fn production_sigkill_captured_replacement_recovers_stopped_without_ready_
     child.0.kill().unwrap();
     assert_eq!(child.0.wait().unwrap().signal(), Some(9));
     let db = rusqlite::Connection::open(&captured.config.database).unwrap();
-    let before: (String, Option<String>, u64) = db.query_row(
-        "SELECT o.state,o.result_json,(SELECT count(*) FROM native_replacement_lifetimes WHERE operation_record_id=o.record_id) FROM operations o WHERE o.record_id=?1",
-        [&captured.record], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
-    ).unwrap();
-    assert_eq!(before, ("preparing".into(), None, 0));
     // Remove only the isolated fixture fault after actual process death. No
     // production operation, capture, lifetime or authority row is edited.
     db.execute_batch("DROP TRIGGER fixture_projection_block")
         .unwrap();
     drop(db);
+    let steps = || {
+        let db = rusqlite::Connection::open(&captured.config.database).unwrap();
+        saved_steps(&db, &captured.command.operation_id)
+    };
+    let before = steps();
+    assert_eq!(before.len(), 8, "{before:?}");
     let server = RunningCanonicalServer::start(captured.config.clone())
         .await
         .unwrap();
@@ -156,41 +157,78 @@ async fn production_sigkill_captured_replacement_recovers_stopped_without_ready_
             .expect("the replace is a runtime operation")
     };
     let record = read().await;
-    assert_eq!(record.state, OperationState::Completed);
+    // Submission was possible and no result was saved: `unknown`, neither
+    // completed nor failed (connect.yaml, ORCH-OPERATION/restart-unknown).
+    assert_eq!(record.record_id, captured.record);
+    assert_eq!(record.state, OperationState::Unknown, "{record:?}");
+    assert!(record.result.is_none(), "{record:?}");
+    let page = client
+        .conversation_snapshot(
+            &captured.command.conversation_id,
+            serde_json::from_value(json!({})).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(!page.has_more);
+    // The two connections of the running call are over, and the prepared
+    // device never became one of its connections.
+    let mut listed: Vec<_> = page
+        .items
+        .iter()
+        .filter(|item| item["kind"] == "connection")
+        .map(|item| {
+            let field = |name: &str| item["data"][name].as_str().unwrap().to_owned();
+            (field("connection_id"), field("state"))
+        })
+        .collect();
+    listed.sort();
     assert_eq!(
-        serde_json::to_value(&record.effects).unwrap(),
-        captured.effects
+        listed,
+        ["codec-source", "codec-target"].map(|id| (id.to_owned(), "retired".to_owned()))
     );
-    let result = record.result.as_ref().unwrap();
-    assert_eq!(result["activation_state"], "stopped");
-    assert!(result["readiness"].is_null());
-    assert!(result["physical_readiness"].is_object());
-    let db = rusqlite::Connection::open(&captured.config.database).unwrap();
-    let retired: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM connections c JOIN native_connection_lifetimes l ON l.connection_id=c.id WHERE c.id=?1 AND l.operation_record_id=?2 AND l.generation=2 AND l.retired=1 AND c.generation>2 AND c.state='retired' AND c.observed_runtime_id IS NULL AND c.readiness_json IS NULL)",
-        rusqlite::params![captured.candidate,captured.record], |r| r.get(0),
-    ).unwrap();
-    assert!(retired);
-    for sql in [
-        "SELECT count(*) FROM journal WHERE operation_record_id=?1 AND kind='connection_ready'",
-        "SELECT count(*) FROM native_connection_lifetimes WHERE retired=0 AND ?1 IS NOT NULL",
-    ] {
-        assert_eq!(
-            db.query_row(sql, [&captured.record], |r| r.get::<_, u64>(0))
-                .unwrap(),
-            0
-        );
-    }
+    let after = steps();
+    assert_eq!(after[..8], before, "the restart changed a saved step");
+    let ready_facts = || {
+        let db = rusqlite::Connection::open_with_flags(
+            &captured.config.database,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        super::publications(&db, &captured.candidate, &captured.record)
+    };
+    assert!(ready_facts().is_empty(), "{:?}", ready_facts());
     // Public recovery/replay must return the original result and cannot allocate
     // another physical peer or repeat any once-only replacement effect.
     let replay = client.transition(captured.command.clone()).await.unwrap();
-    assert_eq!(serde_json::to_value(replay).unwrap()["result"], *result);
+    let replay = serde_json::to_value(replay).unwrap();
+    assert_eq!(replay["state"], "unknown", "{replay}");
+    assert_eq!(replay["record_id"], record.record_id);
     assert_eq!(read().await, record);
     let runtime = server.service.canonical_runtime_snapshot().unwrap();
     assert_eq!(runtime.physical_peers, 0);
     assert_eq!(runtime.connections, 0);
     assert_eq!(runtime.replacement_preparations, 0);
-    drop(db);
+    assert!(ready_facts().is_empty(), "{:?}", ready_facts());
+    assert_eq!(steps(), after, "the repeated command saved a step");
+    let issued = |step: &&(u64, Value)| step.1["change"]["Issue"].is_object();
+    assert_eq!(after.iter().filter(issued).count(), 1, "{after:?}");
     drop(client);
     server.shutdown().await.unwrap();
+}
+
+/// Every saved step of one operation, in order.
+fn saved_steps(db: &rusqlite::Connection, operation: &str) -> Vec<(u64, Value)> {
+    db.prepare(
+        "SELECT fact.seq,CAST(fact.body AS TEXT) FROM durable_journal_facts AS fact
+         JOIN durable_journal_facts AS original ON original.seq=fact.original_seq
+         WHERE original.mutation_id=?1 ORDER BY fact.seq",
+    )
+    .unwrap()
+    .query_map([operation], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))
+    .unwrap()
+    .map(|row| {
+        let (seq, body) = row.unwrap();
+        (seq, serde_json::from_str(&body).unwrap())
+    })
+    .collect()
 }

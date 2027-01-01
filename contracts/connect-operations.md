@@ -224,6 +224,9 @@ these changes.
   preparation or video fact again before acting on the notice.
 
 A notice is a hint for the owner's connected peers. It proves no result.
+When the people of a Session or their roles change, the server checks the reader's
+right to this operation again before it sends the notice. A reader who keeps that
+right gets the notice, and the connection and its media stay as they are.
 Arm the wait before reading the generation and current-authorized `operation.get`.
 Recheck the generation before sleeping. Read again on change, reconnect or loss.
 A dropped or coalesced hint must leave a detectable wake, force resync or
@@ -260,7 +263,26 @@ result when the installation writer refuses to record a settled offer or end.
   deadline of a `connection.end` that waits for this record.
 - After the last deadline the result is uncertain. Only a newer commit, an
   orderly shutdown or the next start-up can settle it. There is no timed retry.
-- A `connection.end` that is not yet recorded at its deadline answers
+- No signed connection command waits for such a save. After a few immediate
+  attempts it is answered with its open operation, normally `committing`,
+  without a result. The connection is free for everything but another control:
+  messages, reads, invitations and media go on. This holds for
+  `connection.update`, `stream.subscribe`, `stream.unsubscribe`,
+  `capability.advertise` and `connection.end`. The caller reads the original
+  operation, or repeats the command under the same operation ID. Neither applies
+  the change again.
+- `committing` promises nothing. No other member sees the change, and no right
+  follows from it, until the result is saved.
+- A connection has at most one such result. Another control on it is refused
+  with `conflict` until the result is saved, and leaves no record. Renewing the
+  sign-in of the connection is refused with `authority-busy`. Each such refusal
+  earns the waiting result one more attempt, so the caller can repeat. The one
+  exception is `connection.end`: it ends the media at once, and its own result is
+  saved after the earlier one.
+- Somebody else's change of the audience applies to the media at once. Its stream
+  revision is counted after the revision of the waiting result.
+- An orderly shutdown that cannot save such a result reports failure.
+- A `connection.end` whose release is not confirmed at its deadline answers
   `reconciliation-required`. The caller reads the original operation again.
   The end itself is never repeated.
 

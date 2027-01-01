@@ -2,6 +2,57 @@
 use super::*;
 
 pub(in super::super) const SIGNAL: &str = "received-while-busy";
+pub(in super::super) const SLOW: &str = "received-beside-slow";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_initial_sip_keys_reach_everybody_else_at_once_beside_a_slow_listener() {
+    initial_selected_signal_case(
+        false,
+        "EdDSA",
+        EndpointTransport::Telephone,
+        "participant",
+        false,
+        Some(SLOW),
+    )
+    .await;
+}
+
+pub(in super::super) async fn beside_a_slow_listener(
+    f: &Fixture,
+    peer: &PeerSip,
+    slow: &mut Peer,
+    cid: &str,
+) {
+    let (mut free, _) = fanout::sibling(f, peer, slow, cid).await;
+    let keys = ["1", "2", "3"];
+    let busy = f
+        .server
+        .service
+        .busy_tone_listener_for_test("native-session", "initial-native")
+        .unwrap();
+    for key in keys {
+        send_key(peer, key.chars().next().unwrap()).await;
+    }
+    hears(&mut free, &keys).await;
+    // Held until here, so nothing that the other one heard waited for it.
+    drop(busy);
+    hears(slow, &keys).await;
+}
+
+pub(in super::super) async fn hears(listener: &mut Peer, keys: &[&str]) {
+    for key in keys {
+        let frame = tokio::time::timeout(Duration::from_millis(1500), received(listener))
+            .await
+            .unwrap_or_else(|_| panic!("{} never got key {key}", listener.id));
+        assert_eq!(frame.original()["payload"]["digits"], *key);
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(250), received(listener))
+            .await
+            .is_err(),
+        "one key arrived twice"
+    );
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_initial_sip_keys_pressed_while_the_session_changes_arrive_once_and_in_order() {

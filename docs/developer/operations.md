@@ -176,8 +176,8 @@ Explicit result-retention maintenance requires a closed conversation for at leas
 30 days, a terminal operation older than that window and settled external effects.
 Full intent/results may then be removed; the original digest, ID and scope tombstone
 remain. A matching expired ID returns `gone`; changed intent conflicts. It can
-never execute again silently. The current fresh state is schema 118; the earlier
-31/32 references above identify historical introduction points. Older candidates
+never execute again silently. Fresh state uses the schema built into the
+server (`SCHEMA_VERSION`). The earlier 31/32 references above identify historical introduction points. Older candidates
 are refused unchanged and require preservation with their matching binary plus
 explicit new-state provisioning. See the current [operations guide](../operations/README.md).
 

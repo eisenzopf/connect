@@ -339,18 +339,23 @@ impl Host {
 
     /// Revoke a credential through operator administration.
     pub async fn revoke(&self, token: &str) {
+        // Revocation waits for current authority; keep it off the runtime
+        // threads that are driving native IO.
+        tokio::task::spawn_blocking(self.revocation(token))
+            .await
+            .unwrap();
+    }
+
+    /// Takes this login once it is called, on a thread that may block.
+    pub fn revocation(&self, token: &str) -> impl FnOnce() + Send + 'static {
         let store = self.server().store.clone();
         let admin = self.admin.clone();
         let token = token.to_owned();
-        // Revocation waits for current authority; keep it off the runtime
-        // threads that are driving native IO.
-        tokio::task::spawn_blocking(move || {
+        move || {
             let admin = store.authenticate(&admin).unwrap();
             let credential = store.authenticate(&token).unwrap().credential_id;
             store.revoke(&admin, &credential).unwrap();
-        })
-        .await
-        .unwrap();
+        }
     }
 
     /// Enrol another native device for `identity`, signed and verified.
@@ -1763,8 +1768,8 @@ async fn wait_phase(
         &command.operation_id,
         phase,
     );
-    tokio::time::timeout_at(until, async {
-        let mut previous: Option<OperationUpdated> = None;
+    let mut previous: Option<OperationUpdated> = None;
+    let reached = tokio::time::timeout_at(until, async {
         loop {
             let current = match phase {
                 Phase::Preparation => controller.preparation_status(command).await,
@@ -1811,8 +1816,16 @@ async fn wait_phase(
             previous = Some(current);
         }
     })
-    .await
-    .unwrap_or_else(|_| panic!("replacement {} exceeded its deadline", command.operation_id))
+    .await;
+    if let Ok(current) = reached {
+        return current;
+    }
+    // Tell a move that hangs from a wake that never came.
+    let now = tokio::time::timeout(Duration::from_secs(5), controller.status(command)).await;
+    panic!(
+        "replacement {} exceeded its deadline: last {previous:?}, now {now:?}",
+        command.operation_id
+    )
 }
 
 /// Wait until the original operation leaves accepted and is preparing.

@@ -14,8 +14,8 @@ mod application_dispatch;
 mod task_grant;
 #[path = "canonical_mcp/task_tools.rs"]
 mod task_tools;
-type McpClient = RunningService<RoleClient, McpClientConfig>;
-async fn client(address: std::net::SocketAddr, token: &str) -> McpClient {
+pub(crate) type McpClient = RunningService<RoleClient, McpClientConfig>;
+pub(crate) async fn client(address: std::net::SocketAddr, token: &str) -> McpClient {
     let http = tokio::task::spawn_blocking(|| {
         reqwest_mcp::Client::builder()
             .no_proxy()

@@ -128,7 +128,7 @@ impl Writer {
             .map_err(|_| Refusal::Unavailable)?
             .is_some()
         {
-            return Err(Refusal::WrongState);
+            return Err(Refusal::ConversationClosed);
         }
         directory.live_actor(&first, &invite)?;
         let address = SessionId::new(&invite.session_id).map_err(|_| Refusal::InvalidRequest)?;

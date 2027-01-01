@@ -32,7 +32,7 @@ pub(super) async fn planned_sources<P, T>(
     Ok((pinned.ok_or_else(Error::forbidden)?, value))
 }
 
-async fn sources<T>(
+pub(crate) async fn sources<T>(
     deadline: Instant,
     stops: [&CancellationToken; 3],
     mut read: impl FnMut() -> Result<T>,

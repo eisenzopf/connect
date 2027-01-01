@@ -226,8 +226,10 @@ impl CanonicalHandler {
                         reader.observed(status.record.state.terminal());
                         if !status.record.state.terminal() {
                             let grant = authority
-                                .and_then(|a| a.peer_guard())
-                                .and_then(|proof| proof.operation_delivery(&status.record).ok());
+                                .and_then(|a| {
+                                    a.guard::<std::sync::Arc<crate::peer_authority::Grant>>()
+                                })
+                                .and_then(|grant| grant.notice(&status.record));
                             reader.visibility().publish(grant);
                             if let (Some(runtime), Some(early)) = (
                                 self.service.canonical_runtime.get(),

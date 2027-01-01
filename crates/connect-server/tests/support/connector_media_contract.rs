@@ -88,17 +88,13 @@ async fn connector_media_checks_real_sip_and_vapi_adapters_without_conflating_na
         .unwrap();
 }
 
-#[test]
-fn connector_media_registration_preserves_current_credentials_and_cannot_provision_identity() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Arc::new(
-        connect_store::Store::initialize(
-            &directory.path().join("state.sqlite3"),
-            Default::default(),
-        )
-        .unwrap(),
-    );
-    let identity = store.create_identity("unprivileged").unwrap();
+#[tokio::test]
+async fn connector_media_registration_preserves_current_credentials_and_cannot_provision_identity()
+{
+    // A credential exists only in a Store that a running server owns.
+    let f = Fixture::new("EdDSA", 4).await;
+    let store = f.server.store.clone();
+    let identity = f.server.durable_identity("unprivileged").await;
     let key = store
         .issue(
             &identity.id,
@@ -113,22 +109,28 @@ fn connector_media_registration_preserves_current_credentials_and_cannot_provisi
     let after = store.revalidate(&key.id).unwrap().scope;
     assert_eq!(before.operations, after.operations);
     assert_eq!(before.recipients, after.recipients);
-    assert_eq!(
-        store
-            .execute_provisioning(
-                &key.id,
-                ProvisioningCommand::Identity {
-                    operation_id: "manifest-cannot-provision".into(),
-                    alias: "forged".into(),
-                    kind: IdentityKind::Human,
-                    display_name: None,
-                }
-            )
-            .err()
-            .unwrap()
-            .code,
-        "forbidden"
-    );
+    // Neither this credential nor one that may write to everybody may add an
+    // identity: that is an administrator's right.
+    let everybody = store
+        .issue(
+            &identity.id,
+            Scope::messaging(vec!["*".into()]),
+            chrono::Utc::now().timestamp() + 60,
+        )
+        .unwrap();
+    for (credential, operation) in [
+        (&key.id, "manifest-cannot-provision"),
+        (&everybody.id, "everybody-cannot-provision"),
+    ] {
+        let command = ProvisioningCommand::Identity {
+            operation_id: operation.into(),
+            alias: "forged".into(),
+            kind: IdentityKind::Human,
+            display_name: None,
+        };
+        let refused = store.execute_provisioning(credential, command);
+        assert_eq!(refused.err().unwrap().code, "forbidden", "{operation}");
+    }
     let mut drift = manifest.clone();
     let MediaSupport::Live { records, .. } = &mut drift.media else {
         panic!()
@@ -138,6 +140,8 @@ fn connector_media_registration_preserves_current_credentials_and_cannot_provisi
         store.register_extension_manifest(&drift).unwrap_err().code,
         "conflict"
     );
+    drop(store);
+    f.server.shutdown().await.unwrap();
 }
 
 struct FixtureGate;

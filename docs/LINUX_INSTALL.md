@@ -2,11 +2,12 @@
 
 The primary Linux installation is a versioned binary archive and a systemd
 service. Build on native Ubuntu 24.04 ARM64 with the repository's pinned Rust
-1.97.1 toolchain. Publication and external deployment are separate actions.
-G6-054 is deferred; this installation does not establish browser/media or full
-Gate 6 qualification. Development checkouts are not the installed runtime.
+1.97.1 toolchain. Building a package does not publish it. Published versions, their
+checksums and their known limits are on the [releases page](https://github.com/eisenzopf/connect/releases).
+A completed installation says nothing about browser media, a carrier or a remote
+deployment; check those separately. Development checkouts are not the installed runtime.
 
-## Build an unpublished package
+## Build a package
 
 On a clean committed checkout, install build prerequisites:
 
@@ -329,7 +330,8 @@ signed client/readiness checks. Retain the old binary with its verified backup.
 An incompatible schema is a refusal; initialize a new state path deliberately.
 Do not point an older binary at state touched by a newer binary or automatically
 roll back after a failed start. There is no historical schema converter or
-compatibility/downgrade path in this pre-alpha installation.
+compatibility/downgrade path in this pre-alpha installation. That includes v0.1:
+initialize a new installation and keep v0.1 state with its own binary.
 
 ## Verification boundary
 
@@ -359,4 +361,4 @@ report says so and names the earlier runs. Use a fresh host for the qualifying r
 
 The [current operations guide](operations/README.md) adds original-operation
 reconciliation, scoped credential rotation, explicit fresh-state reprovisioning,
-retention and the [unpublished breaking-change draft](releases/gate-6-draft.md).
+retention and the [breaking changes since v0.1](releases/gate-6-draft.md).

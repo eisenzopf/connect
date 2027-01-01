@@ -9,7 +9,9 @@ use crate::session_runtime::{
 use connect_durable as durable;
 use connect_session_runtime::connection::OfferOutcome;
 use connect_store::{PeerAuthorityGuard, PeerOperationClaim, PreparedOffer, SessionOfferLease};
-pub(crate) use settlement::finish as finish_journal;
+pub(crate) use settlement::{
+    answered as answered_save, attempt as attempt_journal, finish as finish_journal, Owed, Saving,
+};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio_util::sync::CancellationToken;
 
@@ -245,7 +247,7 @@ impl Running {
         &self,
         runtime: &Runtime,
         fact: Option<&connect_session_runtime::connection::ConnectionFact>,
-        command: Option<Instant>,
+        command: Option<crate::canonical_native_streams::end::Waiting>,
     ) -> Result<()> {
         self.lease.retire();
         if self.done.load(Ordering::Acquire) {

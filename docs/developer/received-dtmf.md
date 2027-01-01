@@ -36,8 +36,10 @@ their order and are delivered at most once. A captured source is never captured
 again. An unmanaged source still drops a tone that meets a held lock.
 
 Core delivers one tone per recipient at a time and refuses a second one. Connect
-therefore lets one phone's tones take turns: the next begins when every delivery
-of the one before has ended, or is dropped two seconds after it was handed over.
+therefore gives every tone a place at each of its recipients when it arrives,
+from whichever phone or device it comes. The tone is delivered there once the
+one before it has ended. A slow recipient delays only its own tones. A tone that
+is still waiting when its delivery expires is recorded as `not_started`.
 
 `received_native_dtmf_audience_fence` combines the sealed original audience with
 the actual native recipient scope during fresh route-policy acquisition. Each

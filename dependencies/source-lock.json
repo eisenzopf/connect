@@ -4630,6 +4630,30 @@
     },
     {
       "target": "rvoip",
+      "path": "patches/rvoip/connect-managed-audio-oblique-phase.patch",
+      "sha256": "438e20d0757822bdd11cdac00006ef1559c56b86550feadb3378bb330234e49e",
+      "source": "Fit the tone on both sides of a guarded mono audio handoff and choose the sign that continues it, for any period and beside a level change in either quantum. Preserve delivery provenance, physical clock, sample positions, levels and deadlines."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-managed-audio-sign-choice-controls.patch",
+      "sha256": "69e93fe698791b2055ab03227b59007e80def5299a62135d426b508d424bff72",
+      "source": "Test only. The sign choice of a managed audio cut applies to a packet of its own current cut, prepared or not, and to no other."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-capture-test-logs-beside-other-tests.patch",
+      "sha256": "abbc3d6e0f564443682c681090aa210ab49e54ab68b5706f8404545eddf867e5",
+      "source": "Test only. A neighbouring test without a log subscriber can no longer switch off a log line that another test is capturing."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-late-answer-after-cancel.patch",
+      "sha256": "c585fa7cd9a80451bdbc0d86fc91af49d365a6af41e8a9cc2709e45db67761c5",
+      "source": "Acknowledge and hang up a phone that answers after its cancelled dial was given up locally (RFC 3261 sections 9.1 and 13.2.2.4)."
+    },
+    {
+      "target": "rvoip",
       "path": "patches/rvoip/connect-received-tone-waits-for-busy-metadata.patch",
       "sha256": "1909adc1761c2ade5acc8a6ac6476848467f469848b633bb770f681d0bd49b1e",
       "source": "Keep a managed SIP tone that meets a held metadata lock in its place and seal it once after that exact release, within two seconds of its reception. A tone from before an audience or membership change is still dropped."

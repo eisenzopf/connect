@@ -1620,6 +1620,8 @@ mod moved_device_ends;
 #[path = "replacement_candidate.rs"]
 mod replacement_candidate;
 
+#[path = "replacement_refusals.rs"]
+mod replacement_refusals;
 #[path = "replacement_stop.rs"]
 mod replacement_stop;
 

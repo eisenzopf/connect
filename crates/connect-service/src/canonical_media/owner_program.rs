@@ -222,6 +222,11 @@ impl Successor {
 }
 
 impl Direction {
+    /// It was selected once and is not any more. It never comes back.
+    fn ended(&self) -> bool {
+        matches!(self.granted.get(), Some(edge) if !edge.current())
+    }
+
     fn authorized(&self) -> bool {
         chrono::Utc::now() < self.expires
             && self.private.as_ref().is_none_or(|p| {
@@ -289,6 +294,40 @@ impl Direction {
         })
     }
 
+    // The owner seals the exact edge inside Runtime::turn, which publishes
+    // current routes on return and only then withdraws the pending table.
+    // Packet readers can see a witness before the matching current table.
+    // Keep enrollment and credential rotation on their stricter selected()
+    // path. Neither a witness alone nor a different cut can admit media.
+    fn packet_selected(&self) -> bool {
+        let current = || self.view.admits(&self.from, &self.to, &self.track);
+        if let Some(edge) = self.granted.get() {
+            if current() {
+                return edge.current();
+            }
+        }
+        if let Some(routes) = self.view.pending(&self.attempt) {
+            let admits = |table: &connect_session_runtime::RouteTable| {
+                table.admits(&self.from, &self.to, &self.track)
+            };
+            // A turn may republish the same attempt with fewer edges.
+            // Presence of its key alone cannot confirm this selection.
+            if admits(&routes)
+                && self
+                    .view
+                    .pending(&self.attempt)
+                    .is_some_and(|latest| Arc::ptr_eq(&latest, &routes) || admits(&latest))
+            {
+                return self.granted.get().is_none_or(DirectedEdgeWitness::current);
+            }
+        }
+        // Publication may have crossed either load. Only a live sealed edge
+        // and the current route can authorize this final observation.
+        self.granted
+            .get()
+            .is_some_and(|edge| current() && edge.current())
+    }
+
     fn selected(&self) -> bool {
         if let Some(edge) = self.granted.get() {
             return edge.current() && self.view.admits(&self.from, &self.to, &self.track);
@@ -301,7 +340,7 @@ impl Direction {
 
 impl PacketEpoch for Direction {
     fn current(&self) -> bool {
-        self.publication.is_published() && self.selected() && self.authorized()
+        self.publication.is_published() && self.packet_selected() && self.authorized()
     }
 }
 
@@ -425,8 +464,8 @@ impl Program {
             || self.outgoing.is_empty()
             || self.epoch.audio.granted.get().is_none()
             || send.audio.granted.get().is_none()
-            || !self.epoch.audio.current()
-            || !send.audio.current()
+            || !self.still_decides_or_ended(&self.epoch.audio)
+            || !self.still_decides_or_ended(&send.audio)
             || self.epoch.audio.private.is_some()
             || !matches!(
                 &self.epoch.audio.successor,
@@ -457,33 +496,47 @@ impl Program {
         }
     }
 
-    /// The switch has no audio left for this purpose. A changed role or a new
-    /// choice ended the direction it selected, or the mover only listened and
-    /// got none. A direction never comes back, so once the move is saved the
-    /// ordinary route decides, with every check that an ordinary route makes.
-    fn audio_ended(&self, scope: &MediaScope<'_>, medium: Medium) -> bool {
-        let Successor::Native {
-            origin,
-            private_membership: None,
-            ..
-        } = &self.epoch.audio.successor
-        else {
-            return false;
+    /// The move is saved, and this is what it selected for two devices. A
+    /// changed role or a new choice ends such a direction, and it never comes
+    /// back, so from then on the ordinary route or the live selection decides,
+    /// with every check of its own.
+    fn saved_public_move(&self) -> bool {
+        matches!(
+            &self.epoch.audio.successor,
+            Successor::Native {
+                origin,
+                private_membership: None,
+                ..
+            } if origin.successor_stream_revision().is_some()
+        ) && self.sip.is_none()
+            && self.epoch.audio.private.is_none()
+    }
+
+    /// The camera that the switch left out follows the live selection while the
+    /// voice beside it is current, or once a changed role ended that voice.
+    fn still_decides_or_ended(&self, voice: &Direction) -> bool {
+        voice.current() || (voice.ended() && self.saved_public_move())
+    }
+
+    /// The switch has nothing left of this medium for this purpose. A changed
+    /// role or a new choice ended the direction it selected, or the mover only
+    /// listened and got none.
+    fn direction_ended(&self, scope: &MediaScope<'_>, medium: Medium) -> bool {
+        let none_left = |tracks: &Tracks| match medium {
+            Medium::Audio => tracks.audio.ended(),
+            Medium::Video => tracks.video.as_ref().is_some_and(|picture| picture.ended()),
+            _ => false,
         };
-        if medium != Medium::Audio || self.sip.is_some() || self.epoch.audio.private.is_some() {
-            return false;
-        }
-        let ended =
-            |tracks: &Tracks| matches!(tracks.audio.granted.get(), Some(edge) if !edge.current());
+        let voice = medium == Medium::Audio;
         let ended = match scope.purpose {
-            MediaPurpose::Publish => self.send.get().is_none_or(ended),
+            MediaPurpose::Publish => self.send.get().map_or(voice, none_left),
             MediaPurpose::Receive { source } => {
                 source.connection == *self.peer.connection.connection()
-                    && (self.incoming.is_empty() || ended(&self.epoch))
+                    && ((voice && self.incoming.is_empty()) || none_left(&self.epoch))
             }
             MediaPurpose::Control => false,
         };
-        ended && origin.successor_stream_revision().is_some()
+        ended && self.saved_public_move()
     }
 
     fn matches_packet(
@@ -826,7 +879,7 @@ impl Routes {
                 if let Some(decided) = program.to_others(scope, transport, binding) {
                     return decided;
                 }
-                if program.audio_ended(scope, binding.negotiated.requested.medium) {
+                if program.direction_ended(scope, binding.negotiated.requested.medium) {
                     return None;
                 }
                 // Whatever is left concerns the two people of the switch.

@@ -76,7 +76,7 @@ impl RecordHttpsListener {
     pub async fn bind(
         config: &RecordHttpsConfig,
         service: Arc<Service>,
-        mut tls: rustls::ServerConfig,
+        tls: rustls::ServerConfig,
         certificate: &std::path::Path,
     ) -> anyhow::Result<Self> {
         use rustls::client::danger::ServerCertVerifier;
@@ -94,7 +94,7 @@ impl RecordHttpsListener {
             &[],
             rustls::pki_types::UnixTime::now(),
         )?;
-        tls.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let tls = super::http_record_io::https(tls);
         let listener = tokio::net::TcpListener::bind(config.bind).await?;
         let address = listener.local_addr()?;
         let mut url = url::Url::parse("https://localhost/v2/record-references")?;
@@ -151,7 +151,7 @@ impl RecordHttpsListener {
             let io = GuardedListener {
                 listener,
                 cancellation: token.clone(),
-                tls: Some(Arc::new(tls)),
+                tls: Some(tls),
                 handshakes,
                 connections,
             };

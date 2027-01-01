@@ -127,7 +127,7 @@ def main():
     (candidate / 'publication.json').write_text(json.dumps(publication, indent=2) + '\n')
     (candidate / 'README.md').write_text('''# Connect SDK candidate
 
-This unpublished candidate contains versioned SDK archives, the exact matching
+This bundle contains versioned SDK archives, the exact matching
 server/helper runtime, original licenses, standalone examples and offline build
 inputs. See publication.json for every component identity and remaining release
 work. Registry account rights and public Cargo fork/version resolution are not
@@ -145,7 +145,8 @@ prepared upstream source/patch provenance and its standalone Cargo examples.
 
 Installed read-only native package observations are recorded in verification/.
 They do not qualify the complete version/facade/media matrix or Gate 6 acceptance.
-No publication or release acceptance is authorized by this candidate.
+This bundle records no release acceptance. Published versions are listed at
+https://github.com/eisenzopf/connect/releases
 ''')
     files = inventory(candidate, normalized=True)
     manifest = {'format': 'connect/platform-sdk-candidate/1', 'source_revision': head, 'target': runtime['target'],

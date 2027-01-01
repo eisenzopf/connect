@@ -236,7 +236,7 @@ async fn run(fail_ready: bool) {
         clients.swap(0, 1);
         let db = rusqlite::Connection::open(&f.config.database).unwrap();
         if fail_ready {
-            db.execute_batch("CREATE TRIGGER fail_journey_ready BEFORE INSERT ON record_ready_facts BEGIN SELECT RAISE(ABORT,'controlled Record readiness failure'); END").unwrap();
+            db.execute_batch("CREATE TRIGGER fail_journey_ready BEFORE INSERT ON durable_journal_facts WHEN NEW.subject_kind=33 BEGIN SELECT RAISE(ABORT,'controlled Record readiness failure'); END").unwrap();
         }
         let end = Request {
             operation_id: "journey-peer-end".into(),
@@ -264,20 +264,12 @@ async fn run(fail_ready: bool) {
                     .failed,
                 1
             );
-            assert_eq!(
-                db.query_row("SELECT COUNT(*) FROM record_ready_facts", [], |r| r
-                    .get::<_, u64>(0))
-                    .unwrap(),
-                0
-            );
-            assert_eq!(
-                db.query_row("SELECT COUNT(*) FROM session_records", [], |r| r
-                    .get::<_, u64>(0))
-                    .unwrap(),
-                0
-            );
+            assert_eq!(kept_records(&db), 0);
             barrier_without_record(&mut clients[0], cid, &mut owner_frames).await;
             db.execute_batch("DROP TRIGGER fail_journey_ready").unwrap();
+            // Nothing retries on a clock: the record is kept by the server's
+            // own worker after the next saved change.
+            identities::another_saved_change(&f).await;
         }
         let owner_ready = fact(
             &mut clients[0],
@@ -373,12 +365,7 @@ async fn run(fail_ready: bool) {
             ended_receipt
         );
         barrier_without_record(&mut clients[1], cid, &mut peer_frames).await;
-        assert_eq!(
-            db.query_row("SELECT COUNT(*) FROM record_ready_facts", [], |r| r
-                .get::<_, u64>(0))
-                .unwrap(),
-            1
-        );
+        assert_eq!(kept_records(&db), 1);
         let mut http = CanonicalHttpClient::open(canonical_http_config(&f))
             .await
             .unwrap();
@@ -409,4 +396,14 @@ async fn run(fail_ready: bool) {
         denied.close();
         f.server.shutdown().await.unwrap();
     }
+}
+
+/// Records of ended Sessions that the journal keeps (its subject 33).
+fn kept_records(db: &rusqlite::Connection) -> u64 {
+    db.query_row(
+        "SELECT count(*) FROM durable_journal_facts WHERE subject_kind=33",
+        [],
+        |r| r.get(0),
+    )
+    .unwrap()
 }

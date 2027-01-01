@@ -62,6 +62,15 @@ refused, cancelled or times out before its switch nothing was interrupted.
 When the consultation names a telephone or an AI, the call closes when the
 consultation is prepared.
 
+The person who waits may be on a telephone to which they moved the call. That
+telephone can only wait: it is refused as the primary, and its person as one of
+the private pair. The consultation is admitted and the consulted person may
+answer it. It is not switched yet: it ends `failed` with
+`native-consultation-not-applied` when that person's device is ready, or at once
+when the server itself would call or start the consultant. If nobody answers it
+ends with its time or its cancel. In each of these cases the call stays open and
+goes on as it was. If that telephone leaves the call the consultation ends then.
+
 ## Switch the intended bridge
 
 `plan_private_consultation` names the primary, retained remote, consulting
@@ -175,7 +184,9 @@ puts a [notice](connect-operations.md#operation-notices) that the agent is back 
 remote into the writer of each of the agent's connected clients. Only then does it ask the
 media core for step 3. That order is all it guarantees. Neither the restored call nor
 anybody's audio waits until the notice is written, received or read, so the remote may
-hear the agent before the agent's client shows it. A client that was away gets the notice
+hear the agent before the agent's client shows it. Sound that reached Connect before the
+call was given back never reaches the remote. Sound that was still on its way to Connect
+at that moment may. A client that was away gets the notice
 when it is back, unless the agent has left or consults somebody again by then.
 
 Nobody's credential is needed, because these steps only take rights away. They are

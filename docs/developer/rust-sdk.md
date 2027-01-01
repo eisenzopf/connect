@@ -352,6 +352,13 @@ Source cleanup and target packet admission retain their current independent
 physical authority. A recovered observation does not acquire the new Device's
 transport or local hop handles.
 
+A move hands over sound and picture, not data. After it completes, the new Device
+opens its own data Stream with `Connection::update` (unmute, naming that Stream)
+and subscribes to the data Streams it wants to read. Everybody who read the old
+Device's data subscribes to the new Stream. Until then the new Device's messages
+are not delivered. See
+[the replacement contract](../../contracts/device-replacement.md).
+
 Both methods return typed original-ID operations even when work is still pending
 or records a failure. Unknown and interrupted states remain observations, and a
 cancelled caller leaves a submitted exchange owned. Saved transition references

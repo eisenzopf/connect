@@ -38,6 +38,7 @@ pub(crate) struct Line {
     pub(super) stop: CancellationToken,
     // A latched acknowledgement, independent of audio and signalling permissions.
     pub(super) tone_start: CancellationToken,
+    pub(crate) tone_order: crate::canonical_native_dtmf::order::Order,
     pub(super) endpoint: Arc<VerifiedEndpoint>,
     pub(in crate::canonical_media) codec: rvoip_core::capability::CodecInfo,
     pub(super) membership: Arc<RuntimeControllerMembership>,
@@ -304,12 +305,11 @@ impl Line {
         // Core now queues INFO on this exact registration, including while
         // the observer is waiting for its first turn to drain it.
         drop(starting);
-        let mut turns = crate::canonical_received_dtmf::Turns::default();
         while let Some(observed) = received.recv().await {
             let Some(host) = self.host.upgrade() else {
                 return;
             };
-            if let Err(error) = host.enqueue_received_dtmf(source.clone(), observed, &mut turns) {
+            if let Err(error) = host.enqueue_received_dtmf(source.clone(), observed) {
                 tracing::debug!(code=%error.code, "Moved telephone signal refused before admission");
             }
         }
@@ -415,8 +415,7 @@ impl Line {
                 .project_disconnect(self.slot, &self.attachment, active)
                 .is_err()
             {
-                // Publication can lose its route between Core's physical
-                // cut and insertion of its public projection.
+                // Publication can lose its route between Core's cut and its projection.
                 let _ = owner.turn(self.slot, |s| {
                     if s.attachment(&self.attachment)
                         .is_none_or(|a| a.generation != active)
@@ -427,6 +426,7 @@ impl Line {
                     ((), s.detach(&self.attachment))
                 });
             }
+            self.report_gone(&owner, active);
         }
         if let Some(host) = self.host.upgrade() {
             // The admitted route now belongs to Core. Never end a different
@@ -478,5 +478,21 @@ pub(in crate::canonical_media) fn resolve_takeback_loss(
         s.prepare_refused(original)
     } else {
         s.revoke_preparation(original)
+    }
+}
+
+impl Line {
+    /// Whoever records that a person left learns that this line is gone, as
+    /// for a device. A plain detach wakes them only when nobody is connected
+    /// any more, so without this nothing is saved while others stay.
+    fn report_gone(&self, owner: &SessionRuntime, active: u64) {
+        let session = owner.read(self.slot, |s| {
+            s.delivery_fence().map(|(session, _)| session.clone())
+        });
+        if let (Ok(Some(session)), Some(writer)) = (session, owner.membership.get()) {
+            writer
+                .delivery
+                .disconnected(session.as_str(), &self.attachment, active);
+        }
     }
 }

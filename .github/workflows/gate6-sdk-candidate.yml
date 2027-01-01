@@ -31,6 +31,7 @@ jobs:
         run: |
           bash scripts/prepare-dependencies.sh
           cargo fetch --locked
+          cargo fetch --locked --manifest-path examples/rust-sdk-journey/Cargo.toml
       - name: Check archive and real external Cargo resolution boundaries
         run: python3 -m unittest discover -s scripts/tests -p test_sdk_rust_package.py -v
       - name: Record original Git prepared and archive sources

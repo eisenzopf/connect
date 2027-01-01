@@ -124,6 +124,7 @@ pub(crate) struct Leg {
     pub enrollment: crate::canonical_media::route_enrollment::EnrollmentGeneration,
     pub admitted: OnceLock<ParticipantObservation>,
     pub dtmf_registration: OnceLock<String>,
+    pub(crate) tone_order: crate::canonical_native_dtmf::order::Order,
     #[cfg(feature = "test-support")]
     pub(crate) watcher_turns: std::sync::atomic::AtomicU64,
     /// A test keeps the watcher from looking, to show what holds without it.

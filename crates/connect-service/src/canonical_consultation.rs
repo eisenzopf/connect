@@ -277,6 +277,9 @@ impl Runtime {
         let Some(candidate) = candidate else {
             return Ok(None);
         };
+        if self.waits_on_moved_telephone(origin)? {
+            return Err(live::not_applied());
+        }
         let mut sources = all
             .into_iter()
             .map(ConsultationMediaOrigin::Native)
@@ -400,6 +403,7 @@ impl Runtime {
                 "Configured consultation hold source is not installed",
             ));
         }
+        self.require_answerable(&origin).await?;
         let sip_candidate = if let Some(host) = self
             .initial_telephone_host
             .get()

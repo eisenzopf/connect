@@ -95,6 +95,7 @@ jobs:
             bash scripts/prepare-dependencies.sh
           fi
           cargo fetch --locked
+          cargo fetch --locked --manifest-path examples/rust-sdk-journey/Cargo.toml
       - name: Check fresh Session metadata snapshots and current lifecycle guards
         if: ${{ inputs.reference_app }}
         run: |

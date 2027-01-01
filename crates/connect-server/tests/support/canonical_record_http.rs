@@ -49,7 +49,11 @@ impl RecordFixture {
         capacity: usize,
         retention: Option<connect_protocol::record_retention::Policy>,
     ) -> Self {
-        let mut f = Fixture::with_membership_scope(algorithm, capacity, true).await;
+        // Each command of an HTTP client opens its own connection. With a limit
+        // of one, the next command can come before the server has let go of
+        // the last connection, so the limit is set once the record is made.
+        let ample = capacity.max(8);
+        let mut f = Fixture::with_membership_scope(algorithm, ample, true).await;
         if let Some(policy) = retention {
             f.config.record_retention = policy;
             f.server.shutdown().await.unwrap();
@@ -132,6 +136,14 @@ impl RecordFixture {
             assert!(tokio::time::Instant::now() < deadline);
             tokio::time::sleep(Duration::from_millis(20)).await;
         };
+        if f.config.limits.connections != capacity {
+            f.config.limits.connections = capacity;
+            f.server.shutdown().await.unwrap();
+            f.server = RunningCanonicalServer::start(f.config.clone())
+                .await
+                .unwrap();
+            f.client.endpoint = f.server.address;
+        }
         let value = Self {
             f,
             cid: room.id,
@@ -951,14 +963,16 @@ async fn actual_https_reference_expiry_and_shutdown_abort_stalled_tls_and_releas
                 tokio::time::sleep(wait).await;
             }
         }
-        // Runtime retirement intentionally rejects old Store handles. Reopen
-        // as the next owner to prove the old socket no longer holds record
-        // guards. The deletion must spend that owner's journal capacity.
+        // Runtime retirement intentionally rejects old Store handles. Start
+        // the next owner to prove the old socket no longer holds record
+        // guards. A Store opened alone knows no saved record; the server
+        // loads them.
         if shutdown {
-            store = std::sync::Arc::new(
-                connect_store::Store::open(&r.f.config.database, r.f.config.limits.clone())
-                    .unwrap(),
-            );
+            let next = RunningCanonicalServer::start(r.f.config.clone())
+                .await
+                .unwrap();
+            store = next.store.clone();
+            server = Some(next);
         }
         let bytes = stream.finish(false).await;
         assert!(

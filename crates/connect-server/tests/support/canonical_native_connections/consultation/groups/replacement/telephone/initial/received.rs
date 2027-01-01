@@ -398,12 +398,15 @@ pub(super) async fn rejected_timing(
     }
 }
 pub(super) async fn send_info(peer: &PeerSip) -> (String, std::net::SocketAddr) {
+    send_key(peer, '5').await
+}
+pub(super) async fn send_key(peer: &PeerSip, key: char) -> (String, std::net::SocketAddr) {
     let dialog = peer.dialog.lock().unwrap().clone().unwrap();
     let index = peer
         .info_sequence
         .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-    let body = "Signal=5\r\nDuration=237\r\n";
-    let request=format!("INFO sip:connect@{} SIP/2.0\r\nVia: SIP/2.0/UDP {};branch=z9hG4bK-received-{index};rport\r\nFrom: {}\r\nTo: {}\r\nCall-ID: {}\r\nCSeq: {index} INFO\r\nMax-Forwards: 70\r\nContent-Type: application/dtmf-relay\r\nContent-Length: {}\r\n\r\n{body}",dialog.remote,peer.address,dialog.to,dialog.from,dialog.call_id,body.len());
+    let body = format!("Signal={key}\r\nDuration=237\r\n");
+    let request=format!("INFO sip:connect@{} SIP/2.0\r\nVia: SIP/2.0/UDP {};branch=z9hG4bK-received-{}-{index};rport\r\nFrom: {}\r\nTo: {}\r\nCall-ID: {}\r\nCSeq: {index} INFO\r\nMax-Forwards: 70\r\nContent-Type: application/dtmf-relay\r\nContent-Length: {}\r\n\r\n{body}",dialog.remote,peer.address,peer.address.port(),dialog.to,dialog.from,dialog.call_id,body.len());
     peer.socket
         .send_to(request.as_bytes(), dialog.remote)
         .await
