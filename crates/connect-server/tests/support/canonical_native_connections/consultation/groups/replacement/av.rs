@@ -253,6 +253,127 @@ pub(super) async fn each_listens_for_a_while(
     }
 }
 
+/// The person who stayed moves as well, with the voice alone. Then both switch
+/// their cameras on and select each other.
+#[cfg(feature = "test-support")]
+pub(super) async fn the_other_moves_too(
+    f: &Fixture,
+    peers: &mut Vec<Peer>,
+    cid: &str,
+    candidate: &str,
+    camera: u16,
+) {
+    let mut scope = Scope::collaboration(vec!["*".into()]);
+    scope.operations.push("connection.replace".into());
+    let until = chrono::Utc::now().timestamp() + 600;
+    let key = f
+        .server
+        .store
+        .issue(&peers[0].identity, scope, until)
+        .unwrap();
+    let mut config = canonical_http_config(f);
+    config.credential = key.token.clone();
+    let mut controller = CanonicalHttpClient::open(config).await.unwrap();
+    let beside = (candidate, Some("second-camera"));
+    let (second, second_camera) =
+        rejoin::moves_beside(f, cid, peers, (0, 293), beside, &mut controller, &key.id).await;
+    let second_id = peers[second].id.clone();
+    let mut pictures = [0; 2];
+    for (at, (peer, connection, sources, own)) in [
+        (
+            second,
+            second_id.as_str(),
+            ["replacement-voice", "replacement-camera"],
+            "second-camera",
+        ),
+        (
+            2,
+            candidate,
+            ["voice-moved-293", "second-camera"],
+            "replacement-camera",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let client = &mut peers[peer].client;
+        let (_, callback) = control(
+            client,
+            cid,
+            connection,
+            &format!("both-moved-select-{at}"),
+            stream_revision(f, connection),
+            "stream.subscribe",
+            json!({"subscriptions":[{"strm_id":sources[0]},{"strm_id":sources[1]}]}),
+        )
+        .await;
+        pictures[at] = stream_handle(&callback.unwrap(), sources[1]);
+        control(
+            client,
+            cid,
+            connection,
+            &format!("both-moved-camera-{at}"),
+            stream_revision(f, connection),
+            "connection.update",
+            json!({"action":"unmute","streams":[own]}),
+        )
+        .await;
+    }
+    let cameras = [camera, second_camera.unwrap()];
+    let mut first = 100;
+    // Both may speak, then each in turn may only listen for a while.
+    for (sender, role) in [
+        (0, None),
+        (1, None),
+        (0, Some("observer")),
+        (0, Some("agent")),
+        (1, Some("observer")),
+        (1, Some("agent")),
+    ] {
+        if let Some(role) = role {
+            let person = peers[[2, second][sender]].participant.clone();
+            let operation = format!("both-moved-{role}-{sender}");
+            change_role(f, &mut peers[2].client, cid, &person, (role, &operation)).await;
+        }
+        let (moved, rest) = peers.split_at_mut(second);
+        let (moved, later) = (&mut moved[2].client, &mut rest[0].client);
+        let (from, to) = if sender == 0 {
+            (moved, later)
+        } else {
+            (later, moved)
+        };
+        let (camera, picture) = (cameras[sender], pictures[sender]);
+        if role == Some("observer") {
+            earlier_pictures_arrive(to, picture).await;
+            silent_video(from, to, camera, picture).await;
+        } else {
+            camera_shows(from, to, camera, picture, first).await;
+        }
+        first += 100;
+    }
+}
+
+/// Both people moved with the voice alone, and both cameras show whenever the
+/// person who sends may speak.
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn production_replacement_cameras_show_between_two_moved_devices() {
+    exercise_replacement_with_av_control(
+        true,
+        true,
+        false,
+        true,
+        false,
+        None,
+        false,
+        Some((false, false, false)),
+        false,
+        true,
+        ActivationAudit::BothMove,
+    )
+    .await;
+}
+
 /// Reads what was sent before the role changed. Nobody sends a picture now, so
 /// it ends by itself, and a picture that is read later was sent later.
 #[cfg(feature = "test-support")]

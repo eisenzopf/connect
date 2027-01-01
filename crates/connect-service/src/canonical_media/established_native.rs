@@ -1551,7 +1551,7 @@ impl Policy {
                 return None;
             }
             if sender.post_cut_video && camera_owner.is_none()
-                || camera_owner.is_some() && sender.post_cut_video == established.post_cut_video
+                || camera_owner.is_some() && !(sender.post_cut_video || established.post_cut_video)
             {
                 return Some(Err(StreamControlError::Authority));
             }

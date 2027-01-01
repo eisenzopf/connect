@@ -206,7 +206,7 @@ impl Policy {
                         source_phase.as_ref(),
                     )
                     .map_err(packet_authority_error)?;
-                if target.moved_with_voice_alone() != source.moved_with_voice_alone() {
+                if target.moved_with_voice_alone() || source.moved_with_voice_alone() {
                     // The pictures between such a device and another one use
                     // installed routes. A change of a role ended the old ones.
                     let source_id =
