@@ -96,6 +96,7 @@ connect-server--behaviour_session_future	guest
 connect-server--behaviour_session_presence	guest
 connect-server--behaviour_successor_control	guest
 connect-server--behaviour_telephone	guest
+connect-server--calls_in_a_process_life	guest
 connect-server--connector_contribution	guest
 connect-server--connector_prism_stock	guest
 connect-server--connector_scope_credentials	guest
@@ -195,6 +196,7 @@ connect-server--provider_context_manifest	guest
 connect-server--provider_discovery	guest
 connect-server--provider_flow	guest
 connect-server--provider_message_routes	guest
+connect-server--restart_after_every_command	guest
 connect-server--runtime_offer_cost	guest
 connect-server--runtime_replace_cost	guest
 connect-server--runtime_subscription_cost	guest
