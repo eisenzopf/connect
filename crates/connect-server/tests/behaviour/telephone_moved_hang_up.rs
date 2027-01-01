@@ -115,3 +115,161 @@ async fn someone_taken_out_while_on_the_phone_is_recorded_once_as_taken_out() {
     assert!(!left[0].contains("disconnected"), "the cause: {}", left[0]);
     moved.finish().await;
 }
+
+/// The time to come back after the last hang-up.
+const TIME_TO_RETURN: Duration = Duration::from_secs(30);
+
+/// Who comes back, on new devices, before that time is over.
+#[derive(Clone, Copy, PartialEq)]
+enum Return {
+    /// The owner alone, on a device that sends and waits to hear others.
+    Alone,
+    /// The owner alone, on a device that only sends.
+    SendingOnly,
+    /// Both people, and nobody asks to hear the other.
+    Both,
+    /// Both people, and each asks to hear the other.
+    BothHearing,
+}
+
+/// Everybody has hung up after `hung_up`, and `who` comes back and speaks until
+/// well after the time to come back. Returns the saved end of the call, if it
+/// ended, and how long after `hung_up` that was seen.
+async fn end_after_return(
+    host: &Host,
+    call: &Call,
+    (floor, hung_up): (i64, Instant),
+    who: Return,
+) -> Option<(String, Duration)> {
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let cid = &call.cid;
+    let mut back = if who == Return::SendingOnly {
+        let (config, _) = host.device(&host.owner.identity_id, "came-back", &["stream.subscribe"]);
+        let mut client = CanonicalClient::open(config.clone()).await.unwrap();
+        let offer = json!({"substrate":"quic","capabilities":pcmu_capabilities(),
+            "streams_offered":[{"id":"back-voice","kind":"audio","direction":"sendonly",
+            "codec_preferences":["g.711-mu"]}]});
+        let scope = (cid.as_str(), SESSION);
+        let handle = offer_audio_with(&mut client, scope, "back-offer", "came-back", offer).await;
+        wait_completed(host, &config.credential, cid, "back-offer").await;
+        Party::new(client, "came-back", handle, 0x6261_636b)
+    } else {
+        come_back(host, cid).await
+    };
+    let mut other = None;
+    if matches!(who, Return::Both | Return::BothHearing) {
+        let config = call.remote_config.clone();
+        let mut client = CanonicalClient::open(config.clone()).await.unwrap();
+        let handle = join_audio(&mut client, cid, "other-offer", "other-back", "other-voice").await;
+        wait_completed(host, &config.credential, cid, "other-offer").await;
+        let mut party = Party::new(client, "other-back", handle, 0x6f74_6865);
+        if who == Return::BothHearing {
+            let (reader, _) = host.device(&host.owner.identity_id, "return-reader", &[]);
+            let mine = (&mut back, "back-voice");
+            hear_each_other(&reader, cid, mine, (&mut party, "other-voice")).await;
+        }
+        other = Some(party);
+    }
+    let back_after = hung_up.elapsed();
+    assert!(back_after < TIME_TO_RETURN / 2, "back after {back_after:?}");
+    let mut end = None;
+    while end.is_none() && hung_up.elapsed() < TIME_TO_RETURN + Duration::from_secs(12) {
+        for _ in 0..10 {
+            back.speak()
+                .expect("the returning device lost its connection");
+            if let Some(other) = &mut other {
+                other.speak().expect("the other device lost its connection");
+            }
+            tokio::time::sleep(AUDIO_FRAME_PERIOD).await;
+        }
+        let ended = saved_of(host, floor, ENDED, 1, Duration::ZERO).await;
+        end = ended.into_iter().next().map(|e| (e, hung_up.elapsed()));
+    }
+    let _ = back.client.shutdown().await;
+    if let Some(other) = other {
+        let _ = other.client.shutdown().await;
+    }
+    end
+}
+
+/// The last to hang up is the phone that the owner had moved to.
+async fn return_after_a_phone(who: Return) -> Option<(String, Duration)> {
+    let moved = Moved::new().await;
+    let floor = last_saved(&moved.host);
+    moved.call.remote.client.close();
+    let left = saved_of(&moved.host, floor, LEFT, 1, Duration::from_secs(10)).await;
+    assert_eq!(left.len(), 1, "the other person left: {left:?}");
+    let hung_up = Instant::now();
+    moved.route.phone.hang_up().await;
+    let end = end_after_return(&moved.host, &moved.call, (floor, hung_up), who).await;
+    moved.finish().await;
+    end
+}
+
+/// No phone was in the call.
+async fn return_without_a_phone(who: Return) -> Option<(String, Duration)> {
+    let mut host = Host::start("EdDSA").await;
+    let (call, person) = call_with_consultant(&mut host).await;
+    let floor = last_saved(&host);
+    let hung_up = Instant::now();
+    call.old.client.close();
+    call.remote.client.close();
+    let end = end_after_return(&host, &call, (floor, hung_up), who).await;
+    let _ = person.client.shutdown().await;
+    close(call).await;
+    host.finish().await;
+    end
+}
+
+/// Today's rule (contracts/native-lifecycle-profile.md): the time to come back
+/// stops only once the sound of a returning device has flowed in
+/// every direction it negotiated. Whoever hears nobody does not stop it.
+fn assert_ended_on_time(end: Option<(String, Duration)>) {
+    let (end, after) = end.expect("the call went on");
+    assert!(end.contains("reconnect-grace-expired"), "{end}");
+    assert!(after >= TIME_TO_RETURN, "ended after {after:?}");
+}
+
+fn assert_goes_on(end: Option<(String, Duration)>) {
+    assert!(end.is_none(), "the call ended: {end:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn by_todays_rule_an_owner_back_alone_does_not_keep_the_call() {
+    assert_ended_on_time(return_without_a_phone(Return::Alone).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn by_todays_rule_an_owner_back_alone_does_not_keep_the_call_after_a_phone() {
+    assert_ended_on_time(return_after_a_phone(Return::Alone).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn by_todays_rule_two_people_back_who_do_not_ask_to_hear_lose_the_call() {
+    assert_ended_on_time(return_without_a_phone(Return::Both).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn by_todays_rule_two_people_back_who_do_not_ask_to_hear_lose_the_call_after_a_phone() {
+    assert_ended_on_time(return_after_a_phone(Return::Both).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_owner_back_on_a_device_that_only_sends_keeps_the_call() {
+    assert_goes_on(return_without_a_phone(Return::SendingOnly).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_owner_back_on_a_device_that_only_sends_keeps_the_call_after_a_phone() {
+    assert_goes_on(return_after_a_phone(Return::SendingOnly).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_people_back_who_hear_each_other_keep_the_call() {
+    assert_goes_on(return_without_a_phone(Return::BothHearing).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_people_back_who_hear_each_other_keep_the_call_after_a_phone() {
+    assert_goes_on(return_after_a_phone(Return::BothHearing).await);
+}

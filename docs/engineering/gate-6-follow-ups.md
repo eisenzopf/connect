@@ -117,6 +117,10 @@ Phones
   person joining again after their phone hung up.
 - After a moved phone hangs up, the person's leaving is saved and the call can end. The repair is
   part of Gate 6; owed here is its measurement once it exists (see Measurements).
+- Everybody has hung up and one person comes back alone within the time to come back: the call still
+  ends, unless their device only sends. This is the written rule in
+  the [native lifecycle profile](../../contracts/native-lifecycle-profile.md); changing it needs the
+  owner's decision. `telephone_moved_hang_up.rs` records it for native devices. Browsers were not run.
 
 Contracts and guides
 - The refusal name for an unsupported feature in the contract against the code
