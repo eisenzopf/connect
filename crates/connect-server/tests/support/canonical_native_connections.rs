@@ -80,6 +80,8 @@ mod selector_policy;
 mod session_activation;
 #[path = "canonical_native_connections/session_codecs.rs"]
 mod session_codecs;
+#[path = "canonical_native_connections/signals_only_member.rs"]
+mod signals_only_member;
 #[path = "canonical_native_connections/solo.rs"]
 mod solo;
 #[path = "canonical_native_connections/step_up.rs"]

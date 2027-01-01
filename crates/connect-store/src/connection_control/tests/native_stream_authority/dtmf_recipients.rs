@@ -854,6 +854,16 @@ fn dtmf_recipient_selection_uses_held_named_grants_without_freezing_or_retaining
 
 #[test]
 fn dtmf_signal_only_source_and_receiver_keep_pair_ceilings_without_media_grants() {
+    signal_only_pair(false);
+}
+
+/// The consent itself names key presses only, so the renewal must accept it.
+#[test]
+fn dtmf_flows_between_two_connections_renewed_with_key_press_permission_only() {
+    signal_only_pair(true);
+}
+
+fn signal_only_pair(consented: bool) {
     let mut s = registered_fixture(true, 2, true);
     let source_id = s.f.store.revalidate(&s.f.keys[0]).unwrap().identity_id;
     let target_id = s.f.store.revalidate(&s.f.keys[1]).unwrap().identity_id;
@@ -873,6 +883,10 @@ fn dtmf_signal_only_source_and_receiver_keep_pair_ceilings_without_media_grants(
         } else {
             vec![source_id.clone()]
         };
+        if consented {
+            let direction = ["dtmf.send", "dtmf.receive"][actor];
+            scope.operations = vec!["connect:control".into(), direction.into()];
+        }
         let next =
             super::credential_refresh::bind_scoped_successor(&s.f, &mut binding, actor, scope);
         let (proof, plan) =

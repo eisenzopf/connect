@@ -225,7 +225,15 @@ impl NativeMediaOrigin {
         let old = self.session_active().ok_or_else(Error::forbidden)?;
         let revision = old.refresh_revision()?;
         let audience = old.control_audience()?;
-        meta.actor.require("connection.offer")?;
+        // The successor may hold less than the offer did, such as signals only.
+        // Every media read asks for the right itself, see `Active::facts`.
+        // One that could do nothing on the connection is refused.
+        if !["connection.offer", "dtmf.send", "dtmf.receive"]
+            .iter()
+            .any(|operation| meta.actor.permits(operation))
+        {
+            return Err(Error::forbidden());
+        }
         if !audience.matches_principal(meta)
             || old.credential_epoch + 1 != self.credential_epoch
             || old.endpoint.tenant != meta.tenant_id

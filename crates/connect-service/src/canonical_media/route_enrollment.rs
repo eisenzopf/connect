@@ -80,6 +80,10 @@ impl Policy {
         }
         Ok(())
     }
+    fn left_with_signals(&self, id: &ConnectionId) -> bool {
+        self.entry(id)
+            .is_ok_and(|entry| entry.origin.signals_only())
+    }
     fn enrollment_endpoint(&self, id: &ConnectionId) -> ControlResult<Endpoint> {
         if let Some(leg) = self.initial_target(id)? {
             return Ok(Endpoint::Initial(leg));
@@ -307,6 +311,16 @@ impl Runtime {
         routes.insert((id.clone(), None));
         let mut incomplete = None;
         for (target, source) in routes {
+            // Core still lists the streams of a person whose credential was
+            // narrowed to signals. No route of theirs can be installed, which
+            // is settled and must not hold back the routes of the others.
+            if self.media.left_with_signals(&target)
+                || source
+                    .as_ref()
+                    .is_some_and(|id| self.media.left_with_signals(id))
+            {
+                continue;
+            }
             if let Err(error) = self.media.enroll_selected(
                 &self.core,
                 session,

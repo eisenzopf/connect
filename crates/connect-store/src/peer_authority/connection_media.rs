@@ -801,7 +801,10 @@ fn facts_for_without_connection_dependency_in(
         if let Some(own) = own_unpublished_handoff {
             handoff_lifetime::require_no_other(store, c, origin, Some(own))?;
         }
-        return active.facts();
+        return match purpose {
+            ReadPurpose::Media | ReadPurpose::InstalledPrivateMedia => active.facts(),
+            ReadPurpose::Signal | ReadPurpose::Presence => active.presence_facts(),
+        };
     }
     if origin.rtp_credential_projection.is_some() {
         crate::authority_facts::used_process_state();
@@ -1459,7 +1462,7 @@ impl Store {
     ) -> Result<Option<String>> {
         current_owner(self, origin)?;
         if let Some(active) = origin.session_active() {
-            return Ok(Some(active.facts()?.0.presence_role));
+            return Ok(Some(active.presence_facts()?.0.presence_role));
         }
         // The Session owner is the only live role source. A legacy origin
         // requires normal fenced projection, even after a successful read.

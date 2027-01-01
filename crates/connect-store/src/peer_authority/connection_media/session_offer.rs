@@ -237,7 +237,17 @@ impl Active {
         )
     }
 
+    /// Facts for media. Its signer must hold the right to media now: a renewal
+    /// or a step-up may have left the connection a credential for signals only.
     pub(super) fn facts(
+        self: &Arc<Self>,
+    ) -> Result<(PeerConnectionProjection, Vec<AuthorityScope>, i64)> {
+        self.actor.require("connection.offer")?;
+        self.presence_facts()
+    }
+
+    /// Facts of the connection itself, never a grant for media.
+    pub(super) fn presence_facts(
         self: &Arc<Self>,
     ) -> Result<(PeerConnectionProjection, Vec<AuthorityScope>, i64)> {
         let view = self.view()?;
