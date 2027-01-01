@@ -33,6 +33,7 @@ pub struct SwitchFaults {
     slow_cleanup: Mutex<Option<std::time::Duration>>,
     notices: Mutex<Vec<std::sync::Weak<dyn std::any::Any + Send + Sync>>>,
     cut_hold: Mutex<Option<Arc<CutHold>>>,
+    give_back: Mutex<Option<Arc<GiveBackHold>>>,
     while_sealing: Mutex<Vec<Sealing>>,
     revoke_while_sealing: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
@@ -92,7 +93,36 @@ impl CutHold {
         self.go.notify_one();
     }
 }
+/// The server has shut the private device off and is about to give the call
+/// back. It waits here and has asked nothing of the engine yet. This holds no
+/// lock and no permit, so nothing else that reached the caller would be held up.
+#[derive(Default)]
+pub struct GiveBackHold {
+    reached: tokio::sync::Notify,
+    go: tokio::sync::Notify,
+}
+impl GiveBackHold {
+    pub async fn reached(&self) {
+        self.reached.notified().await;
+    }
+    pub fn release(&self) {
+        self.go.notify_one();
+    }
+}
 impl SwitchFaults {
+    /// The next time the server gives a call back by itself, it waits first.
+    pub fn hold_next_give_back(&self) -> Arc<GiveBackHold> {
+        let hold = Arc::new(GiveBackHold::default());
+        *self.give_back.lock().unwrap() = Some(hold.clone());
+        hold
+    }
+    pub(crate) async fn before_give_back(&self) {
+        let hold = self.give_back.lock().unwrap().take();
+        if let Some(hold) = hold {
+            hold.reached.notify_one();
+            hold.go.notified().await;
+        }
+    }
     /// Subscribe before issuing a command. A slow observer can miss a
     /// decision, but it must never hold up delivery of the actual effect.
     pub fn watch_consultations(&self) -> tokio::sync::mpsc::Receiver<(String, &'static str)> {

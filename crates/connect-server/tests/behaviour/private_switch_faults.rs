@@ -162,14 +162,23 @@ impl Scene {
 /// The caller and the agent speak while `story` runs.
 pub(super) async fn on_air<T>(
     call: &Call,
+    voices: (Arc<AtomicU8>, Instant),
+    story: impl std::future::Future<Output = T>,
+) -> T {
+    on_air_counted(call, voices, &Default::default(), story).await
+}
+/// The same, and counts the sound packets that the agent sends.
+async fn on_air_counted<T>(
+    call: &Call,
     (agent, epoch): (Arc<AtomicU8>, Instant),
+    sent: &AtomicU64,
     story: impl std::future::Future<Output = T>,
 ) -> T {
     let caller = AtomicU8::new(CALLER);
     tokio::select! {
         value = story => value,
         () = speaker(&call.retained, call.retained_handle, &caller, epoch) => unreachable!(),
-        () = speaker(&call.old, call.old_handle, &agent, epoch) => unreachable!(),
+        () = counted_speaker(&call.old, call.old_handle, &agent, epoch, sent) => unreachable!(),
     }
 }
 pub(super) async fn revoke(call: &Call, token: &str) {
@@ -1101,10 +1110,26 @@ async fn a_hold_that_cannot_be_lifted_ends_the_session() {
 /// Stop at the real Store admission boundary, before the HTTP worker that
 /// could submit this follower to Core. The private device then ends its own
 /// connection. Only the durable cancellation can prove non-publication.
+///
+/// The server gives the call back as soon as the private device is gone, and
+/// the agent isn't asked. What the agent says from then on is public by
+/// contract, so the mark of the private talk has to end before it. The server
+/// waits at that point while the agent goes on in private. The agent then goes
+/// over to the next mark, and the server continues once the last private
+/// packet has reached it. The caller must never hear the private mark, and the
+/// next one only after the server has continued.
 async fn cancelled_after_departure(handoff: bool) {
     let (call, mut scene) = Scene::new().await;
     let mut events = scene.faults.watch_consultations();
-    on_air(&call, scene.voices(), async {
+    let sent = AtomicU64::new(0);
+    let arrived = || {
+        let service = &call.f.server.service;
+        service
+            .native_packets_arrived_for_test(replace_support::SESSION, PRIMARY)
+            .unwrap()
+    };
+    let earlier = arrived();
+    on_air_counted(&call, scene.voices(), &sent, async {
         let leg = scene.consult(&call, "consult").await;
         scene
             .private(&leg, PRIVATE, "private before departure")
@@ -1159,6 +1184,7 @@ async fn cancelled_after_departure(handoff: bool) {
         )
         .await;
         assert_eq!(live(&call, &leg.record), Some(phase));
+        let giving_back = scene.faults.hold_next_give_back();
         scene.desk.cancel(&call, &operation).await;
         decided(&mut events, &leg.record, row, SOON).await;
         let ended = scene.desk.ended(&call, &operation, "cancelled").await;
@@ -1170,6 +1196,29 @@ async fn cancelled_after_departure(handoff: bool) {
             Duration::from_secs(12),
         )
         .await;
+        tokio::time::timeout(SOON, giving_back.reached())
+            .await
+            .expect("the server never came to give the call back");
+        // All the packets sent so far, and `more` after them, have reached the
+        // server. They arrive in the order in which they were sent.
+        let all_arrived = async |more: u64| {
+            let wanted = earlier + sent.load(Ordering::Acquire) + more;
+            let until = Instant::now() + SOON;
+            while arrived() < wanted {
+                assert!(Instant::now() < until, "{} of {wanted}", arrived());
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        // The agent talks on in private for a while, and nobody has told them.
+        all_arrived(15).await;
+        scene.agent.store(AGAIN, Ordering::Release);
+        all_arrived(0).await;
+        silent(
+            &scene.at_caller,
+            &[PRIVATE, CONSULTED, AGAIN],
+            "before the call is given back",
+        );
+        giving_back.release();
         scene.public(AGAIN, "original call after departure").await;
         silent(&scene.at_caller, &[PRIVATE, CONSULTED], "private traffic");
         silent(&scene.at_consulted, &[AGAIN, CALLER], "departed consultant");

@@ -72,6 +72,8 @@ impl Runtime {
             // Only the Session's own request restores the call here. A person's
             // return has its own worker.
             if let Some(request) = request {
+                #[cfg(feature = "test-support")]
+                runtime.media.switch_faults.before_give_back().await;
                 let done = runtime.end_hold(record).await;
                 let answer = ConsultationReport::HoldEnded(request);
                 runtime.report_consultation_step(slot, &original, request, (done, answer));
