@@ -462,8 +462,18 @@ async fn ask_voice(
     let answer = party
         .client
         .request_value("connection.update", payload, scope)
-        .await
-        .unwrap();
+        .await;
+    // A device that has lost the call can lose its connection with it.
+    let answer = match answer {
+        Ok(answer) => answer,
+        Err(error) => {
+            eprintln!("CONTRACT-OBSERVATION {operation} has no answer: {error:?}");
+            return Voice {
+                state: "no answer".into(),
+                code: None,
+            };
+        }
+    };
     let told = answer
         .frames
         .iter()
