@@ -1409,6 +1409,10 @@ async fn a_read_right_after_a_move_is_answered_while_the_move_is_being_settled()
         .await
         .unwrap();
     let client = std::sync::Arc::new(client);
+    // The first read also opens what later reads only use.
+    session_read(&client, &cid)
+        .await
+        .expect("the first read was refused");
     let before = Instant::now();
     session_read(&client, &cid)
         .await
