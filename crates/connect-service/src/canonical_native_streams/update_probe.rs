@@ -5,7 +5,12 @@ use super::{Arc, Error, Result, Runtime};
 use std::sync::{OnceLock, Weak};
 use tokio_util::sync::CancellationToken;
 
-pub(crate) type Slot = OnceLock<Weak<State>>;
+#[derive(Default)]
+pub(crate) struct Slot {
+    update: OnceLock<Weak<State>>,
+    /// How long a replaced device listens on, as after a browser's own ready.
+    pub(crate) listens_on: OnceLock<std::time::Duration>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpdateStep {
@@ -30,7 +35,7 @@ pub(super) async fn pause(
     plan: &connect_store::PreparedControl,
     step: UpdateStep,
 ) {
-    let Some(probe) = runtime.update_probe.get().and_then(Weak::upgrade) else {
+    let Some(probe) = runtime.update_probe.update.get().and_then(Weak::upgrade) else {
         return;
     };
     if probe.step == step
@@ -74,8 +79,16 @@ impl crate::Service {
             release: CancellationToken::new(),
         });
         host.update_probe
+            .update
             .set(Arc::downgrade(&state))
             .map_err(|_| Error::storage())?;
         Ok(UpdateProbe(state))
+    }
+
+    /// Let every replaced device listen on for this long after its switch.
+    pub fn replaced_devices_listen_on_for_test(&self, time: std::time::Duration) -> Result<()> {
+        let host = self.canonical_runtime.get().ok_or_else(Error::storage)?;
+        let slot = &host.update_probe.listens_on;
+        slot.set(time).map_err(|_| Error::storage())
     }
 }

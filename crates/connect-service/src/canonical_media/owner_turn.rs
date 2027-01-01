@@ -459,7 +459,8 @@ impl Prepared {
                 // presented, authority ends, or the original deadline expires.
                 // Submit its reserved worker now. The same control worker must
                 // project the move and release B before joining that worker.
-                if root.video.as_ref().is_some_and(|v| v.overlap().is_some()) {
+                let drains = root.prepared.get().and_then(|p| p.receive_drain());
+                if drains.is_some() {
                     return Ok(match start_post(&runtime, binding, post) {
                         Some(completion) => (outcome, Some(completion)),
                         None => (Outcome::Uncertain, None),
