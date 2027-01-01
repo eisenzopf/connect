@@ -851,8 +851,8 @@ enum ActivationAudit {
     #[cfg(feature = "test-support")]
     RefuseDataObserver,
     #[cfg(feature = "test-support")]
-    /// `true`: the new device sends once before it opens its data stream.
-    DataAfterMove(bool),
+    /// What the new device tries before it opens its data stream.
+    DataAfterMove(activation::data_observer::Early),
     #[cfg(feature = "test-support")]
     LifecycleRegistryBusy,
     #[cfg(feature = "test-support")]

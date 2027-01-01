@@ -303,8 +303,9 @@ impl Runtime {
                 // Core's queue takes the message as the last step of this call,
                 // so a returned error means that nothing was sent. A panic or
                 // an interruption still leaves the attempt uncertain.
+                let permitted = proof(&a).map_or(true, |proof| proof.current());
                 break 'captured CapturedStreamOutcome::NoEffect(
-                    lease.without_effect(refused_publication(error)),
+                    lease.without_effect(refused_publication(error, permitted)),
                 );
             }
             checkpoint("core-publication-admitted");
@@ -356,13 +357,19 @@ impl Runtime {
 /// What the sender is told when Core refused the message before its queue took
 /// it. A muted or held data stream is the usual cause, as after a device move
 /// until the new device unmutes the stream (contracts/device-replacement.md).
-fn refused_publication(error: rvoip_uctp::v2::auth_dispatch::DispatchError) -> Error {
+/// Core gives the same error to a sender who has just lost their rights. Only
+/// that sender is told `forbidden`, because trying again will not help them.
+fn refused_publication(
+    error: rvoip_uctp::v2::auth_dispatch::DispatchError,
+    permitted: bool,
+) -> Error {
     use rvoip_uctp::v2::auth_dispatch::DispatchError;
     match error {
         DispatchError::Capacity => Error::new("busy", "The native data queue is full"),
+        DispatchError::Authority if !permitted => Error::forbidden(),
         _ => Error::new(
             "not-ready",
-            "The native data stream is not open for sending",
+            "The native data stream did not take the message",
         ),
     }
 }
@@ -431,6 +438,18 @@ async fn settle_data<R: Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_sender_who_lost_their_rights_is_told_forbidden() {
+        use rvoip_uctp::v2::auth_dispatch::DispatchError::{Authority, Capacity};
+        for (error, permitted, code) in [
+            (Authority, true, "not-ready"),
+            (Authority, false, "forbidden"),
+            (Capacity, true, "busy"),
+            (Capacity, false, "busy"),
+        ] {
+            assert_eq!(refused_publication(error, permitted).code, code);
+        }
+    }
     #[tokio::test]
     async fn data_metadata_rechecks_busy_without_reexecuting_a_mutation() {
         let stop = CancellationToken::new();

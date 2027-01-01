@@ -76,6 +76,10 @@ Device moves and browser calls
 - The [stream worker review](../developer/stream-selection-routing.md) found no fresh
   selection producer for `ledger_stream_worker` on a mounted server. Check the listed
   cleanup candidates against retained receipt replay and the shared ICE and Data paths.
+- On that same Store path, a control that Core refuses records its result only if the conversation
+  is free at that moment (`CapturedStreamOutcome::settle`). Running media can keep it busy, and the
+  control then stays unfinished. Data messages wait for a limited time instead. Connections with a
+  Session offer do not use this path. Remove the path, or let it wait the same way.
 - The move refusal code named in the contract as the code sends it.
 - A test of the settled stream revision when a private candidate is revoked; "selection withdrawn"
   at the last step, one test.

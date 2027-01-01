@@ -26,17 +26,32 @@ async fn production_native_data_observer_scope_failure_stops_known_move_without_
 /// both ways, and somebody who only listens sends none, moved or not.
 #[tokio::test]
 async fn production_native_data_of_a_moved_device_is_sent() {
-    data_after_move(false).await;
+    data_after_move(Early::Nothing).await;
 }
 
 /// A message the new device sends before it opened its data stream is reported
 /// as not sent, never arrives, and does not stand in the way of the next one.
 #[tokio::test]
 async fn production_native_data_sent_before_a_moved_device_opens_its_stream_blocks_no_later_one() {
-    data_after_move(true).await;
+    data_after_move(Early::Message).await;
 }
 
-async fn data_after_move(early: bool) {
+/// The same for a control that Core never carries out. Media readers hold the
+/// Conversation here, and must not keep its refusal from being recorded.
+#[tokio::test]
+async fn production_native_control_refused_beside_running_media_blocks_no_later_one() {
+    data_after_move(Early::Control).await;
+}
+
+/// What the new device tries before it opens its data stream.
+#[derive(Clone, Copy)]
+pub(in super::super) enum Early {
+    Nothing,
+    Message,
+    Control,
+}
+
+async fn data_after_move(early: Early) {
     exercise_replacement_with_av_control(
         true,
         true,
@@ -61,7 +76,7 @@ pub(in super::super) async fn after_move(
     peers: &mut [Peer],
     cid: &str,
     candidate: &str,
-    early: bool,
+    early: Early,
 ) {
     let stayed = peers[0].participant.clone();
     let moved = peers[2].participant.clone();
@@ -78,25 +93,38 @@ pub(in super::super) async fn after_move(
     )
     .await;
     let mut refusal = None;
-    if early {
+    if !matches!(early, Early::Nothing) {
+        let revision = stream_revision(f, candidate);
         let client = &mut peers[2].client;
-        send(client, cid, from_moved, "early").await.unwrap();
+        if matches!(early, Early::Message) {
+            send(client, cid, from_moved, "early").await.unwrap();
+        } else {
+            let mute = json!({"action":"mute","streams":["no-such-stream"]});
+            let mut scope = scope(cid, candidate, Some("send-early".into()));
+            scope.expected_revision = Some(revision);
+            let request = client.send_value("connection.update", mute, scope).await;
+            let answer = reply(client, &request.unwrap()).await.unwrap();
+            assert_ne!(answer.kind(), "error", "{:?}", answer.original());
+        }
         // Settled as not sent, with a reason: neither completed nor left open.
         let settled = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let state = operation(client, cid, candidate, "send-early").await;
                 let payload = state.original()["payload"].clone();
-                if payload["state"] != "preparing" {
+                let state = payload["state"].as_str().unwrap();
+                if !matches!(state, "accepted" | "preparing" | "committing") {
                     break payload;
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         })
         .await
-        .expect("a refused message stays open");
+        .expect("what was refused stays open");
         assert_eq!(settled["state"], "failed", "{settled}");
-        assert_eq!(settled["problem"]["code"], "not-ready", "{settled}");
-        refusal = Some(settled);
+        if matches!(early, Early::Message) {
+            assert_eq!(settled["problem"]["code"], "not-ready", "{settled}");
+            refusal = Some(settled);
+        }
     }
     // The three controls the contract leaves to the devices.
     let controls = [
