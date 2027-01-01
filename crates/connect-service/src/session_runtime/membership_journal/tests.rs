@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
+#[path = "tests/answers.rs"]
+mod answers;
 #[path = "tests/consultation.rs"]
 mod consultation;
 #[path = "tests/conversation_close.rs"]

@@ -1222,6 +1222,13 @@ pub(super) fn stage_command_rtp(
                 Some(super::sources::StreamSource::Native(source, read)) => {
                     incoming.push((source.clone(), Some(read.clone()), edge.clone()));
                 }
+                Some(super::sources::StreamSource::Moved(phone, _)) => {
+                    // The move's own permission already covers this exact edge.
+                    // Any other port has none, so it cannot be selected.
+                    if !phone.live() || !phone.carries(edge) {
+                        return Err(StreamControlError::Authority);
+                    }
+                }
                 Some(phone) => {
                     staged.0.extend(super::sip_installed::stage_sip_selected(
                         policy,
@@ -1234,6 +1241,14 @@ pub(super) fn stage_command_rtp(
                 None => return Err(StreamControlError::Authority),
             }
         } else if edge.source.connection.as_str() == original {
+            if let Some(super::sources::StreamSource::Moved(phone, _)) =
+                sources.get(&edge.target.connection)
+            {
+                if !phone.live() || !phone.carries(edge) {
+                    return Err(StreamControlError::Authority);
+                }
+                continue;
+            }
             outgoing
                 .entry(edge.target.connection.clone())
                 .or_default()

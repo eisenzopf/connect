@@ -4651,6 +4651,12 @@
       "path": "patches/rvoip/connect-sip-late-answer-after-cancel.patch",
       "sha256": "c585fa7cd9a80451bdbc0d86fc91af49d365a6af41e8a9cc2709e45db67761c5",
       "source": "Acknowledge and hang up a phone that answers after its cancelled dial was given up locally (RFC 3261 sections 9.1 and 13.2.2.4)."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-answered-phone-admitted-beside-a-join.patch",
+      "sha256": "cbf67ea70880661bd14de0ecd45a6a2d4e4cc4f8aad73a4a949ef06e7c0f2ee3",
+      "source": "Dialed phone: the final admission of an answered outbound call is no longer refused as a conflict because somebody else joined, left or changed role since the host read the revision. It is prepared at the current revision and carried at the commit, which still refuses when the joining person's own place changed. With one test."
     }
   ]
 }

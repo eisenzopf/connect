@@ -953,6 +953,7 @@ impl Routes {
 /// A staged pair is invisible to both peers until the one Core release.
 mod beside_phone;
 use beside_phone::Ordinary;
+pub(super) mod listening;
 mod pair;
 pub(super) mod renewal;
 pub(super) use pair::Pair;

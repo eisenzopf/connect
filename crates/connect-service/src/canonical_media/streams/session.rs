@@ -45,6 +45,7 @@ impl StreamInvocation {
                             .is_some_and(|installed| Arc::ptr_eq(leg, &installed))
                 }
                 StreamSource::Telephone(..) => false,
+                StreamSource::Moved(phone, read) => read.current() && phone.current(),
             };
             if !current {
                 return Err(Error::forbidden());
@@ -257,6 +258,18 @@ impl Policy {
                 return Err(Error::forbidden());
             }
         }
+        let target = Arc::new(target);
+        // A completed move leaves exactly one phone beside this device. It is
+        // found through the device's own programme, never by its public name.
+        if let Some(phone) = self.moved_source(&connection) {
+            let id = phone.connection().clone();
+            if sources
+                .insert(id, StreamSource::Moved(phone, target.clone()))
+                .is_some()
+            {
+                return Err(Error::forbidden());
+            }
+        }
         let invocation = Arc::new(StreamInvocation {
             policy: self.clone(),
             connection,
@@ -265,7 +278,7 @@ impl Policy {
             plan,
             revision: control.stream_revision(),
             subscription_observation: observation,
-            target: Arc::new(target),
+            target,
             sources,
             deadline,
         });
