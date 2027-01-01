@@ -1280,11 +1280,14 @@ impl Store {
             may_subscribe: false,
         }))
     }
-    pub(crate) fn validate_native_dtmf_source_with_peer(
-        &self,
+    /// `take` is `try_connection` for a caller on a thread that also serves
+    /// sound. Only a caller with a worker of its own may block for it.
+    pub(crate) fn validate_native_dtmf_source_with_peer<'a>(
+        &'a self,
         target: &NativeMediaOrigin,
         proof: &PeerAuthorityGuard,
         lease: &crate::NativeStreamLease,
+        take: impl FnOnce(&'a Self) -> Result<crate::installation_ownership::ConnectionGuard<'a>>,
     ) -> Result<()> {
         let credential = proof
             .request
@@ -1298,7 +1301,7 @@ impl Store {
             return Err(Error::forbidden());
         }
         let projected = self.validate_native_stream_attempt(credential, proof, lease)?;
-        let c = self.try_connection()?;
+        let c = take(self)?;
         self.native_signal_actor(&c, target)?.require("dtmf.send")?;
         let (view, scopes, expiry) = self.native_signal_facts_at(&c, target)?;
         if projected.connection.runtime_connection_id != view.runtime_connection_id

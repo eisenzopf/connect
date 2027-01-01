@@ -1012,6 +1012,7 @@ impl Runner {
         let mut open = changes::Open::default();
         let sid = SessionId::from_string(leg.signal.origin().source().session_id.clone());
         let mut read_expires = None;
+        let mut media = true;
         match leg.ordinary_lifetime_is_current(origin, || {
             runtime
                 .media
@@ -1054,6 +1055,10 @@ impl Runner {
                     tracing::debug!(target:"connect_service::initial_telephone",code=%error.code,"Current initial telephone media and signal authority withdrawn");
                     return Ok(None);
                 }
+                // Every route of this phone needs the right just refused, and
+                // no lock keeps it. A returned right is a commit, which wakes
+                // the next turn; until then nothing is registered again.
+                media = false;
             }
             // The packet owner enforces its own grant during a control refresh.
             Err(_) => open.busy = true,
@@ -1065,9 +1070,10 @@ impl Runner {
         if leg.installed_routes().needs_refresh() {
             leg.enrollment.invalidate();
         }
-        open.busy |= runtime
-            .try_enroll_selected_media_routes(&sid, &leg.connection(), &leg.enrollment)
-            .is_err();
+        open.busy |= media
+            && runtime
+                .try_enroll_selected_media_routes(&sid, &leg.connection(), &leg.enrollment)
+                .is_err();
         if let Some(expires) = leg.installed_routes().next_expiry() {
             open.until(expires);
         }
@@ -1084,6 +1090,8 @@ impl Runner {
                         continue;
                     }
                     *before
+                } else if !media {
+                    break;
                 } else {
                     if runtime
                         .media
