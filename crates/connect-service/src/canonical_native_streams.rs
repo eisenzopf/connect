@@ -9,6 +9,8 @@ mod selection;
 pub(crate) mod selection_probe;
 mod subscription_resources;
 mod update;
+#[cfg(feature = "test-support")]
+pub(crate) mod update_probe;
 use connect_protocol::{
     native_streams::{Command, Intent},
     Error, Result,

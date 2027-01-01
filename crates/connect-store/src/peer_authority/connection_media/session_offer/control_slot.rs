@@ -84,6 +84,33 @@ impl Active {
         Ok(())
     }
 
+    /// The same for the one receiver a cut carried over. Its step has to
+    /// continue what is recorded here, or what an open command of this
+    /// connection has already made and not yet published.
+    pub(super) fn follow_cut(&self, step: Step) -> Result<()> {
+        let mut control = self.control.lock().map_err(|_| Error::storage())?;
+        let known = control
+            .parked
+            .last()
+            .map_or_else(|| self.stream_revision.load(Ordering::Acquire), |s| s.after);
+        let own = control.held.is_some() && control.follows(known, step.before);
+        if step.before != known && !own {
+            return Err(Error::forbidden());
+        }
+        if step.after == step.before {
+            return Ok(());
+        }
+        if control.open() {
+            control.park(step);
+            return Ok(());
+        }
+        self.step(&mut control, step)?;
+        drop(control);
+        // A first audio already observed on this revision can now record.
+        self.revision_changed.notify(usize::MAX);
+        Ok(())
+    }
+
     /// The same for a change of the audience that the journal accepted. Only
     /// a command that still has to publish its own revision holds it back:
     /// that command, and every later one, would be refused past this step.

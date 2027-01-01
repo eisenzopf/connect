@@ -98,6 +98,8 @@ pub use canonical_media::switch_faults::{
 #[cfg(feature = "test-support")]
 pub use canonical_native_streams::selection_probe::SelectionReplyProbe;
 #[cfg(feature = "test-support")]
+pub use canonical_native_streams::update_probe::{UpdateProbe, UpdateStep};
+#[cfg(feature = "test-support")]
 pub use canonical_native_subscriptions::publisher_probe::PendingPublisherProbe;
 pub use connect_orchestration::compiler::MODEL_YAML;
 pub use connect_session_runtime::RuntimeModel;
