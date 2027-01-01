@@ -4,7 +4,7 @@ use super::*;
 mod reconciliation;
 mod session_policy;
 use crate::peer_authority::OfferAccess;
-use crate::runtime_membership::{ConnectionScope, Generation};
+use crate::runtime_membership::{Access, ConnectionScope, Generation};
 use connect_protocol::native_streams::{Command, Intent};
 pub use session_policy::RuntimeCodecTarget;
 
@@ -129,7 +129,11 @@ impl NativeMediaOrigin {
                     None
                 },
             },
-            intent(request)?.command == Command::End,
+            match intent(request)? {
+                wire if wire.command == Command::End => Access::End,
+                wire if connect_protocol::native_gates::is_gate(&wire.payload) => Access::Gate,
+                _ => Access::Roster,
+            },
         )?;
         Ok((
             self.control_scopes()?,
@@ -383,10 +387,14 @@ impl PreparedControl {
             || intent(&proof.request)? != &self.wire
             || self.until <= crate::now()
             || self.until > proof.expires_at()
-            || !self.rests_on(active)?
             || !store.authority_covers(&proof._scopes, &active.scopes)
         {
             return Err(Error::forbidden());
+        }
+        // Somebody else's step took the revision this command was made for.
+        // Its sender lost no right, and may ask again at the next one.
+        if !self.rests_on(active)? {
+            return Err(Error::new("conflict", "The stream revision has changed"));
         }
         Ok(())
     }

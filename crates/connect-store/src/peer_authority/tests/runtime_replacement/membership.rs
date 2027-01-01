@@ -951,7 +951,8 @@ fn a_lost_change_ends_the_sockets_and_work_prepared_under_the_old_roster() {
             .unwrap();
     }
     let actor = f.store.revalidate(&f.user).unwrap();
-    let control = |ending| {
+    use crate::runtime_membership::Access;
+    let control = |access| {
         index
             .connection_control(
                 &actor,
@@ -964,7 +965,7 @@ fn a_lost_change_ends_the_sockets_and_work_prepared_under_the_old_roster() {
                     subjects: std::slice::from_ref(&original.retained_owner),
                     epochs: None,
                 },
-                ending,
+                access,
             )
             .unwrap()
     };
@@ -974,8 +975,8 @@ fn a_lost_change_ends_the_sockets_and_work_prepared_under_the_old_roster() {
         .unwrap();
     assert!(!settling);
     let prepared = [
-        control(true),
-        control(false),
+        control(Access::End),
+        control(Access::Roster),
         index.permit_status(&actor, &original).unwrap().unwrap(),
         lifetime,
     ];
@@ -1167,11 +1168,11 @@ fn a_role_change_wakes_only_the_frozen_membership_generation() {
 
 #[test]
 fn connection_end_survives_its_own_grace_deadline_and_still_fences_changed_authority() {
-    use crate::runtime_membership::ConnectionScope;
+    use crate::runtime_membership::{Access, ConnectionScope};
     let (f, original) = setup();
     let owner = f.store.require_runtime_owner().unwrap();
     let actor = f.store.revalidate(&f.user).unwrap();
-    let admit = |ending| {
+    let admit = |access| {
         owner
             .memberships
             .connection_control(
@@ -1185,12 +1186,12 @@ fn connection_end_survives_its_own_grace_deadline_and_still_fences_changed_autho
                     subjects: std::slice::from_ref(&original.retained_owner),
                     epochs: None,
                 },
-                ending,
+                access,
             )
             .unwrap()
     };
-    let end = admit(true);
-    let other = admit(false);
+    let end = admit(Access::End);
+    let other = admit(Access::Roster);
     let mut grace = roster(&f, &original, 1);
     grace.reconnect_deadline = Some(crate::now() * 1000 + 30_000);
     f.store.publish_runtime_roster(grace).unwrap();
@@ -1204,7 +1205,7 @@ fn connection_end_survives_its_own_grace_deadline_and_still_fences_changed_autho
         .publish_runtime_roster(roster(&f, &original, 1))
         .unwrap();
     assert!(!end.current());
-    let fresh = admit(true);
+    let fresh = admit(Access::End);
     f.store.withdraw_runtime_roster(&original.session).unwrap();
     assert!(!fresh.current());
 }

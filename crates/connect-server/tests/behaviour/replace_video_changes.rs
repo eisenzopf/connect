@@ -165,15 +165,8 @@ impl Room {
                 self.sight.retain(|(from, to)| ![*from, *to].contains(&who));
             }
             Change::Darkens(who) => {
-                let revision = self.stream_revision(who).await;
-                let scope = self.own_scope(who, "video-darkens", Some(revision));
-                let payload = json!({"action":"mute","streams":[self.people[who].camera]});
-                let client = &mut self.people[who].party.client;
-                let muted = client
-                    .request_value("connection.update", payload, scope)
-                    .await;
-                muted.unwrap().ack().unwrap();
-                self.sight.retain(|(from, _)| *from != who);
+                let told = self.darkens(who, "video-darkens").await;
+                eprintln!("CONTRACT-OBSERVATION the camera goes off: {told}");
             }
             Change::Watches(who, whom) => {
                 let stream = self.people[whom].camera.clone();
@@ -194,6 +187,47 @@ impl Room {
                 self.host.may_not_receive(&next.credential).await;
             }
         }
+    }
+
+    /// Ask to switch this person's camera off, and say what became of it.
+    /// Only a confirmed change counts as dark. One that met the switch has
+    /// to say that it changed nothing.
+    async fn darkens(&mut self, who: usize, operation: &str) -> String {
+        let revision = self.stream_revision(who).await;
+        let scope = self.own_scope(who, operation, Some(revision));
+        let payload = json!({"action":"mute","streams":[self.people[who].camera]});
+        let client = &mut self.people[who].party.client;
+        let muted = client
+            .request_value("connection.update", payload, scope)
+            .await
+            .unwrap();
+        let told = muted.frames.iter().find_map(|frame| match frame.payload() {
+            rvoip_uctp::v2::payloads::Payload::OperationUpdated(done) => Some(state_of(done)),
+            _ => None,
+        });
+        let told = told.unwrap_or_else(|| "not accepted".into());
+        assert!(
+            matches!(told.as_str(), "completed" | "failed" | "not accepted"),
+            "{told}"
+        );
+        if told == "completed" {
+            self.sight.retain(|(from, _)| *from != who);
+        }
+        told
+    }
+
+    /// The same hang-up, asked again, has the answer it had: it is done.
+    async fn was_told_of_the_end(&mut self, who: usize) {
+        let scope = self.own_scope(who, "video-leaves", None);
+        let reason = json!({"reason_code":1000,"reason":"finished"});
+        let client = &mut self.people[who].party.client;
+        let again = client.request_value("connection.end", reason, scope).await;
+        let again = again.expect("an answer to the repeated hang-up");
+        let told = again.frames.iter().find_map(|frame| match frame.payload() {
+            rvoip_uctp::v2::payloads::Payload::OperationUpdated(done) => Some(state_of(done)),
+            _ => None,
+        });
+        assert_eq!(told.as_deref(), Some("completed"), "{:?}", again.frames);
     }
 
     /// Neither does this person hear or see anybody.
@@ -327,6 +361,15 @@ impl Room {
         };
         let (done, _) = while_talking(self.people.iter_mut(), ended).await;
         let end = state_of(&done);
+        if let Change::Darkens(who) = change {
+            if self.sight.iter().any(|(from, _)| *from == who) {
+                let told = self.darkens(who, "video-darkens-again").await;
+                assert_eq!(told, "completed", "after the move");
+            }
+        }
+        if let (Change::Leaves(who), true) = (change, end == "completed") {
+            self.was_told_of_the_end(who).await;
+        }
         eprintln!(
             "CONTRACT-OBSERVATION {change:?} {moment:?}: {end} {:?}",
             done.problem
@@ -471,6 +514,22 @@ changes! {
         ends_either_way EVERYBODY PICTURES Turn Change::Observes(2),
     somebody_leaves_in_the_turn_of_the_switch:
         ends_either_way EVERYBODY PICTURES Turn Change::Leaves(2),
+    somebody_who_hangs_up_right_after_the_switch_is_gone:
+        completes EVERYBODY PICTURES Switched Change::Leaves(2),
+    somebody_who_hangs_up_after_the_result_is_saved_is_gone:
+        completes EVERYBODY PICTURES Saved Change::Leaves(2),
+    the_other_person_hangs_up_right_after_the_switch_and_is_gone:
+        completes EVERYBODY PICTURES Switched Change::Leaves(1),
+    the_other_person_hangs_up_after_the_result_is_saved_and_is_gone:
+        completes EVERYBODY PICTURES Saved Change::Leaves(1),
+    the_other_person_becomes_an_observer_in_the_turn_of_the_switch:
+        ends_either_way EVERYBODY PICTURES Turn Change::Observes(1),
+    the_other_persons_camera_goes_off_in_the_turn_of_the_switch:
+        ends_either_way EVERYBODY PICTURES Turn Change::Darkens(1),
+    the_other_persons_camera_goes_off_right_after_the_switch:
+        completes EVERYBODY PICTURES Switched Change::Darkens(1),
+    the_other_persons_camera_goes_off_after_the_result_is_saved:
+        completes EVERYBODY PICTURES Saved Change::Darkens(1),
     somebody_who_chose_the_camera_during_the_move_sees_the_new_one:
         completes EVERYBODY WITHOUT_ONE Decoded Change::Watches(2, 0),
 }

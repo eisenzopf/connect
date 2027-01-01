@@ -324,19 +324,31 @@ async fn a_third_persons_sound_is_unbroken_at_the_old_device_across_the_change()
 
 /// The other person's voice change and the new device's ready word arrive
 /// together. Whichever is first, the move has a definite end at once:
-/// completed with the voice off on the new device, or a conflict with the
-/// old device keeping the call. The voice reaches nobody until it is on.
+/// completed, or a conflict with the old device keeping the call. A change
+/// that was confirmed is silent everywhere at once. One that met the switch
+/// says that it changed nothing, and the next one is confirmed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_voice_change_at_the_switch_leaves_the_move_with_a_definite_end() {
     let mut ends = Vec::new();
-    for _ in 0..4 {
+    // The switch comes some milliseconds after the ready word.
+    for late in [0, 8, 16, 24].map(Duration::from_millis) {
         let mut p = prepared(false).await;
         let cid = p.call.cid.clone();
+        let (_, revision) = own_connection(&mut p.call.remote, &cid).await;
         let asked = Instant::now();
-        let (ready, ()) = tokio::join!(
-            p.target.as_mut().unwrap().confirm_ready(),
-            voice(&mut p.call.remote, cid.clone(), "remote-voice", "mute"),
-        );
+        let (ready, told) = tokio::join!(p.target.as_mut().unwrap().confirm_ready(), async {
+            tokio::time::sleep(late).await;
+            let remote = &mut p.call.remote;
+            ask_voice(
+                remote,
+                &cid,
+                "at-the-switch",
+                "remote-voice",
+                "mute",
+                revision,
+            )
+            .await
+        });
         let done = wait_terminal(&mut p.controller, &p.command).await;
         let end = state_of(&done);
         eprintln!(
@@ -360,6 +372,14 @@ async fn a_voice_change_at_the_switch_leaves_the_move_with_a_definite_end() {
             ),
             "{done:?}"
         );
+        eprintln!("CONTRACT-OBSERVATION {late:?} after the ready word: {told:?}");
+        if told != Voice::done() {
+            assert!(
+                matches!(told.state.as_str(), "failed" | "not accepted"),
+                "{told:?}"
+            );
+            voice(&mut p.call.remote, cid.clone(), "remote-voice", "mute").await;
+        }
         let mut new = p.target.take().unwrap().party();
         silent(
             &mut p.call.remote,
@@ -529,5 +549,132 @@ async fn a_voice_change_in_another_call_does_not_end_the_move() {
         p.call.old.client,
         p.call.remote.client,
     ];
+    close(p.host, clients).await;
+}
+
+/// How the move and a voice change that waits at `step` end, when the switch
+/// comes to the call in between.
+async fn meets_the_switch(
+    step: connect_service::UpdateStep,
+) -> (Prepared, OperationUpdated, Voice) {
+    let mut p = prepared(false).await;
+    let cid = p.call.cid.clone();
+    let hold = p
+        .host
+        .server()
+        .service
+        .hold_update_for_test(&p.host.peer.identity_id, "meets-the-switch", step)
+        .unwrap();
+    let (_, revision) = own_connection(&mut p.call.remote, &cid).await;
+    let (told, done) = tokio::join!(
+        ask_voice(
+            &mut p.call.remote,
+            &cid,
+            "meets-the-switch",
+            "remote-voice",
+            "mute",
+            revision
+        ),
+        async {
+            hold.entered().await;
+            let _ = p.target.as_mut().unwrap().confirm_ready().await;
+            let done = wait_terminal(&mut p.controller, &p.command).await;
+            hold.release();
+            done
+        }
+    );
+    eprintln!(
+        "CONTRACT-OBSERVATION {step:?}: the move {} {:?}, the change {told:?}",
+        state_of(&done),
+        done.problem
+    );
+    (p, done, told)
+}
+
+/// The new device takes the call while the other person's voice change is
+/// under way, and the move is recorded before that change ends. The change
+/// tells that it did nothing. The person can switch the voice off right
+/// after it, and then nobody hears them on any device.
+async fn can_be_switched_off_again(step: connect_service::UpdateStep) {
+    let (mut p, done, told) = meets_the_switch(step).await;
+    assert_eq!(state_of(&done), "completed", "{:?}", done.problem);
+    assert_eq!(
+        (told.state.as_str(), told.code.as_deref()),
+        ("failed", Some("conflict"))
+    );
+    let (cid, remote) = (p.call.cid.clone(), &mut p.call.remote);
+    voice(remote, cid.clone(), "remote-voice", "mute").await;
+    let mut new = p.target.take().unwrap().party();
+    silent(remote, &mut new, "off, the new device").await;
+    silent(remote, &mut p.call.old, "off, the old device").await;
+    voice(remote, cid, "remote-voice", "unmute").await;
+    talking(remote, &mut new, "on again").await;
+    let clients = vec![new.client, p.call.old.client, p.call.remote.client];
+    close(p.host, clients).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_voice_change_overtaken_by_the_switch_can_be_asked_again() {
+    can_be_switched_off_again(connect_service::UpdateStep::Accepted).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_voice_change_the_engine_refuses_after_the_switch_can_be_asked_again() {
+    can_be_switched_off_again(connect_service::UpdateStep::Issued).await;
+}
+
+/// The voice is off in the engine, and its result is not saved yet, when the
+/// new device says that it is ready. The move does not put it on again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_voice_switched_off_just_before_the_switch_stays_off() {
+    let (mut p, done, told) = meets_the_switch(connect_service::UpdateStep::Changed).await;
+    assert_eq!(told, Voice::done());
+    assert_eq!(state_of(&done), "failed", "{done:?}");
+    let (cid, remote) = (p.call.cid.clone(), &mut p.call.remote);
+    let mut new = p.target.take().unwrap().party();
+    silent(remote, &mut new, "off, the new device").await;
+    silent(remote, &mut p.call.old, "off, the old device").await;
+    voice(remote, cid, "remote-voice", "unmute").await;
+    talking(remote, &mut p.call.old, "on again").await;
+    let clients = vec![new.client, p.call.old.client, p.call.remote.client];
+    close(p.host, clients).await;
+}
+
+/// The new device holds the call and nothing is saved yet. A voice change
+/// is not confirmed in that moment, and is confirmed right after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_voice_switched_off_just_after_the_switch_is_confirmed_once_it_is_silent() {
+    let mut p = prepared(false).await;
+    let cid = p.call.cid.clone();
+    let record = p.controller.status(&p.command).await.unwrap();
+    let record = record.record_id.clone().unwrap();
+    let pause = p
+        .host
+        .server()
+        .service
+        .pause_canonical_replacement_projection_for_test(record.as_str())
+        .unwrap();
+    let (_, revision) = own_connection(&mut p.call.remote, &cid).await;
+    let (_, told) = tokio::join!(p.target.as_mut().unwrap().confirm_ready(), async {
+        pause.entered().await;
+        let remote = &mut p.call.remote;
+        let told = ask_voice(remote, &cid, "just-after", "remote-voice", "mute", revision).await;
+        pause.release();
+        told
+    });
+    let done = wait_terminal(&mut p.controller, &p.command).await;
+    assert_eq!(state_of(&done), "completed", "{:?}", done.problem);
+    eprintln!("CONTRACT-OBSERVATION just after the switch: {told:?}");
+    assert_ne!(told.state, "unknown", "{told:?}");
+    let remote = &mut p.call.remote;
+    if told != Voice::done() {
+        voice(remote, cid.clone(), "remote-voice", "mute").await;
+    }
+    let mut new = p.target.take().unwrap().party();
+    silent(remote, &mut new, "off, the new device").await;
+    silent(remote, &mut p.call.old, "off, the old device").await;
+    voice(remote, cid, "remote-voice", "unmute").await;
+    talking(remote, &mut new, "on again").await;
+    let clients = vec![new.client, p.call.old.client, p.call.remote.client];
     close(p.host, clients).await;
 }

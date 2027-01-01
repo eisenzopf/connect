@@ -28,9 +28,9 @@ mod snapshots;
 mod terminal_records;
 pub(crate) use invitation_source::invitation;
 pub use invitation_source::RuntimeInvitation;
-pub(crate) use offer::ConnectionScope;
 #[cfg(test)]
 pub(crate) use offer::NativeMember;
+pub(crate) use offer::{Access, ConnectionScope};
 mod presence;
 pub use presence::RuntimeTelephoneRole;
 mod writer;

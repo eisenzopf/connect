@@ -138,6 +138,8 @@ pub(crate) struct Runtime {
     #[cfg(feature = "test-support")]
     pub(crate) selection_probe: crate::canonical_native_streams::selection_probe::Slot,
     #[cfg(feature = "test-support")]
+    pub(crate) update_probe: crate::canonical_native_streams::update_probe::Slot,
+    #[cfg(feature = "test-support")]
     pub(crate) publisher_probe: crate::canonical_native_subscriptions::publisher_probe::Slot,
     #[cfg(feature = "test-support")]
     pub(crate) session_update_pilot:
@@ -546,6 +548,8 @@ impl Runtime {
             lost_control_marks: Default::default(),
             #[cfg(feature = "test-support")]
             selection_probe: Default::default(),
+            #[cfg(feature = "test-support")]
+            update_probe: Default::default(),
             #[cfg(feature = "test-support")]
             publisher_probe: Default::default(),
             control_owners,

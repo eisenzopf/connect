@@ -16,6 +16,7 @@ pub(crate) use codecs::CodecSelection;
 mod witness;
 pub(super) use witness::{Applied, Witness};
 mod update;
+pub(super) use update::GateRefusal;
 
 pub(super) fn issuer(
     source: &durable::OperationSource,
