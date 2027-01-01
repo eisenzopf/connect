@@ -138,6 +138,7 @@ fn direction(session: &Session, from: &str, to: &str) -> Arc<Direction> {
         retained: Default::default(),
         successor,
         expires: chrono::Utc::now() + chrono::Duration::minutes(5),
+        next: Default::default(),
     })
 }
 

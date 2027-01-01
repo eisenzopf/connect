@@ -340,6 +340,7 @@ impl RtpCredentialOwner {
                 retained: Arc::downgrade(&self.successor).into(),
                 successor: old.successor.clone(),
                 expires,
+                next: Default::default(),
             };
             Ok(Arc::new(Program {
                 replaced: p.replaced.clone(),
@@ -446,6 +447,7 @@ mod tests {
             retained: Default::default(),
             successor,
             expires: chrono::Utc::now() + chrono::Duration::minutes(5),
+            next: Default::default(),
         }
     }
 

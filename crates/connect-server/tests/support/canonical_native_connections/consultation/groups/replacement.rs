@@ -4,6 +4,8 @@ use super::*;
 mod activation;
 #[path = "replacement/av.rs"]
 mod av;
+#[path = "replacement/beside_listener.rs"]
+mod beside_listener;
 #[path = "replacement/decoded_readiness.rs"]
 pub(super) mod decoded_readiness;
 #[cfg(feature = "test-support")]
@@ -886,10 +888,10 @@ enum ActivationAudit {
     CameraReturns,
     #[cfg(feature = "test-support")]
     CameraRenews,
-    /// Then the other person moves too, with the voice alone, perhaps as
-    /// somebody who may only listen.
+    /// Then the other person moves too, with the voice alone. The named one of
+    /// the two may only listen meanwhile.
     #[cfg(feature = "test-support")]
-    BothMove(bool),
+    BothMove(Option<usize>),
 }
 impl ActivationAudit {
     fn data_observer(self) -> bool {

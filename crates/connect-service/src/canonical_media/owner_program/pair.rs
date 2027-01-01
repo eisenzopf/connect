@@ -211,6 +211,7 @@ impl Pair {
                         .expires_at
                         .ok_or_else(denied)?
                         .min(entry.principal.expires_at.ok_or_else(denied)?),
+                    next: Default::default(),
                 });
                 if !epoch.selected() || !epoch.authorized() {
                     return Err(denied());
@@ -414,10 +415,29 @@ impl Pair {
         {
             return Err(denied());
         }
-        for (this, peer, principal, routes) in [
+        // The retained person may only listen. Then the new device hears nobody
+        // here, and the one selected direction is its own voice to them.
+        let silent = entry.is_some() && root.beside_silence();
+        if silent
+            && (observer
+                || unheard
+                || private.is_some()
+                || edges
+                    .iter()
+                    .any(|e| &e.source.connection != target || e.target.connection != remote))
+        {
+            return Err(denied());
+        }
+        let mut ends = [
             (target, &remote, principal, routes),
             (&remote, target, &retained.principal, &retained.routes),
-        ] {
+        ];
+        // Whoever receives comes first: their direction is the one that the
+        // other end shares. The programme of the new device is stored first.
+        if silent {
+            ends.reverse();
+        }
+        for (this, peer, principal, routes) in ends {
             let mut owner = owner_of(this)?;
             let other = owner_of(peer)?;
             let incoming: Vec<_> = edges
@@ -440,10 +460,10 @@ impl Pair {
                 })
                 .collect();
             // An Observer has no publication direction to capture, and an
-            // unheard device none towards this person. The
-            // retained endpoint uses the very same selected forward epoch
+            // unheard device none towards this person. Whoever hears nobody
+            // here uses the very same selected forward epoch
             // for sending and programme visibility. No receive port exists.
-            if (observer || unheard) && this == &remote {
+            if ((observer || unheard) && this == &remote) || (silent && this == target) {
                 let (_, receiver) = pair.programs.first().ok_or_else(denied)?;
                 if !incoming.is_empty()
                     || outgoing.is_empty()
@@ -460,7 +480,11 @@ impl Pair {
                     } else {
                         Vec::new()
                     },
-                    others: Vec::new(),
+                    others: if this == target {
+                        std::mem::take(&mut carried)
+                    } else {
+                        Vec::new()
+                    },
                     sip: None,
                     principal: principal.clone(),
                     owner,
@@ -506,6 +530,7 @@ impl Pair {
                     retained: Arc::downgrade(retained).into(),
                     successor: successor.clone(),
                     expires,
+                    next: Default::default(),
                 });
                 if !epoch.selected() || !epoch.authorized() {
                     return Err(denied());
@@ -522,6 +547,7 @@ impl Pair {
                 .any(|e| e.source.binding.negotiated.requested.medium == Medium::Audio)
                 || (!observer
                     && !unheard
+                    && !silent
                     && !outgoing
                         .iter()
                         .any(|p| p.binding.negotiated.requested.medium == Medium::Audio))
@@ -535,7 +561,7 @@ impl Pair {
                         || !other.receive_media.contains(&Medium::Video)))
                 || !owner.send_media.contains(&Medium::Audio)
                 || !other.receive_media.contains(&Medium::Audio)
-                || (!observer && !owner.receive_media.contains(&Medium::Audio))
+                || (!observer && !silent && !owner.receive_media.contains(&Medium::Audio))
             {
                 return Err(denied());
             }
@@ -591,7 +617,10 @@ impl Pair {
             routes.prepare(program.clone())?;
             pair.programs.push((routes.clone(), program));
         }
-        let [(_, target), (_, remote)] = pair.programs.as_slice() else {
+        if silent {
+            pair.programs.reverse();
+        }
+        let [(_, target), (kept, remote)] = pair.programs.as_slice() else {
             return Err(denied());
         };
         if !observer && !unheard {
@@ -600,10 +629,22 @@ impl Pair {
                 .set(remote.epoch.clone())
                 .map_err(|_| denied())?;
         }
-        remote
-            .send
-            .set(target.epoch.clone())
-            .map_err(|_| denied())?;
+        // Somebody who may only listen sends nothing, so none of their sound is
+        // on its way to either device.
+        if !silent {
+            remote
+                .send
+                .set(target.epoch.clone())
+                .map_err(|_| denied())?;
+            #[cfg(feature = "test-support")]
+            if let Some(runtime) = root.runtime.upgrade() {
+                (runtime.media.switch_faults).waits_for_the_mixer(kept.sound_on_the_way());
+            }
+            kept.keep_sending(
+                root.source.origin.runtime_connection_id(),
+                &target.epoch.audio,
+            );
+        }
         Ok(pair)
     }
 

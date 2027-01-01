@@ -27,11 +27,15 @@ use std::{
 };
 
 pub(crate) const SUBJECT: i64 = connect_durable::session_journal::SUBJECT_DECISION;
+/// How often one request may find its target in use or one step further.
+const DECISION_TRIES: usize = 16;
 pub(crate) type Fence = Arc<dyn Fn() -> bool + Send + Sync>;
 /// A decision observes one exact worker. Check its revision at the same
 /// final boundary as authority. Signal it only after publishing the receipt.
 pub(crate) struct Signal {
     pub(in crate::session_runtime) valid: Fence,
+    /// The last check learned nothing, because a lock was in use.
+    in_use: Arc<AtomicBool>,
     apply: Box<dyn FnOnce() + Send>,
 }
 
@@ -42,7 +46,26 @@ impl Signal {
     ) -> Self {
         Self {
             valid: Arc::new(valid),
+            in_use: Arc::new(AtomicBool::new(false)),
             apply: Box::new(apply),
+        }
+    }
+
+    /// `observed` answers `None` when it could not look without waiting.
+    pub(in crate::session_runtime) fn watching(
+        observed: impl Fn() -> Option<bool> + Send + Sync + 'static,
+        apply: impl FnOnce() + Send + 'static,
+    ) -> Self {
+        let in_use = Arc::new(AtomicBool::new(false));
+        let noted = in_use.clone();
+        let valid = move || {
+            let seen = observed();
+            noted.store(seen.is_none(), Ordering::Release);
+            seen == Some(true)
+        };
+        Self {
+            in_use,
+            ..Self::new(valid, apply)
         }
     }
 
@@ -376,7 +399,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
     }
 }
 
-fn busy() -> Error {
+pub(super) fn busy() -> Error {
     Error::new("authority-busy", "Cancellation decision in progress")
 }
 
@@ -487,8 +510,37 @@ impl<M: ReplaceMedia> Replacer<DurableBinding, M> {
         saved.replay(caller, claim, permitted).map(Some)
     }
 
-    /// Retain publication independently of the transport. A cancelled client
-    /// future cannot suppress a committed signal or create a second one.
+    /// Decide on what the target is now. The final check runs inside the
+    /// writer and may not wait there, so a worker that takes a step, or only
+    /// holds its lock, at that moment rolls the decision back. Nothing was
+    /// saved or asked then. `observe` takes that lock out here, waiting for
+    /// its holder, and the decision is tried again on what it finds. Without
+    /// a lock to wait for and without a step taken, there is no second try.
+    pub(crate) async fn decide_current(
+        &self,
+        caller: &Caller,
+        claim: &PeerOperationClaim,
+        fence: impl Fn() -> Result<Fence>,
+        observe: impl Fn() -> Result<(OperationRecord, Signal)>,
+    ) -> Result<OperationRecord> {
+        let mut tried = None;
+        for _ in 0..DECISION_TRIES {
+            let (target, signal) = observe()?;
+            let view = (target.state, target.revision, target.cancel_requested);
+            if tried == Some(view) {
+                break;
+            }
+            let in_use = signal.in_use.clone();
+            let decided = self.attempt(caller, claim, target, fence()?, signal);
+            if let Some(record) = decided.await? {
+                return Ok(record);
+            }
+            tried = (!in_use.load(Ordering::Acquire)).then_some(view);
+        }
+        Err(busy())
+    }
+
+    #[cfg(test)]
     pub(crate) async fn decide(
         &self,
         caller: &Caller,
@@ -497,6 +549,22 @@ impl<M: ReplaceMedia> Replacer<DurableBinding, M> {
         current: Fence,
         signal: Signal,
     ) -> Result<OperationRecord> {
+        self.attempt(caller, claim, target, current, signal)
+            .await?
+            .ok_or_else(busy)
+    }
+
+    /// Retain publication independently of the transport. A cancelled client
+    /// future cannot suppress a committed signal or create a second one.
+    /// `None` when the target moved on, or was in use, at the final check.
+    async fn attempt(
+        &self,
+        caller: &Caller,
+        claim: &PeerOperationClaim,
+        target: OperationRecord,
+        current: Fence,
+        signal: Signal,
+    ) -> Result<Option<OperationRecord>> {
         let OperationAction::Cancel {
             operation_id,
             target_operation_id,
@@ -558,14 +626,14 @@ impl<M: ReplaceMedia> Replacer<DurableBinding, M> {
         evidence: Arc<Evidence>,
         current: Fence,
         signal: Signal,
-    ) -> Result<OperationRecord> {
+    ) -> Result<Option<OperationRecord>> {
         let record = evidence.record()?;
         let fact = evidence.fact(key.keys).map_err(|_| Error::storage())?;
         let ledger = self.carriers.decisions.clone();
         {
             let mut index = ledger.lock().map_err(|_| Error::storage())?;
             if let Some(record) = index.reserve(&key, &evidence)? {
-                return Ok(record);
+                return Ok(Some(record));
             }
         }
         let db = self.carriers.sink.durable().clone();
@@ -600,10 +668,10 @@ impl<M: ReplaceMedia> Replacer<DurableBinding, M> {
                     index.settled.insert(key, evidence);
                     drop(index);
                     signal.publish();
-                    Ok(record)
+                    Ok(Some(record))
                 }
                 Err(Storage::Conflict(_)) => Err(conflict()),
-                Err(Storage::Forbidden(_)) if stale.load(Ordering::Acquire) => Err(busy()),
+                Err(Storage::Forbidden(_)) if stale.load(Ordering::Acquire) => Ok(None),
                 Err(Storage::Forbidden(_)) => Err(Error::forbidden()),
                 Err(Storage::Busy) => Err(busy()),
                 Err(_) => Err(Error::storage()),

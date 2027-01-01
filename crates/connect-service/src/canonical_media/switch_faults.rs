@@ -36,6 +36,8 @@ pub struct SwitchFaults {
     cut_hold: Mutex<Option<Arc<CutHold>>>,
     give_back: Mutex<Option<Arc<GiveBackHold>>>,
     while_sealing: Mutex<Vec<Sealing>>,
+    /// Sound of the person who stays, sent just before the latest switch.
+    on_the_way: Mutex<Option<Arc<dyn rvoip_core::staged_streams::PacketEpoch>>>,
     revoke_while_sealing: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
@@ -186,6 +188,19 @@ impl SwitchFaults {
     /// Every device move so far that reached its seal.
     pub fn sealed(&self) -> Vec<Sealing> {
         self.while_sealing.lock().unwrap().clone()
+    }
+    /// Whether the mixer would still take a packet that the person who stays
+    /// sent before the latest move switched. `None` when nothing was sent under
+    /// an earlier move.
+    pub fn sound_sent_before_the_switch_is_valid(&self) -> Option<bool> {
+        let epoch = self.on_the_way.lock().unwrap().clone();
+        epoch.map(|epoch| epoch.current())
+    }
+    pub(crate) fn waits_for_the_mixer(
+        &self,
+        epoch: Option<Arc<dyn rvoip_core::staged_streams::PacketEpoch>>,
+    ) {
+        *self.on_the_way.lock().unwrap() = epoch;
     }
     /// `revoke` takes the login of the person who stays while the next move is
     /// being sealed. That turn goes on once their packets are refused, or after

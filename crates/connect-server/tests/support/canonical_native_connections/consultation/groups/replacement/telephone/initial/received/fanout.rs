@@ -182,34 +182,51 @@ pub(in super::super) async fn exercise(
     })
     .await
     .unwrap();
-    // The state of each connection as the conversation's snapshot shows it;
-    // a retired connection is shown retired or no longer shown.
-    let shown = |connection: &str| {
+    // What the conversation's snapshot shows of each connection. A retired
+    // connection is shown retired or no longer shown. While the revocation is
+    // being published the Store answers such a direct read "authority-busy";
+    // the server's own reads wait for the end of that change, this one is
+    // taken again.
+    let shown = || {
         let store = &f.server.store;
         let reader = store
             .authenticate(&f.client.credential)
             .unwrap()
             .credential_id;
-        let page = store
-            .conversation_snapshot(&reader, cid, Default::default())
-            .ok()?;
-        Some(
+        let page = match store.conversation_snapshot(&reader, cid, Default::default()) {
+            Ok(page) => page,
+            Err(error) => {
+                assert_eq!(error.code, "authority-busy", "{error:?}");
+                return None;
+            }
+        };
+        let of = |connection: &str| {
             page.items
-                .into_iter()
+                .iter()
                 .find_map(|item| match item {
                     connect_protocol::events::SnapshotItem::Connection(c)
                         if c.connection_id == connection =>
                     {
-                        Some(c.state)
+                        Some(c.state.clone())
                     }
                     _ => None,
                 })
-                .unwrap_or_else(|| "retired".into()),
-        )
+                .unwrap_or_else(|| "retired".into())
+        };
+        Some((of("initial-native"), of("received-sibling")))
     };
-    until(|| shown("received-sibling").as_deref() == Some("retired")).await;
-    until(|| shown("initial-native").is_some()).await;
-    assert_eq!(shown("initial-native").as_deref(), Some("ready"));
+    // No answer may show the first connection as anything but ready, whether
+    // the revoked one is already gone from it or not.
+    until(|| {
+        shown().is_some_and(|(first, revoked)| {
+            assert_eq!(
+                first, "ready",
+                "the revocation reached the other connection"
+            );
+            revoked == "retired"
+        })
+    })
+    .await;
     let mut next = Box::pin(signal(&mut primary.client));
     peer.socket
         .send_to(packet.as_bytes(), address)
