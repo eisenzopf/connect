@@ -499,19 +499,54 @@ impl Writer {
         }))
     }
 
+    /// One append of the close, answered by what the journal holds. A failed
+    /// save alone does not say whether the fact was written, and a close left
+    /// undecided could not be finished before the next start.
     pub(super) async fn append_close(
         &self,
         fact: Fact,
+        original: &str,
         guard: Guard,
     ) -> connect_durable::Result<i64> {
-        self.journal
+        let proposed = fact.clone();
+        let failed = match self
+            .journal
             .write_retained(move |tx| {
                 let ids = tx.append_session_facts(&[fact])?;
                 tx.guard_session_commit(move || guard())?;
                 ids.first().copied().ok_or(Storage::Storage)
             })
             .await
+        {
+            Ok(done) => return Ok(done.value),
+            Err(error) => error,
+        };
+        if !matches!(failed, Storage::Storage) {
+            return Err(failed);
+        }
+        let original = original.to_owned();
+        self.journal
+            .read(move |r| {
+                let (tenant, actor) = (proposed.tenant_k, proposed.actor_k);
+                // Also refused while the writer is fenced after a commit of
+                // unknown outcome. Only the next start can decide that one.
+                let absent = r.session_mutation_absent(tenant, actor, &original)?;
+                let saved = match proposed.phase {
+                    _ if absent => None,
+                    Phase::Final { .. } => r.session_result(tenant, actor, &original)?,
+                    _ => r.session_original(tenant, actor, &original)?,
+                };
+                match saved {
+                    Some(entry) if entry.fact.phase == proposed.phase => Ok(entry.seq),
+                    _ => Err(Storage::Busy),
+                }
+            })
+            .await
             .map(|done| done.value)
+            .map_err(|error| match error {
+                Storage::Busy => error,
+                _ => failed,
+            })
     }
 
     /// The dispatching owner retains this future through completion. Losing
@@ -678,7 +713,10 @@ impl Writer {
             Err(current) => return Ok(current),
         };
         let admission = !requests.is_empty();
-        let sequence = match self.append_close(first.clone(), guard.clone()).await {
+        let sequence = match self
+            .append_close(first.clone(), &command.operation, guard.clone())
+            .await
+        {
             Ok(sequence) => {
                 if let Some(staged) = empty {
                     staged.proposal.install()?;
@@ -885,7 +923,7 @@ impl Writer {
                                 })
                                 .ok_or(Refusal::WrongScope)?;
                             record.finalize = Some(installed::Resume::Child(Box::new(work)));
-                        } else if error == Refusal::Forbidden
+                        } else if matches!(error, Refusal::Forbidden | Refusal::Unavailable)
                             && self.runtime.read(slot, |s| s.fenced_for_end()) == Ok(false)
                             && !i64::try_from(child.generation).is_ok_and(|key| {
                                 self.end_unresolved(command.directory.tenant_k, key)
@@ -893,9 +931,10 @@ impl Writer {
                             && work.same_cut(&command.directory)
                         {
                             // A definite refusal at the child's own precommit check
-                            // (the caller's pin lost after the loop's check): the
-                            // owner never ended this Session and no end attempt is
-                            // open, so nothing was issued. Retain the exact unissued
+                            // (the caller's pin lost after the loop's check), or an
+                            // end whose own first save failed: the owner never
+                            // ended this Session and no end attempt is open, so
+                            // nothing was issued. Retain the exact unissued
                             // tail for a fresh Store-authorized retry, as the
                             // `!guard()` path does; release evidence is owed only
                             // for issued work (independent review, ALIGN-004).

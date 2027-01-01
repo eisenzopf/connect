@@ -316,6 +316,40 @@ async fn align004_slot_evicted_before_resolve_parks_then_adopts_the_same_session
     room.service.drain_canonical_runtime().await.unwrap();
 }
 
+/// Every save of a close with an open call fails once, each in its own
+/// run: the close itself, the end of the call, its result and the final
+/// fact. The same close, sent again, finishes it and ends the call once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_close_is_finished_by_a_repeat_after_any_of_its_saves_failed() {
+    for failing in 0..5 {
+        let room = Room::open(&format!("save-{failing}.sqlite")).await;
+        let path = room.world.store.path().to_path_buf();
+        let stored = {
+            let raw = rusqlite::Connection::open(&path).unwrap();
+            raw.query_row("SELECT count(*) FROM durable_journal_facts", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap() as usize
+        };
+        let raw = refuse_saves_after(&path, stored + failing);
+        let first = room.writer().close_explicit(room.close()).await;
+        assert!(first.is_err(), "save {failing}: {first:?}");
+        assert_eq!(dir_fenced(&room), failing > 0, "save {failing}");
+        raw.execute_batch("DROP TRIGGER refuse_save").unwrap();
+        drop(raw);
+        let repeat = room.retry().await;
+        assert!(matches!(repeat, Ok(true)), "save {failing}: {repeat:?}");
+        let rows = room.rows().await;
+        assert_eq!(
+            (settlements(&rows), finals(&rows)),
+            (1, 1),
+            "save {failing}"
+        );
+        assert_eq!(room.adapter.released(), 1, "save {failing}");
+        room.service.drain_canonical_runtime().await.unwrap();
+    }
+}
+
 fn dir_fenced(room: &Room) -> bool {
     room.dir.owner.lock().unwrap().is_fenced()
 }

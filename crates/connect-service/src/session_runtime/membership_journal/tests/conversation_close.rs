@@ -607,6 +607,41 @@ async fn close_rejected_before_commit_never_strands_an_empty_or_owned_room() {
     }
 }
 
+/// Refuse every further journal fact once `kept` of them are stored.
+fn refuse_saves_after(path: &std::path::Path, kept: usize) -> rusqlite::Connection {
+    let raw = rusqlite::Connection::open(path).unwrap();
+    raw.execute_batch(&format!(
+        "CREATE TRIGGER refuse_save BEFORE INSERT ON durable_journal_facts
+         WHEN (SELECT count(*) FROM durable_journal_facts) >= {kept}
+         BEGIN SELECT RAISE(ABORT,'refused'); END;"
+    ))
+    .unwrap();
+    raw
+}
+
+/// The close of an empty Conversation is one save. If it fails, the
+/// Conversation is open as before, and the same close can be sent again.
+#[tokio::test]
+async fn a_close_whose_only_save_failed_leaves_the_conversation_open() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("empty.sqlite");
+    let w = writer(&path);
+    let dir = room();
+    let raw = refuse_saves_after(&path, 0);
+    assert!(matches!(
+        w.close_explicit(command(&dir)).await,
+        Err(Refusal::Unavailable)
+    ));
+    assert!(!dir.owner.lock().unwrap().is_fenced());
+    assert!(w.host.closes.read().unwrap().is_empty());
+    assert_eq!(w.host.close_receipts.load(Ordering::SeqCst), 0);
+    raw.execute_batch("DROP TRIGGER refuse_save").unwrap();
+    assert!(matches!(
+        w.close_explicit(command(&dir)).await,
+        Ok(Close::Closed { .. })
+    ));
+}
+
 #[tokio::test]
 async fn close_stale_directory_preflight_keeps_the_owner_open() {
     let tmp = tempfile::tempdir().unwrap();
