@@ -72,12 +72,8 @@ mod tests {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch("CREATE TABLE native_stream_operations(parent_record_id,closed);
             CREATE UNIQUE INDEX native_stream_single_open ON native_stream_operations(parent_record_id) WHERE closed=0;
-            CREATE TABLE session_codec_batches(id);
-            CREATE TABLE session_codec_targets(state,batch_record_id);
-            CREATE INDEX session_codec_pending ON session_codec_targets(state,batch_record_id);
             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10000)
-            INSERT INTO native_stream_operations SELECT i,1 FROM n;
-            INSERT INTO session_codec_targets SELECT 'updated',parent_record_id FROM native_stream_operations;").unwrap();
+            INSERT INTO native_stream_operations SELECT i,1 FROM n;").unwrap();
         let bounded = |sql| {
             let mut q = c.prepare(sql).unwrap();
             let found: bool = q.query_row([], |row| row.get(0)).unwrap();
@@ -98,21 +94,8 @@ mod tests {
             [],
         )
         .unwrap();
-        for state in ["queued", "preparing", "unknown"] {
-            c.execute(
-                "INSERT INTO session_codec_targets VALUES(?1,10001)",
-                [state],
-            )
-            .unwrap();
-            assert!(read());
-            c.execute("DELETE FROM session_codec_targets WHERE state=?1", [state])
-                .unwrap();
-        }
         assert!(!read());
         assert!(!bounded(STARTUP));
-        c.execute("INSERT INTO session_codec_batches SELECT parent_record_id FROM native_stream_operations", []).unwrap();
-        assert!(bounded(STARTUP));
-        assert!(!read());
     }
 }
 

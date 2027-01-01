@@ -337,52 +337,46 @@ fn cleanup_settlement_fences_both_target_owner_and_repair_receipt_owner() {
     }
 }
 
-// Historical isolated state, with real admission/source validation and frozen
-// membership. Only the clock/runtime provenance is synthesized. No providers run.
-fn historical_workers(f: &Fixture, count: usize) -> Vec<String> {
+// Historical isolated state: claims that the previous installation left in
+// many rooms, before the journal is mounted. That is when the server's start
+// fences and recovers them (connect-server canonical.rs). No providers run.
+fn historical_workers(count: usize) -> (Fixture, Vec<String>) {
+    let cids = (0..count)
+        .map(|n| format!("bulk-conversation-{n:04}"))
+        .collect::<Vec<_>>();
+    let f = prior_room(&cids);
+    for (n, cid) in cids.iter().enumerate() {
+        let sid = format!("bulk-session-{n:04}");
+        publish_prior_roster(&f.store, &f.ids, &f.ids, cid, &sid, 1);
+    }
     let mut records = vec![];
-    // This historical graph is fixture setup, still an actual coordinated
-    // mutation. Chunk new namespaces below the real 64-scope admission bound;
-    // never hold SQL while waiting for their original identity/CID Writers.
-    for first in (0..count).step_by(60) {
-        let end = count.min(first + 60);
+    for (chunk, cids) in cids.chunks(60).enumerate() {
         let mut scopes = f
             .ids
             .iter()
             .map(|id| AuthorityScope::identity(id, AuthorityMode::Write).unwrap())
             .collect::<Vec<_>>();
-        for n in first..end {
-            scopes.push(
-                AuthorityScope::conversation(
-                    &format!("bulk-conversation-{n:04}"),
-                    AuthorityMode::Write,
-                )
-                .unwrap(),
-            );
+        for cid in cids {
+            scopes.push(AuthorityScope::conversation(cid, AuthorityMode::Write).unwrap());
         }
         let writer = f.store.try_acquire_authority(&scopes).unwrap();
         let mut c = f.store.connection_with_authority(&writer).unwrap();
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .unwrap();
-        let actor = actor_from_connection(&tx, &f.keys[0]).unwrap();
-        for n in first..end {
-            let cid = format!("bulk-conversation-{n:04}");
+        for (at, cid) in cids.iter().enumerate() {
+            let n = chunk * 60 + at;
             let sid = format!("bulk-session-{n:04}");
             let conn = format!("bulk-connection-{n:04}");
-            tx.execute("INSERT INTO conversations(id) VALUES(?1)", [&cid])
-                .unwrap();
-            let mut parts = vec![];
-            for (index, identity) in f.ids.iter().enumerate() {
-                let part = format!("bulk-participant-{n:04}-{index}");
-                tx.execute("INSERT INTO participants(conversation_id,identity_id,participant_id) VALUES(?1,?2,?3)", params![cid,identity,part]).unwrap();
-                parts.push(part);
-            }
-            tx.execute("INSERT INTO sessions(id,conversation_id,initiator_id,participant_id,state,media,created_at,updated_at) VALUES(?1,?2,?3,?4,'active','[\"audio\"]',?5,?5)", params![sid,cid,f.ids[0],f.ids[1],crate::now()]).unwrap();
-            for part in &parts {
-                tx.execute("INSERT INTO session_participants(session_id,conversation_id,tenant_id,participant_id,membership_epoch,role,state) VALUES(?1,?2,'tnt_default',?3,1,'participant','present') ON CONFLICT(session_id,participant_id,membership_epoch) DO UPDATE SET role=excluded.role,state=excluded.state", params![sid,cid,part]).unwrap();
-            }
-            tx.execute("INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,state,observed_runtime_id,observed_at,readiness_json) VALUES(?1,?2,?3,1,?4,'tnt_default','ep-1',1,'active',?5,?6,'{\"ingress\":true,\"egress\":true}')", params![conn,sid,parts[1],f.ids[1],f.store.runtime_epoch(),crate::now()]).unwrap();
+            let parts = f
+                .ids
+                .iter()
+                .map(|id| {
+                    crate::audience::member(&tx, id, cid, true)
+                        .unwrap()
+                        .participant_id
+                })
+                .collect::<Vec<_>>();
             let request = TransitionRequest {
                 payload_extensions: Default::default(),
                 operation_id: format!("bulk-operation-{n:04}"),
@@ -397,14 +391,18 @@ fn historical_workers(f: &Fixture, count: usize) -> Vec<String> {
                     hold_treatment: HoldTreatment::Silence,
                 },
             };
-            let sources =
-                super::super::authority::admission(&tx, &actor, &request, &f.store).unwrap();
             let mut value = serde_json::to_value(&request).unwrap();
             value.as_object_mut().unwrap().remove("operation_id");
             let (hash, intent) = digest(&value).unwrap();
             let record = format!("bulk-record-{n:04}");
             tx.execute("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,conversation_id,session_id,expected_revision,intent_json,state,created_at,updated_at,expires_at,ledger_version,lease_owner,lease_expires_at,worker_runtime,worker_generation) VALUES(?1,'tnt_default',?2,?3,?4,'session.consult',?5,?6,0,?7,'preparing',?8,?8,?9,1,'historical-worker',?9,'historical-runtime',1)", params![record,f.ids[0],request.operation_id,hash,cid,sid,intent,crate::now(),request.expires_at]).unwrap();
-            super::super::authority::freeze(&tx, &record, &sources).unwrap();
+            for (pid, identity) in parts.iter().zip(&f.ids) {
+                tx.execute(
+                    "INSERT INTO operation_members VALUES(?1,?2,?3,1)",
+                    params![record, pid, identity],
+                )
+                .unwrap();
+            }
             for (kind, resource) in [("session", &sid), ("connection", &conn)] {
                 tx.execute(
                     "INSERT INTO operation_resources VALUES(?1,'tnt_default',?2,?3,1)",
@@ -416,13 +414,12 @@ fn historical_workers(f: &Fixture, count: usize) -> Vec<String> {
         }
         tx.commit().unwrap();
     }
-    records
+    (f, records)
 }
 
 #[test]
 fn bounded_worker_batches_drain_large_valid_state_on_open_and_preserve_unknown_effects() {
-    let mut f = Fixture::new();
-    let records = historical_workers(&f, 1030);
+    let (mut f, records) = historical_workers(1030);
     {
         let writer = f
             .store
@@ -460,7 +457,8 @@ fn bounded_worker_batches_drain_large_valid_state_on_open_and_preserve_unknown_e
             .unwrap(),
         1030
     );
-    drop(repair);
+    // Only a handle that owns the installation may record the recovery.
+    f.store = Arc::new(repair);
     assert_eq!(
         blocked(&f, owner(&f, AuthorityMode::Read), || f
             .store
@@ -511,8 +509,7 @@ fn bounded_worker_batches_drain_large_valid_state_on_open_and_preserve_unknown_e
 
 #[test]
 fn administration_recovery_skips_live_foreign_workers_and_rechecks_exact_batch_ids() {
-    let f = Fixture::new();
-    let records = historical_workers(&f, 70);
+    let (f, records) = historical_workers(70);
     let admin = Store::open_administration(f.store.path(), Limits::default()).unwrap();
     {
         let writer = admin
@@ -558,39 +555,44 @@ fn administration_recovery_skips_live_foreign_workers_and_rechecks_exact_batch_i
             .unwrap();
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].id, records[69]);
-        assert!(super::super::workers::recover_one(
+        // Only a handle that owns the installation may record the recovery.
+        let refused = super::super::workers::recover_one(
             &tx,
             &rows::by_record(&tx, &selected[0].id).unwrap(),
             &admin.transition_runtime,
             &admin,
-            &guard
-        )
-        .unwrap());
-        tx.commit().unwrap();
+            &guard,
+        );
+        assert_eq!(refused.unwrap_err().code, "authority-unavailable");
+        drop(tx);
     }
     drop(guard);
-    assert_eq!(admin.recover_transition_work(1000).unwrap(), 1);
-    assert_eq!(admin.recover_transition_work(1000).unwrap(), 0);
-    let c = admin.connection().unwrap();
     assert_eq!(
-        c.query_row(
+        admin.recover_transition_work(1000).unwrap_err().code,
+        "authority-unavailable"
+    );
+    let waiting = |left: usize| {
+        let c = f.store.connection().unwrap();
+        let workers = c.query_row(
             "SELECT COUNT(*) FROM operations WHERE worker_runtime='historical-runtime'",
             [],
-            |r| r.get::<_, usize>(0)
-        )
-        .unwrap(),
-        68
-    );
+            |r| r.get::<_, usize>(0),
+        );
+        assert_eq!(workers.unwrap(), left);
+    };
+    waiting(70);
+    // The owner knows that every foreign worker is gone.
+    while f.store.recover_transition_work(1000).unwrap() > 0 {}
+    waiting(0);
 }
 
 #[test]
 fn purge_batches_skip_unsettled_old_rows_and_wait_for_current_delivery() {
-    let f = Fixture::new();
-    let records = historical_workers(&f, 70);
+    let (f, records) = historical_workers(70);
     let cids = {
         let c = f.store.connection().unwrap();
         let mut query = c
-            .prepare("SELECT id FROM conversations ORDER BY id")
+            .prepare("SELECT id FROM conversations WHERE id LIKE 'bulk-%' ORDER BY id")
             .unwrap();
         let rows = query
             .query_map([], |row| row.get::<_, String>(0))
@@ -670,9 +672,9 @@ fn purge_batches_skip_unsettled_old_rows_and_wait_for_current_delivery() {
 
 #[test]
 fn changed_decision_target_conflicts_without_borrowing_another_conversation_fence() {
-    let f = Fixture::new();
-    historical_workers(&f, 2);
-    f.cancel("decision", "bulk-operation-0000");
+    let (f, _) = historical_workers(2);
+    // The prior installation recorded this decision before any owner existed.
+    crate::authority_facts::retired_history::import(|| f.cancel("decision", "bulk-operation-0000"));
     let guard = f
         .store
         .acquire_authority(
@@ -705,23 +707,23 @@ fn changed_decision_target_conflicts_without_borrowing_another_conversation_fenc
 
 #[test]
 fn model_quarantine_does_not_starve_later_work_in_a_one_item_recovery_batch() {
-    let f = Fixture::new();
-    let supported = f.admit("later-supported-operation");
-    let (lease, _) = f
-        .store
-        .claim_transition(&f.keys[0], &supported.operation_id, 60)
+    let (f, _) = historical_workers(1);
+    let supported = rows::by_record(&f.store.connection().unwrap(), "bulk-record-0000")
         .unwrap()
-        .unwrap();
+        .record;
+    let cid = supported.conversation_id.clone().unwrap();
     {
-        let db = fixture_write(&f.store, &f.cid);
+        let db = fixture_write(&f.store, &cid);
         db.execute(
             "UPDATE operations SET lease_expires_at=?2 WHERE record_id=?1 AND lease_owner=?3",
-            params![supported.record_id, crate::now() - 1, lease.worker],
+            params![supported.record_id, crate::now() - 1, "historical-worker"],
         )
         .changed();
         // Seed a historical, earlier, expired Rust original on the same Session.
         // Its provenance predates model pins. Only recovery queue selection is under test.
         let mut request = f.request("older-unsupported-operation");
+        request.conversation_id = cid.clone();
+        request.session_id = supported.session_id.clone().unwrap();
         request.expires_at = crate::now() - 1;
         request.intent = TransitionIntent::Handoff {
             source_participant: f.parts[0].clone(),
@@ -756,7 +758,7 @@ fn model_quarantine_does_not_starve_later_work_in_a_one_item_recovery_batch() {
     drop(guard);
     assert_eq!(f.store.recover_transition_work(1).unwrap(), 1);
     assert_eq!(
-        f.get("later-supported-operation").state,
+        f.get("bulk-operation-0000").state,
         OperationState::Interrupted
     );
     assert_eq!(f.store.recover_transition_work(1).unwrap(), 0);
@@ -806,7 +808,7 @@ fn mounted_historical_movements_are_read_only() {
 // A historical worker already owns its resources when the Session writer
 // takes over. Publish a real room roster and import the prior receipt under
 // coordinated fixture authority. No retired Session API or provider IO.
-fn publish_prior_roster(
+pub(super) fn publish_prior_roster(
     store: &Store,
     ids: &[String],
     present: &[String],
@@ -865,7 +867,64 @@ fn publish_prior_roster(
         })
         .unwrap();
 }
+/// Complete rooms of the same three people, before any journal is mounted.
+fn import_prior_rooms(store: &Store, ids: &[String], rooms: &[String]) {
+    for rooms in rooms.chunks(60) {
+        let mut scopes = vec![];
+        for cid in rooms {
+            scopes.push(AuthorityScope::conversation(cid, AuthorityMode::Write).unwrap());
+        }
+        for id in ids {
+            scopes.push(AuthorityScope::identity(id, AuthorityMode::Write).unwrap());
+        }
+        let proof = store.try_acquire_authority(&scopes).unwrap();
+        let mut c = store.connection_with_authority(&proof).unwrap();
+        let tx = c.transaction().unwrap();
+        for cid in rooms {
+            tx.execute(
+                "INSERT INTO main.conversations(id,tenant_id,creator_identity,opened_at)
+                 VALUES(?1,'tnt_default',?2,?3)",
+                params![cid, ids[0], crate::now()],
+            )
+            .changed();
+            for (n, id) in ids.iter().enumerate() {
+                let role = if n == 0 { "owner" } else { "participant" };
+                tx.execute(
+                    "INSERT INTO main.participants(conversation_id,identity_id,tenant_id,kind,role,membership_epoch)
+                     SELECT ?1,id,tenant_id,kind,?3,1 FROM main.identities WHERE id=?2",
+                    params![cid, id, role],
+                )
+                .changed();
+            }
+        }
+        tx.commit().unwrap();
+    }
+}
+
 pub(super) fn prior_consult() -> (Fixture, TransitionRequest) {
+    prior_operation(prior_room(&[]), true)
+}
+
+/// The same movement with one provider observation in its public history.
+pub(super) fn prior_consult_with_history() -> (Fixture, TransitionRequest) {
+    let (f, request) = prior_consult();
+    crate::authority_facts::retired_history::import(|| {
+        f.store.record_transition_evidence(
+            &f.keys[0],
+            &request.operation_id,
+            "prior-history",
+            EvidenceSource::ProviderStatus,
+            ReconcileOutcome::Cancelled,
+            None,
+        )
+    })
+    .unwrap();
+    (f, request)
+}
+
+/// The installation that such a movement predates. `more` rooms are imported
+/// beside the one of the fixture.
+fn prior_room(more: &[String]) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let store =
         Arc::new(Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap());
@@ -887,30 +946,8 @@ pub(super) fn prior_consult() -> (Fixture, TransitionRequest) {
     // would not supply the historical worker's physical parent records.
     assert!(!store.has_session_journal());
     let cid = "historical-room".to_owned();
-    {
-        let mut scopes = vec![AuthorityScope::conversation(&cid, AuthorityMode::Write).unwrap()];
-        for id in &ids {
-            scopes.push(AuthorityScope::identity(id, AuthorityMode::Write).unwrap());
-        }
-        let proof = store.try_acquire_authority(&scopes).unwrap();
-        let mut c = store.connection_with_authority(&proof).unwrap();
-        let tx = c.transaction().unwrap();
-        tx.execute(
-            "INSERT INTO main.conversations(id,tenant_id,creator_identity,opened_at)
-             VALUES(?1,'tnt_default',?2,?3)",
-            params![cid, ids[0], crate::now()],
-        )
-        .changed();
-        for (n, id) in ids.iter().enumerate() {
-            let role = if n == 0 { "owner" } else { "participant" };
-            tx.execute(
-                "INSERT INTO main.participants(conversation_id,identity_id,tenant_id,kind,role,membership_epoch)
-                 SELECT ?1,id,tenant_id,kind,?3,1 FROM main.identities WHERE id=?2",
-                params![cid, id, role],
-            ).changed();
-        }
-        tx.commit().unwrap();
-    }
+    import_prior_rooms(&store, &ids, std::slice::from_ref(&cid));
+    import_prior_rooms(&store, &ids, more);
     let sid = "prior-session".to_owned();
     store.load_runtime_memberships().unwrap();
     publish_prior_roster(&store, &ids, &ids, &cid, &sid, 1);
@@ -924,7 +961,7 @@ pub(super) fn prior_consult() -> (Fixture, TransitionRequest) {
             })
             .collect()
     };
-    let f = Fixture {
+    Fixture {
         offers: vec![],
         _session_host: None,
         dir,
@@ -935,7 +972,11 @@ pub(super) fn prior_consult() -> (Fixture, TransitionRequest) {
         cid,
         sid,
         rev: 1,
-    };
+    }
+}
+
+/// Without a worker the movement is only admitted.
+fn prior_operation(f: Fixture, worker: bool) -> (Fixture, TransitionRequest) {
     let mut request = f.request("prior-consult");
     request.expected_revision = 1;
     request.normalize().unwrap();
@@ -948,10 +989,12 @@ pub(super) fn prior_consult() -> (Fixture, TransitionRequest) {
         "INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,
             conversation_id,session_id,expected_revision,intent_json,state,revision,created_at,
             updated_at,expires_at,ledger_version,lease_owner,lease_expires_at,worker_runtime,worker_generation)
-         VALUES('prior-record','tnt_default',?1,?2,?3,'session.consult',?4,?5,1,?6,'preparing',
-            3,?7,?7,?8,1,'prior-worker',?8,?9,1)",
+         VALUES('prior-record','tnt_default',?1,?2,?3,'session.consult',?4,?5,1,?6,?10,
+            ?11,?7,?7,?8,1,?12,?13,?9,?11/3)",
         params![f.ids[0],request.operation_id,hash,f.cid,f.sid,intent,crate::now(),
-            request.expires_at,f.store.transition_runtime],
+            request.expires_at,worker.then_some(&f.store.transition_runtime),
+            if worker {"preparing"} else {"accepted"},if worker {3} else {1},
+            worker.then_some("prior-worker"),worker.then_some(request.expires_at)],
     ).unwrap();
     for (pid, identity) in f.parts.iter().zip(&f.ids) {
         tx.execute(
@@ -967,14 +1010,46 @@ pub(super) fn prior_consult() -> (Fixture, TransitionRequest) {
         )
         .unwrap();
     }
-    tx.execute(
+    if worker {
+        tx.execute(
         "INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,
             state,attempt,submission_generation)
          VALUES('private-channel','prior-record','fixture','private-channel','none','submitting',1,1)",
         [],
     ).unwrap();
+    }
     tx.commit().unwrap();
     drop(c);
+    (f, request)
+}
+
+/// A movement that the prior installation admitted and no worker took yet.
+pub(super) fn prior_admission() -> (Fixture, TransitionRequest) {
+    let (f, request) = prior_operation(prior_room(&[]), false);
+    let db = fixture_write(&f.store, &f.cid);
+    for sql in [
+        "INSERT INTO main.devices(id,identity_id,tenant_id,kind,platform) VALUES('prior-device',?1,'tnt_default','desktop','prior')",
+        "INSERT INTO main.endpoints(id,identity_id,tenant_id,device_id,transport,address,
+            capabilities_json,verification_state,verification_evidence,verified_at)
+         VALUES('ep-1',?1,'tnt_default','prior-device','quic','prior','{}','verified','prior',1)",
+    ] {
+        db.execute(sql, [&f.ids[1]]).changed();
+    }
+    db.execute(
+        "INSERT INTO main.connections(id,session_id,participant_id,membership_epoch,identity_id,
+            tenant_id,endpoint_id,generation,state,observed_runtime_id,observed_at,readiness_json)
+         VALUES('conn-bob',?1,?2,1,?3,'tnt_default','ep-1',1,'active',?4,?5,
+            '{\"ingress\":true,\"egress\":true}')",
+        params![
+            f.sid,
+            f.parts[1],
+            f.ids[1],
+            f.store.runtime_epoch(),
+            crate::now()
+        ],
+    )
+    .changed();
+    drop(db);
     (f, request)
 }
 
