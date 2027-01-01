@@ -165,7 +165,9 @@ pub(in crate::peer_authority::connection_media) fn require_private_scope(
 
 /// A handoff knows only the people of its own time. When the agent who got the
 /// call asks somebody new in private, that open talk alone decides about their
-/// signals to each other, just as if no handoff had come before it.
+/// signals to each other, just as if no handoff had come before it. Before its
+/// switch the call goes on in public, and the two exchange no signals: a signal
+/// that Core then refuses would be told to its sender as a failed one.
 pub(in crate::peer_authority::connection_media) fn require_signal_scope(
     c: &Connection,
     owner: &InstallationOwnership,
@@ -173,6 +175,11 @@ pub(in crate::peer_authority::connection_media) fn require_signal_scope(
     source: &NativeMediaOrigin,
 ) -> Result<()> {
     use crate::transitions::private_execution::floor;
+    for origin in [target, source] {
+        if floor::awaits_the_switch(owner, origin.connection_id())? {
+            return Err(Error::forbidden());
+        }
+    }
     let floors = (
         floor::open(c, target.connection_id())?,
         floor::open(c, source.connection_id())?,
