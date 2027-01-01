@@ -6,12 +6,16 @@ export function rtcAudioBoundaryDiagnostics({retainSuspectPcm=false,contextClose
     const lifetimeLimit=128,lifetimeEvents=[];let lifetimeOmitted=0;
     const contextState=context=>{try{const state=context?.state;return ['running','suspended','closed','interrupted'].includes(state)?state:null;}catch{return null;}};
     const pcmLimit=8,pcmOwners=10,history=new Map(),pcmEvents=[];
-    let pcmOmitted=0,pcmUnknown=0;
+    // Every device move leaves blocks with long runs of zeros. Blocks with
+    // sound that no check recognized have their own places, so that moves
+    // cannot use up the record before such a block comes.
+    const pcmTaken={zeros:0,sound:0},pcmLost={zeros:0,sound:0};
+    let pcmUnknown=0;
     const copy=frame=>Object.freeze({original_worklet_timestamp_us:frame.timestamp,
         callback_performance_ms:frame.at,original_worklet_end_timestamp_us:frame.timestamp+20000,
         context_state_at_delivery:frame.contextState,context_time_seconds_at_delivery:frame.contextTime,
         samples:Object.freeze(Array.from(frame.samples))});
-    function retain({owner,clock,timestamp,at,samples,contextState,contextTime},suspect,sourceUnidentified=false) {
+    function retain({owner,clock,timestamp,at,samples,contextState,contextTime},suspect,sourceUnidentified=false,kind='zeros') {
         if(!retainSuspectPcm)return;
         if(!(samples instanceof Float32Array)||samples.length!==960||!samples.every(Number.isFinite)
             ||clock?.owner!==owner||!Number.isSafeInteger(clock?.epoch_id)||clock.epoch_id<1
@@ -26,13 +30,14 @@ export function rtcAudioBoundaryDiagnostics({retainSuspectPcm=false,contextClose
         }
         let pending=null;
         if(suspect) {
-            if(pcmEvents.length<pcmLimit) {
+            if(pcmTaken[kind]<pcmLimit) {
+                pcmTaken[kind]++;
                 pending=pcmEvents.length;
                 pcmEvents.push({owner,clock_epoch_id:clock.epoch_id,
                     ...(sourceUnidentified?{trigger:'accepted-public-source-unidentified',source_identified:false}:{}),
                     before:contiguous?copy(prior):null,current:copy({timestamp,at,samples,contextState,contextTime}),
                     after:null,after_status:'not-yet-observed'});
-            }else pcmOmitted++;
+            }else pcmLost[kind]++;
         }
         // The callback borrows samples. Reuse one owned PCM block per clock
         // after materializing any adjacent evidence above.
@@ -62,7 +67,8 @@ export function rtcAudioBoundaryDiagnostics({retainSuspectPcm=false,contextClose
             // row and source identity are accepted. Never run another estimator.
             const sourceUnidentified=sourceIdentified===false;
             if(retainSuspectPcm)retain({owner,clock,timestamp,at,samples,contextState:contextState(context),
-                contextTime:number(()=>context.currentTime)},longest>=minimum||sourceUnidentified,sourceUnidentified);
+                contextTime:number(()=>context.currentTime)},longest>=minimum||sourceUnidentified,sourceUnidentified,
+                longest>=minimum?'zeros':'sound');
             if(longest<minimum)return;
             if(events.length>=limit){omitted++;return;}
             let output=null;
@@ -89,9 +95,9 @@ export function rtcAudioBoundaryDiagnostics({retainSuspectPcm=false,contextClose
                 scope:'Requests and promise settlements on original public graph only; disconnect request is not proof of effective stop or physical playout. PCM is never filtered by lifetime.',
                 events:Object.freeze(lifetimeEvents.slice())}),
             suspect_pcm:Object.freeze({enabled:retainSuspectPcm,profile:'connect/original-rtc-suspect-pcm/1',
-                event_limit:pcmLimit,owner_limit:pcmOwners,omitted:pcmOmitted,owner_unknown:pcmUnknown,
+                event_limit:pcmLimit,owner_limit:pcmOwners,omitted:pcmLost.zeros+pcmLost.sound,omitted_unidentified_sound:pcmLost.sound,owner_unknown:pcmUnknown,
                 scope:'Original borrowed public PCM only; no packet-to-PCM identity or quality credit',
-                complete:retainSuspectPcm&&pcmOmitted===0&&pcmUnknown===0
+                complete:retainSuspectPcm&&pcmLost.zeros+pcmLost.sound===0&&pcmUnknown===0
                     &&pcmEvents.every(row=>row.before&&row.after_status==='captured'),
                 events:Object.freeze(pcmEvents.map(row=>Object.freeze({...row})))})});},
         close(){closed=true;history.clear();},

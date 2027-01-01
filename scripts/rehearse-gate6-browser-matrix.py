@@ -285,10 +285,12 @@ def main():
     if args.trace_managed_audio_cut and not (
             args.stage == "quality" and args.network == "local" and rtc_audio_facts):
         parser.error("Managed audio cut trace requires a local WSS quality workload with audio facts")
+    # The browser keeps its own samples on any network. Nothing changes on the
+    # server. The server's outbound facts stay local.
     if (args.rtc_browser_audio_facts or args.rtc_outbound_audio_facts) and not (
-            args.stage == "quality" and args.network == "local"
-            and args.transport.endswith("wss-webrtc")):
-        parser.error("Independent audio facts require a local WSS quality programme")
+            args.stage == "quality" and args.transport.endswith("wss-webrtc")
+            and (args.network == "local" or not args.rtc_outbound_audio_facts)):
+        parser.error("Independent audio facts require a WSS quality programme, outbound facts a local one")
     rtc_browser_audio_facts = args.rtc_browser_audio_facts or rtc_audio_facts
     rtc_outbound_audio_facts = args.rtc_outbound_audio_facts or rtc_audio_facts
     if args.trace_replacement_terminal and args.stage != "quality":
