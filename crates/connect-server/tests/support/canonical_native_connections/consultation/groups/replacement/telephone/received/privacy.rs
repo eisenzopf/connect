@@ -208,8 +208,14 @@ pub(crate) async fn exercise(
         2
     );
     let group = begin(&f, &mut peers, cid, "received-native-private", 0, 1, 2).await;
-    let outside:String=db.query_row("SELECT json_extract(selection_json,'$.outside_sip') FROM native_consultation_attempts WHERE operation_record_id=?1",[&group.record],|r|r.get(0)).unwrap();
-    let outside: Value = serde_json::from_str(&outside).unwrap();
+    let selection: String = live_row(
+        f,
+        "SELECT selection_json FROM issued_native_consultations WHERE operation_record_id=?1",
+        [&group.record],
+        |r| r.get(0),
+    );
+    let selection: Value = serde_json::from_str(&selection).unwrap();
+    let outside = &selection["outside_sip"];
     assert_eq!(outside.as_array().unwrap().len(), 1);
     assert_eq!(outside[0]["source_kind"], "established-sip");
     assert_eq!(outside[0]["record_id"], moved.record_id);
@@ -234,13 +240,12 @@ pub(crate) async fn exercise(
         candidate_leak, 0,
         "private candidate audio reached outside moved SIP call"
     );
-    let (same_participant, same_identity): (String, String) = db
-        .query_row(
-            "SELECT participant_id,identity_id FROM connections WHERE id=?1",
-            [&peers[2].id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
+    let (same_participant, same_identity): (String, String) = live_row(
+        f,
+        "SELECT participant_id,identity_id FROM current_native_connections WHERE id=?1",
+        [&peers[2].id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    );
     assert_eq!(same_participant, peers[3].participant);
     assert_eq!(same_identity, peers[3].identity);
     let primary_id = peers[0].id.clone();

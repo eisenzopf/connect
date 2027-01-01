@@ -115,9 +115,13 @@ Phones
   a rule for who may hear a phone they were not there for, then one way for everybody who joins later.
 - A phone's route account cannot be renewed while the server runs: a contract sentence, and how
   long the account lives.
-- The 21 phone-move tests that still read the earlier move path are rewritten for the current one,
-  and the six tests that look for the saved dial are ported: each finds exactly one saved dial with
-  the Call-ID the phone received while it rang.
+- A called phone and a moved phone answer differently when their route account loses one right while
+  the call lives: the called phone stays connected and loses that right, the moved phone is hung up.
+  No public call can narrow a live account today. Settle one rule before one can.
+- The record g6-058-mp04-established-sip-publication.json describes runs in which the test
+  known_sip_cut_revoked_during_projection_outage_retires_without_programme proved that the move ends
+  `unknown`. Today the switch comes before the save, and the test of that name proves that the phone
+  is hung up while saving fails and that the move then reads `completed`. The record stays as it is.
 - Two contract sentences that widen the device-move rule beside a called phone: they need the
   owner's approval before the contract changes.
 - A role lowered and raised again after a move between two phones; the wording of the refusal; a

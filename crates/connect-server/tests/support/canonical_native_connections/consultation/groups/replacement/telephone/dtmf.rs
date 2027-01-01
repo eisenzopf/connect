@@ -5,6 +5,7 @@ async fn production_native_to_moved_sip_preserves_actual_generation_call_and_ori
     for algorithm in ["EdDSA", "ES256"] {
         telephone_case_profile(Stop::Dtmf, true, algorithm).await;
     }
+    telephone_case_profile(Stop::DtmfToSilentKeys, true, "EdDSA").await;
 }
 async fn completed(
     client: &mut CanonicalClient,
@@ -64,6 +65,10 @@ fn observe(value: serde_json::Value) {
             .unwrap();
     }
 }
+/// What the phone's own account may do now, in the form that puts it back.
+pub(super) fn route_rights(f: &Fixture, route: &str) -> String {
+    serde_json::to_string(&f.server.store.revalidate(route).unwrap().scope.operations).unwrap()
+}
 pub(super) async fn route_permissions(f: &Fixture, route: &str, operations: serde_json::Value) {
     let identity = f.server.store.revalidate(route).unwrap().identity_id;
     set_credential_operations(
@@ -92,47 +97,6 @@ pub(super) async fn exercise(
         .as_str()
         .unwrap();
     let call = phone.calls.lock().unwrap()[0].clone();
-    let saved: String = db
-        .query_row(
-            "SELECT operations FROM credentials WHERE id=?1",
-            [route],
-            |r| r.get(0),
-        )
-        .unwrap();
-    route_permissions(f, route, json!(["sip_dial", "stream.subscribe"])).await;
-    let absent_scope = CommandScope {
-        conversation_id: Some(cid.into()),
-        session_id: Some("native-session".into()),
-        connection_id: Some("codec-source".into()),
-        operation_id: Some("moved-sip-missing-receive".into()),
-        ..Default::default()
-    };
-    let refused = peers[0]
-        .client
-        .send_native_dtmf(absent_scope.clone(), "58#", 100, "info")
-        .await
-        .unwrap();
-    assert_eq!(
-        refused.state,
-        rvoip_uctp::v2::payloads::OperationState::Failed
-    );
-    assert_eq!(db.query_row(signal_evidence!("SELECT count(*) FROM sent_established g JOIN signals o ON o.record_id=g.operation_record_id WHERE o.operation_id='moved-sip-missing-receive'"),[],|r|r.get::<_,u64>(0)).unwrap(),0);
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(phone.info.lock().unwrap().is_empty());
-    assert_eq!(
-        peers[0]
-            .client
-            .send_native_dtmf(absent_scope, "58#", 100, "info")
-            .await
-            .unwrap()
-            .state,
-        refused.state
-    );
-    observe(
-        json!({"algorithm":f.client.signing_algorithm,"method":"missing-receive","refused":refused,"sip_calls":phone.unique(),"info_packets":phone.info.lock().unwrap().len()}),
-    );
-    route_permissions(f, route, serde_json::from_str(&saved).unwrap()).await;
-    sip_native_duplex(phone, peers, payload, "moved-sip-after-named-refusal").await;
     for method in ["info", "rfc4733"] {
         let mut ends = std::collections::BTreeMap::<u32, (u8, usize)>::new();
         let operation = format!("native-to-moved-sip-{method}");
@@ -266,4 +230,49 @@ pub(super) async fn exercise(
         }
         sip_native_duplex(phone, peers, payload, &format!("moved-sip-after-{method}")).await;
     }
+}
+
+/// The call lives, and the phone's account may not receive tones: the sender is
+/// told so, the phone gets none, and the sound goes on.
+pub(super) async fn refused(
+    f: &Fixture,
+    cid: &str,
+    peers: &mut [Peer],
+    phone: &PeerSip,
+    payload: u8,
+) {
+    let db = saved(f);
+    let absent_scope = CommandScope {
+        conversation_id: Some(cid.into()),
+        session_id: Some("native-session".into()),
+        connection_id: Some("codec-source".into()),
+        operation_id: Some("moved-sip-missing-receive".into()),
+        ..Default::default()
+    };
+    let refused = peers[0]
+        .client
+        .send_native_dtmf(absent_scope.clone(), "58#", 100, "info")
+        .await
+        .unwrap();
+    assert_eq!(
+        refused.state,
+        rvoip_uctp::v2::payloads::OperationState::Failed
+    );
+    assert_eq!(db.query_row(signal_evidence!("SELECT count(*) FROM sent_established g JOIN signals o ON o.record_id=g.operation_record_id WHERE o.operation_id='moved-sip-missing-receive'"),[],|r|r.get::<_,u64>(0)).unwrap(),0);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(phone.info.lock().unwrap().is_empty());
+    assert_eq!(
+        peers[0]
+            .client
+            .send_native_dtmf(absent_scope, "58#", 100, "info")
+            .await
+            .unwrap()
+            .state,
+        refused.state
+    );
+    observe(
+        json!({"algorithm":f.client.signing_algorithm,"method":"missing-receive","refused":refused,"sip_calls":phone.unique(),"info_packets":phone.info.lock().unwrap().len()}),
+    );
+    sip_native_duplex(phone, peers, payload, "moved-sip-after-named-refusal").await;
+    assert!(!phone.methods.lock().unwrap().contains(&Method::Bye));
 }
