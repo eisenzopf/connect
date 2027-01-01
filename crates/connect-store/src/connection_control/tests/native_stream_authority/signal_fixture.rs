@@ -1557,8 +1557,12 @@ impl Store {
     ) -> TaskSessionHost {
         // An ordinary open must save what it recovers, so it is refused while
         // the journal is full. Beside an offline repair, read without it.
-        let reader = Store::open(self.path(), self.limits().clone())
-            .or_else(|_| Store::open_administration(self.path(), self.limits().clone()));
+        let reader = match Store::open(self.path(), self.limits().clone()) {
+            Err(e) if e.code == "capacity-exceeded" => {
+                Store::open_administration(self.path(), self.limits().clone())
+            }
+            opened => opened,
+        };
         let reader = Arc::new(reader.unwrap());
         let weak = Arc::downgrade(&reader);
         let owners = Arc::new(HostedSessions(Mutex::new(seed)));
