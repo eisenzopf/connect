@@ -10,6 +10,8 @@ mod consult_moved_phone;
 mod moved_hang_up;
 #[path = "telephone_moved_identity.rs"]
 mod moved_identity;
+#[path = "telephone_moved_mute.rs"]
+mod moved_mute;
 #[path = "telephone_moved_recovery.rs"]
 mod moved_recovery;
 #[path = "telephone_two_receivers.rs"]
