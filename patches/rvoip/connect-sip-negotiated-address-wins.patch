@@ -1,0 +1,895 @@
+diff --git a/crates/media/media-core/src/relay/controller/mod.rs b/crates/media/media-core/src/relay/controller/mod.rs
+index d26c8da..bc22ccb 100644
+--- a/crates/media/media-core/src/relay/controller/mod.rs
++++ b/crates/media/media-core/src/relay/controller/mod.rs
+@@ -122,9 +122,15 @@ impl RtpPlayoutBuffer {
+         }
+     }
+ 
++    /// Whether `packet` belongs to another stream than the packets before it.
++    fn is_another_stream(&self, packet: &RtpPacket) -> bool {
++        self.active_ssrc
++            .is_some_and(|active| active != packet.header.ssrc)
++    }
++
+     fn push(&mut self, packet: RtpPacket, now: Instant) -> Vec<RtpPlayoutItem> {
+         let ssrc = packet.header.ssrc;
+-        if self.active_ssrc.is_some_and(|active| active != ssrc) {
++        if self.is_another_stream(&packet) {
+             // A re-INVITE can replace a temporary media relay with the final
+             // peer while keeping the dialog and payload type unchanged. RTP
+             // sequence and timestamp spaces belong to an SSRC, so retaining
+@@ -2844,6 +2850,12 @@ impl MediaSessionController {
+                                 }
+ 
+                                 let arrived_at = Instant::now();
++                                if rtp_playout.is_another_stream(&packet) {
++                                    // Another sender has taken over. What the
++                                    // former one left behind is not played in
++                                    // front of it.
++                                    decoded_playout = DecodedPlayoutQueue::new();
++                                }
+                                 let playout_items = rtp_playout.push(packet, arrived_at);
+                                 if enqueue_rtp_playout_items(
+                                     playout_items,
+diff --git a/crates/media/media-core/src/relay/controller/tests.rs b/crates/media/media-core/src/relay/controller/tests.rs
+index b3aedf5..1a09a40 100644
+--- a/crates/media/media-core/src/relay/controller/tests.rs
++++ b/crates/media/media-core/src/relay/controller/tests.rs
+@@ -165,6 +165,95 @@ mod tests {
+         assert!(closed.is_none());
+     }
+ 
++    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++    async fn sound_left_by_a_stale_sender_is_not_played_in_front_of_the_phone() {
++        let controller = MediaSessionController::new();
++        let dialog = DialogId::new("stale-sender-before-the-phone");
++        let phone = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
++        let stale = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
++        let config = MediaConfig {
++            local_addr: "127.0.0.1:0".parse().unwrap(),
++            remote_addr: Some(phone.local_addr().unwrap()),
++            preferred_codec: None,
++            parameters: HashMap::new(),
++        }
++        .with_negotiated_audio_codec("PCMU", 0, 8000, 1);
++        controller
++            .start_media(dialog.clone(), config)
++            .await
++            .unwrap();
++        let (decoded, mut frames) = tokio::sync::mpsc::channel(64);
++        controller
++            .set_audio_frame_callback(dialog.clone(), decoded)
++            .await
++            .unwrap();
++        let port = controller
++            .get_session_info(&dialog)
++            .await
++            .unwrap()
++            .rtp_port
++            .unwrap();
++        let destination = SocketAddr::from(([127, 0, 0, 1], port));
++        let packet = |ssrc, sequence: u16, timestamp: u32| {
++            RtpPacket::new_with_payload(
++                0,
++                sequence,
++                timestamp,
++                ssrc,
++                Bytes::from_static(&[0x99; 160]),
++            )
++            .serialize()
++            .unwrap()
++        };
++
++        // One packet of an earlier call is missing. The 400 ms behind it are
++        // held for a moment and then wait for their turn together.
++        for n in (0..24_u16).filter(|n| *n != 4) {
++            stale
++                .send_to(
++                    &packet(0x5a5a_0001, 9_000 + n, 1_000_000 + u32::from(n) * 160),
++                    destination,
++                )
++                .await
++                .unwrap();
++        }
++        while tokio::time::timeout(Duration::from_secs(2), frames.recv())
++            .await
++            .unwrap()
++            .unwrap()
++            .timestamp
++            < 1_000_000 + 5 * 160
++        {}
++        phone
++            .send_to(&packet(0x1234_0001, 1, 160), destination)
++            .await
++            .unwrap();
++        let mut before = 0;
++        while tokio::time::timeout(Duration::from_secs(2), frames.recv())
++            .await
++            .expect("the phone is heard")
++            .unwrap()
++            .timestamp
++            != 160
++        {
++            before += 1;
++        }
++        assert!(
++            before < 5,
++            "{before} frames of the earlier call came before the phone"
++        );
++        phone
++            .send_to(&packet(0x1234_0001, 2, 320), destination)
++            .await
++            .unwrap();
++        let next = tokio::time::timeout(Duration::from_secs(2), frames.recv())
++            .await
++            .unwrap()
++            .unwrap();
++        assert_eq!(next.timestamp, 320, "nothing of the earlier call remains");
++        controller.stop_media(&dialog).await.unwrap();
++    }
++
+     #[tokio::test]
+     async fn stale_dialog_cleanup_cannot_remove_rebound_session_mapping() {
+         let controller = MediaSessionController::new();
+diff --git a/crates/media/rtp-core/src/transport/symmetric.rs b/crates/media/rtp-core/src/transport/symmetric.rs
+index 08add19..7d87afa 100644
+--- a/crates/media/rtp-core/src/transport/symmetric.rs
++++ b/crates/media/rtp-core/src/transport/symmetric.rs
+@@ -1,9 +1,19 @@
+ //! Symmetric-RTP destination learning with bounded rebinding.
+ //!
+ //! A peer behind NAT may send RTP from a different socket than the address in
+-//! SDP.  The first valid RTP packet therefore latches the observed source.
+-//! Moving an established latch is deliberately stricter: the source must pass
+-//! a short same-SSRC/sequence probation and the number of moves is bounded.
++//! SDP, so the destination follows the observed source. Three rules decide
++//! whom the call listens to:
++//!
++//! * The exact address and port of the SDP win with their first packet,
++//!   whatever was learned before. A sender of an earlier call that is still
++//!   sending from the same machine cannot keep the peer out. Only a late
++//!   packet of the very stream that has moved to another port is no return.
++//! * Any other first source must pass a short probation with none of the
++//!   negotiated packets in between. A source that SRTP has authenticated has
++//!   already proven itself and is learned at once.
++//! * Moving an established latch is stricter still: the probation must
++//!   continue the SSRC and sequence, and the number of moves is bounded.
++//!
+ //! This does not replace SRTP authentication, but it prevents a single spoofed
+ //! UDP packet from redirecting an established plain-RTP call.
+ 
+@@ -122,9 +132,42 @@ pub(crate) enum SymmetricRtpDecision {
+     LatchInitial,
+     Probation,
+     Rebind,
++    /// The negotiated address itself spoke after another source was learned.
++    ReturnToNegotiated,
+     Reject,
+ }
+ 
++/// What the current route says about a source before the learner has one.
++#[derive(Clone, Copy, Debug, Default)]
++pub(crate) struct KnownSource {
++    /// The RTP address that signaling named. Learning never changes it.
++    pub(crate) negotiated: Option<SocketAddr>,
++    /// The source that this route already learned. It outlives a change of
++    /// keys, which starts the learner anew.
++    pub(crate) learned: Option<SocketAddr>,
++    /// SRTP has authenticated the packet.
++    pub(crate) authenticated: bool,
++}
++
++fn same_socket(left: SocketAddr, right: SocketAddr) -> bool {
++    left.port() == right.port() && left.ip().to_canonical() == right.ip().to_canonical()
++}
++
++impl KnownSource {
++    fn is_negotiated(&self, source: SocketAddr) -> bool {
++        self.negotiated
++            .is_some_and(|negotiated| same_socket(negotiated, source))
++    }
++
++    /// Whether the first packet of `source` is enough to learn it.
++    fn admits_at_once(&self, source: SocketAddr) -> bool {
++        self.authenticated
++            || self.negotiated.is_none()
++            || self.is_negotiated(source)
++            || self.learned == Some(source)
++    }
++}
++
+ #[derive(Clone, Copy, Debug)]
+ struct LatchedSource {
+     address: SocketAddr,
+@@ -165,8 +208,14 @@ impl SymmetricRtpLearner {
+         self.rebindings = 0;
+     }
+ 
++    /// Whether a source has been learned since the last reset.
++    pub(crate) fn has_source(&self) -> bool {
++        self.latched.is_some()
++    }
++
+     pub(crate) fn observe(
+         &mut self,
++        known: KnownSource,
+         source: SocketAddr,
+         ssrc: u32,
+         sequence: u16,
+@@ -177,11 +226,13 @@ impl SymmetricRtpLearner {
+         }
+ 
+         let Some(mut latched) = self.latched else {
+-            self.latched = Some(LatchedSource {
+-                address: source,
+-                ssrc,
+-                last_sequence: sequence,
+-            });
++            if !known.admits_at_once(source) {
++                match self.probe(source, ssrc, sequence, None, now) {
++                    SymmetricRtpDecision::Rebind => {}
++                    undecided => return undecided,
++                }
++            }
++            self.latch(source, ssrc, sequence);
+             return SymmetricRtpDecision::LatchInitial;
+         };
+ 
+@@ -196,6 +247,21 @@ impl SymmetricRtpLearner {
+             return SymmetricRtpDecision::Accept;
+         }
+ 
++        if known.is_negotiated(source) {
++            if ssrc == latched.ssrc
++                && latched.last_sequence.wrapping_sub(sequence) <= self.policy.max_sequence_jump
++            {
++                // The peer itself moved on to another port. What it had sent
++                // from the named one is only late, and must not use up its
++                // moves. A sender of another call has another SSRC.
++                return SymmetricRtpDecision::Reject;
++            }
++            // No allowance is spent: once the moves are used up, nothing can
++            // take the call away from the negotiated address again.
++            self.latch(source, ssrc, sequence);
++            return SymmetricRtpDecision::ReturnToNegotiated;
++        }
++
+         if self.rebindings >= self.policy.max_rebindings
+             || (!self.policy.allow_ip_change && source.ip() != latched.address.ip())
+             || ssrc != latched.ssrc
+@@ -204,64 +270,58 @@ impl SymmetricRtpLearner {
+             return SymmetricRtpDecision::Reject;
+         }
+ 
+-        let candidate = match self.candidate {
+-            Some(candidate)
+-                if candidate.address == source
+-                    && candidate.ssrc == ssrc
+-                    && now.duration_since(candidate.started_at) <= self.policy.rebind_window =>
+-            {
+-                candidate
+-            }
+-            _ => {
+-                let delta = sequence.wrapping_sub(latched.last_sequence);
+-                if delta == 0 || delta > self.policy.max_sequence_jump {
+-                    self.candidate = None;
+-                    return SymmetricRtpDecision::Reject;
+-                }
+-                let candidate = RebindCandidate {
+-                    address: source,
+-                    ssrc,
+-                    last_sequence: sequence,
+-                    packets: 1,
+-                    started_at: now,
+-                };
+-                if self.policy.probation_packets == 1 {
+-                    self.accept_candidate(candidate);
+-                    return SymmetricRtpDecision::Rebind;
+-                }
+-                self.candidate = Some(candidate);
+-                return SymmetricRtpDecision::Probation;
+-            }
+-        };
++        let decision = self.probe(source, ssrc, sequence, Some(latched.last_sequence), now);
++        if decision == SymmetricRtpDecision::Rebind {
++            self.latch(source, ssrc, sequence);
++            self.rebindings = self.rebindings.saturating_add(1);
++        }
++        decision
++    }
+ 
+-        let delta = sequence.wrapping_sub(candidate.last_sequence);
+-        if delta == 0 || delta > self.policy.max_sequence_jump {
+-            self.candidate = None;
++    /// Count one more packet of a source that is not learned yet. `Rebind`
++    /// means that it has passed its probation. `after` is the sequence number
++    /// that the first packet of the probation has to continue.
++    fn probe(
++        &mut self,
++        source: SocketAddr,
++        ssrc: u32,
++        sequence: u16,
++        after: Option<u16>,
++        now: Instant,
++    ) -> SymmetricRtpDecision {
++        let earlier = self.candidate.take().filter(|candidate| {
++            candidate.address == source
++                && candidate.ssrc == ssrc
++                && now.duration_since(candidate.started_at) <= self.policy.rebind_window
++        });
++        let previous = earlier.map(|candidate| candidate.last_sequence).or(after);
++        if previous.is_some_and(|previous| {
++            let delta = sequence.wrapping_sub(previous);
++            delta == 0 || delta > self.policy.max_sequence_jump
++        }) {
+             return SymmetricRtpDecision::Reject;
+         }
+-
+-        let candidate = RebindCandidate {
+-            last_sequence: sequence,
+-            packets: candidate.packets.saturating_add(1),
+-            ..candidate
+-        };
+-        if candidate.packets >= self.policy.probation_packets {
+-            self.accept_candidate(candidate);
+-            SymmetricRtpDecision::Rebind
+-        } else {
+-            self.candidate = Some(candidate);
+-            SymmetricRtpDecision::Probation
++        let packets = earlier.map_or(0, |candidate| candidate.packets) + 1;
++        if packets >= self.policy.probation_packets {
++            return SymmetricRtpDecision::Rebind;
+         }
++        self.candidate = Some(RebindCandidate {
++            address: source,
++            ssrc,
++            last_sequence: sequence,
++            packets,
++            started_at: earlier.map_or(now, |candidate| candidate.started_at),
++        });
++        SymmetricRtpDecision::Probation
+     }
+ 
+-    fn accept_candidate(&mut self, candidate: RebindCandidate) {
++    fn latch(&mut self, address: SocketAddr, ssrc: u32, last_sequence: u16) {
+         self.latched = Some(LatchedSource {
+-            address: candidate.address,
+-            ssrc: candidate.ssrc,
+-            last_sequence: candidate.last_sequence,
++            address,
++            ssrc,
++            last_sequence,
+         });
+         self.candidate = None;
+-        self.rebindings = self.rebindings.saturating_add(1);
+     }
+ }
+ 
+@@ -273,6 +333,13 @@ mod tests {
+         SocketAddr::from((ip, port))
+     }
+ 
++    fn named(address: SocketAddr) -> KnownSource {
++        KnownSource {
++            negotiated: Some(address),
++            ..KnownSource::default()
++        }
++    }
++
+     #[test]
+     fn rebind_requires_probation_and_preserves_same_ip_by_default() {
+         let now = Instant::now();
+@@ -281,23 +348,23 @@ mod tests {
+         let rebound = addr([192, 0, 2, 10], 30_000);
+ 
+         assert_eq!(
+-            learner.observe(original, 7, 100, now),
++            learner.observe(named(original), original, 7, 100, now),
+             SymmetricRtpDecision::LatchInitial
+         );
+         assert_eq!(
+-            learner.observe(rebound, 7, 101, now),
++            learner.observe(named(original), rebound, 7, 101, now),
+             SymmetricRtpDecision::Probation
+         );
+         assert_eq!(
+-            learner.observe(rebound, 7, 102, now),
++            learner.observe(named(original), rebound, 7, 102, now),
+             SymmetricRtpDecision::Probation
+         );
+         assert_eq!(
+-            learner.observe(rebound, 7, 103, now),
++            learner.observe(named(original), rebound, 7, 103, now),
+             SymmetricRtpDecision::Rebind
+         );
+         assert_eq!(
+-            learner.observe(rebound, 7, 104, now),
++            learner.observe(named(original), rebound, 7, 104, now),
+             SymmetricRtpDecision::Accept
+         );
+     }
+@@ -308,19 +375,31 @@ mod tests {
+         let mut learner = SymmetricRtpLearner::new(SymmetricRtpPolicy::default());
+         let original = addr([192, 0, 2, 10], 20_000);
+         assert_eq!(
+-            learner.observe(original, 7, 100, now),
++            learner.observe(named(original), original, 7, 100, now),
+             SymmetricRtpDecision::LatchInitial
+         );
+         assert_eq!(
+-            learner.observe(addr([198, 51, 100, 1], 20_001), 7, 101, now),
++            learner.observe(
++                named(original),
++                addr([198, 51, 100, 1], 20_001),
++                7,
++                101,
++                now
++            ),
+             SymmetricRtpDecision::Reject
+         );
+         assert_eq!(
+-            learner.observe(addr([192, 0, 2, 10], 20_001), 8, 101, now),
++            learner.observe(named(original), addr([192, 0, 2, 10], 20_001), 8, 101, now),
+             SymmetricRtpDecision::Reject
+         );
+         assert_eq!(
+-            learner.observe(addr([192, 0, 2, 10], 20_001), 7, 10_000, now),
++            learner.observe(
++                named(original),
++                addr([192, 0, 2, 10], 20_001),
++                7,
++                10_000,
++                now
++            ),
+             SymmetricRtpDecision::Reject
+         );
+     }
+@@ -331,18 +410,209 @@ mod tests {
+         let mut learner = SymmetricRtpLearner::new(SymmetricRtpPolicy::default());
+         let original = addr([192, 0, 2, 10], 20_000);
+         let candidate = addr([192, 0, 2, 10], 20_001);
+-        learner.observe(original, 7, 100, now);
++        learner.observe(named(original), original, 7, 100, now);
+         assert_eq!(
+-            learner.observe(candidate, 7, 101, now),
++            learner.observe(named(original), candidate, 7, 101, now),
+             SymmetricRtpDecision::Probation
+         );
+         assert_eq!(
+-            learner.observe(original, 7, 101, now),
++            learner.observe(named(original), original, 7, 101, now),
+             SymmetricRtpDecision::Accept
+         );
+         assert_eq!(
+-            learner.observe(candidate, 7, 102, now),
++            learner.observe(named(original), candidate, 7, 102, now),
+             SymmetricRtpDecision::Probation
+         );
+     }
++
++    use SymmetricRtpDecision::{
++        Accept, LatchInitial, Probation, Rebind, Reject, ReturnToNegotiated,
++    };
++
++    const PHONE: ([u8; 4], u16) = ([192, 0, 2, 10], 20_000);
++
++    fn phone() -> SocketAddr {
++        addr(PHONE.0, PHONE.1)
++    }
++
++    fn other(port: u16) -> SocketAddr {
++        addr(PHONE.0, port)
++    }
++
++    #[test]
++    fn the_negotiated_address_wins_at_once_over_a_source_that_came_first() {
++        let now = Instant::now();
++        let mut learner = SymmetricRtpLearner::new(SymmetricRtpPolicy::default());
++        let known = named(phone());
++        let stale = other(31_000);
++        for (sequence, expected) in [(500, Probation), (501, Probation), (502, LatchInitial)] {
++            assert_eq!(learner.observe(known, stale, 9, sequence, now), expected);
++        }
++        // Another SSRC and a sequence of its own.
++        assert_eq!(
++            learner.observe(known, phone(), 7, 60_000, now),
++            ReturnToNegotiated
++        );
++        for sequence in 503..520 {
++            assert_eq!(learner.observe(known, stale, 9, sequence, now), Reject);
++        }
++        assert_eq!(learner.observe(known, phone(), 7, 60_001, now), Accept);
++    }
++
++    #[test]
++    fn the_negotiated_address_wins_after_every_allowed_change_of_port() {
++        let now = Instant::now();
++        let mut learner = SymmetricRtpLearner::new(SymmetricRtpPolicy::default());
++        let known = named(phone());
++        let mut sequence = 100;
++        let mut next = || {
++            sequence += 1;
++            sequence
++        };
++        assert_eq!(
++            learner.observe(known, phone(), 7, next(), now),
++            LatchInitial
++        );
++        for port in [31_000, 32_000] {
++            for expected in [Probation, Probation, Rebind] {
++                assert_eq!(
++                    learner.observe(known, other(port), 7, next(), now),
++                    expected
++                );
++            }
++        }
++        assert_eq!(
++            learner.observe(known, phone(), 7, next(), now),
++            ReturnToNegotiated
++        );
++        // The moves are used up, and the return did not give any back.
++        for _ in 0..4 {
++            assert_eq!(
++                learner.observe(known, other(31_000), 7, next(), now),
++                Reject
++            );
++        }
++        assert_eq!(learner.observe(known, phone(), 7, next(), now), Accept);
++    }
++
++    #[test]
++    fn a_late_packet_of_a_phone_that_changed_its_port_does_not_take_the_call_back() {
++        let now = Instant::now();
++        let mut learner = SymmetricRtpLearner::new(SymmetricRtpPolicy::default());
++        let known = named(phone());
++        // The sequence number wraps during the first change.
++        let mut sequence = 65_533_u16;
++        assert_eq!(
++            learner.observe(known, phone(), 7, sequence, now),
++            LatchInitial
++        );
++        for port in [31_000, 32_000] {
++            let before_the_change = sequence;
++            for expected in [Probation, Probation, Rebind, Accept] {
++                sequence = sequence.wrapping_add(1);
++                assert_eq!(
++                    learner.observe(known, other(port), 7, sequence, now),
++                    expected
++                );
++            }
++            // Late from the named port, one of them twice.
++            for late in [before_the_change, before_the_change, sequence] {
++                assert_eq!(learner.observe(known, phone(), 7, late, now), Reject);
++            }
++        }
++        for _ in 0..20 {
++            sequence = sequence.wrapping_add(1);
++            assert_eq!(
++                learner.observe(known, other(32_000), 7, sequence, now),
++                Accept
++            );
++        }
++        // A later packet from the named port is a true return.
++        assert_eq!(
++            learner.observe(known, phone(), 7, sequence.wrapping_add(1), now),
++            ReturnToNegotiated
++        );
++    }
++
++    #[test]
++    fn a_first_source_on_another_port_needs_three_packets_in_a_row() {
++        let now = Instant::now();
++        let known = named(phone());
++        let fresh = || SymmetricRtpLearner::new(SymmetricRtpPolicy::default());
++
++        // Two senders in turn: neither is learned.
++        let mut learner = fresh();
++        for sequence in 0..10 {
++            for port in [31_000, 32_000] {
++                assert_eq!(
++                    learner.observe(known, other(port), 9, sequence, now),
++                    Probation
++                );
++            }
++        }
++        assert!(!learner.has_source());
++
++        // A packet of the negotiated address ends the probation for good.
++        let mut learner = fresh();
++        learner.observe(known, other(31_000), 9, 1, now);
++        learner.observe(known, other(31_000), 9, 2, now);
++        assert_eq!(learner.observe(known, phone(), 7, 1, now), LatchInitial);
++        assert_eq!(learner.observe(known, other(31_000), 9, 3, now), Reject);
++
++        // The packets must belong together and come within the window.
++        let mut learner = fresh();
++        learner.observe(known, other(31_000), 9, 1, now);
++        assert_eq!(learner.observe(known, other(31_000), 9, 1, now), Reject);
++        learner.observe(known, other(31_000), 9, 2, now);
++        learner.observe(known, other(31_000), 9, 3, now);
++        let late = now + SymmetricRtpPolicy::default().rebind_window + Duration::from_millis(1);
++        assert_eq!(learner.observe(known, other(31_000), 9, 4, late), Probation);
++
++        // The later rules hold for it: same SSRC, two more moves at most.
++        let mut learner = fresh();
++        for (sequence, expected) in [(1, Probation), (2, Probation), (3, LatchInitial)] {
++            assert_eq!(
++                learner.observe(known, other(31_000), 9, sequence, now),
++                expected
++            );
++        }
++        assert_eq!(learner.observe(known, other(32_000), 8, 4, now), Reject);
++        for (port, first) in [(32_000, 4), (33_000, 7)] {
++            for (step, expected) in [Probation, Probation, Rebind].into_iter().enumerate() {
++                assert_eq!(
++                    learner.observe(known, other(port), 9, first + step as u16, now),
++                    expected
++                );
++            }
++        }
++        assert_eq!(learner.observe(known, other(34_000), 9, 10, now), Reject);
++    }
++
++    #[test]
++    fn a_source_that_is_already_known_is_learned_with_its_first_packet() {
++        let now = Instant::now();
++        let cases = [
++            // Nothing was negotiated.
++            KnownSource::default(),
++            // SRTP has authenticated it.
++            KnownSource {
++                authenticated: true,
++                ..named(phone())
++            },
++            // The route learned it before its keys changed.
++            KnownSource {
++                learned: Some(other(31_000)),
++                ..named(phone())
++            },
++            // The same address, written for an IPv6 socket.
++            named("[::ffff:192.0.2.10]:31000".parse().unwrap()),
++        ];
++        for known in cases {
++            let mut learner = SymmetricRtpLearner::new(SymmetricRtpPolicy::default());
++            assert_eq!(
++                learner.observe(known, other(31_000), 9, 1, now),
++                LatchInitial
++            );
++        }
++    }
+ }
+diff --git a/crates/media/rtp-core/src/transport/udp.rs b/crates/media/rtp-core/src/transport/udp.rs
+index 8207886..2fa94da 100644
+--- a/crates/media/rtp-core/src/transport/udp.rs
++++ b/crates/media/rtp-core/src/transport/udp.rs
+@@ -223,7 +223,7 @@ fn log_malformed_rtp_packet(
+ }
+ 
+ use super::allocator::{GlobalPortAllocator, PairingStrategy, PortAllocator};
+-use super::symmetric::{SymmetricRtpDecision, SymmetricRtpLearner};
++use super::symmetric::{KnownSource, SymmetricRtpDecision, SymmetricRtpLearner};
+ use super::validation::PlatformSocketStrategy;
+ use super::{RtpTransport, RtpTransportConfig, SymmetricRtpDiagnostics, SymmetricRtpPolicy};
+ use crate::error::Error;
+@@ -772,7 +772,7 @@ impl UdpRtpTransport {
+                                         // Until a source is learned, a stricter
+                                         // policy takes media only from the
+                                         // negotiated machine.
+-                                        if !ingress.route.latched
++                                        if !symmetric_rtp.has_source()
+                                             && !symmetric_rtp_policy
+                                                 .admits_first_source(ingress.route.rtp, addr)
+                                         {
+@@ -783,6 +783,14 @@ impl UdpRtpTransport {
+                                         }
+                                         let before_learning = symmetric_rtp.clone();
+                                         let decision = symmetric_rtp.observe(
++                                            KnownSource {
++                                                negotiated: ingress.route.negotiated_rtp,
++                                                learned: ingress
++                                                    .route
++                                                    .rtp
++                                                    .filter(|_| ingress.route.latched),
++                                                authenticated: ingress.crypto.pair.recv.is_some(),
++                                            },
+                                             addr,
+                                             packet.header.ssrc,
+                                             packet.header.sequence_number,
+@@ -798,7 +806,8 @@ impl UdpRtpTransport {
+                                         match decision {
+                                             SymmetricRtpDecision::Accept => {}
+                                             SymmetricRtpDecision::LatchInitial
+-                                            | SymmetricRtpDecision::Rebind => {
++                                            | SymmetricRtpDecision::Rebind
++                                            | SymmetricRtpDecision::ReturnToNegotiated => {
+                                                 // One CAS includes the exact route AND cipher
+                                                 // publication captured before the crypto wait.
+                                                 if !ownership.learn(
+@@ -2036,7 +2045,9 @@ mod tests {
+ 
+         // The negotiated machine may send from another port, as behind a NAT
+         // that keeps the address.
+-        send_packet(&other_port, destination, 101, 0x1020_3040).await;
++        for seq in [101, 102, 103] {
++            send_packet(&other_port, destination, seq, 0x1020_3040).await;
++        }
+         tokio::time::timeout(Duration::from_secs(1), events.recv())
+             .await
+             .expect("RTP from the negotiated machine")
+@@ -2045,12 +2056,136 @@ mod tests {
+             transport.remote_rtp_addr().await,
+             Some(other_port.local_addr().unwrap())
+         );
+-        send_packet(&other_machine, destination, 102, 0x1020_3040).await;
++        send_packet(&other_machine, destination, 104, 0x1020_3040).await;
+         tokio::time::sleep(Duration::from_millis(80)).await;
+         assert!(silent(&mut events));
+         assert_eq!(transport.symmetric_rtp_diagnostics().rejected_packets, 3);
+     }
+ 
++    /// A transport that holds the media to the machine of `negotiated`, as a
++    /// SIP listener with a peer policy does.
++    async fn held_transport(name: &str, negotiated: SocketAddr) -> UdpRtpTransport {
++        let transport = UdpRtpTransport::new_with_symmetric_rtp_policy(
++            RtpTransportConfig {
++                local_rtp_addr: "127.0.0.1:0".parse().unwrap(),
++                local_rtcp_addr: None,
++                symmetric_rtp: true,
++                rtcp_mux: true,
++                session_id: Some(name.to_string()),
++                use_port_allocator: false,
++                buffer_config: Default::default(),
++            },
++            SymmetricRtpPolicy::default().held_to_the_negotiated_address(),
++        )
++        .await
++        .unwrap();
++        transport
++            .set_remote_media_peers(negotiated, negotiated, true)
++            .await
++            .unwrap();
++        transport
++    }
++
++    async fn send_rtp_from(socket: &UdpSocket, transport: &UdpRtpTransport, seq: u16, ssrc: u32) {
++        let packet = RtpPacket::new(
++            RtpHeader::new(0, seq, u32::from(seq) * 160, ssrc),
++            Bytes::from_static(b"audio"),
++        );
++        socket
++            .send_to(
++                &packet.serialize().unwrap(),
++                transport.local_rtp_addr().unwrap(),
++            )
++            .await
++            .unwrap();
++    }
++
++    async fn heard_from(events: &mut broadcast::Receiver<RtpEvent>) -> SocketAddr {
++        match tokio::time::timeout(Duration::from_secs(1), events.recv())
++            .await
++            .expect("a packet is heard")
++            .unwrap()
++        {
++            RtpEvent::MediaReceived { source, .. } => source,
++            other => panic!("expected media, got {other:?}"),
++        }
++    }
++
++    #[tokio::test]
++    async fn a_stale_sender_on_the_same_machine_cannot_keep_the_negotiated_phone_out() {
++        let phone = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++        let stale = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++        let (phone_addr, stale_addr) = (phone.local_addr().unwrap(), stale.local_addr().unwrap());
++        let transport = held_transport("stale-sender", phone_addr).await;
++        let mut events = transport.subscribe();
++
++        // The caller of an earlier call goes on sending to the port that the
++        // new call now has. Two of its packets decide nothing.
++        for seq in [9_000, 9_001] {
++            send_rtp_from(&stale, &transport, seq, 0x5A5A_0001).await;
++        }
++        tokio::time::sleep(Duration::from_millis(80)).await;
++        assert!(events.try_recv().is_err());
++        assert_eq!(transport.remote_rtp_addr().await, Some(phone_addr));
++
++        // While the phone is still silent, the third looks like a phone that
++        // sends from another port.
++        send_rtp_from(&stale, &transport, 9_002, 0x5A5A_0001).await;
++        assert_eq!(heard_from(&mut events).await, stale_addr);
++        assert_eq!(transport.remote_rtp_addr().await, Some(stale_addr));
++        let for_the_stale_sender = transport.ownership.snapshot();
++
++        // The phone is heard with its first packet and gets the sound back,
++        // on the RTCP side as well. What was sealed for the other is void.
++        send_rtp_from(&phone, &transport, 17, 0x1234_0001).await;
++        assert_eq!(heard_from(&mut events).await, phone_addr);
++        assert_eq!(transport.remote_rtp_addr().await, Some(phone_addr));
++        assert_eq!(transport.remote_rtcp_addr().await, Some(phone_addr));
++        assert!(transport
++            .ownership
++            .admit(&for_the_stale_sender, false, true)
++            .is_err());
++
++        // From then on only the phone is heard, also when it pauses.
++        for seq in 0..20 {
++            send_rtp_from(&stale, &transport, 9_003 + seq, 0x5A5A_0001).await;
++        }
++        tokio::time::sleep(Duration::from_millis(80)).await;
++        assert!(events.try_recv().is_err());
++        send_rtp_from(&phone, &transport, 18, 0x1234_0001).await;
++        assert_eq!(heard_from(&mut events).await, phone_addr);
++        assert_eq!(transport.remote_rtp_addr().await, Some(phone_addr));
++        transport.close().await.unwrap();
++    }
++
++    #[tokio::test]
++    async fn a_phone_that_sends_from_another_port_is_heard_after_its_probation() {
++        let named = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++        let phone = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++        let phone_addr = phone.local_addr().unwrap();
++        let transport = held_transport("phone-behind-a-router", named.local_addr().unwrap()).await;
++        let mut events = transport.subscribe();
++        for seq in 50..55 {
++            send_rtp_from(&phone, &transport, seq, 0x1234_0002).await;
++        }
++        for _ in 0..3 {
++            assert_eq!(heard_from(&mut events).await, phone_addr);
++        }
++        assert_eq!(transport.remote_rtp_addr().await, Some(phone_addr));
++        assert_eq!(transport.remote_rtcp_addr().await, Some(phone_addr));
++        assert_eq!(transport.symmetric_rtp_diagnostics().probation_packets, 2);
++
++        // A codec change keeps what was learned: no second probation.
++        transport
++            .republish_current_media_route_with_hook(|| {})
++            .await
++            .unwrap();
++        send_rtp_from(&phone, &transport, 55, 0x1234_0002).await;
++        assert_eq!(heard_from(&mut events).await, phone_addr);
++        assert_eq!(transport.symmetric_rtp_diagnostics().probation_packets, 2);
++        transport.close().await.unwrap();
++    }
++
+     #[tokio::test]
+     async fn close_aborts_both_rtp_and_separate_rtcp_receivers() {
+         let config = RtpTransportConfig {
+diff --git a/crates/media/rtp-core/src/transport/udp_ownership.rs b/crates/media/rtp-core/src/transport/udp_ownership.rs
+index 7c6ce4c..71940df 100644
+--- a/crates/media/rtp-core/src/transport/udp_ownership.rs
++++ b/crates/media/rtp-core/src/transport/udp_ownership.rs
+@@ -55,6 +55,9 @@ pub(super) struct RouteSnapshot {
+     send_epoch: Arc<()>,
+     control_epoch: Arc<()>,
+     pub(super) rtp: Option<SocketAddr>,
++    /// The RTP address that signaling named. Learning a source changes `rtp`
++    /// and never this.
++    pub(super) negotiated_rtp: Option<SocketAddr>,
+     pub(super) rtcp: Option<SocketAddr>,
+     pub(super) negotiated_rtcp: Option<NegotiatedRtcpRoute>,
+     pub(super) latched: bool,
+@@ -102,6 +105,7 @@ impl TransportPublication {
+                     send_epoch: Arc::new(()),
+                     control_epoch: Arc::new(()),
+                     rtp: None,
++                    negotiated_rtp: None,
+                     rtcp: None,
+                     negotiated_rtcp: None,
+                     latched: false,
+@@ -423,6 +427,7 @@ impl TransportPublication {
+                 send_epoch: Arc::new(()),
+                 control_epoch: Arc::new(()),
+                 rtp: Some(peer),
++                negotiated_rtp: Some(peer),
+                 latched: false,
+                 ..(*current.route).clone()
+             }),
+@@ -453,6 +458,7 @@ impl TransportPublication {
+             send_epoch: Arc::new(()),
+             control_epoch: Arc::new(()),
+             rtp: Some(rtp),
++            negotiated_rtp: Some(rtp),
+             rtcp: Some(rtcp),
+             negotiated_rtcp: Some(NegotiatedRtcpRoute {
+                 peer: rtcp,

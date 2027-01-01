@@ -4675,6 +4675,12 @@
       "path": "patches/rvoip/connect-carry-sound-to-a-moved-listener.patch",
       "sha256": "d9a6fa830b5bef3d6744c2de9423e5b2a5445eb951493e968e5eac506fff42a0",
       "source": "Keep sound that reached Core before a listener moved to another device and that no mixer tick had taken. It reaches the new device only if its private preparation already had the right to it, and only until the next change of its port, role or programme."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-negotiated-address-wins.patch",
+      "sha256": "102d084b0273fb97d43b4fb499c444a2df9d8744aefe05f0eec3c206e08abd7d",
+      "source": "The RTP address and port that signaling named win with their first packet, whatever source was learned before, so that a sender of an earlier call on the same machine cannot keep the phone out. Any other first source of an unprotected call is learned after three packets in a row, like a later change of port. A source that SRTP has authenticated is learned at once as before. Decoded sound of the former stream is dropped when another stream takes over."
     }
   ]
 }
