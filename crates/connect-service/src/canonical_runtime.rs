@@ -200,6 +200,7 @@ pub(crate) struct Runtime {
     pub(crate) capability_listeners:
         listeners::Listeners<crate::canonical_capability_delivery::Listener>,
     pub(crate) dtmf_listeners: listeners::Listeners<crate::canonical_native_dtmf::Listener>,
+    pub(crate) tone_deliveries: crate::canonical_native_dtmf::order::Deliveries,
     pub(crate) telephone: Mutex<Option<Arc<crate::telephone_replacement::TelephoneRuntime>>>,
     pub(crate) initial_telephone_host:
         std::sync::OnceLock<crate::back_reference::BackRef<crate::initial_telephone::Host>>,
@@ -579,6 +580,7 @@ impl Runtime {
             webtransport_native,
             capability_listeners: Default::default(),
             dtmf_listeners: Default::default(),
+            tone_deliveries: Default::default(),
             telephone: Mutex::new(None),
             initial_telephone_host: std::sync::OnceLock::new(),
             media: crate::canonical_media::Policy::new(store.clone(), limits.connections),

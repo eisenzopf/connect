@@ -100,6 +100,7 @@ impl Dialog {
                 session: Arc::downgrade(session).into(),
                 stop: runtime.stop.child_token(),
                 tone_start: runtime.stop.child_token(),
+                tone_order: Default::default(),
                 endpoint: root.endpoint.clone(),
                 issued: permit.generation,
                 active: OnceLock::new(),

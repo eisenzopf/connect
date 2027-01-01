@@ -3,6 +3,7 @@ use rvoip_core::staged_streams::MediaActivation;
 #[cfg(feature = "test-support")]
 pub(crate) mod gate;
 mod gateways;
+pub(crate) mod order;
 pub(crate) mod wait;
 use crate::{
     canonical_media::Connection,
@@ -41,6 +42,7 @@ pub(crate) struct Listener {
     pub(crate) entry: Arc<Connection>,
     pub(crate) id: String,
     pub(crate) physical: CancellationToken,
+    pub(crate) order: order::Order,
 }
 impl Drop for Listener {
     fn drop(&mut self) {
@@ -277,17 +279,23 @@ impl Runtime {
         if id.as_str() != entry.origin.runtime_connection_id() {
             return Err(Error::forbidden());
         }
+        let mut local = physical
+            .dtmf_listeners
+            .lock()
+            .map_err(|_| Error::storage())?;
+        // A renewed registration reaches the same recipient in Core.
+        let order = local
+            .get(id.as_str())
+            .map(|v| v.order.clone())
+            .unwrap_or_default();
         let listener = Arc::new(Listener {
             host: Arc::downgrade(self).into(),
             registration: registration.clone(),
             entry,
             id: format!("dtmfreg_{}", uuid::Uuid::new_v4().simple()),
             physical: physical.lifetime.clone(),
+            order,
         });
-        let mut local = physical
-            .dtmf_listeners
-            .lock()
-            .map_err(|_| Error::storage())?;
         local.retain(|_, v| v.registration.current() && !v.physical.is_cancelled());
         if local.len() >= 64 && !local.contains_key(id.as_str()) {
             return Err(Error::new(
@@ -589,6 +597,20 @@ impl Runtime {
                 return;
             }
         };
+        // Taken before the reply, so the sender's next tone comes after this one.
+        let places = batch
+            .targets()
+            .iter()
+            .map(|target| listeners[target.registration_id()].order.place())
+            .collect::<Vec<_>>();
+        let gateway_places = batch
+            .gateway_targets()
+            .iter()
+            .map(|target| {
+                let leg = gateway_legs.get(target.registration_id())?;
+                Some((leg.clone(), leg.tone_order().place()))
+            })
+            .collect::<Vec<_>>();
         let started = match batch.record() {
             Ok(r) => r,
             Err(e) => {
@@ -613,7 +635,7 @@ impl Runtime {
         // in one wave. Queued work still uses the original operation expiry.
         let mut deliveries = tokio::task::JoinSet::new();
         let mut recorded = true;
-        for (index, target) in batch.targets().iter().enumerate() {
+        for ((index, target), place) in batch.targets().iter().enumerate().zip(places) {
             if deliveries.len() == rvoip_core::orchestrator::dtmf_routing::MAX_ACTIVE_DTMF_SEQUENCES
             {
                 recorded &= matches!(deliveries.join_next().await, Some(Ok(true)));
@@ -629,14 +651,15 @@ impl Runtime {
                 batch.clone(),
                 index,
                 signal_expires_at,
+                place,
             ));
         }
-        for target in batch.gateway_targets() {
+        for (target, leg) in batch.gateway_targets().iter().zip(gateway_places) {
             if deliveries.len() == rvoip_core::orchestrator::dtmf_routing::MAX_ACTIVE_DTMF_SEQUENCES
             {
                 recorded &= matches!(deliveries.join_next().await, Some(Ok(true)));
             }
-            let Some(leg) = gateway_legs.get(target.registration_id()).cloned() else {
+            let Some((leg, place)) = leg else {
                 tracing::debug!("Original SIP DTMF registration is unavailable");
                 recorded = false;
                 continue;
@@ -648,6 +671,7 @@ impl Runtime {
                 observed.clone(),
                 target.clone(),
                 signal_expires_at,
+                place,
             ));
         }
         // An uncertain/failed recipient must never abandon another recipient's
@@ -675,6 +699,7 @@ impl Runtime {
         batch: Arc<NativeDtmfBatch>,
         index: usize,
         signal_expires_at: i64,
+        place: order::Place,
     ) -> bool {
         let store = &self.media.store;
         let target = &batch.targets()[index];
@@ -697,15 +722,26 @@ impl Runtime {
         if let Some(gate) = &gate {
             gate.stage_device(&policy.target);
         }
-        let route = self
-            .prepare_original_dtmf_route(
-                &observed,
-                ConnectionId::from_string(target.origin().runtime_connection_id()),
-                &policy.target.physical,
+        let turn = place
+            .begins(
+                &self.tone_deliveries,
+                [&self.stop, &policy.target.physical],
                 deadline,
-                || !policy.target.registration.current(),
             )
             .await;
+        let route = match &turn {
+            Ok(_) => {
+                self.prepare_original_dtmf_route(
+                    &observed,
+                    ConnectionId::from_string(target.origin().runtime_connection_id()),
+                    &policy.target.physical,
+                    deadline,
+                    || !policy.target.registration.current(),
+                )
+                .await
+            }
+            Err(error) => Err(*error),
+        };
         #[cfg(feature = "test-support")]
         let policy = {
             let mut policy = policy;
@@ -742,6 +778,8 @@ impl Runtime {
         // then wait until all actual writer leases have been destroyed.
         policy.flight.close();
         policy.flight.stopped().await;
+        // The recipient is free again. Recording the outcome may take longer.
+        drop(turn);
         let disposition = match result {
             Ok(()) => SubmissionDisposition::LocalSubmitted,
             Err(DtmfWriteError::OutcomeUnknown) => SubmissionDisposition::OutcomeUnknown,

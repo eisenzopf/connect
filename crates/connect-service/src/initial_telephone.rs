@@ -596,6 +596,7 @@ impl Runner {
             enrollment: Default::default(),
             admitted: OnceLock::new(),
             dtmf_registration: OnceLock::new(),
+            tone_order: Default::default(),
             #[cfg(feature = "test-support")]
             watcher_turns: Default::default(),
             #[cfg(feature = "test-support")]
