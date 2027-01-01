@@ -44,7 +44,9 @@ SIP account, and its `secret_ref` equals the configured `route_reference`. The
 configured credential belongs to that route owner, permits `sip_dial` and
 `stream.subscribe`, and covers the logical member and retained recipient. Without
 `stream.subscribe` the telephone may not hear the call, so the move is refused
-before any dial. These are current checks at each
+before any dial. The person who stays must have a role that may speak. Beside
+somebody who may only listen, a move to a telephone or back from one is answered
+501 `unsupported_feature` before any dial, and the call goes on as it was. These are current checks at each
 phase and physical write; successful server startup does not preauthorize calls.
 The initiating operator and both original native connections retain their own
 current permissions. Endpoint verification alone does not establish readiness.
