@@ -23,6 +23,12 @@ class Renewal(unittest.TestCase):
             for run in linux["runs"]:
                 suite, selector = run["suite"], run["selector"]
                 runs[suite, selector] = {**run, "source": collector["binding"](suite, selector, collector["RENEWED"])}
+        # No earlier capture has the tests of the write lock.
+        for suite, names in collector["ORDERED"].items():
+            for selector in names:
+                lines = {"ORCH-CONSULT/session.consult-durable": [9], "ORCH-CONSULT/consult.reserved": [10]}
+                runs[suite, selector] = {"suite": suite, "selector": selector, "sha256": "0" * 64, "decision_lines": lines,
+                                         "source": collector["binding"](suite, selector, collector["RENEWED"])}
         order = [(suite, selector) for suite, names in collector["RENEWED"].items() for selector in names]
         self.assertEqual(runs.keys(), set(order))
         files = {str(collector["TESTS"] / f"{suite}.rs") for suite in collector["RENEWED"]}
@@ -107,7 +113,7 @@ class Judging(unittest.TestCase):
             {"reason": "compiler-artifact", "executable": path, "profile": {"test": True},
              "target": {"name": suite, "kind": ["test"], "src_path": f"/x/{collector['TESTS']}/{suite}.rs"}}) + "\n"
             for suite, path in built.items()))
-        build = ["cargo", "test", "--locked", "-p", "connect-server", "--features", "test-support", "--no-run",
+        build = ["cargo", "test", "--locked", "-p", "connect-server", "--features", "test-support,fault-injection", "--no-run",
                  "--message-format=json"]
         for suite in built:
             build += ["--test", suite]
@@ -194,8 +200,18 @@ class Judging(unittest.TestCase):
         self.refused("Wrong exact test")
 
     def test_another_build_is_refused(self):
-        self.report["build"][6] = "test-support,fault-injection"
-        self.refused("Wrong cargo selection")
+        for features in ("test-support", "test-support,fault-injection,memory-diagnostics"):
+            self.report["build"][6] = features
+            self.refused("Wrong cargo selection")
+
+    def test_the_earlier_captures_keep_their_own_build(self):
+        command = collector["build_command"](collector["LINKED"])
+        self.assertEqual(command[6], "test-support")
+        report = {"case_set": "linked", "inputs": self.report["inputs"], "build": command}
+        checker["selection"](report, collector["LINKED"])
+        command[6] = "test-support,fault-injection"
+        with self.assertRaisesRegex(ValueError, "Wrong cargo selection"):
+            checker["selection"](report, collector["LINKED"])
 
     def test_another_executable_is_refused(self):
         self.report["runs"][3]["command"][0] = "/old/behaviour_consultation_answer-1"

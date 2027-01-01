@@ -238,7 +238,14 @@ OBSERVED = {"ORCH-CONSULT/cancel-preparing", "ORCH-CONSULT/consult.refused",
 
 PRODUCT = ("crates", "patches", "dependencies", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
            "orchestration/connect.yaml")
-RENEWED_CALLERS = CALLERS | ADDITIONAL_CALLERS | LINKED_CALLERS | SETTLED_CALLERS | REVOKED_CALLERS
+RENEWED_CALLERS = CALLERS | ADDITIONAL_CALLERS | LINKED_CALLERS | SETTLED_CALLERS | REVOKED_CALLERS | {
+    # Who holds the conversation, and for how long, while something is saved.
+    "crates/connect-durable/src/worker_commit.rs",
+    "crates/connect-service/src/session_runtime/membership_journal/host.rs",
+    "crates/connect-service/src/session_runtime/membership_journal/receipt.rs",
+    "crates/connect-store/src/session_admission.rs",
+    "crates/connect-store/src/transitions/admission.rs",
+}
 
 
 def require(ok, why):
@@ -412,11 +419,8 @@ def supplemental_rows(linux, pending, *, additional=False, linked=False, settled
 
 def selection(report, cases):
     """The exact build and the three inputs that a capture records."""
-    build = ["cargo", "test", "--locked", "-p", "connect-server", "--features", "test-support",
-             "--no-run", "--message-format=json"]
-    for suite in cases:
-        build.extend(["--test", suite])
-    require(report["build"] == build, "Wrong cargo selection")
+    require(report["build"] == COLLECTOR["build_command"](cases, report.get("case_set") == "renewed"),
+            "Wrong cargo selection")
     require(set(report["inputs"]) == {"Cargo.lock", "orchestration/connect.yaml",
                                       "docs/developer/connect-contract-master.html"}, "Wrong captured inputs")
 

@@ -345,6 +345,8 @@ def graph():
                 and 'Session.consultation' in {*v['from'],*v['assign']}}
     served,linux_rows=runpy.run_path(str(ROOT/'scripts/check-consultation-proof.py'))['bindings'](consulting)
     assert served.keys()<=consulting,'Server proof names a row that no consultation runs: '+str(served.keys()-consulting)
+    admission=runpy.run_path(str(ROOT/'scripts/check-consultation-admission.py'))
+    library=admission['library_only']()
     for row,number in zip(chart['transitions'],mapping['ruleLines'],strict=True):
         flow=mapping['ruleFlows'].get(row['id'], family[row['family'].removeprefix('ORCH-')])
         match=[key for verb,key in by_wire.items() if row['on']==verb or row['on'].startswith(verb+':')]
@@ -381,6 +383,15 @@ def graph():
                 'Boundary',f'U6-REQ-0168 permits full SDP in v0. Linux ARM64 at {commit} verified signaling host '
                 'acceptance with complete gathering configured and refusal of trickle ICE. The server does not '
                 'submit individual candidates. YAML-089 and COS-T07 dispatch remain unqualified. '+reason,refs)
+            continue
+        if row['id'] in admission['LIBRARY'].values() and library:
+            require(row['id'] not in served, 'Library rule observed on a server '+row['id'])
+            said=('The only server caller asks for a saved consultation, so the signed service uses YAML-181 then YAML-182. '
+                  if row['id']==admission['DIRECT'] else
+                  'The server orders this by the conversation\'s write lock. The rule is exercised in the library. ')
+            add(row['id'],'YAML v3',row['on'],'orchestration/connect.yaml:'+str(number),match or related(flows),flows,
+                'Boundary',f'Library only. {said}Linux aarch64 at {library[:9]} never observed this rule. '
+                'This does not qualify the rule on a server.')
             continue
         # Lease maintenance has no direct SDK verb. The membership family
         # is shared with participant operations, which never dispatch these events.

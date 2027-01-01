@@ -44,6 +44,8 @@ pub(crate) struct Host {
     ready: OnceCell<()>,
     #[cfg(feature = "test-support")]
     end_rows: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<(String, &'static str)>>,
+    #[cfg(feature = "fault-injection")]
+    saved_hold: Mutex<Option<SavedHold>>,
     #[cfg(test)]
     pub(super) silenced: std::sync::atomic::AtomicUsize,
     /// A test holds back the renewal, so that only a request can publish.
@@ -54,6 +56,13 @@ pub(crate) struct Host {
 /// The named fault point after an end's private attempt is committed.
 #[cfg(any(test, feature = "fault-injection"))]
 pub const END_AFTER_ISSUE: &str = "session.end/after-issue";
+
+#[cfg(feature = "fault-injection")]
+struct SavedHold {
+    operation: String,
+    saved: tokio::sync::oneshot::Sender<()>,
+    go: std::sync::mpsc::Receiver<()>,
+}
 
 /// What the Store loses if one change is saved but its roster never gets
 /// there, or if nobody can say whether it was saved. The roster is computed
@@ -67,6 +76,20 @@ pub(super) struct Loss {
 }
 
 impl Loss {
+    /// Runs on the journal's own thread, after COMMIT and before the live
+    /// Session hears of it. The database is free again at this point.
+    #[cfg(feature = "fault-injection")]
+    pub(super) fn hold_saved_for_test(&self, operation: &str) {
+        let held = {
+            let mut armed = self.host.saved_hold.lock().unwrap();
+            armed.take_if(|hold| hold.operation == operation)
+        };
+        if let Some(hold) = held {
+            let _ = hold.saved.send(());
+            let _ = hold.go.recv();
+        }
+    }
+
     pub(super) fn new(
         host: &Arc<Host>,
         session: &str,
@@ -1220,5 +1243,28 @@ impl crate::Service {
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
         writer.host.end_rows.set(sender).ok()?;
         Some(receiver)
+    }
+
+    /// Stop the journal's thread once, between the COMMIT of the Session
+    /// change `operation` and its publication to the live Session. The first
+    /// part resolves there. Sending on, or dropping, the second goes on.
+    #[cfg(feature = "fault-injection")]
+    pub fn hold_saved_change_for_test(
+        &self,
+        operation: &str,
+    ) -> Option<(
+        tokio::sync::oneshot::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    )> {
+        let runtime = self.canonical_runtime.get()?;
+        let writer = runtime.session_owner.get()?.membership.get()?;
+        let (saved, reached) = tokio::sync::oneshot::channel();
+        let (release, go) = std::sync::mpsc::channel();
+        *writer.host.saved_hold.lock().ok()? = Some(SavedHold {
+            operation: operation.into(),
+            saved,
+            go,
+        });
+        Some((reached, release))
     }
 }
