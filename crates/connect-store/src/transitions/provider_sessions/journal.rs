@@ -17,6 +17,8 @@ mod contacts;
 use crate::incoming_contacts::voice;
 pub(crate) mod incoming;
 mod reads;
+mod roles;
+pub use roles::ProviderRoleChange;
 pub(super) mod routes;
 use crate::protected_sdp::Vault;
 pub(crate) use reads::{counts, event, occupied, reserved};
@@ -158,7 +160,7 @@ struct Calls {
     asked: BTreeMap<String, std::time::Instant>,
 }
 #[derive(Default)]
-pub(crate) struct Index(RwLock<Calls>);
+pub(crate) struct Index(RwLock<Calls>, roles::Gate);
 
 pub(super) type HistoricalOrigin = (String, String, String, i64);
 
@@ -472,7 +474,7 @@ pub(crate) fn recover(c: &Connection, vault: &Vault) -> Result<Arc<Index>> {
         }
     }
     pending.finish()?;
-    Ok(Arc::new(Index(RwLock::new(rows))))
+    Ok(Arc::new(Index(RwLock::new(rows), Default::default())))
 }
 
 fn commit(
