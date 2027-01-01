@@ -1,5 +1,7 @@
 //! Bridge an immutable provider observation into the owning Session command.
-//! The same observation and expected topology are used across uncertainty.
+//! The same observation, operation ID and observed topology are used across
+//! uncertainty. Another person can join between the answer and its acceptance.
+//! Naming the issuer lets the Session owner accept this invitation then too.
 use super::*;
 
 impl Store {
@@ -17,15 +19,15 @@ impl Store {
         }
         let operation_id = format!("answer_{}", origin.record);
         let accepted = (|| {
-            let credential = {
+            let (credential, identity) = {
                 let c = self.connection()?;
                 let (endpoint, _, _) = origin.current(self, &c)?;
                 if endpoint.identity_id != s.target.identity_id {
                     return Err(Error::forbidden());
                 }
-                endpoint.credential_id
+                (endpoint.credential_id, endpoint.identity_id)
             };
-            self.run_routed_session_command(
+            self.run_routed_receipt(
                 &credential,
                 session_control::Request {
                     operation_id: operation_id.clone(),
@@ -37,6 +39,7 @@ impl Store {
                         capabilities: json!({"audio":[capture.codec]}),
                     },
                 },
+                Some(identity),
             )
         })();
         if let Err(error) = &accepted {

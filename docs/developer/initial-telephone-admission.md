@@ -70,6 +70,14 @@ Session and original membership epoch. Another actor's receipt cannot satisfy
 this binding. A failed acceptance rolls back that decision while retaining the
 answer; neither an answer nor a control receipt proves physical media readiness.
 
+The answer names the Session revision it saw. Several phones can answer one
+invitation at the same moment, and each acceptance raises that revision. The
+Session owner therefore accepts a later answer at the current revision, but only
+while the invitation it saw is still the pending one. It makes every other check
+again, so a cancelled, replaced or ended call and a withdrawn right are refused.
+Core admits an answered call at its current revision for the same reason, and
+still refuses it when that person's own place in the call changed.
+
 The host then obtains fresh own Endpoint and route authority, prepares the
 actual SIP controller with the canonical composite media policy, and commits the
 checked Core Participant and Connection. Core requires the controller's exact
