@@ -115,17 +115,27 @@ impl Session {
             }
         }
         // Somebody else's return ends or moves the reconnect grace, and the
-        // first sound makes the call active. Neither changes what the caller
-        // of a pending offer may do or whom that offer addresses. Its own
-        // credential, device and deadline are checked beside this grant.
+        // first sound makes the call active. An added medium and the codecs
+        // preferred from now on are for later offers. None of them changes
+        // what the caller of a pending offer may do or whom that offer
+        // addresses. Its own credential, device and deadline are checked
+        // beside this grant.
         if let Some(grant) = self.offers.get() {
-            let policy = |s: &Session| s.codec_policy.as_ref().map(|p| p.revision);
             let preserved = grant.current()
                 && next.is_some_and(|new| {
+                    let (a, b) = (&self.view.session, &new.view.session);
+                    let codecs = |s: &Session| s.codec_policy.as_ref().map(|p| p.revision);
+                    let policy = a.media != b.media
+                        || a.codec_preferences != b.codec_preferences
+                        || codecs(self) != codecs(new);
                     new.generation.current()
                         && self.counterpart == new.counterpart
-                        && policy(self) == policy(new)
-                        && self.same_access(new)
+                        // One such change is one step. A device move in the
+                        // same publication would be a second one.
+                        && (a.topology_revision..=a.topology_revision + u64::from(policy))
+                            .contains(&b.topology_revision)
+                        && a.media.iter().all(|medium| b.media.contains(medium))
+                        && self.same_people(new)
                         && new.offers.set(grant.clone()).is_ok()
                 });
             if !preserved {
@@ -177,7 +187,14 @@ impl Session {
             && self.same_audience(next)
     }
 
+    /// The same people with the same rights, and the same Session policy.
     fn same_audience(&self, next: &Session) -> bool {
+        self.view.session.media == next.view.session.media
+            && self.view.session.codec_preferences == next.view.session.codec_preferences
+            && self.same_people(next)
+    }
+
+    fn same_people(&self, next: &Session) -> bool {
         let a = &self.view.session;
         let b = &next.view.session;
         self.id == next.id
@@ -191,10 +208,8 @@ impl Session {
             && self.view.initiator_identity == next.view.initiator_identity
             && self.tenant == next.tenant
             && self.source == next.source
-            && a.media == b.media
             && a.intent == b.intent
             && a.capabilities_offer == b.capabilities_offer
-            && a.codec_preferences == b.codec_preferences
             && a.ended_reason == b.ended_reason
             && a.created_at == b.created_at
             && a.is_main == b.is_main

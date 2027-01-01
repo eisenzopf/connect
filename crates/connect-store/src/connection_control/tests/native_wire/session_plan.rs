@@ -133,18 +133,26 @@ fn a_public_offer_outlives_only_a_publication_that_changes_nobodys_access() {
         .position(|m| m.member.participant_id == pid)
         .unwrap();
     let other = usize::from(own == 0);
-    let unchanged: [(&str, Change); 3] = [
+    let unchanged: [(&str, Change); 5] = [
         ("nothing", |_, _| {}),
         ("grace", |r, _| {
             r.reconnect_deadline = Some(crate::now() * 1000 + 30_000)
         }),
         ("active", |r, _| r.session.state = "active".into()),
+        ("added medium", |r, _| {
+            r.session.media.push("data".into());
+            r.session.topology_revision += 1;
+        }),
+        ("preferred codec", |r, _| {
+            r.session.codec_preferences = vec!["g.711-a".into()];
+            r.session.topology_revision += 1;
+        }),
     ];
     for (name, change) in unchanged {
         assert!(run(change, own), "{name}");
     }
     // Each of them comes together with a new deadline, as after a restart.
-    let changed: [(&str, Change); 8] = [
+    let changed: [(&str, Change); 11] = [
         ("role", |r, m| r.members[m].role = "observer".into()),
         ("right to manage", |r, m| {
             r.members[m].member.role = "observer".into()
@@ -156,7 +164,22 @@ fn a_public_offer_outlives_only_a_publication_that_changes_nobodys_access() {
         }),
         ("topology", |r, _| r.session.topology_revision += 1),
         ("conversation", |r, _| r.conversation_revision += 1),
-        ("media", |r, _| r.session.media.push("data".into())),
+        ("replaced medium", |r, _| {
+            r.session.media = vec!["data".into()];
+            r.session.topology_revision += 1;
+        }),
+        ("device move beside an added medium", |r, _| {
+            r.session.media.push("data".into());
+            r.session.topology_revision += 2;
+        }),
+        ("device move beside a preferred codec", |r, _| {
+            r.session.codec_preferences = vec!["g.711-a".into()];
+            r.session.topology_revision += 2;
+        }),
+        ("role beside an added medium", |r, m| {
+            r.session.media.push("data".into());
+            r.members[m].role = "observer".into();
+        }),
     ];
     for (name, change) in changed {
         for member in [own, other] {
