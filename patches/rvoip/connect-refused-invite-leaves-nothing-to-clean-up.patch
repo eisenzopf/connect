@@ -1,0 +1,254 @@
+diff --git a/crates/sip/rvoip-sip/src/adapter/invite_writes.rs b/crates/sip/rvoip-sip/src/adapter/invite_writes.rs
+new file mode 100644
+index 00000000..3e140a5a
+--- /dev/null
++++ b/crates/sip/rvoip-sip/src/adapter/invite_writes.rs
+@@ -0,0 +1,182 @@
++//! Whether any INVITE of one outbound route could have reached the network.
++use rvoip_sip_dialog::transaction::egress::{
++    ClientRequestWriteAuthority, ClientRequestWriteFuture, ClientRequestWriteScope,
++};
++use std::sync::{
++    atomic::{AtomicBool, Ordering},
++    Arc,
++};
++
++/// Passes every write on to the application's own policy and notes what came
++/// of it. It decides nothing itself.
++pub(super) struct InviteWrites {
++    policy: Arc<dyn ClientRequestWriteAuthority>,
++    attempted: AtomicBool,
++    refused: AtomicBool,
++}
++
++impl InviteWrites {
++    pub(super) fn new(policy: Arc<dyn ClientRequestWriteAuthority>) -> Arc<Self> {
++        Arc::new(Self {
++            policy,
++            attempted: AtomicBool::new(false),
++            refused: AtomicBool::new(false),
++        })
++    }
++
++    /// The policy finished with a refusal and no write was ever begun. A
++    /// policy that was only interrupted proves nothing.
++    pub(super) fn nothing_was_sent(&self) -> bool {
++        self.refused.load(Ordering::Acquire) && !self.attempted.load(Ordering::Acquire)
++    }
++}
++
++#[async_trait::async_trait]
++impl ClientRequestWriteAuthority for InviteWrites {
++    fn dialog_peers(&self) -> Option<rvoip_sip_dialog::DialogPeerPolicy> {
++        self.policy.dialog_peers()
++    }
++
++    async fn write(
++        &self,
++        scope: &ClientRequestWriteScope<'_>,
++        io: ClientRequestWriteFuture<'_>,
++    ) -> rvoip_sip_transport::Result<rvoip_sip_transport::TransportRoute> {
++        let result = self
++            .policy
++            .write(
++                scope,
++                Box::pin(async {
++                    self.attempted.store(true, Ordering::Release);
++                    io.await
++                }),
++            )
++            .await;
++        if result.is_err() {
++            self.refused.store(true, Ordering::Release);
++        }
++        result
++    }
++
++    fn initial_invite_expires(&self) -> Option<u32> {
++        self.policy.initial_invite_expires()
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::super::*;
++    use super::*;
++    use std::net::SocketAddr;
++
++    /// What a policy does with the INVITE before it answers with an error.
++    enum Policy {
++        Refuse,
++        LoseReceipt,
++    }
++
++    #[async_trait::async_trait]
++    impl ClientRequestWriteAuthority for Policy {
++        async fn write(
++            &self,
++            _: &ClientRequestWriteScope<'_>,
++            io: ClientRequestWriteFuture<'_>,
++        ) -> rvoip_sip_transport::Result<rvoip_sip_transport::TransportRoute> {
++            if matches!(self, Self::LoseReceipt) {
++                io.await?;
++            }
++            Err(rvoip_sip_transport::Error::InvalidState(
++                "fixture policy".into(),
++            ))
++        }
++    }
++
++    struct Outcome {
++        /// What the cleanup reported.
++        cleaned: Option<bool>,
++        /// What the route says of the network.
++        wire: SipOutboundWireState,
++        /// What the phone got.
++        packets: usize,
++        /// Whether a stop right afterwards found nothing left.
++        stopped: bool,
++        /// What the notes alone say.
++        nothing_was_sent: bool,
++    }
++
++    /// Activate one call under `policy`.
++    async fn cleanup_after(name: &str, policy: Policy) -> Outcome {
++        // The adapter keeps its own notes. These see exactly the same writes.
++        let notes = InviteWrites::new(Arc::new(policy));
++        let phone = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
++        let target: SocketAddr = phone.local_addr().unwrap();
++        let coordinator = UnifiedCoordinator::new(ApiConfig::local(name, 0))
++            .await
++            .unwrap();
++        let adapter = SipAdapter::new(Arc::clone(&coordinator)).await.unwrap();
++        let request = OriginateRequest::new(
++            CoreSessionId::new(),
++            ParticipantId::new(),
++            format!("sip:target@{target}"),
++            Direction::Outbound,
++            CapabilityDescriptor::default(),
++        )
++        .with_transport(Transport::Sip)
++        .with_context(SipOriginateContext::new().with_request_write_authority(notes.clone()));
++        let prepared = ConnectionAdapter::originate(adapter.as_ref(), request)
++            .await
++            .unwrap();
++        // Keep the route itself: a stop can begin before cleanup lets go of it.
++        let route = adapter
++            .outbound_routes
++            .get(&prepared.connection.id)
++            .map(|entry| Arc::clone(entry.value()))
++            .unwrap();
++        ConnectionAdapter::activate_outbound(adapter.as_ref(), prepared.connection.id)
++            .await
++            .unwrap_err();
++        let mut cleanup = route.cleanup.subscribe();
++        let cleaned =
++            *tokio::time::timeout(Duration::from_secs(20), cleanup.wait_for(Option::is_some))
++                .await
++                .unwrap()
++                .unwrap();
++        let mut packets = 0;
++        let mut packet = [0u8; 4_096];
++        while phone.try_recv_from(&mut packet).is_ok() {
++            packets += 1;
++        }
++        drop(adapter);
++        let stopped = coordinator
++            .shutdown_gracefully(Some(Duration::from_secs(1)))
++            .await
++            .is_ok();
++        Outcome {
++            cleaned,
++            wire: route.cleanup_snapshot().0,
++            packets,
++            stopped,
++            nothing_was_sent: notes.nothing_was_sent(),
++        }
++    }
++
++    #[tokio::test]
++    async fn an_invite_refused_before_its_first_write_leaves_nothing_to_clean_up() {
++        let call = cleanup_after("invite-refused", Policy::Refuse).await;
++        assert_eq!(call.packets, 0);
++        assert!(call.nothing_was_sent);
++        assert_eq!(call.wire, SipOutboundWireState::NotStarted);
++        assert_eq!(call.cleaned, Some(true));
++        assert!(call.stopped);
++    }
++
++    /// This phone never answers, and a late answer must still be hung up, so
++    /// the INVITE may outlive a stop of one second.
++    #[tokio::test]
++    async fn an_invite_whose_receipt_was_lost_is_never_called_unsent() {
++        let call = cleanup_after("invite-receipt-lost", Policy::LoseReceipt).await;
++        assert!(call.packets > 0);
++        assert!(!call.nothing_was_sent);
++        assert_eq!(call.wire, SipOutboundWireState::Possible);
++    }
++}
+diff --git a/crates/sip/rvoip-sip/src/adapter.rs b/crates/sip/rvoip-sip/src/adapter.rs
+index 4bf97b2..6f24709 100644
+--- a/crates/sip/rvoip-sip/src/adapter.rs
++++ b/crates/sip/rvoip-sip/src/adapter.rs
+@@ -49,6 +49,7 @@ use tokio::sync::{mpsc, watch, Mutex as AsyncMutex};
+ use tracing::{debug, warn};
+ 
+ mod initial_participant;
++mod invite_writes;
+ pub use initial_participant::{
+     SipInitialAnswer, SipInitialAnswerHold, SipInitialCallObservation, SipInitialParticipantContext,
+ };
+@@ -474,6 +475,16 @@ impl SipOutboundRoute {
+         Ok(())
+     }
+ 
++    fn mark_nothing_sent(&self) {
++        let mut state = self
++            .state
++            .lock()
++            .unwrap_or_else(|poisoned| poisoned.into_inner());
++        if state.wire == SipOutboundWireState::Possible {
++            state.wire = SipOutboundWireState::NotStarted;
++        }
++    }
++
+     fn mark_wire_sent(&self) {
+         self.state
+             .lock()
+@@ -3880,8 +3891,12 @@ async fn activate_outbound_route(
+     let mut builder = coordinator
+         .invite(Some(from), route.target.clone())
+         .with_reserved_session_id(route.session_id.clone());
+-    if let Some(authority) = route.context.request_write_authority() {
+-        builder = builder.with_request_write_authority(authority);
++    let writes = route
++        .context
++        .request_write_authority()
++        .map(invite_writes::InviteWrites::new);
++    if let Some(writes) = &writes {
++        builder = builder.with_request_write_authority(writes.clone());
+     }
+     if let Some(auth) = route.context.auth() {
+         builder = builder.with_auth(auth.clone());
+@@ -3952,9 +3967,18 @@ async fn activate_outbound_route(
+         result = tokio::time::timeout(SIP_RETAINED_TASK_TIMEOUT, &mut send) => {
+             match result {
+                 Ok(Ok(session_id)) => session_id,
+-                Ok(Err(_)) | Err(_) => {
+-                    if let Some(adapter) = weak_adapter.upgrade() {
+-                        adapter.promote_outbound_route_if_admitted(&route);
++                failed @ (Ok(Err(_)) | Err(_)) => {
++                    let admitted = weak_adapter
++                        .upgrade()
++                        .and_then(|adapter| adapter.promote_outbound_route_if_admitted(&route));
++                    // `send` ended by itself and released its session, and its
++                    // policy refused the INVITE before the first write: there
++                    // is no call to cancel, so cleanup owes the network nothing.
++                    if failed.is_ok()
++                        && admitted.is_none()
++                        && writes.is_some_and(|writes| writes.nothing_was_sent())
++                    {
++                        route.mark_nothing_sent();
+                     }
+                     return Err(SipActivationFailure::InviteFailed);
+                 }
