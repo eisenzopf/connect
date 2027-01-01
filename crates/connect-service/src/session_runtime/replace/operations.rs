@@ -256,7 +256,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
     /// The writer cannot wait on a Session shard, a settlement ticket or
     /// the replacement index. A released slot or missing receipt no longer
     /// witnesses a live cancellation, even if an ordinary status read can
-    /// still explain the pending settlement.
+    /// still explain the pending settlement. `None` when a lock was in use.
     pub(super) fn still_observed(
         &self,
         slot: SlotRef,
@@ -265,14 +265,16 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         revision: u64,
         expected: OperationState,
         pending: bool,
-    ) -> bool {
+    ) -> Option<bool> {
         self.owner
             .runtime
             .try_check_receipt(slot, original, |receipt| {
-                let Ok(live) = self.carriers.live.try_lock() else {
-                    return false;
+                let live = match self.carriers.live.try_lock() {
+                    Ok(live) => live,
+                    Err(std::sync::TryLockError::WouldBlock) => return None,
+                    Err(std::sync::TryLockError::Poisoned(_)) => return Some(false),
                 };
-                live.get(original).is_some_and(|entry| {
+                Some(live.get(original).is_some_and(|entry| {
                     entry.slot == slot
                         && entry.accept_refused.is_none()
                         && entry.finished.is_none()
@@ -282,7 +284,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                         })
                         && entry.cancel_requested == pending
                         && Self::progress_state(entry, Some(receipt), false) == expected
-                })
+                }))
             })
     }
 

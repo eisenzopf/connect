@@ -414,19 +414,45 @@ async fn busy_cancel_rolls_back_then_retries_once_and_denies_crossed_replay() {
         .unwrap()
         .value
         .is_none());
+    // No lock was in use and the move took no step: nothing to wait for, so
+    // there is no second try.
+    let views = AtomicUsize::new(0);
+    let gone = || {
+        views.fetch_add(1, Ordering::Relaxed);
+        let signal = Signal::watching(|| Some(false), || panic!("nothing was decided"));
+        Ok((target.clone(), signal))
+    };
+    let err = replacer
+        .decide_current(&caller, &claim, || Ok(current.clone()), gone)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "authority-busy");
+    assert_eq!(views.load(Ordering::Relaxed), 2);
+    assert_eq!(checks.load(Ordering::Relaxed), 2);
+    // The target's lock is in use when the writer checks the first view. The
+    // same request is tried again on a fresh view, and that one holds.
     let published = Arc::new(AtomicUsize::new(0));
-    let count = published.clone();
-    let fresh = Signal::new(
-        || true,
-        move || {
-            count.fetch_add(1, Ordering::Relaxed);
-        },
-    );
+    let views = AtomicUsize::new(0);
+    let observe = || {
+        let signal = if views.fetch_add(1, Ordering::Relaxed) == 0 {
+            Signal::watching(|| None, || panic!("a rolled back request cannot signal"))
+        } else {
+            let count = published.clone();
+            Signal::new(
+                || true,
+                move || {
+                    count.fetch_add(1, Ordering::Relaxed);
+                },
+            )
+        };
+        Ok((target.clone(), signal))
+    };
     let reply = replacer
-        .decide(&caller, &claim, target.clone(), current.clone(), fresh)
+        .decide_current(&caller, &claim, || Ok(current.clone()), observe)
         .await
         .unwrap();
-    assert_eq!(checks.load(Ordering::Relaxed), 2);
+    assert_eq!(views.load(Ordering::Relaxed), 2);
+    assert_eq!(checks.load(Ordering::Relaxed), 4);
     assert_eq!(published.load(Ordering::Relaxed), 1);
     let record = &saved.target_record;
     assert_eq!(
@@ -468,7 +494,7 @@ async fn busy_cancel_rolls_back_then_retries_once_and_denies_crossed_replay() {
             .unwrap(),
         reply
     );
-    assert_eq!(checks.load(Ordering::Relaxed), 2);
+    assert_eq!(checks.load(Ordering::Relaxed), 4);
     assert_eq!(published.load(Ordering::Relaxed), 1);
     assert!(
         owner
