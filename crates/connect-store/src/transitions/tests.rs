@@ -2095,11 +2095,8 @@ fn full_journal_keeps_no_worker() {
     );
     let admin = Store::open_administration(f.store.path(), Limits::default()).unwrap();
     f.store = Arc::new(admin); // The simulated runtime is stopped before offline repair.
-    let room = Limits {
-        journal_events: limits.journal_events + 1,
-        ..limits
-    };
-    let repair = Store::open_for_recovery(&f.dir.path().join("state.sqlite3"), room).unwrap();
+                               // The same full limit: the repair uses the room kept for the end.
+    let repair = Store::open_for_recovery(&f.dir.path().join("state.sqlite3"), limits).unwrap();
     let _host = repair.session_host_for_test(); // Journal readers come from the Session owner.
     repair.load_runtime_memberships().unwrap();
     authority_tests::publish_prior_roster(&repair, &f.ids, &f.ids, &f.cid, &f.sid, 1);

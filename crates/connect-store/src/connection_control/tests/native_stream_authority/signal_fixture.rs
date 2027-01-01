@@ -1555,7 +1555,11 @@ impl Store {
         &self,
         seed: std::collections::HashMap<String, Owner>,
     ) -> TaskSessionHost {
-        let reader = Arc::new(Store::open(self.path(), self.limits().clone()).unwrap());
+        // An ordinary open must save what it recovers, so it is refused while
+        // the journal is full. Beside an offline repair, read without it.
+        let reader = Store::open(self.path(), self.limits().clone())
+            .or_else(|_| Store::open_administration(self.path(), self.limits().clone()));
+        let reader = Arc::new(reader.unwrap());
         let weak = Arc::downgrade(&reader);
         let owners = Arc::new(HostedSessions(Mutex::new(seed)));
         let host = TaskSessionHost {

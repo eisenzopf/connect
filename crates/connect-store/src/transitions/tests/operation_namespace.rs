@@ -68,6 +68,10 @@ fn handoff(f: &Fixture, id: &str) -> TransitionRequest {
     req
 }
 
+/// An end is accepted only by the writer that serves the Session's membership
+/// journal, because it must keep room for the notices of the end. This writer
+/// serves the Store alone. So an end can only show here that a taken name is
+/// refused, and the operation that takes the name is an update of a connection.
 async fn reserve(
     f: &Fixture,
     writer: &d::Durable,

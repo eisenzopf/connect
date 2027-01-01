@@ -216,6 +216,7 @@ connect-service--gate6_peer_credentials	guest
 connect-service--gate6_store_peer_authority	guest
 connect-service--lib	guest
 connect-service--provider_chat_context	guest
+connect-service--session_commands	guest
 connect-service--task_authority	guest
 connect-service--video_binding	guest
 connect-session-runtime--connection_controls	cloud
