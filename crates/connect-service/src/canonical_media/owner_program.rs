@@ -453,19 +453,13 @@ impl Program {
     }
 
     fn unmapped_native_video(&self, scope: &MediaScope<'_>, transport: Transport) -> bool {
-        let Some(send) = self.send.get() else {
-            return false;
-        };
+        let send = self.send.get();
         if !matches!(transport, Transport::Quic | Transport::WebTransport)
             || self.epoch.video.is_some()
-            || send.video.is_some()
+            || send.is_some_and(|send| send.video.is_some())
             || self.sip.is_some()
-            || self.incoming.is_empty()
-            || self.outgoing.is_empty()
-            || self.epoch.audio.granted.get().is_none()
-            || send.audio.granted.get().is_none()
-            || !self.still_decides_or_ended(&self.epoch.audio)
-            || !self.still_decides_or_ended(&send.audio)
+            || !self.leaves_cameras(&self.incoming, Some(&*self.epoch.audio))
+            || !self.leaves_cameras(&self.outgoing, send.map(|send| &*send.audio))
             || self.epoch.audio.private.is_some()
             || !matches!(
                 &self.epoch.audio.successor,
@@ -516,6 +510,17 @@ impl Program {
     /// voice beside it is current, or once a changed role ended that voice.
     fn still_decides_or_ended(&self, voice: &Direction) -> bool {
         voice.current() || (voice.ended() && self.saved_public_move())
+    }
+
+    /// Somebody who only listened at the switch gave it no voice. Once the move
+    /// is saved, their camera follows the live selection like any other.
+    fn leaves_cameras<T>(&self, selected: &[T], voice: Option<&Direction>) -> bool {
+        if selected.is_empty() {
+            return self.saved_public_move();
+        }
+        voice.is_some_and(|voice| {
+            voice.granted.get().is_some() && self.still_decides_or_ended(voice)
+        })
     }
 
     /// The switch has nothing left of this medium for this purpose. A changed

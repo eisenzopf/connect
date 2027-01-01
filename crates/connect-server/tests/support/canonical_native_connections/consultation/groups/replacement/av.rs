@@ -253,8 +253,9 @@ pub(super) async fn each_listens_for_a_while(
     }
 }
 
-/// The person who stayed moves as well, with the voice alone. Then both switch
-/// their cameras on and select each other.
+/// The person who stayed moves as well, with the voice alone, perhaps as
+/// somebody who may only listen. Then both may speak, switch their cameras on
+/// and select each other.
 #[cfg(feature = "test-support")]
 pub(super) async fn the_other_moves_too(
     f: &Fixture,
@@ -262,6 +263,7 @@ pub(super) async fn the_other_moves_too(
     cid: &str,
     candidate: &str,
     camera: u16,
+    listens: bool,
 ) {
     let mut scope = Scope::collaboration(vec!["*".into()]);
     scope.operations.push("connection.replace".into());
@@ -275,9 +277,20 @@ pub(super) async fn the_other_moves_too(
     config.credential = key.token.clone();
     let mut controller = CanonicalHttpClient::open(config).await.unwrap();
     let beside = (candidate, Some("second-camera"));
+    let person = peers[0].participant.clone();
+    if listens {
+        let change = ("observer", "both-moved-listens-first");
+        change_role(f, &mut peers[2].client, cid, &person, change).await;
+    }
     let (second, second_camera) =
         rejoin::moves_beside(f, cid, peers, (0, 293), beside, &mut controller, &key.id).await;
     let second_id = peers[second].id.clone();
+    if listens {
+        rejoin::listens_only(peers, second, 2, "both-moved-listens").await;
+        // Nobody may choose a person who may only listen.
+        let change = ("agent", "both-moved-speaks-again");
+        change_role(f, &mut peers[2].client, cid, &person, change).await;
+    }
     let mut pictures = [0; 2];
     for (at, (peer, connection, sources, own)) in [
         (
@@ -320,6 +333,9 @@ pub(super) async fn the_other_moves_too(
         .await;
     }
     let cameras = [camera, second_camera.unwrap()];
+    if listens {
+        rejoin::both_ways(peers, second, 2, "both-moved-speaks").await;
+    }
     let mut first = 100;
     // Both may speak, then each in turn may only listen for a while.
     for (sender, role) in [
@@ -369,7 +385,29 @@ async fn production_replacement_cameras_show_between_two_moved_devices() {
         Some((false, false, false)),
         false,
         true,
-        ActivationAudit::BothMove,
+        ActivationAudit::BothMove(false),
+    )
+    .await;
+}
+
+/// The second person may only listen while moving, so the move gets no voice
+/// from that person. Later both may speak and switch their cameras on, and both
+/// are seen.
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn production_replacement_cameras_show_after_a_move_as_a_listener() {
+    exercise_replacement_with_av_control(
+        true,
+        true,
+        false,
+        true,
+        false,
+        None,
+        false,
+        Some((false, false, false)),
+        false,
+        true,
+        ActivationAudit::BothMove(true),
     )
     .await;
 }
