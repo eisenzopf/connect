@@ -12,8 +12,18 @@ use connect_client::{
 use std::{path::PathBuf, process::Stdio};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout};
+#[path = "sdk_http_python/availability.rs"]
+mod availability;
+#[path = "sdk_http_python/contacts.rs"]
+mod contacts;
+#[path = "sdk_http_python/context.rs"]
+mod context;
 #[path = "sdk_http_python/files.rs"]
 mod files;
+#[path = "sdk_http_python/inbox.rs"]
+mod inbox;
+#[path = "sdk_http_python/tasks.rs"]
+mod tasks;
 
 const IGNORED: &str = "CONNECT_GATE6_PYTHON_APPLICATION";
 
@@ -302,6 +312,15 @@ impl Stage {
         );
         refusal
     }
+    /// An operation over HTTP that answers later, for work the test holds up.
+    pub(super) fn http_later(&self, who: &str, operation: Value) -> tokio::task::JoinHandle<Value> {
+        let request = self
+            .http
+            .post(format!("{}/v1/operations", self.base))
+            .bearer_auth(self.credential(who))
+            .json(&operation);
+        tokio::spawn(async move { request.send().await.unwrap().json::<Value>().await.unwrap() })
+    }
     /// A read: the package's answer is the data that HTTP gives for `operation`.
     pub(super) async fn reads_as_http(
         &mut self,
@@ -332,7 +351,7 @@ impl Stage {
     ) -> Refusal {
         let changing = operation.get("request_id").is_some()
             || operation["op"] == "membership"
-            || operation["op"] == "task";
+            || operation["request"]["command"].get("request_id").is_some();
         let refusal = self
             .call(who, function, arguments)
             .await
@@ -374,6 +393,16 @@ impl Stage {
             ("validation", "not-submitted", &None),
             "{function}"
         );
+    }
+    /// A text message from `who` to everybody, sent without the package.
+    pub(super) async fn message(&self, who: &str, cid: &str, id: &str, text: &str) -> String {
+        use connect_protocol::messages::{MessageAudience, MessageDraft};
+        self.control(who)
+            .await
+            .send_message(&format!("{id}-send"), cid, id, MessageDraft::text(MessageAudience::All, text))
+            .await
+            .unwrap()
+            .message_id
     }
     pub(super) async fn conversation(&self, id: &str, others: &[&str]) -> String {
         let mut control = self.control("member").await;

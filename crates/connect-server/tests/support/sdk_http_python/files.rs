@@ -623,3 +623,141 @@ async fn raw_bytes(s: &mut Stage, cid: &str) {
     assert_eq!(back["eof"], true);
     assert_eq!(STANDARD.decode(back["data"]["bytes"].as_str().unwrap()).unwrap(), large);
 }
+
+/// The server checks one file of a tenant at a time. While the check of
+/// another file is held, a read is answered "come again" and the package hands
+/// that on without repeating; the same call after the check is served.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "Requires installed Python application consumer and explicit CONNECT_GATE6_PYTHON_APPLICATION=1"]
+async fn python_sdk_file_read_is_refused_while_a_file_check_is_held() {
+    use std::sync::{mpsc, Arc, Mutex};
+    let mut s = Stage::start().await;
+    let cid = s.conversation("python-held-room", &["peer"]).await;
+    let sha256 = hex::encode(Sha256::digest(BODY));
+    let half = BODY.len() / 2;
+    let mut files = Vec::new();
+    for name in ["a", "b"] {
+        let begun = s
+            .http("member", json!({"op":"artifact_begin","to":"all","request_id":format!("held-begin-{name}"),
+                "conversation_id":cid,"name":"note.bin","media_type":"application/octet-stream","size":BODY.len(),"sha256":sha256}))
+            .await
+            .unwrap();
+        let file = begun["data"]["id"].as_str().unwrap().to_owned();
+        // Two pieces: the held check of B stands between them.
+        for (piece, range) in [(0, 0..half), (1, half..BODY.len())] {
+            s.http("member", json!({"op":"artifact_append","request_id":format!("held-append-{name}-{piece}"),
+                "conversation_id":cid,"artifact_id":file,"offset":range.start,"data":STANDARD.encode(&BODY[range])}))
+                .await
+                .unwrap();
+        }
+        files.push(file);
+    }
+    let (a, b) = (files[0].clone(), files[1].clone());
+    let finish = |name: &str, file: &str| json!({"op":"artifact_finish","request_id":format!("held-finish-{name}"),"conversation_id":cid,"artifact_id":file});
+    assert_eq!(s.http("member", finish("a", &a)).await.unwrap()["data"]["state"], "ready");
+    let mut draft = MessageDraft::text(MessageAudience::All, "file a");
+    draft.attachments.push(AttachmentRef {
+        id: a.clone(),
+        content_type: "application/octet-stream".into(),
+        size_bytes: BODY.len() as u64,
+    });
+    let message = s
+        .control("member")
+        .await
+        .send_message("held-send", &cid, "held-message", draft)
+        .await
+        .unwrap()
+        .message_id;
+    let link = s
+        .call(
+            "peer",
+            "Conversation.files.issue_download_link",
+            json!({"conversation_id":cid,"file_id":a,"message_id":message,"expires_in":300}),
+        )
+        .await
+        .unwrap();
+
+    let watched = b.clone();
+    let (entered, waiting) = tokio::sync::oneshot::channel();
+    let entered = Mutex::new(Some(entered));
+    let (release, held) = mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    s.f.server
+        .store
+        .set_artifact_verification_hook_for_test(Some(Arc::new(move |id| {
+            if id == watched {
+                entered.lock().unwrap().take().unwrap().send(()).unwrap();
+                held.lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(60))
+                    .expect("the held check is released");
+            }
+        })))
+        .unwrap();
+    let finishing = s.http_later("member", finish("b", &b));
+    tokio::time::timeout(Duration::from_secs(10), waiting)
+        .await
+        .expect("the check of B is entered")
+        .unwrap();
+
+    let reads = [
+        ("Conversation.files.read", json!({"conversation_id":cid,"file_id":a,"offset":0,"limit":1024}), false),
+        ("Conversation.files.read_by_link", json!({"conversation_id":cid,"file_id":a,"link":link["path"],"offset":0,"limit":1024}), false),
+        ("Conversation.files.download", json!({"conversation_id":cid,"file_id":a,"offset":0,"limit":1024}), true),
+        ("Conversation.files.download_by_link", json!({"conversation_id":cid,"link":link,"offset":0,"limit":1024}), true),
+    ];
+    let public = connect_protocol::canonical_http::Problem::from_error(
+        &connect_protocol::Error::new("capacity-exceeded", "compared"),
+    );
+    assert_eq!((public.category.as_str(), public.reason.as_str()), ("capacity", "capacity_exceeded"));
+    for (function, arguments, _) in &reads {
+        let refusal = s
+            .call("peer", function, arguments.clone())
+            .await
+            .expect_err("a read beside a held check is told to come again");
+        assert_eq!(
+            (refusal.kind.as_str(), refusal.certainty.as_str(), refusal.problem.clone(), &refusal.operation),
+            (
+                "application",
+                "read-only",
+                Some((u64::from(public.code), "capacity".into(), "capacity_exceeded".into())),
+                &Value::Null
+            ),
+            "{function}"
+        );
+    }
+    // HTTP says the same at this moment, with the server's own name for it.
+    assert_eq!(
+        s.http("peer", json!({"op":"artifact_get","conversation_id":cid,"artifact_id":a,"offset":0,"limit":1024}))
+            .await
+            .unwrap_err()
+            .0,
+        "capacity-exceeded"
+    );
+    assert!(!finishing.is_finished(), "the check of B is still held");
+
+    release.send(()).unwrap();
+    let finished = finishing.await.unwrap();
+    assert_eq!(finished["result"]["Ok"]["data"]["state"], "ready", "{finished}");
+    s.f.server
+        .store
+        .set_artifact_verification_hook_for_test(None)
+        .unwrap();
+    for (function, arguments, raw) in &reads {
+        let served = s
+            .call("peer", function, arguments.clone())
+            .await
+            .unwrap_or_else(|refusal| panic!("{function} again: {refusal:?}"));
+        let data = if *raw { &served["data"]["bytes"] } else { &served["data"] };
+        assert_eq!(data, STANDARD.encode(BODY).as_str(), "{function}");
+        assert_eq!(served["eof"], true);
+    }
+    s.finish(&[
+        "Conversation.files.issue_download_link",
+        "Conversation.files.read",
+        "Conversation.files.read_by_link",
+        "Conversation.files.download",
+        "Conversation.files.download_by_link",
+    ])
+    .await;
+}

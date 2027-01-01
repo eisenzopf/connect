@@ -245,7 +245,7 @@ class Tasks:
         if not isinstance(command, Mapping) or type(command.get("action")) is not str:
             _refuse(True)
         return await _operate(self._client, {"op": "task", "request": {"task_profile": TASK_PROFILE, "command": command}},
-                              _read(options), True)
+                              _read(options), "request_id" in command)
 
 
 @dataclass(frozen=True, repr=False)
