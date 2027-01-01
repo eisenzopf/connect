@@ -17,6 +17,12 @@ export function matrixAudioLevels(frame) {
     return [[at,lowPeak,highPeak],[at+.1,highPeak,lowPeak]].map(([edge,from,to])=>({
         from,to,startSeconds:edge-rampSeconds/2,endSeconds:edge+rampSeconds/2}));
 }
+/** The level of one marker's tone, in seconds after the marker's time. */
+export function matrixAudioPeak(seconds) {
+    const {lowPeak,highPeak}=matrixAudioProfile,[rise,fall]=matrixAudioLevels(0);
+    const part=({startSeconds,endSeconds})=>Math.min(1,Math.max(0,(seconds-startSeconds)/(endSeconds-startSeconds)));
+    return lowPeak+(highPeak-lowPeak)*(part(rise)-part(fall));
+}
 const pulses=Object.freeze(markerFrames().filter(frame=>frame<1860));
 // Source coordinates only: late callbacks draw the current frame once, never
 // catch-up frames or fabricated observer samples.
