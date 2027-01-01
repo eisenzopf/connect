@@ -13,9 +13,21 @@ use connect_protocol::{
 };
 use std::time::Duration;
 
-fn refused(error: Error) -> Response {
+/// The path whose answers keep the `connect-control/1` result shape.
+const OPERATIONS: &str = "/v1/operations";
+
+fn refused(operations: bool, error: Error) -> Response {
     let problem = Problem::from_error(&error);
     let status = StatusCode::from_u16(problem.code).unwrap_or(StatusCode::FORBIDDEN);
+    if operations {
+        // A refusal here must stay readable by the client of this path.
+        let mut response = super::http::error(status, error);
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            header::HeaderValue::from_static("no-store"),
+        );
+        return response;
+    }
     (
         status,
         [(header::CACHE_CONTROL, "no-store")],
@@ -39,6 +51,8 @@ pub(super) async fn admit(
     {
         return next.run(request).await;
     }
+    let operations = request.uri().path() == OPERATIONS;
+    let refused = |error| refused(operations, error);
     let token = match bearer_token(request.headers()) {
         Ok(v) => v,
         // Each route still owns its authentication and body-decoding order.

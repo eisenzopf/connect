@@ -42,6 +42,16 @@ class AdmissionTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "review index"):
             audit["check_rules"](self.rules, set(), self.index)
 
+    def test_a_renewed_run_may_not_observe_the_direct_rule_either(self):
+        proof = audit["read_json"]("docs/developer/connect-consultation-server-proof.json")
+        rows = dict.fromkeys((audit["DURABLE"], audit["RESERVED"]), [])
+        run = {"decision_lines": {audit["DURABLE"]: [9], audit["RESERVED"]: [10]}}
+        proof["renewed"] = {"linux": {"runs": [run]}}
+        audit["check_server"](proof, rows)
+        run["decision_lines"][audit["DIRECT"]] = [8]
+        with self.assertRaisesRegex(ValueError, "Direct consultation observed"):
+            audit["check_server"](proof, rows)
+
     def test_detect_ephemeral_caller_and_new_site(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

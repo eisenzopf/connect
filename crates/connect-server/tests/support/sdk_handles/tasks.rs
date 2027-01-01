@@ -194,6 +194,154 @@ async fn canonical_application_task_lifetime_stays_within_issuing_authority_afte
     }
 }
 
+/// The answer to one task read on the operations path, exactly as sent.
+async fn sent_answer(
+    config: &ApplicationClientConfig,
+    task_id: &str,
+) -> (u16, serde_json::Value) {
+    let body = serde_json::to_vec(&Operation::Task {
+        request: Box::new(TaskRequest::new(TaskCommand::Get {
+            task_id: task_id.into(),
+        })),
+    })
+    .unwrap();
+    let http = tokio::task::spawn_blocking(|| {
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    let response = http
+        .post(format!("http://{}/v1/operations", config.endpoint))
+        .bearer_auth(&config.credential)
+        .header("Content-Type", "application/json")
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    (status, response.json().await.unwrap())
+}
+
+/// A grant that was revoked, one that expired, one whose task ended and one
+/// that never existed get one and the same answer, in the form this path's
+/// client reads.
+#[tokio::test]
+async fn task_grant_that_is_not_current_gets_one_unauthorized_answer_on_the_operations_path() {
+    let setup = setup("EdDSA").await;
+    let missing = (
+        401,
+        json!({"profile":"connect-control/1","result":{"Err":{
+            "code":"unauthorized","message":"Credential is invalid, expired, or revoked"}}}),
+    );
+    let (revoked, revoked_grant) =
+        create_task(&setup, "grant-revoked", vec![TaskPermission::Send]).await;
+    let (expiring, _) = create_task(&setup, "grant-expired", vec![TaskPermission::Send]).await;
+    let (ended, ended_grant) = create_task(&setup, "grant-ended", vec![TaskPermission::Send]).await;
+    let TaskAccessOutcome::Issued(short) = access(
+        &setup.application,
+        TaskAccessCommand::Issue {
+            request_id: "grant-expired-short".into(),
+            definition: GrantDefinition {
+                task_id: expiring.id.clone(),
+                binding: InvocationBinding {
+                    kind: InvocationKind::Native,
+                    adapter: "current-sdk-task-fixture".into(),
+                    external_id: "grant-expired-short".into(),
+                },
+                operations: vec![TaskPermission::Send],
+                expires_at: chrono::Utc::now().timestamp() + 3,
+            },
+        },
+    )
+    .await
+    else {
+        panic!("issued grant")
+    };
+    let holder = |grant: &ProtectedTaskGrant| {
+        let mut config = setup.application.clone();
+        config.credential = grant.expose_secret().to_owned();
+        config
+    };
+    let (revoked_holder, short_holder, ended_holder) =
+        (holder(&revoked_grant), holder(&short), holder(&ended_grant));
+    for (config, record) in [
+        (&revoked_holder, &revoked),
+        (&short_holder, &expiring),
+        (&ended_holder, &ended),
+    ] {
+        let (status, answer) = sent_answer(config, &record.id).await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["profile"], "connect-control/1");
+        assert!(answer["result"]["Ok"].is_object(), "{answer}");
+    }
+
+    let mut unknown = setup.application.clone();
+    unknown.credential = format!(
+        "ctg1.00000000-0000-4000-8000-000000000000.{}",
+        "00".repeat(32)
+    );
+    assert_eq!(sent_answer(&unknown, &revoked.id).await, missing);
+
+    access(
+        &setup.application,
+        TaskAccessCommand::Revoke {
+            grant_id: revoked_grant.grant.id.clone(),
+        },
+    )
+    .await;
+    assert_eq!(sent_answer(&revoked_holder, &revoked.id).await, missing);
+    // A path of the other profile answers both in its own form, and alike.
+    let discovery = |config: &ApplicationClientConfig| {
+        let (endpoint, credential) = (config.endpoint, config.credential.clone());
+        async move {
+            let http = tokio::task::spawn_blocking(|| {
+                reqwest::Client::builder().no_proxy().build().unwrap()
+            })
+            .await
+            .unwrap();
+            let response = http
+                .get(format!("http://{endpoint}/v2/discovery"))
+                .bearer_auth(credential)
+                .send()
+                .await
+                .unwrap();
+            let status = response.status().as_u16();
+            (status, response.json::<serde_json::Value>().await.unwrap())
+        }
+    };
+    let other = discovery(&unknown).await;
+    assert_eq!(other.0, 401, "{}", other.1);
+    assert_eq!(other.1["profile"], "connect/2");
+    assert_eq!(discovery(&revoked_holder).await, other);
+
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(sent_answer(&short_holder, &expiring.id).await, missing);
+
+    let mut owner = application(&setup.application).await;
+    owner
+        .negotiate_tasks("connect:sdk-task-ai@local", Some(setup.room.id().as_str()))
+        .await
+        .unwrap();
+    task(
+        &mut owner,
+        TaskCommand::Cancel {
+            request_id: "grant-ended-cancel".into(),
+            task_id: ended.id.clone(),
+            reason: None,
+        },
+    )
+    .await;
+    assert_eq!(sent_answer(&ended_holder, &ended.id).await, missing);
+
+    setup.client.close(options()).await.unwrap();
+    setup.f.server.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn canonical_application_diagnostics_retains_metadata_after_grant_revocation_and_rechecks_the_reader(
 ) {

@@ -1419,7 +1419,7 @@
       },
       "runtime_evidence": {
         "report": "docs/evidence/gate-6/auxiliary-session-activation-mixed.json",
-        "report_sha256": "fa8eb6333658ba1caeb6e7219763eceaa929eb7e2798d4714c3e220a09a5c079",
+        "report_sha256": "552c0953603b1126d9d8bec7f6eaac52e2d47b2685c6cf5c64334eb698214517",
         "case_id": "u6-req-0085",
         "qualification_kind": "Recorded local pass; no new execution in this reconciliation.",
         "recorded_at": "2026-10-23T10:53:35.952717+00:00",
@@ -2241,7 +2241,7 @@
       },
       "runtime_evidence": {
         "report": "docs/evidence/gate-6/auxiliary-session-activation-mixed.json",
-        "report_sha256": "fa8eb6333658ba1caeb6e7219763eceaa929eb7e2798d4714c3e220a09a5c079",
+        "report_sha256": "552c0953603b1126d9d8bec7f6eaac52e2d47b2685c6cf5c64334eb698214517",
         "case_id": "u6-req-0100",
         "qualification_kind": "Recorded local pass; no new execution in this reconciliation.",
         "recorded_at": "2026-10-23T10:53:35.952717+00:00",

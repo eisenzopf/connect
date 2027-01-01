@@ -35,13 +35,13 @@ async fn told_state(
 
 /// Another writer holds the database, so nothing is saved until the release.
 /// It lets go by itself after half a minute, so a failed test cannot hang.
-struct HeldDatabase {
+pub(super) struct HeldDatabase {
     release: std::sync::mpsc::Sender<()>,
     writer: std::thread::JoinHandle<bool>,
 }
 
 impl HeldDatabase {
-    async fn hold(database: std::path::PathBuf) -> Self {
+    pub(super) async fn hold(database: std::path::PathBuf) -> Self {
         let (entered, held) = tokio::sync::oneshot::channel();
         let (release, released) = std::sync::mpsc::channel();
         let writer = std::thread::spawn(move || {
@@ -68,7 +68,7 @@ impl HeldDatabase {
 /// The journal's own entries that say this connection retired, read from the
 /// file while no server runs. Only for the question of who saved them: what
 /// people are told is read with `told_state`.
-fn saved_retirements(database: &std::path::Path, connection: &str) -> usize {
+pub(super) fn saved_retirements(database: &std::path::Path, connection: &str) -> usize {
     use rusqlite::types::ValueRef;
     let db = rusqlite::Connection::open(database).unwrap();
     let mut facts = db.prepare("SELECT * FROM durable_journal_facts").unwrap();

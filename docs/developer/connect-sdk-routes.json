@@ -5394,9 +5394,9 @@
           "crates/connect-service/src/canonical_media/owner_packets.rs:216",
           "crates/connect-service/src/canonical_media/owner_video/warm.rs:27",
           "crates/connect-service/src/canonical_media/owner_video/warm.rs:44",
-          "crates/connect-service/src/canonical_media/owner_program.rs:926",
-          "crates/connect-service/src/canonical_media/owner_program.rs:935",
-          "crates/connect-service/src/canonical_media/owner_program.rs:984",
+          "crates/connect-service/src/canonical_media/owner_program.rs:960",
+          "crates/connect-service/src/canonical_media/owner_program.rs:969",
+          "crates/connect-service/src/canonical_media/owner_program.rs:1018",
           "crates/connect-service/src/canonical_media/owner_adoption.rs:767",
           "crates/connect-service/src/canonical_media/owner_execution.rs:306",
           "crates/connect-service/src/canonical_media/source_binding_witness.rs:22"

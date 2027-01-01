@@ -88,17 +88,13 @@ async fn connector_media_checks_real_sip_and_vapi_adapters_without_conflating_na
         .unwrap();
 }
 
-#[test]
-fn connector_media_registration_preserves_current_credentials_and_cannot_provision_identity() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Arc::new(
-        connect_store::Store::initialize(
-            &directory.path().join("state.sqlite3"),
-            Default::default(),
-        )
-        .unwrap(),
-    );
-    let identity = store.create_identity("unprivileged").unwrap();
+#[tokio::test]
+async fn connector_media_registration_preserves_current_credentials_and_cannot_provision_identity()
+{
+    // A credential exists only in a Store that a running server owns.
+    let f = Fixture::new("EdDSA", 4).await;
+    let store = f.server.store.clone();
+    let identity = f.server.durable_identity("unprivileged").await;
     let key = store
         .issue(
             &identity.id,
@@ -138,6 +134,8 @@ fn connector_media_registration_preserves_current_credentials_and_cannot_provisi
         store.register_extension_manifest(&drift).unwrap_err().code,
         "conflict"
     );
+    drop(store);
+    f.server.shutdown().await.unwrap();
 }
 
 struct FixtureGate;

@@ -131,6 +131,8 @@ def check_runtime(data):
 def check_server(proof, rows):
     require(DIRECT not in rows and {DURABLE, RESERVED} <= rows.keys(), "Review server attribution")
     receipts = [proof, proof["supplement"], *proof["additional"], proof["linked"], proof["settled"], proof["revoked"]]
+    if "renewed" in proof:
+        receipts.append(proof["renewed"])
     require(all(DIRECT not in run["decision_lines"] for r in receipts for run in r["linux"]["runs"]),
             "Direct consultation observed on server, review applicability")
     run, = proof["settled"]["linux"]["runs"]

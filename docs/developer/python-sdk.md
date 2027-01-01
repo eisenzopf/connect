@@ -151,6 +151,10 @@ reference. `Connection.replace_device(MoveInput(...), options)` accepts exactly
 one `EndpointTarget` or `CandidateTarget`. Typed results preserve disjoint
 retained/admitted/retired topology, revision families and captured role/binding
 observations. None of these recovered handles acquires native media custody.
+A move hands over sound and picture, not data: after it completes, the new Device
+unmutes its own data Stream through a connection update and subscribes again to
+the data Streams it reads, and its readers subscribe to the new Stream. See
+[the replacement contract](../../contracts/device-replacement.md).
 The actual backend candidate-preparation defect remains unresolved; synthetic
 Python candidate tests do not qualify that production path.
 

@@ -56,41 +56,34 @@ async fn native_ready_child() {
         "retiring" => Phase::Retiring,
         _ => panic!("unknown native crash phase"),
     };
-    let mut f = Fixture::with_native_dtmf_scope(&algorithm, 12).await;
+    // The Session owner keeps the grace its server started with, and writes
+    // it into the call that the next server recovers.
+    let f = Fixture::with_native_dtmf_scope(&algorithm, 12)
+        .await
+        .with_reconnect_grace(1)
+        .await;
     assert!(f.config.database.starts_with(&root));
-    f.server.store.configure_session_reconnect_grace(1).unwrap();
-    f.config.session_reconnect_grace_seconds = 1;
     let mut scene = codecs::setup_started_dtmf(f, true).await;
     {
         let (source, target) = scene.clients.split_at_mut(1);
         codecs::decoded_audio(&source[0], &mut target[0], scene.sh, 0, scene.th, 0, 100).await;
         codecs::decoded_audio(&target[0], &mut source[0], scene.th, 0, scene.sh, 0, 200).await;
     }
-    let db = rusqlite::Connection::open_with_flags(
-        &scene.f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
-    let epoch = scene.f.server.store.runtime_epoch().to_owned();
-    assert_eq!(db.query_row("SELECT count(*) FROM connections WHERE id IN ('codec-source','codec-target') AND state IN ('ready','active') AND observed_runtime_id=?1 AND readiness_json IS NOT NULL",[&epoch],|r|r.get::<_,u64>(0)).unwrap(),2);
+    let runtime = scene.f.server.service.canonical_runtime_snapshot().unwrap();
     assert_eq!(
-        db.query_row(
-            "SELECT state FROM sessions WHERE id='native-session'",
-            [],
-            |r| r.get::<_, String>(0)
-        )
-        .unwrap(),
-        "active"
+        (
+            runtime.connections,
+            runtime.media_readers,
+            runtime.live_sessions
+        ),
+        (2, 2, 1),
+        "{runtime:?}"
     );
+    told_running(&scene.f, &scene.cid).await;
     let retirement = if phase == Phase::Retiring {
-        use connect_store::{AuthorityMode, AuthorityScope, AuthorityWait};
-        let scopes = [AuthorityScope::conversation(&scene.cid, AuthorityMode::Write).unwrap()];
-        let hold = scene
-            .f
-            .server
-            .store
-            .acquire_authority(&scopes, &AuthorityWait::new(Duration::from_secs(1)))
-            .unwrap();
+        // Another writer holds the database, so the retirement of the two
+        // closed connections cannot be saved before the process dies.
+        let hold = cleanup::HeldDatabase::hold(scene.f.config.database.clone()).await;
         for client in &mut scene.clients {
             client.close();
         }
@@ -102,20 +95,17 @@ async fn native_ready_child() {
             }
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "actual closed native transports did not retire"
+                "actual closed native transports did not retire: {runtime:?}"
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert_eq!(
-            db.query_row(
-                "SELECT count(*) FROM native_connection_lifetimes WHERE retired=0",
-                [],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
-            2,
-            "blocked metadata retirement falsely claimed settlement"
-        );
+        for connection in ["codec-source", "codec-target"] {
+            assert_eq!(
+                cleanup::saved_retirements(&scene.f.config.database, connection),
+                0,
+                "blocked metadata retirement falsely claimed settlement"
+            );
+        }
         Some(hold)
     } else {
         None
@@ -133,6 +123,31 @@ async fn native_ready_child() {
     std::future::pending::<()>().await;
     drop(retirement);
     drop(scene);
+}
+
+/// The conversation's own answer lists the running call: an active Session
+/// and both connections in use.
+async fn told_running(f: &Fixture, cid: &str) {
+    let mut http = CanonicalHttpClient::open(canonical_http_config(f))
+        .await
+        .unwrap();
+    let page = http
+        .conversation_snapshot(cid, serde_json::from_value(json!({})).unwrap())
+        .await
+        .unwrap();
+    assert!(!page.has_more);
+    let state = |kind: &str, key: &str, id: &str| {
+        page.items
+            .iter()
+            .find(|item| item["kind"] == kind && item["data"][key] == id)
+            .unwrap_or_else(|| panic!("{kind} {id} is not listed: {:?}", page.items))["data"]
+            ["state"]
+            .clone()
+    };
+    assert_eq!(state("session", "id", "native-session"), "active");
+    for connection in ["codec-source", "codec-target"] {
+        assert_eq!(state("connection", "connection_id", connection), "ready");
+    }
 }
 
 fn checkpoint(

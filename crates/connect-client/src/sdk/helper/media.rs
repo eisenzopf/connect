@@ -288,7 +288,9 @@ pub(super) async fn execute(
                     },
                 };
                 let bad = |kind| Error::request(kind, Some(&key), false);
-                binding.negotiation(&client).map_err(|e| bad(e.kind))?;
+                // After this peer lost its authority the message is refused for
+                // good, not merely unsent.
+                binding.negotiation(&client).map_err(|e| Error::ended(e.kind, Some(&key), false))?;
                 let mut recipients = to.into_iter();
                 let first = recipients.next().ok_or_else(|| bad(ErrorKind::Validation))?;
                 let data = format.payload(frame.payload).map_err(|e| bad(e.kind))?;
