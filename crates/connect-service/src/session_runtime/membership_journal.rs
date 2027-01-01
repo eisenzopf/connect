@@ -48,6 +48,8 @@ pub(crate) use catalog::Catalog;
 mod close_journal;
 #[path = "membership_journal/grants.rs"]
 mod grants;
+#[path = "membership_journal/observed.rs"]
+mod observed;
 #[path = "membership_journal/withdrawal.rs"]
 mod withdrawal;
 use connect_session_runtime::membership::{

@@ -284,8 +284,8 @@ Then set up each provider you need with the [provider guide](providers.md).
     reads all of them when it starts, so a start gets slower as calls add up.
     A development build needed 16 seconds for 3,000 calls in 300 Conversations.
     With one call in each of 10,600 Conversations it needed 63 seconds.
-    Calls that are all in one Conversation take much longer: 36 seconds for
-    3,000 and almost five minutes for 10,000.
+    Calls that are all in one Conversation take about as long: 12 seconds for
+    3,000 and 34 seconds for 8,000.
 - When you finish a trial, end every Session. Check in the provider's console
   that no call is still running. Then revoke the credentials with `connect revoke`,
   stop the service, and close the ports. Delete keys at the provider that you no longer need.

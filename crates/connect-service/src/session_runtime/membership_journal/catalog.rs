@@ -20,6 +20,7 @@ pub(crate) struct Catalog {
     pub(crate) codecs: CodecSnapshot,
     pub(super) mains: projection::Mains,
     pub(crate) decisions: crate::session_runtime::replace::decisions::Snapshot,
+    pub(super) observed: observed::Observed,
     subjects: HashMap<SessionKey, Address>,
     numeric: HashMap<(i64, i64), SessionKey>,
 }
@@ -186,6 +187,7 @@ impl Catalog {
                     return Err(Storage::Invalid("Session sequence gap"));
                 }
                 next = entry.seq;
+                catalog.observed.note(&entry);
                 connect_store::Store::observe_consultation(&mut joining, &entry, ids, installation)
                     .map_err(|_| Storage::Invalid("crossed consultation group"))?;
                 if std::mem::take(&mut task_receipt)
@@ -519,6 +521,7 @@ impl Catalog {
                 }
                 catalog.ends.complete()?;
                 closes.scanned(next);
+                catalog.observed.scanned(next);
                 catalog.has_closes = closes.requires_history();
                 if pending.is_some() {
                     return Err(Storage::Invalid("truncated codec aggregate"));

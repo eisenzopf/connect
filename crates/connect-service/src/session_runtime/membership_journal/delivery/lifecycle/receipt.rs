@@ -639,12 +639,26 @@ pub(super) fn committed_start(applied: bool) -> Result<(), Refusal> {
 /// replay so a later command sees the original activated Session revision.
 #[derive(Default)]
 pub(in crate::session_runtime::membership_journal) struct Replay {
+    /// What the start-up scan saw, up to and including `scanned`.
+    listed: std::collections::VecDeque<i64>,
+    scanned: i64,
     after: i64,
     through: i64,
     exhausted: bool,
     buffered: std::collections::VecDeque<Entry>,
 }
 impl Replay {
+    pub(in crate::session_runtime::membership_journal) fn listed(
+        rows: Vec<i64>,
+        scanned: i64,
+    ) -> Self {
+        Self {
+            listed: rows.into(),
+            scanned,
+            ..Self::default()
+        }
+    }
+
     pub(in crate::session_runtime::membership_journal) fn through(&self) -> i64 {
         self.through
     }
@@ -662,16 +676,30 @@ impl Replay {
     ) -> Result<(), Refusal> {
         loop {
             if self.buffered.is_empty() && !self.exhausted {
-                let rows = reader
-                    .session_observations(
-                        directory.tenant_k,
-                        directory.conversation_k,
-                        session_k,
-                        self.after,
-                        32,
-                    )
-                    .map_err(|_| Refusal::Unavailable)?;
-                self.exhausted = rows.len() < 32;
+                let rows = match self.listed.pop_front() {
+                    Some(seq) => {
+                        let rows = reader
+                            .session_recovery(seq - 1, 1)
+                            .map_err(|_| Refusal::Unavailable)?;
+                        if rows.first().is_none_or(|row| row.seq != seq) {
+                            return Err(Refusal::Conflict);
+                        }
+                        rows
+                    }
+                    None => {
+                        let rows = reader
+                            .session_observations(
+                                directory.tenant_k,
+                                directory.conversation_k,
+                                session_k,
+                                self.after.max(self.scanned),
+                                32,
+                            )
+                            .map_err(|_| Refusal::Unavailable)?;
+                        self.exhausted = rows.len() < 32;
+                        rows
+                    }
+                };
                 self.buffered.extend(rows);
             }
             if self.buffered.front().is_none_or(|row| row.seq >= before) {

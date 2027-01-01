@@ -623,6 +623,68 @@ async fn joined_label_survives_restart_and_reentry_freezes_the_new_profile() {
     assert_eq!(body(2)["participant"]["display_name"], "New name");
 }
 
+/// The start-up scan lists the facts that belong to a Session. A Session
+/// restored with any earlier scan is the same as without one.
+#[tokio::test]
+async fn a_session_is_restored_from_the_start_up_scan_and_from_what_came_after_it() {
+    use crate::session_runtime::membership_journal::{observed::Observed, Catalog};
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("scan.sqlite");
+    let at = 1_765_432_101_000;
+    let w = writer(&path);
+    w.delivery.prepare();
+    let d = room();
+    first(&w, &d).await;
+    let mut scans = vec![Catalog::load(&w.journal).await.unwrap()];
+    let joined = appearance(&w, &d, "spf_initial", at);
+    append(&w, &d, joined.clone(), at).await.unwrap();
+    scans.push(Catalog::load(&w.journal).await.unwrap());
+    let mut left = joined.clone();
+    left.data = JournalData::SessionParticipantLeft(SessionParticipantLeft {
+        fact_id: "spf_departure".into(),
+        session: w.views.session("call").unwrap(),
+        participant_id: "pid1".into(),
+        membership_epoch: 1,
+        left_at: at / 1000 + 1,
+        reason: "disconnected".into(),
+    });
+    append(&w, &d, left, at + 1000).await.unwrap();
+    let again = appearance(&w, &d, "spf_reentry", at + 2000);
+    append(&w, &d, again.clone(), at + 2000).await.unwrap();
+    scans.push(Catalog::load(&w.journal).await.unwrap());
+    let (facts, listed) = w
+        .journal
+        .read(|r| {
+            let mut listed = Observed::default();
+            for entry in r.session_recovery(0, 16)? {
+                listed.note(&entry);
+            }
+            Ok((r.session_observations(9, 11, 101, 0, 8)?, listed))
+        })
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(facts.len(), 3);
+    assert_eq!(
+        listed.rows((9, 11, 101)),
+        facts.iter().map(|f| f.seq).collect::<Vec<_>>()
+    );
+    drop(w);
+
+    scans.push(Catalog::default());
+    for scan in scans {
+        let mut restored = writer(&path);
+        restored.catalog = Arc::new(scan);
+        restored.delivery.prepare();
+        restored
+            .recover(room(), SessionId::new("call").unwrap(), 101, || true)
+            .await
+            .unwrap();
+        assert!(restored.delivery.current_event(&again));
+        assert!(!restored.delivery.current_event(&joined));
+    }
+}
+
 #[tokio::test]
 async fn crossed_label_epoch_or_role_cannot_publish_or_restore_a_join() {
     let tmp = tempfile::tempdir().unwrap();

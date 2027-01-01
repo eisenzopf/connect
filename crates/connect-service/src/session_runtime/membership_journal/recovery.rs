@@ -178,6 +178,7 @@ impl Writer {
         let ids = self.journal.ids().clone();
         let installation = self.journal.installation_id();
         let unresolved = self.end_unresolved(directory.tenant_k, session_k);
+        let catalog = self.catalog.clone();
         self.journal
             .read(move |reader| {
                 // A single reader job gives every bounded page the same cut in
@@ -194,7 +195,11 @@ impl Writer {
                         let mut membership_through = 0;
                         let mut ends = end_attempt::Fold::default();
                         let mut joining = Vec::new();
-                        let mut observations = delivery::Replay::default();
+                        let mut observations = catalog.observed.replay((
+                            directory.tenant_k,
+                            directory.conversation_k,
+                            session_k,
+                        ));
                         loop {
                             let page = reader
                                 .session_subject(
