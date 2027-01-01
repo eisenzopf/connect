@@ -707,7 +707,45 @@ pub async fn offer_media(
     connection: &str,
     offer: Value,
 ) -> Envelope {
-    let capabilities = &offer["capabilities"].clone();
+    let held = hold_offer(client, (cid, session), operation, connection, offer).await;
+    let answer = held.answer.clone();
+    held.confirm(client).await;
+    answer
+}
+
+/// An offer that the server has answered and whose parameter request the client
+/// has not confirmed yet, as on a slow line.
+pub struct HeldOffer {
+    answer: Envelope,
+    callback: Envelope,
+    capabilities: Value,
+    scope: CommandScope,
+}
+
+impl HeldOffer {
+    pub async fn confirm(self, client: &mut CanonicalClient) -> u16 {
+        let mirrored = mirrored_answer(&self.callback, &self.capabilities);
+        client
+            .answer_connection_offer(
+                &self.callback,
+                serde_json::from_value(mirrored).unwrap(),
+                &self.scope,
+            )
+            .await
+            .unwrap();
+        first_handle(&self.answer)
+    }
+}
+
+/// The first half of [`offer_media`].
+pub async fn hold_offer(
+    client: &mut CanonicalClient,
+    (cid, session): (&str, &str),
+    operation: &str,
+    connection: &str,
+    offer: Value,
+) -> HeldOffer {
+    let capabilities = offer["capabilities"].clone();
     let scope = CommandScope {
         conversation_id: Some(cid.into()),
         session_id: Some(session.into()),
@@ -734,15 +772,12 @@ pub async fn offer_media(
         "{:?}",
         callback.original()
     );
-    client
-        .answer_connection_offer(
-            &callback,
-            serde_json::from_value(mirrored_answer(&callback, capabilities)).unwrap(),
-            &scope,
-        )
-        .await
-        .unwrap();
-    answer
+    HeldOffer {
+        answer,
+        callback,
+        capabilities,
+        scope,
+    }
 }
 
 /// Both people's other devices get the refusal that any name in use gets.

@@ -413,6 +413,7 @@ impl Session {
         self.withdraw_controls(withdrawals);
         self.status_reads.take();
         self.connection_ends.take();
+        self.offers.take();
         self.controls.take();
         for grant in [self.enrollment.take(), self.audience.take()]
             .into_iter()
