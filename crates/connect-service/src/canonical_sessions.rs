@@ -647,6 +647,160 @@ mod http_projection_tests {
         service.drain_canonical_runtime().await.unwrap();
     }
 
+    /// A command reads its call, waits, and the call ends meanwhile. Core
+    /// forgets it after many more ends, and the command must not bring it back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_command_that_waited_cannot_bring_a_forgotten_call_back() {
+        use rvoip_core::ids;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.sqlite3");
+        let store = connect_store::Store::initialize(&path, Default::default()).unwrap();
+        let store = std::sync::Arc::new(store);
+        let owner = store.create_identity("owner").unwrap().id;
+        let other = store.create_identity("phone").unwrap().id;
+        let until = chrono::Utc::now().timestamp() + 600;
+        let key = store.issue(&owner, connect_store::Scope::operator(), until);
+        let key = key.unwrap().id;
+        let service = crate::session_runtime::durable_open::test_session_host(store).await;
+        let create = connect_protocol::Operation::Create {
+            request_id: "room".into(),
+            request: connect_protocol::conversations::CreateRequest::persistent(
+                vec![other.clone()],
+            ),
+        };
+        let connect_protocol::Outcome::Conversation(room) =
+            service.execute(key.clone(), create).await.unwrap()
+        else {
+            panic!("room")
+        };
+        let mut people = room.participants.iter();
+        let target = people.find(|p| p.identity_id == other).unwrap();
+        let command = |call: &str, name: &str, revision, action| Request {
+            operation_id: format!("{call}-{name}"),
+            conversation_id: room.id.clone(),
+            session_id: call.into(),
+            by_participant: None,
+            expected_revision: revision,
+            action,
+        };
+        let invite = Action::Invite {
+            participants: vec![target.participant_id.clone()],
+            medium: "voice".into(),
+            intent: "phone-callback".into(),
+            capabilities: serde_json::json!({"audio":["g.711-mu"]}),
+        };
+        let ring = invite.clone();
+        let invite = command("over", "invite", None, invite);
+        service
+            .canonical_session_held(key.clone(), invite.clone(), None, None, None)
+            .await
+            .unwrap();
+        let runtime = service.canonical_runtime.get().unwrap().clone();
+        let (_, waited) = service
+            .runtime_session_command(key.clone(), invite, None, None, || true)
+            .await
+            .unwrap();
+        let actor = service.store.revalidate(&key).unwrap();
+        let validator = crate::authentication::StoreValidator::canonical(service.store.clone());
+        let tenant = validator.principal(actor).unwrap().tenant.unwrap();
+        runtime.project_session_container(&waited, &tenant).unwrap();
+
+        let over = Action::End {
+            reason_code: 200,
+            reason: "over".into(),
+        };
+        service
+            .canonical_session_held(
+                key.clone(),
+                command("over", "end", Some(0), over.clone()),
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let core = &runtime.core;
+        let known = |sid: &str| core.session(&ids::SessionId::from_string(sid)).is_some();
+        let mut later = 0;
+        while known("over") {
+            assert!(later < 5_000, "Core keeps every ended Session");
+            let sid = ids::SessionId::from_string(format!("later-{later}"));
+            core.project_external_session(
+                ids::ConversationId::from_string(room.id.clone()),
+                sid.clone(),
+                ids::TenantId::from_string(tenant.clone()),
+                rvoip_core::session::SessionMedium::Mixed,
+                [],
+            )
+            .unwrap();
+            core.end_session(sid, rvoip_core::adapter::EndReason::Normal)
+                .await
+                .unwrap();
+            later += 1;
+        }
+        let refused = runtime.project_session_container(&waited, &tenant);
+        assert_eq!(refused.unwrap_err().code, "forbidden");
+        assert!(!known("over"));
+
+        // The conversation is still open: a new call gets in, and the one
+        // that is over stays out. From the moment that nothing holds a call
+        // for its end any more, the Store says that it is over.
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let (calls, seen) = (40, std::sync::atomic::AtomicUsize::new(0));
+        let order = std::sync::atomic::Ordering::SeqCst;
+        let watched = (runtime.clone(), service.store.clone());
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                let (runtime, store) = &watched;
+                for n in 0..calls {
+                    let call = format!("new-{n}");
+                    let mut held = false;
+                    while !store.session_is_open(&call).unwrap_or(false) {
+                        if done.load(order) {
+                            return;
+                        }
+                        std::thread::yield_now();
+                    }
+                    loop {
+                        // An error refuses the command too.
+                        let holds = runtime.session_fenced(&call).unwrap_or(true);
+                        let open = store.session_is_open(&call).unwrap();
+                        assert!(!held || holds || !open, "{call}: a gap");
+                        held |= holds;
+                        if !holds && !open {
+                            break;
+                        }
+                    }
+                    seen.fetch_add(usize::from(held), order);
+                }
+            });
+            tokio::task::block_in_place(|| {
+                tokio::runtime::Handle::current().block_on(async {
+                    for n in 0..calls {
+                        let call = format!("new-{n}");
+                        let ring = command(&call, "invite", None, ring.clone());
+                        service
+                            .canonical_session_held(key.clone(), ring, None, None, None)
+                            .await
+                            .unwrap();
+                        assert!(known(&call));
+                        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+                        let end = command(&call, "end", Some(0), over.clone());
+                        service
+                            .canonical_session_held(key.clone(), end, None, None, None)
+                            .await
+                            .unwrap();
+                    }
+                })
+            });
+            done.store(true, order);
+        });
+        assert!(seen.load(order) > 0, "no call was seen while it was held");
+        let refused = runtime.project_session_container(&waited, &tenant);
+        assert_eq!(refused.unwrap_err().code, "forbidden");
+        service.drain_canonical_runtime().await.unwrap();
+    }
+
     #[cfg(feature = "test-support")]
     #[tokio::test]
     async fn actual_model_busy_scalar_wait_yields_and_initializer_keeps_live_terminal_and_missing_distinct(
