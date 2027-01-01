@@ -571,6 +571,8 @@ enum Renewed {
     AndIsRevoked,
     /// The same, and each sees the other's camera throughout.
     WithCameras,
+    /// No renewal: with both cameras on, each may only listen for a while.
+    OnlyListens,
     /// The same, while the other person goes on speaking.
     WhileTheOtherSpeaks,
 }
@@ -880,6 +882,10 @@ enum ActivationAudit {
     CameraWaitsRevoked,
     #[cfg(feature = "test-support")]
     CameraOfListener,
+    #[cfg(feature = "test-support")]
+    CameraReturns,
+    #[cfg(feature = "test-support")]
+    CameraRenews,
 }
 impl ActivationAudit {
     fn data_observer(self) -> bool {
@@ -1039,7 +1045,10 @@ async fn replacement_with_av_transfer_body(
         let cadence_running: Option<codecs::Running> = None;
         let then_renews = THEN_RENEWS.try_with(|then| *then).ok();
         let mut stayed = None;
-        let (running, source_video_handle) = if then_renews == Some(Renewed::WithCameras) {
+        let (running, source_video_handle) = if matches!(
+            then_renews,
+            Some(Renewed::WithCameras | Renewed::OnlyListens)
+        ) {
             let (running, camera, config) = av::setup_with_source().await;
             stayed = Some(config);
             (running, Some(camera))
@@ -2404,7 +2413,10 @@ async fn replacement_with_av_transfer_body(
                 #[cfg(feature = "test-support")]
                 if matches!(
                     activation_audit,
-                    ActivationAudit::CameraWaitsRevoked | ActivationAudit::CameraOfListener
+                    ActivationAudit::CameraWaitsRevoked
+                        | ActivationAudit::CameraOfListener
+                        | ActivationAudit::CameraReturns
+                        | ActivationAudit::CameraRenews
                 ) {
                     let receipt = done.result.as_ref().unwrap();
                     if matches!(activation_audit, ActivationAudit::CameraWaitsRevoked) {
@@ -2416,10 +2428,40 @@ async fn replacement_with_av_transfer_body(
                     } else {
                         let camera = replacement_video_handle.unwrap();
                         let people = (owner.as_str(), remote.as_str());
-                        av::a_listener_opens_no_camera(
-                            &f, &mut peers, &cid, candidate, people, receipt, camera,
-                        )
-                        .await;
+                        if !matches!(activation_audit, ActivationAudit::CameraOfListener) {
+                            let cameras = [camera, source_video_handle.unwrap()];
+                            let pictures =
+                                av::both_open(&f, &mut peers, &cid, candidate, receipt, cameras)
+                                    .await;
+                            if matches!(activation_audit, ActivationAudit::CameraReturns) {
+                                av::each_listens_for_a_while(
+                                    &f, &mut peers, &cid, people, cameras, pictures,
+                                )
+                                .await;
+                                av::a_camera_switched_off_stays_off(
+                                    &f,
+                                    &mut peers,
+                                    &cid,
+                                    candidate,
+                                    people.0,
+                                    (camera, pictures[0]),
+                                )
+                                .await;
+                            } else {
+                                renews_the_sign_in(&f, &mut peers[2].client, &mut target)
+                                    .await
+                                    .expect("the moved device renews its sign-in");
+                                let (stayed, rest) = peers.split_at_mut(1);
+                                let moved = &rest[1].client;
+                                let stayed = &mut stayed[0].client;
+                                av::camera_shows(moved, stayed, camera, pictures[0], 200).await;
+                            }
+                        } else {
+                            av::a_listener_opens_no_camera(
+                                &f, &mut peers, &cid, candidate, people, receipt, camera,
+                            )
+                            .await;
+                        }
                     }
                     for peer in peers {
                         let _ = peer.client.shutdown().await;
@@ -2565,7 +2607,10 @@ async fn replacement_with_av_transfer_body(
                 f.server.shutdown().await.unwrap();
                 continue;
             }
-            if then_renews == Some(Renewed::WithCameras) {
+            if matches!(
+                then_renews,
+                Some(Renewed::WithCameras | Renewed::OnlyListens)
+            ) {
                 let cameras = av::transfer::Cameras {
                     stayed: (
                         source_video_handle.unwrap(),
@@ -2574,6 +2619,26 @@ async fn replacement_with_av_transfer_body(
                     moved: (replacement_video_handle.unwrap(), retained_video.unwrap().0),
                 };
                 av::transfer::both_see(&mut peers, cameras, 200).await;
+                if then_renews == Some(Renewed::OnlyListens) {
+                    let ((kept, seen), (moved, back)) = (cameras.stayed, cameras.moved);
+                    let people = (owner.as_str(), remote.as_str());
+                    // The old device's sign-in was revoked above.
+                    f.client.credential = target.credential.clone();
+                    av::each_listens_for_a_while(
+                        &f,
+                        &mut peers,
+                        &cid,
+                        people,
+                        [moved, kept],
+                        [back, seen],
+                    )
+                    .await;
+                    for peer in &mut peers {
+                        peer.client.close();
+                    }
+                    f.server.shutdown().await.unwrap();
+                    continue;
+                }
                 renews_the_sign_in(&f, &mut peers[2].client, &mut target)
                     .await
                     .expect("the moved device renews its sign-in");

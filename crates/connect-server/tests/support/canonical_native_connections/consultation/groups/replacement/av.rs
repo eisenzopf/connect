@@ -124,6 +124,192 @@ pub(super) async fn revoked_while_the_camera_waits(
     drop(held);
 }
 
+/// The device moved with its voice alone and opened its camera. Its person may
+/// then only listen, and later speak again: the picture goes and comes back.
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn production_replacement_camera_returns_with_the_right_to_speak() {
+    exercise_replacement_with_av_control(
+        true,
+        true,
+        false,
+        true,
+        false,
+        None,
+        false,
+        Some((false, false, false)),
+        false,
+        true,
+        ActivationAudit::CameraReturns,
+    )
+    .await;
+}
+
+/// The device moved with its voice alone and opened its camera. Its person
+/// renews the sign-in, and the picture goes on.
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn production_replacement_camera_opened_after_a_move_goes_on_after_a_renewal() {
+    exercise_replacement_with_av_control(
+        true,
+        true,
+        false,
+        true,
+        false,
+        None,
+        false,
+        Some((false, false, false)),
+        false,
+        true,
+        ActivationAudit::CameraRenews,
+    )
+    .await;
+}
+
+/// Each selects the other's picture, the moved device opens its camera, and
+/// both pictures show. Returns where each of them arrives.
+#[cfg(feature = "test-support")]
+pub(super) async fn both_open(
+    f: &Fixture,
+    peers: &mut [Peer],
+    cid: &str,
+    candidate: &str,
+    receipt: &Value,
+    [camera, kept_camera]: [u16; 2],
+) -> [u16; 2] {
+    confirmed_streams(f, cid, candidate, receipt);
+    let mut pictures = [0; 2];
+    let kept = ("codec-voice", "codec-camera-source");
+    for (at, connection, operation, (voice, video)) in [
+        (
+            0,
+            "codec-source",
+            "av-see-mover",
+            ("replacement-voice", "replacement-camera"),
+        ),
+        (2, candidate, "av-see-other", kept),
+    ] {
+        let (_, callback) = control(
+            &mut peers[at].client,
+            cid,
+            connection,
+            operation,
+            stream_revision(f, connection),
+            "stream.subscribe",
+            json!({"subscriptions":[{"strm_id":voice},{"strm_id":video}]}),
+        )
+        .await;
+        pictures[at / 2] = stream_handle(&callback.unwrap(), video);
+    }
+    control(
+        &mut peers[2].client,
+        cid,
+        candidate,
+        "av-mover-on",
+        stream_revision(f, candidate),
+        "connection.update",
+        json!({"action":"unmute","streams":["replacement-camera"]}),
+    )
+    .await;
+    let (stayed, rest) = peers.split_at_mut(1);
+    let (stayed, moved) = (&mut stayed[0].client, &mut rest[1].client);
+    camera_shows(moved, stayed, camera, pictures[0], 100).await;
+    camera_shows(stayed, moved, kept_camera, pictures[1], 100).await;
+    pictures
+}
+
+/// Each person in turn may only listen, and is not seen, and may speak again,
+/// and is seen without another choice by anybody.
+#[cfg(feature = "test-support")]
+pub(super) async fn each_listens_for_a_while(
+    f: &Fixture,
+    peers: &mut [Peer],
+    cid: &str,
+    (mover, other): (&str, &str),
+    cameras: [u16; 2],
+    pictures: [u16; 2],
+) {
+    let mut first = 200;
+    for (sender, person) in [mover, other].into_iter().enumerate() {
+        for role in ["observer", "agent", "observer", "agent"] {
+            let operation = format!("av-{role}-{first}");
+            change_role(f, &mut peers[2].client, cid, person, (role, &operation)).await;
+            let (stayed, rest) = peers.split_at_mut(1);
+            let (stayed, moved) = (&mut stayed[0].client, &mut rest[1].client);
+            let (from, to) = if sender == 0 {
+                (moved, stayed)
+            } else {
+                (stayed, moved)
+            };
+            let (camera, picture) = (cameras[sender], pictures[sender]);
+            if role == "observer" {
+                earlier_pictures_arrive(to, picture).await;
+                silent_video(from, to, camera, picture).await;
+            } else {
+                camera_shows(from, to, camera, picture, first).await;
+            }
+            first += 100;
+        }
+    }
+}
+
+/// Reads what was sent before the role changed. Nobody sends a picture now, so
+/// it ends by itself, and a picture that is read later was sent later.
+#[cfg(feature = "test-support")]
+async fn earlier_pictures_arrive(target: &mut CanonicalClient, picture: u16) {
+    let until = tokio::time::Instant::now() + Duration::from_secs(3);
+    let mut last = tokio::time::Instant::now();
+    while last.elapsed() < Duration::from_millis(150) {
+        assert!(tokio::time::Instant::now() < until, "pictures go on");
+        let wait = Duration::from_millis(150);
+        let Ok(bytes) = tokio::time::timeout(wait, target.receive_native_media_datagram()).await
+        else {
+            return;
+        };
+        let bytes = bytes.unwrap();
+        let packet = rvoip_uctp::substrate::observe_rtp_datagram(&bytes).unwrap();
+        if packet.stream_local_id == picture {
+            last = tokio::time::Instant::now();
+        }
+    }
+}
+
+/// The mover switches the camera off, may only listen for a while, and may
+/// speak again. The camera stays off until its own device switches it on.
+#[cfg(feature = "test-support")]
+pub(super) async fn a_camera_switched_off_stays_off(
+    f: &Fixture,
+    peers: &mut [Peer],
+    cid: &str,
+    candidate: &str,
+    mover: &str,
+    (camera, picture): (u16, u16),
+) {
+    for (at, action) in ["mute", "unmute"].into_iter().enumerate() {
+        control(
+            &mut peers[2].client,
+            cid,
+            candidate,
+            &format!("av-camera-{action}-at-the-end"),
+            stream_revision(f, candidate),
+            "connection.update",
+            json!({"action":action,"streams":["replacement-camera"]}),
+        )
+        .await;
+        for role in ["observer", "agent"].into_iter().filter(|_| at == 0) {
+            let operation = format!("av-{role}-switched-off");
+            change_role(f, &mut peers[2].client, cid, mover, (role, &operation)).await;
+        }
+        let (stayed, rest) = peers.split_at_mut(1);
+        let (stayed, moved) = (&mut stayed[0].client, &rest[1].client);
+        if at == 0 {
+            silent_video(moved, stayed, camera, picture).await;
+        } else {
+            camera_shows(moved, stayed, camera, picture, 1200).await;
+        }
+    }
+}
+
 /// The device moved with its voice alone, then its person may only listen, and
 /// then the device asks for its camera. The device's own mute is lifted, as on
 /// a device that never moved, but nobody gets a picture. The same camera of a
@@ -224,6 +410,98 @@ pub(super) async fn a_listener_opens_no_camera(
         assert_eq!(gate["state"], "active", "{operation}");
         let (retained, rest) = peers.split_at_mut(1);
         silent_video(&rest[1].client, &mut retained[0].client, camera, picture).await;
+    }
+}
+
+/// A person who may only listen is not seen. When that person may speak again,
+/// the same camera shows again without another choice by anybody.
+#[tokio::test]
+async fn production_camera_returns_with_the_right_to_speak() {
+    let (mut s, camera, _) = setup_with_source().await;
+    let cid = s.cid.clone();
+    let (_, callback) = control(
+        &mut s.clients[1],
+        &cid,
+        "codec-target",
+        "camera-role-select",
+        stream_revision(&s.f, "codec-target"),
+        "stream.subscribe",
+        json!({"subscriptions":[{"strm_id":"codec-voice"},{"strm_id":"codec-camera-source"}]}),
+    )
+    .await;
+    let picture = stream_handle(&callback.unwrap(), "codec-camera-source");
+    let rooms = s.clients[1].list_conversations(Default::default()).await;
+    let room = rooms
+        .unwrap()
+        .conversations
+        .into_iter()
+        .find(|r| r.id == cid);
+    let person = room
+        .unwrap()
+        .participants
+        .into_iter()
+        .find(|p| p.identity_id == s.f.peer.identity_id)
+        .unwrap()
+        .participant_id;
+    let (sources, targets) = s.clients.split_at_mut(1);
+    let (source, target) = (&sources[0], &mut targets[0]);
+    camera_shows(source, target, camera, picture, 100).await;
+    for (round, operations) in [["listen-1", "speak-1"], ["listen-2", "speak-2"]]
+        .into_iter()
+        .enumerate()
+    {
+        change_role(&s.f, target, &cid, &person, ("observer", operations[0])).await;
+        silent_video(source, target, camera, picture).await;
+        change_role(&s.f, target, &cid, &person, ("agent", operations[1])).await;
+        let first = 200 + 100 * u16::try_from(round).unwrap();
+        camera_shows(source, target, camera, picture, first).await;
+    }
+}
+
+/// The picture arrives within a second of the first frame sent here.
+pub(super) async fn camera_shows(
+    source: &CanonicalClient,
+    target: &mut CanonicalClient,
+    source_handle: u16,
+    target_handle: u16,
+    first: u16,
+) {
+    use rvoip_uctp::substrate::{observe_rtp_datagram, pack, MediaDatagram};
+    let frame = include_bytes!("../../../../../fixtures/gate6-vp8-black-640x360.vp8");
+    let sending = async {
+        for sequence in first..first + 25 {
+            let mut rtp = vec![0x80, 0x80 | 96];
+            rtp.extend(sequence.to_be_bytes());
+            rtp.extend((u32::from(sequence) * 9000).to_be_bytes());
+            rtp.extend(0x6476_7001u32.to_be_bytes());
+            rtp.push(0x10);
+            rtp.extend(frame);
+            let datagram = pack(&MediaDatagram {
+                flags: 0,
+                stream_local_id: source_handle,
+                seq: u32::from(sequence),
+                payload: rtp.into(),
+            });
+            source.send_native_media_datagram(&datagram).unwrap();
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        std::future::pending::<()>().await
+    };
+    let receiving = async {
+        loop {
+            let bytes = target.receive_native_media_datagram().await.unwrap();
+            let packet = observe_rtp_datagram(&bytes).unwrap();
+            let sent = packet.rtp.packet().header.sequence_number;
+            if packet.stream_local_id == target_handle && (first..first + 25).contains(&sent) {
+                break;
+            }
+        }
+    };
+    tokio::select! {
+        _ = sending => unreachable!(),
+        shown = tokio::time::timeout(Duration::from_millis(1500), receiving) => {
+            assert!(shown.is_ok(), "no picture from frame {first} on");
+        }
     }
 }
 
