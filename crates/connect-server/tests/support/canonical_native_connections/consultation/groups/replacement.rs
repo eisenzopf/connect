@@ -282,6 +282,25 @@ fn current_connections(
     try_current_connections(f, key, cid, owner).unwrap()
 }
 
+/// The same read after a change that is still being published. Such a read is
+/// refused as busy on purpose and has to be asked again.
+async fn settled_connections(
+    f: &Fixture,
+    key: &str,
+    cid: &str,
+    owner: &str,
+) -> (String, Vec<connect_protocol::events::ConnectionState>) {
+    let until = tokio::time::Instant::now() + Duration::from_secs(1);
+    loop {
+        match try_current_connections(f, key, cid, owner) {
+            Err(e) if e.code == "authority-busy" && tokio::time::Instant::now() < until => {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            read => return read.unwrap(),
+        }
+    }
+}
+
 fn try_current_connections(
     f: &Fixture,
     key: &str,
@@ -2198,7 +2217,8 @@ async fn replacement_with_av_transfer_body(
                     .unwrap()
                     .iter()
                     .any(|id| id == candidate));
-                assert!(current_connections(&f, &key.id, &cid, &owner)
+                assert!(settled_connections(&f, &key.id, &cid, &owner)
+                    .await
                     .1
                     .iter()
                     .all(|c| c.connection_id != candidate));

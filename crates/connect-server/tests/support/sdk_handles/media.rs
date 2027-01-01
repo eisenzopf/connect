@@ -307,7 +307,7 @@ async fn public_sdk_native_rtp_publisher_routes_independently_decoded_audio_vide
             .await
             .unwrap();
         assert!(
-            matches!(tokio::time::timeout(Duration::from_millis(500),pending_read).await.expect("only ended Connection reader wakes"),Err(e) if e.kind==sdk::ErrorKind::Unsupported)
+            matches!(tokio::time::timeout(Duration::from_millis(500),pending_read).await.expect("only ended Connection reader wakes"),Err(e) if e.kind==sdk::ErrorKind::ResyncRequired)
         );
         assert!(spare.native_negotiation().unwrap().is_none());
         assert!(connection.native_negotiation().unwrap().is_some());
