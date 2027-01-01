@@ -4663,6 +4663,12 @@
       "path": "patches/rvoip/connect-received-tone-waits-for-busy-metadata.patch",
       "sha256": "1909adc1761c2ade5acc8a6ac6476848467f469848b633bb770f681d0bd49b1e",
       "source": "Keep a managed SIP tone that meets a held metadata lock in its place and seal it once after that exact release, within two seconds of its reception. A tone from before an audience or membership change is still dropped."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-subscription-locks-release.patch",
+      "sha256": "bbc8fa332ecf6ddccb7f5448856771b55d062f505f089b3a83617a0f3786204f",
+      "source": "A command that chooses what to receive and meets a short lock of its own connection in use names the holder, so that the caller can wait for the release instead of being refused. The confirmed revision is read without the lock that every packet takes."
     }
   ]
 }
