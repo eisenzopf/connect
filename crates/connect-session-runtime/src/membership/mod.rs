@@ -195,6 +195,9 @@ pub enum Refusal {
     WrongScope,
     UnknownConnection,
     Ended,
+    /// The Conversation has begun to close or is closed, and takes no new
+    /// Session or decision to join one.
+    ConversationClosed,
     Capacity,
     InvalidRequest,
     /// The owner is fenced after the writer refused one of its intents, or
@@ -218,6 +221,7 @@ impl Refusal {
             | Self::Ended
             | Self::UnknownInvitation
             | Self::InvitationExpired => "conflict",
+            Self::ConversationClosed => "conversation-closed",
             Self::UnknownConnection | Self::InvalidRequest => "invalid-request",
             Self::Capacity => "capacity-exceeded",
             Self::Unavailable => "unavailable",
