@@ -25,7 +25,7 @@ pub(super) async fn exercise(
         RetainedCall::Established(moved) => {
             let id=moved.result.as_ref().unwrap()["connection_id"].as_str().unwrap();
             assert_ne!(Some(id),moved.connection_id.as_deref());
-            (id.into(),"established-sip",2)
+            (id.into(),"installed-sip",2)
         }
     };
     let prior_move = match call {
@@ -331,7 +331,8 @@ pub(super) async fn exercise(
         )
         .unwrap();
     assert_eq!(
-        source_operation_count, 6,
+        source_operation_count,
+        if kind == "installed-sip" { 5 } else { 6 },
         "replayed private SIP input created a new logical operation"
     );
     assert_eq!(peer.unique(), 1);

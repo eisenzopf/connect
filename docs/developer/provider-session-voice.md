@@ -38,8 +38,10 @@ Vapi voice Endpoint, Device, owning AI identity and credential, assistant addres
 route owner and secret reference. A provider assistant ID alone grants no
 speaker identity. Both endpoint credentials and the route account must permit
 the original audience. Observer roles are refused because this control profile
-cannot project live audio roles; changing a participant's role while its
-provider call remains open is explicitly unsupported.
+cannot project live audio roles. Changing a participant's role is refused
+`unsupported-feature` from the moment its provider call is being started until
+the end of that call is recorded, also while its state is unknown and after a
+restart. Nothing is saved and the call goes on. A withdrawn right still ends it.
 
 ## Owned listener integration
 

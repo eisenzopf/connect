@@ -25,6 +25,10 @@ impl Party {
         owner
     }
 
+    pub(in crate::canonical_media) fn principal(&self) -> &AuthenticatedPrincipal {
+        &self.0.principal
+    }
+
     pub(in crate::canonical_media) fn scope(&self, scope: &MediaScope<'_>) -> ControlResult<()> {
         require_scope(scope, &self.0.owner, &self.0.principal)
     }

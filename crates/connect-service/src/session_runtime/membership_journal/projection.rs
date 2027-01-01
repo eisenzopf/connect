@@ -80,6 +80,9 @@ struct Receipt {
     manager: bool,
     seq: i64,
     record: OperationRecord,
+    /// The revision it applied to, when that is one switch after the revision
+    /// its caller named.
+    followed: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -164,11 +167,13 @@ pub(crate) struct Proposal {
     tenant: String,
     issuer: Member,
     request: Request,
+    asked_revision: Option<u64>,
     initial: bool,
     seq_base: Option<i64>,
     reservation: Option<capacity::Reservation>,
     recipients: Vec<String>,
-    manager_end: bool,
+    /// The issuer had no place in the call, so only a manager could do this.
+    not_present: bool,
     session: SessionView,
     changes: Vec<Appearance>,
     source: Option<(String, Option<(String, u64)>)>,

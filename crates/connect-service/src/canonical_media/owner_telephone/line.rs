@@ -498,6 +498,11 @@ impl Line {
     }
 
     async fn join_end(&self) -> bool {
+        if let Some(policy) = self.policy.upgrade() {
+            // The private routes of this phone end. Whoever stays in the pair
+            // is still kept apart from the call until their return.
+            policy.remove_private_rtp_member(&self.connection);
+        }
         if let Some(host) = self.host.upgrade() {
             self.retirement.before_detach(&host.stop).await;
         }

@@ -50,6 +50,8 @@ export interface BrowserHandoffRoleChange {
 }
 export interface BrowserHandoffResult extends BrowserTopologyChange {
     readonly roleChange?: BrowserHandoffRoleChange;
+    /** Set only when the request asked for Conversation roles and none changed. */
+    readonly conversationRolesNotApplied?: "conversation-changed" | "requester-not-manager";
 }
 export interface BrowserMoveBindingObservation {
     readonly generation: number;
@@ -110,6 +112,7 @@ export declare function movementCompletion(value: Json, key: TransitionReference
     conversationRevision?: SdkRevision<"conversation"> | undefined;
     kind: "handoff";
     roleChange?: BrowserHandoffRoleChange | undefined;
+    conversationRolesNotApplied?: "conversation-changed" | "requester-not-manager" | undefined;
 } | {
     retained: ConnectionId[];
     admitted: ConnectionId[];

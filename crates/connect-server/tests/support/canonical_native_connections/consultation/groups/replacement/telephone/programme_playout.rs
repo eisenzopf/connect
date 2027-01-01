@@ -403,7 +403,9 @@ async fn exercise(
     let anchor = Instant::now();
     let prepared_observed = anchor;
     let projection_held = anchor;
-    let is_committed = || cut.sip_readers("codec-source") == Some((true, true));
+    // Core's own moment of the cut. A packet may arrive before the test gets to
+    // the pause behind it.
+    let is_committed = || cut.sip_cut_published();
     let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
     let (done_tx, mut done_rx) = tokio::sync::oneshot::channel();
     let control = async {

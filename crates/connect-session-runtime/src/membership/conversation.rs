@@ -178,6 +178,14 @@ impl Conversation {
         Ok(())
     }
 
+    /// The saved member list is at `revision` now. Only what is decided from
+    /// here on uses it: a close under way keeps the revision it was taken at.
+    pub fn members_changed(&mut self, revision: u64) {
+        if self.close.is_none() {
+            self.revision = revision;
+        }
+    }
+
     /// Add one durable pending invitation. Refused over the limit.
     pub fn restore_invitation(
         &mut self,

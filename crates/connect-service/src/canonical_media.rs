@@ -932,7 +932,7 @@ impl Policy {
             return Ok(previous.clone());
         }
         if entries.len() >= self.available_native_capacity() {
-            return Err(StreamControlError::Authority);
+            return Err(rvoip_core::stream_lifecycle::MediaTransitionError::Capacity.into());
         }
         let negotiated_remote = Published::new(plan.remote_capabilities().clone());
         let connection = Arc::new(Connection {
@@ -1567,7 +1567,18 @@ impl MediaPolicy for Policy {
             }
         }
         match self.staged_targets.active(scope.connection) {
-            Ok(Some(staged)) => return staged.routes().admit(scope, transport, binding),
+            Ok(Some(staged)) => {
+                // A moved phone in a private pair keeps its public programme
+                // for the return. Until then only the pair's route decides.
+                if matches!(staged, owner_targets::Active::Telephone(_)) {
+                    if let Some(private) =
+                        self.current_private_rtp_packet(scope, transport, binding)
+                    {
+                        return Some(private);
+                    }
+                }
+                return staged.routes().admit(scope, transport, binding);
+            }
             Err(error) => return Some(Err(error)),
             Ok(None) => {}
         }

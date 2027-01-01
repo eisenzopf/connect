@@ -214,31 +214,8 @@ pub(crate) fn current_parent(
     }
     for (id, generation) in &a.connections {
         scopes.push(AuthorityScope::connection(id, AuthorityMode::Read)?);
-        let at = if let Some(at) = place(store, &owner, &parent, id)? {
-            at
-        } else {
-            if *id != asked(&parent)?.retained {
-                return Err(Error::forbidden());
-            }
-            let phone = crate::transitions::waiting_telephone::live(
-                store,
-                &a.tenant,
-                actor,
-                &p.conversation,
-                &p.session,
-                id,
-            )?
-            .ok_or_else(Error::forbidden)?;
-            scopes.push(phone.route_scope()?);
-            let line = phone.facts();
-            Place {
-                participant: line.participant_id.clone(),
-                identity: line.identity_id.clone(),
-                epoch: line.membership_epoch,
-                endpoint: phone.endpoint().into(),
-                generation: line.generation,
-            }
-        };
+        let (at, route) = party(store, &owner, &parent, actor, id)?;
+        scopes.extend(route);
         if at.generation != *generation
             || !a.endpoints.contains_key(&at.endpoint)
             || a.members.get(&at.participant) != Some(&(at.identity, at.epoch))
@@ -251,6 +228,42 @@ pub(crate) fn current_parent(
     }
     let until = actor.expires_at.min(a.expires);
     Ok((parent, scopes, until, pin))
+}
+
+/// The one who asks or the one who waits. A moved telephone is on no slot of
+/// the Store, so the live Session names it, and its route account is read too.
+fn party(
+    store: &Store,
+    owner: &Arc<crate::InstallationOwnership>,
+    parent: &Parent,
+    actor: &crate::Actor,
+    id: &str,
+) -> Result<(Place, Option<AuthorityScope>)> {
+    if let Some(at) = place(store, owner, parent, id)? {
+        return Ok((at, None));
+    }
+    let a = &parent.admission;
+    if a.connection.as_deref() != Some(id) && asked(parent)?.retained != id {
+        return Err(Error::forbidden());
+    }
+    let phone = crate::transitions::waiting_telephone::live(
+        store,
+        &a.tenant,
+        actor,
+        &parent.progress.conversation,
+        &parent.progress.session,
+        id,
+    )?
+    .ok_or_else(Error::forbidden)?;
+    let line = phone.facts();
+    let at = Place {
+        participant: line.participant_id.clone(),
+        identity: line.identity_id.clone(),
+        epoch: line.membership_epoch,
+        endpoint: phone.endpoint().into(),
+        generation: line.generation,
+    };
+    Ok((at, Some(phone.route_scope()?)))
 }
 
 /// The original request, as far as it says who talks in private.
@@ -302,7 +315,9 @@ fn leg(
     {
         return Err(Error::forbidden());
     }
-    let source = place(store, owner, parent, primary)?.ok_or_else(Error::forbidden)?;
+    let installed = owner.session_writer.get().ok_or_else(Error::forbidden)?;
+    let (asker, _) = installed.direct.session_caller(store, credential)?;
+    let (source, _) = party(store, owner, parent, &asker.actor, primary)?;
     let mut audience = Vec::new();
     for pid in &asked(parent)?.private {
         let (who, epoch) = admission.members.get(pid).ok_or_else(Error::forbidden)?;

@@ -306,8 +306,16 @@ impl PeerSip {
         let task = tokio::spawn(async move {
             let mut data = [0; 16384];
             let mut original = None;
+            let mut invited: Option<(Vec<u8>, Vec<u8>)> = None;
             loop {
                 let (n, from) = wire.recv_from(&mut data).await.unwrap();
+                // On a busy machine the phone's answer may come so late that the
+                // server repeats its INVITE, byte for byte. That is no new call
+                // and no new effect, so the same answer goes back once more.
+                if let Some((_, answer)) = invited.as_ref().filter(|(i, _)| i == &data[..n]) {
+                    wire.send_to(answer, from).await.unwrap();
+                    continue;
+                }
                 let Ok(message) = parse_message(&data[..n]) else {
                     continue;
                 };
@@ -489,9 +497,11 @@ impl PeerSip {
                     drop(observed_dialog);
                     with_audio_answer(&mut response, address, media_port, pt);
                 }
-                wire.send_to(&Message::Response(response).to_bytes(), from)
-                    .await
-                    .unwrap();
+                let answer = Message::Response(response).to_bytes();
+                wire.send_to(&answer, from).await.unwrap();
+                if request.method() == Method::Invite {
+                    invited = Some((data[..n].to_vec(), answer.to_vec()));
+                }
                 if request.method() == Method::Cancel
                     && !crossed.load(std::sync::atomic::Ordering::Acquire)
                 {
@@ -681,6 +691,26 @@ fn sip_rtp_payload(packet: &[u8], payload: u8) -> Option<&[u8]> {
     Some(&packet[header..end])
 }
 
+/// The telephone ports of this process, in three groups of 64 below the ports
+/// that the system hands out. A server learns where a phone is from what it
+/// receives, so a test beside this one that took a port just given back would
+/// get this phone's sound, and send it its own. A process keeps its ports until
+/// it ends, by the listener it holds.
+fn media_ports(group: u16) -> (u16, u16) {
+    static PLACE: std::sync::OnceLock<(u16, std::net::TcpListener)> = std::sync::OnceLock::new();
+    let (place, _) = PLACE.get_or_init(|| {
+        let near = (std::process::id() % 60) as u16;
+        (0..60)
+            .map(|next| (near + next) % 60)
+            .find_map(|place| {
+                let held = std::net::TcpListener::bind(("127.0.0.1", 19_900 + place)).ok()?;
+                Some((place, held))
+            })
+            .expect("sixty tests with telephones run already")
+    });
+    let first = 20_000 + place * 192 + group * 64;
+    (first, first + 63)
+}
 async fn sip_audio(peer: &PeerSip, payload: u8, duration: Duration) -> usize {
     let until = tokio::time::Instant::now() + duration;
     let mut bytes = [0; 4096];
@@ -1334,8 +1364,8 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
                 advertised: None,
                 media_public_ip: None,
                 bind: sip_bind,
-                media_port_start: 20000,
-                media_port_end: 20063,
+                media_port_start: media_ports(0).0,
+                media_port_end: media_ports(0).1,
                 outbound: None,
                 initial: vec![],
                 unanswered_check: Vec::new(),

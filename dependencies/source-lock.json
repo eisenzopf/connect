@@ -4699,6 +4699,12 @@
       "path": "patches/rvoip/connect-sip-tests-of-unanswered-keys.patch",
       "sha256": "44a9adc7c95f51e1520c1df8aa05e68650efa8be6dfb732b6ac6fb39bcecccc3",
       "source": "Tests only. A key pressed before anybody answered is expected to be refused, as it reaches nobody, in two tests that still expected success. A third test gives a cancelled key's owner up to 100 ms to let go of the host's permission instead of asking at the same instant."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-ended-session-gives-its-place-back.patch",
+      "sha256": "06c29af7f068600c20c6f8d3787e8553943b1d0fd6889f5eda64a5f5eb02988c",
+      "source": "Count only live externally owned Sessions against a configured limit. An ended one gives its place back once, stays known for 1,024 later ends, and is then forgotten."
     }
   ]
 }

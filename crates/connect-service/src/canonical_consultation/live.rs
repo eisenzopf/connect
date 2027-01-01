@@ -306,6 +306,12 @@ impl Runtime {
 }
 
 pub(super) fn call_leg(call: &connect_store::SipAudienceOrigin) -> Result<Leg> {
+    if matches!(call, connect_store::SipAudienceOrigin::Installed(_)) {
+        // The Session itself moved the call there, so it is attached.
+        return Ok(Leg::Attached(
+            LiveId::new(call.runtime_connection_id()).map_err(denied)?,
+        ));
+    }
     Ok(Leg::Call {
         connection: LiveId::new(call.runtime_connection_id()).map_err(denied)?,
         participant: ParticipantId::new(call.participant_id()).map_err(denied)?,

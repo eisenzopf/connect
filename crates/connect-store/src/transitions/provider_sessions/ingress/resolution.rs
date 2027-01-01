@@ -295,6 +295,11 @@ impl Store {
         if !scan.current() {
             return Err(Error::forbidden());
         }
+        let _roles = if issue {
+            None
+        } else {
+            self.provider_calls(scan.people(&captured.receipt).into())?
+        };
         let held = self.stable_authority(
             &AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
             || {

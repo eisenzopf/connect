@@ -18,6 +18,7 @@ pub struct TelephoneMediaRead {
     session: connect_protocol::session_control::SessionView,
     conversation_revision: u64,
     role: String,
+    grant: crate::runtime_membership::RoleGrant,
     accepted: serde_json::Value,
     expires: i64,
 }
@@ -32,7 +33,7 @@ pub(crate) struct TelephoneProjection {
     pub(crate) session: connect_protocol::session_control::SessionView,
     conversation_revision: u64,
     pub(crate) role: String,
-    grant: crate::runtime_membership::RoleGrant,
+    pub(crate) grant: crate::runtime_membership::RoleGrant,
     accepted: serde_json::Value,
     pub(crate) expires: i64,
 }
@@ -137,7 +138,10 @@ impl TelephoneMediaRead {
     }
 
     pub fn current(&self) -> bool {
-        self.owner.current() && crate::now() < self.expires
+        self.owner.current() && crate::now() < self.expires && self.grant.appears()
+    }
+    pub(crate) fn watch(&self, watch: &mut crate::media_authorization::Watch) {
+        self.grant.watch_appearance(watch);
     }
     pub fn snapshot(&self) -> &TelephoneConnectionSnapshot {
         &self.origin.snapshot
@@ -308,6 +312,7 @@ impl Store {
             session: p.session,
             conversation_revision: p.conversation_revision,
             role: p.role,
+            grant: p.grant,
             accepted: p.accepted,
             expires: p.expires,
         })

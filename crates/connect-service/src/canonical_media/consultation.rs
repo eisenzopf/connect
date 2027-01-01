@@ -240,16 +240,23 @@ impl MediaAuthorityLease for HeldAudience {
 }
 impl Policy {
     /// A line that the running Session moved a call to, once it is on the call.
+    pub(super) fn moved_line(
+        &self,
+        id: &rvoip_core::ids::ConnectionId,
+    ) -> ControlResult<Option<(Arc<owner_telephone::line::Line>, owner_program::Party)>> {
+        Ok(match self.staged_targets.active(id)? {
+            Some(owner_targets::Active::Telephone(line)) => {
+                owner_program::Party::of(&line).map(|party| (line, party))
+            }
+            _ => None,
+        })
+    }
     fn moved_audience_target(
         &self,
         id: &rvoip_core::ids::ConnectionId,
     ) -> ControlResult<Option<SipAudienceLeg>> {
-        Ok(match self.staged_targets.active(id)? {
-            Some(owner_targets::Active::Telephone(line)) => {
-                owner_program::Party::of(&line).map(|party| SipAudienceLeg::Installed(line, party))
-            }
-            _ => None,
-        })
+        let line = self.moved_line(id)?;
+        Ok(line.map(|(line, party)| SipAudienceLeg::Installed(line, party)))
     }
     fn sip_audience_target(
         &self,

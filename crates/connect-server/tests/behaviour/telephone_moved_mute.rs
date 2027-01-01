@@ -2,28 +2,9 @@
 //! a while changes what is heard and nothing else: it is the same phone, in the
 //! same call, before, during and after it.
 use super::*;
-use connect_client::session_control::{Action, Request};
 
 async fn give_role(m: &Moved, person: &str, operation: &str, role: &str) {
-    let mut client = CanonicalClient::open(m.transfer.reader.clone())
-        .await
-        .unwrap();
-    let revision = session_revision(&mut client, &m.call.cid).await;
-    client
-        .session_command(Request {
-            operation_id: operation.into(),
-            conversation_id: m.call.cid.clone(),
-            session_id: SESSION.into(),
-            by_participant: None,
-            expected_revision: Some(revision),
-            action: Action::Role {
-                participant_id: person.into(),
-                role: role.into(),
-            },
-        })
-        .await
-        .unwrap();
-    let _ = client.shutdown().await;
+    super::give_role(&m.transfer.reader, &m.call.cid, person, operation, role).await;
 }
 
 /// The person on the phone is not heard while they may not speak, still hears

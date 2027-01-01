@@ -122,6 +122,12 @@ pub const PROBLEMS: &[(&str, u16, &str, &str)] = &[
         "unsupported_feature",
     ),
     (
+        "telephone-agent-unsupported",
+        501,
+        "unsupported",
+        "unsupported_feature",
+    ),
+    (
         "telephone-audience-unsupported",
         501,
         "unsupported",
