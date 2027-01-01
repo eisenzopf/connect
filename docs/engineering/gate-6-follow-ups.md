@@ -163,6 +163,16 @@ Measurements
 - The hang-up of a moved phone, measured once up to the saved fact that the person left, with the
   main database's statements printed (six empty transactions were seen and are to be explained).
 - The whole measurement once more on the frozen head.
+- Seven transactions save more than their plan. They stay open as named deviations in the transaction
+  closure plan, each with its reason. Bring them down to the plan: a setting without a device (TX-006)
+  and a quality interval (TX-019) in three appends instead of one; a network restart in five instead
+  of three, and its result is addressed to nobody (TX-007); an earlier choice that the server applies
+  by itself in three instead of two (TX-008); a private consultation and its return (TX-010); a
+  handoff (TX-011); an assistant that joins or leaves (TX-025).
+- A handoff and an assistant that joins read the Store again in every turn of a stage (up to 18
+  turns of three statements, and 3 turns of six). Read each fact once per transaction and pass it on.
+- A handoff writes three delivery rows for its steps "reserve", "begin" and "applied", which only
+  tell the issuer that it is still being prepared. Remove them.
 
 Saved notices beside a change of members
 - The chart's ORCH-MEMBER/identity-revoked carries `notify.membershipFact`. Outside a call the
@@ -305,6 +315,11 @@ Store unit tests ported off the old device-move set-up (28 December)
 - Load: a read's hold on the authority grew from 9 to 42 ms with three scenes on four cores. A
   number to watch in the load test.
 - rvoip-sip: a double hang-up in the unstable phone transfer test.
+- rvoip-sip-dialog: a phone that rings and answers in the same instant makes the INVITE transaction
+  forget that it was answered: handling the 180 clears the Accepted request of the 200
+  (`AtomicTransactionState::set` in `transaction/state.rs`; RFC 6026 section 7.2). A 487 that wrongly
+  follows the 200 is then acknowledged, and the dial ends as refused. By reading, repeated answers
+  still wait for the record. Test first: both responses in the queue before the runner takes either.
 - Two Store tests of a refusal plan that fail without being linked to a contract row; the reviews
   differ on whether they show a product fault.
 - Three Store tests that fail only under load, by a ruling a fault of the tests; three outdated
@@ -318,14 +333,17 @@ Store unit tests ported off the old device-move set-up (28 December)
 - Phone audio without a source clock; rvoip tests of payload numbers and four test ports; the rvoip
   rebind slot; bounds in time for the missing-packet patch and for the delivery of a terminal event
   (P3).
-- A listener whom others chose to hear blocks device moves (needs an rvoip patch).
+- Device moves that the repair for listeners does not cover: beside somebody who may only listen and
+  did not choose to hear the person who moves, and to or from a phone beside somebody who may only
+  listen.
 - A programme with a third person on a phone: a test. Somebody who joins while a call sits on a
   moved-to phone is not heard.
 - A move saved as "unknown" keeps people silent; a refused save of a move waits for the next write
   and not for the database's release.
 - A private talk from a moved device (owner wanted).
 - The wait of a sign-in renewal's install: a tighter limit (P3).
-- A phone that hangs up exactly at the answer ends "unknown".
+- A phone that hangs up at the same moment as Connect, and then no longer answers Connect's own BYE,
+  ends "unknown" after 3 seconds, although its BYE arrived. RFC 3261 section 15.1.2 has it answer.
 - Native calls with data only never become ready.
 - Messages queued for a removed route.
 - The Node client closes on an answer it cannot read.

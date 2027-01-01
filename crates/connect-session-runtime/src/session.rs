@@ -766,11 +766,34 @@ impl Session {
             .flatten()
     }
 
-    /// `source` takes over for a device of someone who only listens, and
-    /// `receiver` stays. The mover has no stream, so neither an edge nor a
-    /// right to send can be asked for, as `permits_replacement_receive` does.
-    /// What remains is the receiver's own right to hear the public call.
-    /// This admits no route.
+    /// `source` may only listen, and `receiver` chose to hear them. A listener
+    /// has no stream, so neither an edge nor a right to send can be asked for.
+    /// What remains is the receiver's own right to hear the public call. This
+    /// admits no route.
+    fn silent_choice(&self, source: &ConnectionId, receiver: &ConnectionId) -> bool {
+        source != receiver
+            && self.attachments.get(source).is_some_and(|a| {
+                self.listens_only(source, &a.participant, a.membership_epoch)
+                    .is_some()
+            })
+            && self.may_receive(receiver)
+            && self.floor_admits(source, receiver)
+    }
+
+    /// Both are in the call and `source` only listens. What `receiver` chose to
+    /// hear of them stays chosen while a move is prepared: the mover's own, whose
+    /// old device this is, or somebody else's. `permits_replacement_silence`
+    /// says the same for the device that replaces it. This admits no route.
+    pub fn permits_silence(&self, source: &ConnectionId, receiver: &ConnectionId) -> bool {
+        [source, receiver].into_iter().all(|id| {
+            self.attachments
+                .get(id)
+                .is_some_and(|a| a.state == AttachmentState::Active)
+        }) && self.silent_choice(source, receiver)
+    }
+
+    /// The same when one of the two is the device that takes over and the other
+    /// stays, as `permits_replacement_receive` says it for a speaker.
     pub fn permits_replacement_silence(
         &self,
         original: &OriginalId,
@@ -782,21 +805,23 @@ impl Session {
         else {
             return false;
         };
-        source == new
-            && ![old, new].contains(&receiver)
+        let (kept, before) = if source == new {
+            (receiver, (old, receiver))
+        } else if receiver == new {
+            (source, (source, old))
+        } else {
+            return false;
+        };
+        ![old, new].contains(&kept)
             && matches!(
                 self.phase(original),
                 Some(MovePhase::Preparing | MovePhase::CutInFlight { .. })
             )
-            && self.attachments.get(new).is_some_and(|a| {
-                matches!(&a.state, AttachmentState::Candidate(id) if id == original)
-                    && self
-                        .listens_only(new, &a.participant, a.membership_epoch)
-                        .is_some()
-            })
-            && self.may_receive(receiver)
-            && self.floor_admits(old, receiver)
-            && self.floor_admits(new, receiver)
+            && self.attachments.get(new).is_some_and(
+                |a| matches!(&a.state, AttachmentState::Candidate(id) if id == original),
+            )
+            && self.floor_admits(before.0, before.1)
+            && self.silent_choice(source, receiver)
     }
 
     pub fn permit_of(&self, participant: &ParticipantId) -> Option<Permit> {

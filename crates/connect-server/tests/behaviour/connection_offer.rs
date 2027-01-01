@@ -633,7 +633,8 @@ async fn a_killed_server_restarts_and_settles_its_offers() {
     r.f.server.shutdown().await.unwrap();
 }
 
-async fn session_revision(config: &CanonicalClientConfig, cid: &str) -> u64 {
+/// The Session's state and topology revision, as this member reads them.
+async fn session_state(config: &CanonicalClientConfig, cid: &str) -> (String, u64) {
     let client =
         connect_client::sdk::Client::connect(config.clone(), "tnt_default".parse().unwrap())
             .await
@@ -646,11 +647,12 @@ async fn session_revision(config: &CanonicalClientConfig, cid: &str) -> u64 {
         .await
         .unwrap();
     let _ = client.close(options).await;
-    session.topology_revision.get()
+    (session.state.clone(), session.topology_revision.get())
 }
 
-/// Three members talk, the host asks for a movement, and the server process
-/// is killed once it has answered. The successor must open the same state.
+/// Three members are in a started call, the host asks for a movement, and the
+/// server process is killed once it has answered, while the movement is under
+/// way. The successor must open the same state and settle the movement.
 async fn a_killed_server_restarts_after(movement: &str) {
     use connect_protocol::transitions::{
         HoldTreatment, OutgoingDisposition, RoleScope, TransitionCommand, TransitionIntent,
@@ -683,8 +685,9 @@ async fn a_killed_server_restarts_after(movement: &str) {
     for config in [&r.f.client, &r.guest_config, &third_config] {
         clients.push(CanonicalClient::open(config.clone()).await.unwrap());
     }
+    let mut handles = Vec::new();
     for (client, name) in clients.iter_mut().zip(["host", "guest", "third"]) {
-        offer_connection(
+        let offered = offer_connection(
             client,
             &r.cid,
             &format!("{name}-conn"),
@@ -692,6 +695,7 @@ async fn a_killed_server_restarts_after(movement: &str) {
             &format!("{name}-voice"),
         )
         .await;
+        handles.push(offered.handle());
     }
     for name in ["host", "guest", "third"] {
         // The answer returns before completion is recorded.
@@ -722,6 +726,47 @@ async fn a_killed_server_restarts_after(movement: &str) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
+    // A handoff needs a started call. The call starts when each of the three
+    // both sends and hears: host hears guest, guest hears third, third hears
+    // host.
+    let names = ["host", "guest", "third"];
+    for (n, client) in clients.iter_mut().enumerate() {
+        let (me, source) = (names[n], names[(n + 1) % 3]);
+        subscribe(
+            client,
+            &r.cid,
+            &format!("{me}-conn"),
+            &format!("{me}-hears-{source}"),
+            &format!("{source}-voice"),
+        )
+        .await;
+    }
+    for listener in 0..3 {
+        let source = (listener + 1) % 3;
+        let mut receiver = clients.remove(listener);
+        let sender = &clients[source - usize::from(source > listener)];
+        let sequence = 1_000 * (listener as u32 + 1);
+        let heard = baseline(sender, handles[source], &mut receiver, sequence).await;
+        assert!(
+            heard.packets > 20,
+            "{} hears {}: {heard:?}",
+            names[listener],
+            names[source]
+        );
+        clients.insert(listener, receiver);
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let revision = loop {
+        let (state, revision) = session_state(&r.f.client, &r.cid).await;
+        if state == "active" {
+            break revision;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the call never started: {state}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
     let host = r.participants[&r.f.client.identity_id].clone();
     let target = r.participants[&third_identity].clone();
     let command = TransitionCommand {
@@ -730,7 +775,7 @@ async fn a_killed_server_restarts_after(movement: &str) {
         conversation_id: r.cid.clone(),
         session_id: SESSION.into(),
         connection_id: Some("host-conn".into()),
-        expected_revision: session_revision(&r.f.client, &r.cid).await,
+        expected_revision: revision,
         intent: if movement == "session.consult" {
             TransitionIntent::Consult {
                 retained_connid: "guest-conn".into(),
@@ -751,7 +796,17 @@ async fn a_killed_server_restarts_after(movement: &str) {
     };
     let mut control = CanonicalHttpClient::open(http_settings).await.unwrap();
     let original = control.transition(command).await.unwrap();
-    println!("{movement} before the kill: {:?}", original.state);
+    assert!(
+        matches!(
+            original.state,
+            OperationState::Accepted
+                | OperationState::Preparing
+                | OperationState::Ready
+                | OperationState::Committing
+        ),
+        "{movement} must still be under way at the kill: {:?}",
+        original.state
+    );
     child.kill().await.unwrap();
     for client in clients {
         client.close();

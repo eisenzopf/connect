@@ -1,4 +1,6 @@
 //! A retained Participant intent follows real later publication and removal.
+#[path = "future/appends.rs"]
+mod appends;
 use super::*;
 #[tokio::test]
 async fn production_native_future_camera_reoffers_on_publication_and_retires_source_without_losing_audio(

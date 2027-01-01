@@ -253,9 +253,9 @@ pub(super) async fn each_listens_for_a_while(
     }
 }
 
-/// The person who stayed moves as well, with the voice alone, perhaps as
-/// somebody who may only listen. Then both may speak, switch their cameras on
-/// and select each other.
+/// The person who stayed moves as well, with the voice alone. One of the two
+/// may only listen meanwhile, if `listens` names them. Then both may speak,
+/// switch their cameras on and select each other.
 #[cfg(feature = "test-support")]
 pub(super) async fn the_other_moves_too(
     f: &Fixture,
@@ -263,7 +263,7 @@ pub(super) async fn the_other_moves_too(
     cid: &str,
     candidate: &str,
     camera: u16,
-    listens: bool,
+    listens: Option<usize>,
 ) {
     let mut scope = Scope::collaboration(vec!["*".into()]);
     scope.operations.push("connection.replace".into());
@@ -277,16 +277,22 @@ pub(super) async fn the_other_moves_too(
     config.credential = key.token.clone();
     let mut controller = CanonicalHttpClient::open(config).await.unwrap();
     let beside = (candidate, Some("second-camera"));
-    let person = peers[0].participant.clone();
-    if listens {
+    if let Some(listener) = listens {
+        let person = peers[listener].participant.clone();
         let change = ("observer", "both-moved-listens-first");
         change_role(f, &mut peers[2].client, cid, &person, change).await;
     }
     let (second, second_camera) =
         rejoin::moves_beside(f, cid, peers, (0, 293), beside, &mut controller, &key.id).await;
     let second_id = peers[second].id.clone();
-    if listens {
-        rejoin::listens_only(peers, second, 2, "both-moved-listens").await;
+    if let Some(listener) = listens {
+        let person = peers[listener].participant.clone();
+        let (listener, other) = if listener == 2 {
+            (2, second)
+        } else {
+            (second, 2)
+        };
+        rejoin::listens_only(peers, listener, other, "both-moved-listens").await;
         // Nobody may choose a person who may only listen.
         let change = ("agent", "both-moved-speaks-again");
         change_role(f, &mut peers[2].client, cid, &person, change).await;
@@ -333,7 +339,7 @@ pub(super) async fn the_other_moves_too(
         .await;
     }
     let cameras = [camera, second_camera.unwrap()];
-    if listens {
+    if listens.is_some() {
         rejoin::both_ways(peers, second, 2, "both-moved-speaks").await;
     }
     let mut first = 100;
@@ -385,7 +391,7 @@ async fn production_replacement_cameras_show_between_two_moved_devices() {
         Some((false, false, false)),
         false,
         true,
-        ActivationAudit::BothMove(false),
+        ActivationAudit::BothMove(None),
     )
     .await;
 }
@@ -407,7 +413,27 @@ async fn production_replacement_cameras_show_after_a_move_as_a_listener() {
         Some((false, false, false)),
         false,
         true,
-        ActivationAudit::BothMove(true),
+        ActivationAudit::BothMove(Some(0)),
+    )
+    .await;
+}
+
+/// The same, and the one who stays may only listen while the other moves.
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn production_replacement_cameras_show_after_a_move_beside_a_listener() {
+    exercise_replacement_with_av_control(
+        true,
+        true,
+        false,
+        true,
+        false,
+        None,
+        false,
+        Some((false, false, false)),
+        false,
+        true,
+        ActivationAudit::BothMove(Some(2)),
     )
     .await;
 }

@@ -175,6 +175,23 @@ async fn reserved_phone_and_confirmed_device_replay_after_restart_without_a_seco
     m.finish().await;
 }
 
+/// How many facts one operation has saved. The writer allows the attempt and
+/// the first packet together 200 ms, so a check inside that time must not read
+/// and verify the whole journal, which took up to 170 ms on a loaded machine.
+fn saved_facts(store: &Store, operation: &str) -> i64 {
+    store
+        .with_committed_sql_reader_for_test(|sql| {
+            sql.query_row(
+                "SELECT count(*) FROM durable_journal_facts WHERE original_seq=
+                 (SELECT seq FROM durable_journal_facts WHERE mutation_id=?1)",
+                [operation],
+                |row| row.get(0),
+            )
+            .unwrap()
+        })
+        .unwrap()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rolled_back_phone_attempt_retries_only_the_original_frame_before_io() {
     const OP: &str = "tone-rollback-attempt";
@@ -204,9 +221,7 @@ async fn rolled_back_phone_attempt_retries_only_the_original_frame_before_io() {
             let refusal = reserve(frame, veto).unwrap_err();
             assert!(at_commit.load(Ordering::Acquire));
             assert_eq!(refusal.code, "forbidden");
-            let facts = store.signal_facts_for_test(store.path(), OP);
-            assert_eq!(facts.len(), 1);
-            assert_eq!(facts[0]["Open"]["operation"], OP);
+            assert_eq!(saved_facts(store, OP), 1, "only the opening is saved");
             assert!(!methods.lock().unwrap().contains(&Method::Info));
 
             // Try the original live schedule, with its original deadline. An
@@ -216,9 +231,7 @@ async fn rolled_back_phone_attempt_retries_only_the_original_frame_before_io() {
             reserve(frame, ticket.clone()).unwrap();
             assert_ne!(frame, "other-frame");
             assert_eq!(reserve("other-frame", ticket).unwrap_err().code, "conflict");
-            let facts = store.signal_facts_for_test(store.path(), OP);
-            assert_eq!(facts.len(), 2);
-            assert_eq!(facts[1]["Start"]["frame"], frame);
+            assert_eq!(saved_facts(store, OP), 2, "one attempt is saved, once");
             assert!(!methods.lock().unwrap().contains(&Method::Info));
             tx.send(frame.to_owned()).unwrap();
         })
@@ -237,6 +250,7 @@ async fn rolled_back_phone_attempt_retries_only_the_original_frame_before_io() {
         .unwrap();
     let facts = settled_sibling(store, OP).await;
     assert_eq!(facts.len(), 3);
+    assert_eq!(facts[0]["Open"]["operation"], OP);
     let start = reserved(&facts, "sip-info", &m.phone);
     assert_eq!(start["frame"], frame);
     assert_eq!(facts[2]["Outcome"]["target"], start["target"]);

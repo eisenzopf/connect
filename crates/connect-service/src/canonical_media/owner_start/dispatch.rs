@@ -49,12 +49,17 @@ impl Runtime {
             Error::new("not-ready", "Allocate the signed target before starting it")
         })?;
         allocated.current(&physical, &command)?;
+        // The signer is the allocation's (checked above): another operation
+        // or candidate is a changed intent, not another caller.
         if key.operation != intent.operation_id
             || allocated.intent.connection_id != intent.connection_id
             || allocated.intent.session_id != intent.session_id
             || allocated.intent.conversation_id != intent.conversation_id
-            || allocated.webrtc.is_some()
-                != (physical.binding.transport() == rvoip_core::Transport::WebSocket)
+        {
+            return Err(super::super::owner_allocation::changed_offer());
+        }
+        if allocated.webrtc.is_some()
+            != (physical.binding.transport() == rvoip_core::Transport::WebSocket)
             || !self.native_connection_live(&root.candidate)
         {
             return Err(Error::forbidden());

@@ -18,7 +18,11 @@ use connect_session_runtime::connection::{SignalEffect, SignalFacts, SignalInten
 use connect_store::{
     NativeDtmfBatch, NativeDtmfRead, NativeDtmfRecipient, NativeStreamLease, PeerAuthorityGuard,
 };
-use rvoip_core::{dtmf::*, ids::ConnectionId, staged_streams::MediaOwner};
+use rvoip_core::{
+    dtmf::*,
+    ids::ConnectionId,
+    staged_streams::{metadata_release, MediaOwner},
+};
 use rvoip_uctp::v2::{
     auth_dispatch::{AuthorityLease, AuthorizedEnvelope, DispatchError},
     native_dtmf::{NativeDtmfObservation, NativeDtmfPolicy, NativeDtmfSink},
@@ -35,6 +39,9 @@ use std::{
 };
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
+
+/// How long a tone waits for Core's locks around its sender.
+const CAPTURE_WAIT: Duration = Duration::from_millis(250);
 
 pub(crate) struct Listener {
     host: crate::back_reference::BackRef<Runtime>,
@@ -188,21 +195,53 @@ impl NativeDtmfSink for Capture {
     }
 }
 impl Runtime {
-    // The source capture runs once. A second one could seal a later audience,
-    // so a busy producer refuses here instead of waiting (`wait::read`).
-    fn dtmf_preflight<T>(
+    /// Seal the tone's source and audience once. Core answers "not ready"
+    /// before it asks the host anything, so nothing is sealed or recorded then:
+    /// the locks that refused are returned, and the caller may try again when
+    /// they are free. Every later refusal, the Store's included, is final.
+    fn capture_dtmf_source(
         &self,
+        native: &Arc<rvoip_uctp::v2::native::CanonicalNativeAdapter>,
+        id: &ConnectionId,
         request: &AuthorizedEnvelope,
+        capture: &Capture,
         deadline: Instant,
-        attempt: impl FnOnce() -> Result<T>,
-    ) -> Result<T> {
+    ) -> (
+        Result<NativeDtmfObservation>,
+        Option<metadata_release::Refused>,
+    ) {
+        use rvoip_uctp::v2::native_negotiation::NativeOfferError;
         if self.stop.is_cancelled()
             || request.invocation_cancellation().is_cancelled()
             || Instant::now() >= deadline
         {
-            return Err(Error::forbidden());
+            return (Err(Error::forbidden()), None);
         }
-        attempt()
+        let (observed, refused) = metadata_release::recording(|| {
+            native.receive_managed_native_dtmf(&self.core, id, request, capture, capture)
+        });
+        let error = match observed {
+            Ok(observed) => return (Ok(observed), None),
+            Err(error) => error,
+        };
+        tracing::debug!(
+            ?error,
+            stage = "source-capture",
+            "Native DTMF source capture refused"
+        );
+        match error {
+            NativeOfferError::Dispatch(DispatchError::StorageUnavailable) => {
+                (Err(capture.refusal()), None)
+            }
+            NativeOfferError::NotReady => (
+                Err(Error::new(
+                    "authority-busy",
+                    "Native signal source capture is busy",
+                )),
+                Some(refused),
+            ),
+            _ => (Err(Error::forbidden()), None),
+        }
     }
 
     /// Several recipients of one tone prepare at the same time, and other
@@ -534,7 +573,7 @@ impl Runtime {
                     break 'prepared Err(e);
                 }
             };
-            let capture = Capture {
+            let mut capture = Capture {
                 model: self.model,
                 store: store.clone(),
                 source: source.clone(),
@@ -545,43 +584,54 @@ impl Runtime {
                 batch: Mutex::new(None),
                 refused: Mutex::new(None),
             };
-            let runtime = self.clone();
-            let original = a.clone();
-            let accepted = tokio::task::spawn_blocking(move || {
-                let observed = runtime.dtmf_preflight(&original, preparation_deadline, || {
-                    native
-                        .receive_managed_native_dtmf(
-                            &runtime.core,
-                            &id,
-                            &original,
-                            &capture,
-                            &capture,
-                        )
-                        .map_err(|error| {
-                            tracing::debug!(
-                                ?error,
-                                stage = "source-capture",
-                                "Native DTMF source capture refused"
-                            );
-                            match error {
-                                rvoip_uctp::v2::native_negotiation::NativeOfferError::Dispatch(
-                                    DispatchError::StorageUnavailable,
-                                ) => capture.refusal(),
-                                rvoip_uctp::v2::native_negotiation::NativeOfferError::NotReady => {
-                                    Error::new(
-                                        "authority-busy",
-                                        "Native signal source capture is busy",
-                                    )
-                                }
-                                _ => Error::forbidden(),
-                            }
-                        })
-                })?;
-                Ok((observed, capture))
-            })
-            .await
-            .map_err(|_| Error::storage())
-            .and_then(|r: Result<_>| r);
+            // The request keeps its rights, shared with every command of the
+            // conversation, while it waits here. Core holds these locks for
+            // moments only, so this wait is much shorter than the tone's own.
+            let capture_deadline = preparation_deadline.min(Instant::now() + CAPTURE_WAIT);
+            let accepted = loop {
+                #[cfg(feature = "test-support")]
+                let gate = self.tone_gate.lock().unwrap().clone();
+                #[cfg(feature = "test-support")]
+                if let Some(gate) = &gate {
+                    gate.capturing(
+                        &self.core,
+                        &rvoip_core::ids::SessionId::from_string(source.origin.session_id()),
+                    );
+                }
+                let runtime = self.clone();
+                let original = a.clone();
+                let native = native.clone();
+                let id = id.clone();
+                let attempt = tokio::task::spawn_blocking(move || {
+                    let (observed, refused) = runtime.capture_dtmf_source(
+                        &native,
+                        &id,
+                        &original,
+                        &capture,
+                        preparation_deadline,
+                    );
+                    (observed, capture, refused)
+                })
+                .await;
+                let (observed, used, refused) = match attempt {
+                    Ok(attempt) => attempt,
+                    Err(_) => break Err(Error::storage()),
+                };
+                capture = used;
+                match (observed, refused) {
+                    (Ok(observed), _) => break Ok((observed, capture)),
+                    (Err(error), None) => break Err(error),
+                    (Err(error), Some(refused)) => {
+                        #[cfg(feature = "test-support")]
+                        if let Some(gate) = &gate {
+                            gate.capture_refused();
+                        }
+                        if !wait::freed(stops, capture_deadline, refused).await {
+                            break Err(error);
+                        }
+                    }
+                }
+            };
             let (observed, capture) = match accepted {
                 Ok(v) => v,
                 Err(e) => {

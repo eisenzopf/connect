@@ -82,3 +82,6 @@ async fn a_moved_call_moves_again_and_the_middle_device_is_fully_retired() {
     let _ = call.remote.client.shutdown().await;
     host.finish().await;
 }
+
+#[path = "replace_changed_start.rs"]
+mod replace_changed_start;

@@ -217,6 +217,7 @@ impl Sender {
             retained: old.retained.clone(),
             successor: old.successor.clone(),
             expires: old.expires,
+            next: Default::default(),
         });
         let current = || role.observed() && self.installed(line) && next.authorized();
         owner
