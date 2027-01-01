@@ -19,8 +19,23 @@ pub(in crate::canonical_media) struct Sender {
     from_target: bool,
 }
 
+fn same_port(a: &SelectedRtpPort, b: &SelectedRtpPort) -> bool {
+    !a.is_retired()
+        && !b.is_retired()
+        && a.connection == b.connection
+        && a.matches(b.transport, &b.binding)
+}
+
 fn visible(routes: &Routes) -> Option<Arc<Program>> {
     routes.0.snapshot().ok()?.visible().cloned()
+}
+
+/// The phone at the other end of this device's own programme.
+pub(super) fn selected_telephone(retained: &Connection) -> Option<Arc<Line>> {
+    match &visible(&retained.routes)?.epoch.audio.successor {
+        Successor::Telephone(line) => line.upgrade(),
+        Successor::Native { .. } => None,
+    }
 }
 
 impl Sender {
@@ -69,6 +84,16 @@ impl Sender {
             && matches!(&old.successor, Successor::Telephone(w) if w.upgrade().is_some_and(|current| Arc::ptr_eq(&current,line)))
             && visible(&line.routes).is_some_and(|p| Arc::ptr_eq(&p, &self.phone))
             && visible(&self.retained.routes).is_some_and(|p| Arc::ptr_eq(&p, &self.remote))
+    }
+
+    /// One of the two negotiated edges of this pair, in either direction.
+    pub(super) fn carries(&self, selected: &SelectedRtpEdge) -> bool {
+        [&self.remote, &self.phone]
+            .into_iter()
+            .flat_map(|program| &program.incoming)
+            .any(|old| {
+                same_port(&old.target, &selected.target) && same_port(&old.source, &selected.source)
+            })
     }
 
     pub(in crate::canonical_media) fn beside(&self, entry: &Arc<Connection>) -> bool {
@@ -120,15 +145,14 @@ impl Sender {
     /// Match both fully negotiated ports. The previous selection, a public
     /// connection name or a successful role mutation alone cannot route RTP.
     fn matches_pair(&self, selected: &[SelectedRtpEdge]) -> bool {
-        let same = |a: &SelectedRtpPort, b: &SelectedRtpPort| {
-            !a.is_retired()
-                && !b.is_retired()
-                && a.connection == b.connection
-                && a.matches(b.transport, &b.binding)
-        };
-        matches!(selected, [edge] if edge.source.binding.negotiated.requested.medium == Medium::Audio
-            && self.receiver().incoming.iter().any(|old|
-               same(&old.target, &edge.target) && same(&old.source, &edge.source)))
+        // A person and their voice can both be chosen. That names one pair twice.
+        !selected.is_empty()
+            && selected.iter().all(|edge| {
+                edge.source.binding.negotiated.requested.medium == Medium::Audio
+                    && self.receiver().incoming.iter().any(|old| {
+                        same_port(&old.target, &edge.target) && same_port(&old.source, &edge.source)
+                    })
+            })
     }
 
     pub(in crate::canonical_media) fn issue(

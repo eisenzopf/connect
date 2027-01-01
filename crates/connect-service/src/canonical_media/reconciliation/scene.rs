@@ -92,6 +92,26 @@ impl Policy {
                 Err(_) => return Err(DispatchError::Authority),
             }
         }
+        if let Some(phone) = self.moved_source(entry) {
+            match self.store.try_native_media_read(&entry.origin, None) {
+                Ok(read) => {
+                    sources.insert(
+                        phone.connection().clone(),
+                        StreamSource::Moved(phone, Arc::new(read)),
+                    );
+                }
+                Err(error) if error.code == "forbidden" => (),
+                Err(error)
+                    if matches!(
+                        error.code.as_str(),
+                        "authority-busy" | "storage-unavailable"
+                    ) =>
+                {
+                    return Err(DispatchError::StorageUnavailable)
+                }
+                Err(_) => return Err(DispatchError::Authority),
+            }
+        }
         Ok(sources)
     }
 
