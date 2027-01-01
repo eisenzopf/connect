@@ -19,13 +19,14 @@ async fn production_native_to_initial_sip_maximum_rfc4733_sequence_keeps_exact_d
         .await;
     }
 }
+pub(super) use stops::media_returns;
 pub(super) async fn signal_only(
     f: &Fixture,
     peer: &PeerSip,
     native: &mut [Peer],
     credential: &str,
-) {
-    stops::signal_only(f, peer, native, credential).await;
+) -> Vec<String> {
+    stops::signal_only(f, peer, native, credential).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

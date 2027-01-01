@@ -25,13 +25,13 @@ async fn signal(client: &mut CanonicalClient) -> Envelope {
     }
     panic!("received fanout signal missing behind lifecycle hints")
 }
-pub(in super::super) async fn exercise(
+/// A second connection of the same person, ready and hearing the phone.
+pub(super) async fn sibling(
     f: &Fixture,
     peer: &PeerSip,
-    primary: &mut Peer,
+    primary: &Peer,
     cid: &str,
-    algorithm: &str,
-) {
+) -> (Peer, String) {
     let mut grant = Scope::collaboration(vec!["*".into()]);
     grant.operations.extend([
         "stream.subscribe".into(),
@@ -66,11 +66,6 @@ pub(in super::super) async fn exercise(
         json!({"subscriptions":[{"strm_id":"telephone-audio"}]}),
     )
     .await;
-    let db = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
     // Both connections belong to one person in one membership, as the
     // conversation's snapshot shows them.
     let of = |connection: &str| {
@@ -98,6 +93,22 @@ pub(in super::super) async fn exercise(
         live: true,
     }];
     sip_native_duplex(peer, &mut sibling, 0, "received-sibling-actual-duplex").await;
+    let [sibling] = sibling;
+    (sibling, sibling_key)
+}
+pub(in super::super) async fn exercise(
+    f: &Fixture,
+    peer: &PeerSip,
+    primary: &mut Peer,
+    cid: &str,
+    algorithm: &str,
+) {
+    let (mut sibling, sibling_key) = sibling(f, peer, primary, cid).await;
+    let db = rusqlite::Connection::open_with_flags(
+        &f.config.database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
     let owner = f
         .server
         .store
@@ -118,7 +129,7 @@ pub(in super::super) async fn exercise(
     let (packet, address) = send_info(peer).await;
     let (left, right) = tokio::join!(
         tokio::time::timeout(Duration::from_secs(5), signal(&mut primary.client)),
-        tokio::time::timeout(Duration::from_secs(5), signal(&mut sibling[0].client))
+        tokio::time::timeout(Duration::from_secs(5), signal(&mut sibling.client))
     );
     let left = left.unwrap();
     let right = right.unwrap_or_else(|error| panic!("sibling delivery missing: {error:?}; durable sources={:?}", db.query_row(signal_evidence!("SELECT group_concat(o.state||':'||o.operation_id) FROM signals o JOIN received_signals s ON s.operation_record_id=o.record_id"),[],|r|r.get::<_,Option<String>>(0)).unwrap()));

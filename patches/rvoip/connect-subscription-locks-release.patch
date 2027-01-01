@@ -1,0 +1,376 @@
+--- a/crates/uctp/rvoip-uctp/src/native_flow.rs
++++ b/crates/uctp/rvoip-uctp/src/native_flow.rs
+@@ -202,12 +202,15 @@
+         self.changed.notify_waiters();
+     }
+     pub(crate) fn try_confirmed_at(&self, revision: u64) -> ControlResult<bool> {
+-        let state = match self.state.try_lock() {
+-            Ok(state) => state,
+-            Err(std::sync::TryLockError::WouldBlock) => return Err(StreamControlError::MetadataBusy),
+-            Err(std::sync::TryLockError::Poisoned(_)) => return Err(StreamControlError::Authority),
++        // Not `state`, which every packet takes: sound would refuse a command.
++        // Whoever changes the revision holds this lock, and its release can be
++        // waited for.
++        let confirmed = match self.signal.try_lock() {
++            Ok(confirmed) => confirmed,
++            Err(TryLockError::WouldBlock) => return Err(StreamControlError::MetadataBusy),
++            Err(TryLockError::Poisoned(_)) => return Err(StreamControlError::Authority),
+         };
+-        Ok(self.current() && state.confirmed_revision == Some(revision))
++        Ok(self.current() && *confirmed == Some(revision))
+     }
+     pub(crate) fn confirmed_at(&self, revision: u64) -> bool {
+         self.current()
+--- a/crates/uctp/rvoip-uctp/src/v2/native.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/native.rs
+@@ -13,7 +13,10 @@
+     orchestrator::peer_native::NativeConnectionRequest,
+     peer_admission::PeerAdmission,
+     relationships::{EndpointBinding, Membership},
+-    staged_streams::{MediaPolicy, StagedMediaAdapter, StreamController},
++    staged_streams::{
++        metadata_release::{ReleaseGuard, ReleaseMutex},
++        MediaPolicy, StagedMediaAdapter, StreamController,
++    },
+     stream::MediaStream,
+ };
+ use std::sync::{
+@@ -99,6 +102,8 @@
+         self.revision
+     }
+ }
++/// A route is being added to or removed from the adapter right now.
++struct RoutesInUse;
+ struct InstalledMedia {
+     backend: Arc<crate::staged_data::NativeMedia>,
+     scope: crate::staged_media::StagedRtpScope,
+@@ -113,8 +118,10 @@
+     endpoint: EndpointBinding,
+     cancel: CancellationToken,
+     removed: std::sync::OnceLock<CancellationToken>,
+-    installation: Mutex<Option<InstalledMedia>>,
+-    subscriptions: Mutex<Option<Arc<super::native_subscriptions::NativeSubscriptionRuntime>>>,
++    // A command that meets one of these two in use waits for its release.
++    installation: ReleaseMutex<Option<InstalledMedia>>,
++    subscriptions:
++        ReleaseMutex<Option<Arc<super::native_subscriptions::NativeSubscriptionRuntime>>>,
+     dtmf: Mutex<Option<Weak<super::native_dtmf_egress::NativeDtmfRegistration>>>,
+ }
+ impl Drop for Route {
+@@ -145,6 +152,9 @@
+     egress_executor: Option<tokio::runtime::Handle>,
+     transport: Transport,
+     routes: DashMap<ConnectionId, Arc<Route>>,
++    /// Held while a route is added or removed, so that a command refused by
++    /// such a change can wait for its end.
++    routes_change: ReleaseMutex<()>,
+     events: mpsc::Sender<OrchestratorAdapterEvent>,
+     receiver: Mutex<Option<mpsc::Receiver<OrchestratorAdapterEvent>>>,
+     allocated: AtomicUsize,
+@@ -200,6 +210,7 @@
+             egress_executor,
+             transport,
+             routes: DashMap::new(),
++            routes_change: ReleaseMutex::new(()),
+             events,
+             lifecycle: AdapterLifecycleSinkSlot::default(),
+             receiver: Mutex::new(Some(receiver)),
+@@ -608,17 +619,71 @@
+         .map_err(|_| DispatchError::Authority)?;
+         Ok(route)
+     }
++    /// Run `held` while another holder would have this lock of the connection.
++    #[cfg(feature = "test-support")]
++    pub fn with_subscription_lock_for_test<T>(
++        &self,
++        id: &ConnectionId,
++        lock: super::native_subscriptions::NativeSubscriptionLockForTest,
++        held: impl FnOnce() -> T,
++    ) -> T {
++        use super::native_subscriptions::NativeSubscriptionLockForTest as Lock;
++        if let Lock::Routes = lock {
++            let _change = self.change_routes();
++            let _written = self.routes.get_mut(id).unwrap();
++            return held();
++        }
++        let route = self.routes.get(id).unwrap().value().clone();
++        let (broker, flow) = {
++            let installed = route.installation.lock().unwrap();
++            let backend = &installed.as_ref().unwrap().backend;
++            (backend.negotiation.clone().unwrap(), backend.flow.clone())
++        };
++        match lock {
++            Lock::Routes => unreachable!(),
++            Lock::Installation => {
++                let _held = route.installation.lock().unwrap();
++                held()
++            }
++            Lock::Reconciliation => {
++                let _held = route.subscriptions.lock().unwrap();
++                held()
++            }
++            Lock::Negotiation => broker.with_current_lock_for_test(held),
++            Lock::Capabilities => broker.with_retained_lock_for_test(held),
++            Lock::Confirmation => flow.with_signal_lock_for_test(held),
++        }
++    }
++    fn change_routes(&self) -> ReleaseGuard<'_, ()> {
++        self.routes_change.lock().unwrap_or_else(|p| p.into_inner())
++    }
++    /// The route of this connection, or the refusal of a route change that
++    /// runs now. Never waits for that change; the refusal names it.
++    fn try_route(&self, id: &ConnectionId) -> std::result::Result<Option<Arc<Route>>, RoutesInUse> {
++        use dashmap::try_result::TryResult;
++        match self.routes.try_get(id) {
++            TryResult::Present(route) => return Ok(Some(route.value().clone())),
++            TryResult::Absent => return Ok(None),
++            TryResult::Locked => {}
++        }
++        // The change may have ended since. Without one nobody writes here.
++        let _unchanged = match self.routes_change.try_lock() {
++            Ok(guard) => guard,
++            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
++            Err(std::sync::TryLockError::WouldBlock) => return Err(RoutesInUse),
++        };
++        Ok(self.routes.get(id).map(|route| route.value().clone()))
++    }
+     fn try_data_route(
+         &self,
+         id: &ConnectionId,
+         a: &super::auth_dispatch::AuthorizedEnvelope,
+     ) -> std::result::Result<Arc<Route>, super::auth_dispatch::DispatchError> {
+         use super::auth_dispatch::DispatchError;
+-        let route = match self.routes.try_get(id) {
+-            dashmap::try_result::TryResult::Present(route) => route.value().clone(),
+-            dashmap::try_result::TryResult::Absent => return Err(DispatchError::Closed),
+-            dashmap::try_result::TryResult::Locked => return Err(DispatchError::StorageUnavailable),
+-        };
++        let route = self
++            .try_route(id)
++            .map_err(|_| DispatchError::StorageUnavailable)?
++            .ok_or(DispatchError::Closed)?;
+         let peer = route.peer.upgrade().ok_or(DispatchError::Closed)?;
+         if route.cancel.is_cancelled()
+             || route.physical.context.lifetime.is_cancelled()
+@@ -1470,10 +1535,10 @@
+         if !origin.current() {
+             return Err(NativeOfferError::Cancelled);
+         }
+-        let route = match self.routes.try_get(id) {
+-            dashmap::try_result::TryResult::Present(route) => route.value().clone(),
+-            dashmap::try_result::TryResult::Absent => return Err(NativeOfferError::NotReady),
+-            dashmap::try_result::TryResult::Locked => {
++        let route = match self.try_route(id) {
++            Ok(Some(route)) => route,
++            Ok(None) => return Err(NativeOfferError::NotReady),
++            Err(RoutesInUse) => {
+                 #[cfg(feature = "test-support")]
+                 if let Some(diagnostics)=diagnostics.as_deref_mut() { diagnostics.native_busy_leaf=Some(super::native_subscriptions::NativeCatalogBusyLeafForTest::RouteRegistry); }
+                 return Err(NativeOfferError::Dispatch(super::auth_dispatch::DispatchError::StorageUnavailable));
+@@ -2589,16 +2654,19 @@
+             endpoint: request.frozen_endpoint().clone(),
+             cancel: request.cancellation(),
+             removed: Default::default(),
+-            installation: Mutex::new(None),
+-            subscriptions: Mutex::new(None),
++            installation: ReleaseMutex::new(None),
++            subscriptions: ReleaseMutex::new(None),
+             dtmf: Mutex::new(None),
+         });
+-        match self.routes.entry(id.clone()) {
+-            dashmap::mapref::entry::Entry::Vacant(entry) => {
+-                entry.insert(route);
+-            }
+-            dashmap::mapref::entry::Entry::Occupied(_) => {
+-                return Err(RvoipError::AdmissionRejected("native route ID conflicts"))
++        {
++            let _change = self.change_routes();
++            match self.routes.entry(id.clone()) {
++                dashmap::mapref::entry::Entry::Vacant(entry) => {
++                    entry.insert(route);
++                }
++                dashmap::mapref::entry::Entry::Occupied(_) => {
++                    return Err(RvoipError::AdmissionRejected("native route ID conflicts"))
++                }
+             }
+         }
+         self.allocated.fetch_add(1, Ordering::AcqRel);
+@@ -2681,11 +2749,12 @@
+                     return Err(RvoipError::InvalidState("native media cleanup unconfirmed"));
+                 }
+             }
+-            if self
+-                .routes
+-                .remove_if(&id, |_, current| Arc::ptr_eq(current, &route))
+-                .is_none()
+-            {
++            let removed = {
++                let _change = self.change_routes();
++                self.routes
++                    .remove_if(&id, |_, current| Arc::ptr_eq(current, &route))
++            };
++            if removed.is_none() {
+                 return Ok(());
+             }
+             if let Some(signal) = route.removed.get() {
+--- a/crates/uctp/rvoip-uctp/src/v2/native_negotiation/mod.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/native_negotiation/mod.rs
+@@ -181,9 +181,9 @@
+     substrate: &'static str,
+     observer: Option<Arc<dyn NativeDataObserver>>,
+     lifetime: CancellationToken,
+-    current: Mutex<Option<Weak<Operation>>>,
++    current: metadata_release::ReleaseMutex<Option<Weak<Operation>>>,
+     pub(crate) request_slot: Arc<tokio::sync::Semaphore>,
+-    retained: Mutex<Option<RetainedPeer>>,
++    retained: metadata_release::ReleaseMutex<Option<RetainedPeer>>,
+     pub(crate) subscription_changed: Arc<rvoip_core::staged_streams::subscription_plan::SelectionChangeSignal>,
+ }
+ pub(crate) struct NegotiationGuard {
+@@ -349,11 +349,21 @@
+         })?;
+         Ok(current.as_ref().and_then(Weak::upgrade).is_some())
+     }
++    #[cfg(feature = "test-support")]
++    pub(crate) fn with_current_lock_for_test<T>(&self, held: impl FnOnce() -> T) -> T {
++        let _held = self.current.lock().unwrap();
++        held()
++    }
++    #[cfg(feature = "test-support")]
++    pub(crate) fn with_retained_lock_for_test<T>(&self, held: impl FnOnce() -> T) -> T {
++        let _held = self.retained.lock().unwrap();
++        held()
++    }
+     fn try_subscription_retained(
+         &self,
+         #[cfg(feature = "test-support")] diagnostics: Option<&mut super::native_subscriptions::NativeCatalogReadDiagnosticsForTest>,
+         #[cfg(feature = "test-support")] leaf: super::native_subscriptions::NativeCatalogBusyLeafForTest,
+-    ) -> Result<std::sync::MutexGuard<'_, Option<RetainedPeer>>, NativeOfferError> {
++    ) -> Result<metadata_release::ReleaseGuard<'_, Option<RetainedPeer>>, NativeOfferError> {
+         self.retained.try_lock().map_err(|error| match error {
+             std::sync::TryLockError::WouldBlock => {
+                 #[cfg(feature = "test-support")]
+@@ -393,9 +403,9 @@
+             substrate,
+             observer,
+             lifetime,
+-            current: Mutex::new(None),
++            current: metadata_release::ReleaseMutex::new(None),
+             request_slot: Arc::new(tokio::sync::Semaphore::new(1)),
+-            retained: Mutex::new(None),
++            retained: metadata_release::ReleaseMutex::new(None),
+             subscription_changed: Arc::new(rvoip_core::staged_streams::subscription_plan::SelectionChangeSignal::default()),
+         })
+     }
+--- a/crates/uctp/rvoip-uctp/src/v2/native_subscriptions.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/native_subscriptions.rs
+@@ -211,6 +211,20 @@
+     pub operation: String,
+     pub lease: super::auth_dispatch::AuthorityLease,
+ }
++/// The short locks of one connection that planning a subscription tries.
++#[cfg(feature = "test-support")]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum NativeSubscriptionLockForTest {
++    /// A route is added to or removed from the adapter.
++    Routes,
++    Installation,
++    /// The task that follows a selected participant.
++    Reconciliation,
++    Negotiation,
++    Capabilities,
++    /// The revision the client has confirmed.
++    Confirmation,
++}
+ /// Exact native preflight acquisition occupied on the original catalog read.
+ /// Absent outside test support; it conveys no permission or retry decision.
+ #[cfg(feature = "test-support")]
+--- a/crates/uctp/rvoip-uctp/tests/support/canonical_media/native_offers/future_subscriptions.rs
++++ b/crates/uctp/rvoip-uctp/tests/support/canonical_media/native_offers/future_subscriptions.rs
+@@ -736,6 +736,23 @@
+     }
+     offer
+ }
++#[cfg(feature = "test-support")]
++#[tokio::test]
++async fn a_selection_that_meets_a_lock_in_use_is_told_when_it_is_released() {
++    for kind in ["quic", "wt"] {
++        let (s, mut other, _policy) = setup(kind).await;
++        let receiver = s.native.adapters[&s.kind]
++            .media_controller(&s.second_id)
++            .unwrap();
++        s.record.locks_in_use.store(true, Ordering::Release);
++        other.send(s.f.sign(select(receiver.revision()))).await;
++        assert_eq!(other.read().await.kind(), "ack");
++        assert!(!s.record.locks_in_use.load(Ordering::Acquire));
++        assert_eq!(receiver.revision(), 2);
++        s.wire.server.shutdown().await.unwrap();
++        other.server.shutdown().await.unwrap();
++    }
++}
+ #[tokio::test]
+ async fn actual_future_participant_video_and_screen_reconcile_after_original_command_grant_releases(
+ ) {
+--- a/crates/uctp/rvoip-uctp/tests/support/canonical_media/native_offers/subscriptions.rs
++++ b/crates/uctp/rvoip-uctp/tests/support/canonical_media/native_offers/subscriptions.rs
+@@ -141,6 +141,10 @@
+     id: &ConnectionId,
+ ) -> Result<HandlerReplies, DispatchError> {
+     let adapter = &h.native.adapters[&h.physical.transport()];
++    #[cfg(feature = "test-support")]
++    if h.record.locks_in_use.swap(false, Ordering::AcqRel) {
++        locks_in_use(h, &a, id).await;
++    }
+     let plan = match adapter.plan_native_subscriptions(&h.native.core.orch, id, &a) {
+         Ok(plan) => plan,
+         Err(e) => {
+@@ -211,6 +215,38 @@
+     reply["in_reply_to"] = json!(a.envelope().id());
+     HandlerReplies::new(vec![Envelope::from_value(reply)?])
+ }
++/// Plan the signed selection while somebody else has each of the locks it
++/// tries. Every refusal names that holder: its release is an event to wait for.
++#[cfg(feature = "test-support")]
++async fn locks_in_use(h: &OfferHandler, a: &Arc<AuthorizedEnvelope>, id: &ConnectionId) {
++    use rvoip_core::staged_streams::metadata_release;
++    use rvoip_uctp::v2::native_subscriptions::NativeSubscriptionLockForTest::*;
++    let adapter = &h.native.adapters[&h.physical.transport()];
++    let plan = || adapter.plan_native_subscriptions(&h.native.core.orch, id, a);
++    for lock in [
++        Routes,
++        Installation,
++        Reconciliation,
++        Negotiation,
++        Capabilities,
++        Confirmation,
++    ] {
++        let (refused, holders) = adapter
++            .with_subscription_lock_for_test(id, lock, || metadata_release::recording(plan));
++        assert_eq!(
++            refused.err(),
++            Some(NativeOfferError::Dispatch(
++                DispatchError::StorageUnavailable
++            )),
++            "{lock:?}"
++        );
++        assert!(!holders.is_empty(), "{lock:?} does not name its holder");
++        tokio::time::timeout(Duration::from_secs(1), holders.released())
++            .await
++            .unwrap_or_else(|_| panic!("{lock:?} was released unnoticed"));
++        plan().unwrap_or_else(|error| panic!("{lock:?}: {error:?}"));
++    }
++}
+ async fn setup(kind: &str) -> (Scene, Wire, u16, u16) {
+     let mut s = Scene::new_bootstrap(kind).await;
+     let mut offer = lifecycle_offer(&s, 0, 0, "sendonly");
+--- a/crates/uctp/rvoip-uctp/tests/support/canonical_media/native_offers.rs
++++ b/crates/uctp/rvoip-uctp/tests/support/canonical_media/native_offers.rs
+@@ -463,6 +463,8 @@
+ }
+ #[derive(Default)]
+ struct Record {
++    #[cfg(feature = "test-support")]
++    locks_in_use: AtomicBool,
+     lifecycle_stall_ready_once: AtomicBool,
+     quality_enabled: AtomicBool,
+     quality_default_config: AtomicBool,

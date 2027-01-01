@@ -126,7 +126,7 @@ impl Store {
         origin: &NativeMediaOrigin,
         proof: &PeerAuthorityGuard,
     ) -> Result<OperationRecord> {
-        self.validate_native_dtmf_source_with_peer(origin, proof, lease)?;
+        self.validate_native_dtmf_source_with_peer(origin, proof, lease, Self::try_connection)?;
         let receipt = self.open_signal(lease, origin, proof, Origin::Refused, BTreeMap::new())?;
         let record = receipt.finished()?;
         receipt.verify_return(self, &proof.metadata.actor, Some(proof))?;

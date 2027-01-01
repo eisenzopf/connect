@@ -38,6 +38,7 @@ pub(crate) struct Line {
     pub(super) stop: CancellationToken,
     // A latched acknowledgement, independent of audio and signalling permissions.
     pub(super) tone_start: CancellationToken,
+    pub(crate) tone_order: crate::canonical_native_dtmf::order::Order,
     pub(super) endpoint: Arc<VerifiedEndpoint>,
     pub(in crate::canonical_media) codec: rvoip_core::capability::CodecInfo,
     pub(super) membership: Arc<RuntimeControllerMembership>,
