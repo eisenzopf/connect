@@ -1375,4 +1375,204 @@ fn denied_group_check_is_not_a_rollback_witness_for_a_reserved_update() {
     ));
 }
 
+/// "host" talks with "guest" and "other"; Core has just made "guest" the one
+/// who speaks for the host.
+fn switched_call() -> (Runtime, SlotRef, MembershipRequest) {
+    let (r, slot) = setup();
+    commit(&r, slot, open(&["guest", "other"]));
+    for (revision, who) in ["guest", "other"].into_iter().enumerate() {
+        let id = format!("accept-{who}");
+        let accept = command(who, &id, revision as u64, MembershipAction::Accept);
+        commit(&r, slot, accept);
+    }
+    let handoff = Some((
+        p("guest"),
+        2,
+        Role::new("speaker").unwrap(),
+        p("host"),
+        1,
+        false,
+    ));
+    let record = MembershipAction::ConfirmTopology {
+        handoff,
+        reservation: None,
+    };
+    (r, slot, command("host", "topology_handoff", 2, record))
+}
+
+fn permitted(r: &Runtime, slot: SlotRef) -> Vec<String> {
+    let mut people: Vec<_> = r
+        .read(slot, |s| {
+            s.permits().map(|(id, _)| id.as_str().to_owned()).collect()
+        })
+        .unwrap();
+    people.sort();
+    people
+}
+
+#[test]
+fn a_removal_neither_undoes_nor_waits_for_the_record_of_a_finished_handoff() {
+    for removed_first in [true, false] {
+        let (r, slot, record) = switched_call();
+        let revoked = Revocation {
+            original: orig("withdraw").id,
+            conversation: cid("c1"),
+            participant: p("guest"),
+            epoch: 2,
+            sessions: vec![sid("s1")],
+        };
+        let fence = || {
+            r.fence_membership(slot, 2, &revoked).unwrap();
+            assert_eq!(permitted(&r, slot), ["host", "other"]);
+        };
+        if removed_first {
+            fence();
+        }
+        let stamp = write(&r, slot, record);
+        let check = r.reserve_membership_commit(&stamp, 2).unwrap();
+        if !removed_first {
+            fence();
+        }
+        check(2, true).unwrap();
+        let recorded = r
+            .finish_membership(&stamp, 3, MembershipWrite::Committed)
+            .unwrap()
+            .unwrap();
+        assert_eq!(recorded.revision, 3);
+        // The record still names the removed person and gives them nothing.
+        assert_eq!(permitted(&r, slot), ["host", "other"]);
+        let (removal, stamp) = r.stage_withdrawal(slot, 4, &revoked).unwrap();
+        r.confirm_withdrawal(stamp, 5).unwrap();
+        assert_eq!(removal.revision, 4);
+        assert_eq!(permitted(&r, slot), ["host", "other"]);
+    }
+}
+
+#[test]
+fn a_removal_still_stops_every_other_change_of_the_roster() {
+    let (r, slot, _) = switched_call();
+    r.fence_membership(
+        slot,
+        2,
+        &Revocation {
+            original: orig("withdraw").id,
+            conversation: cid("c1"),
+            participant: p("guest"),
+            epoch: 2,
+            sessions: vec![sid("s1")],
+        },
+    )
+    .unwrap();
+    let plain = MembershipAction::ConfirmTopology {
+        handoff: None,
+        reservation: None,
+    };
+    let leave = MembershipAction::Leave { target: p("other") };
+    for (id, action) in [("topology_plain", plain), ("leave", leave)] {
+        assert!(matches!(
+            r.stage_membership(slot, 3, command("other", id, 2, action)),
+            Err(Refusal::Unavailable)
+        ));
+    }
+}
+
+#[test]
+fn an_end_that_waits_for_a_record_silences_everybody_at_once() {
+    let (r, slot, record) = switched_call();
+    let device = crate::ConnectionId::new("host-device").unwrap();
+    r.turn(slot, 2, |s| s.attach(device, p("host")).unwrap())
+        .unwrap();
+    let effects = r.hush_membership(slot, 2, &a("guest"), None).unwrap();
+    assert!(!effects.is_empty());
+    assert!(permitted(&r, slot).is_empty());
+    // A second end finds nobody left to silence.
+    assert!(r
+        .hush_membership(slot, 2, &a("host"), None)
+        .unwrap()
+        .is_empty());
+    commit(&r, slot, record);
+    assert!(permitted(&r, slot).is_empty(), "the record gave sound back");
+    commit(
+        &r,
+        slot,
+        command(
+            "guest",
+            "end",
+            3,
+            MembershipAction::End {
+                reason_code: 200,
+                reason: "ended".into(),
+            },
+        ),
+    );
+    assert!(permitted(&r, slot).is_empty());
+}
+
+#[test]
+fn a_leave_that_waits_for_a_record_silences_its_person_only() {
+    let (r, slot, record) = switched_call();
+    let other = p("other");
+    let hush = |who: &str, target| r.hush_membership(slot, 2, &a(who), Some(target));
+    assert_eq!(hush("guest", &other).err(), Some(Refusal::Forbidden));
+    assert_eq!(permitted(&r, slot), ["guest", "host", "other"]);
+    hush("other", &other).unwrap();
+    assert_eq!(permitted(&r, slot), ["guest", "host"]);
+    commit(&r, slot, record);
+    assert_eq!(permitted(&r, slot), ["guest", "host"]);
+}
+
+/// The record of the leave fails, and other changes go on. The person stays
+/// silent until a departure is recorded. Invited again in the same membership
+/// epoch, they are heard again.
+#[test]
+fn a_leave_whose_record_fails_stays_silent_and_a_recorded_one_lets_the_person_return() {
+    let (r, slot, record) = switched_call();
+    let other = p("other");
+    r.hush_membership(slot, 2, &a("other"), Some(&other))
+        .unwrap();
+    commit(&r, slot, record);
+    let leave = |id| {
+        command(
+            "other",
+            id,
+            3,
+            MembershipAction::Leave { target: p("other") },
+        )
+    };
+    let stage = write(&r, slot, leave("leave"));
+    r.finish_membership(&stage, 4, MembershipWrite::RolledBack)
+        .unwrap();
+    assert_eq!(
+        permitted(&r, slot),
+        ["guest", "host"],
+        "the failure gave sound back"
+    );
+    let role = MembershipAction::Role {
+        target: p("guest"),
+        role: Role::observer(),
+    };
+    commit(&r, slot, command("host", "listen", 3, role));
+    assert_eq!(
+        permitted(&r, slot),
+        ["guest", "host"],
+        "another change gave sound back"
+    );
+    let leave = MembershipAction::Leave { target: p("other") };
+    commit(&r, slot, command("other", "leave-again", 4, leave));
+    assert_eq!(permitted(&r, slot), ["guest", "host"]);
+    let invited = vec![grant("other", 2)];
+    commit(
+        &r,
+        slot,
+        command("host", "return", 5, MembershipAction::Invite { invited }),
+    );
+    assert_eq!(permitted(&r, slot), ["guest", "host"]);
+    commit(
+        &r,
+        slot,
+        command("other", "accept-return", 6, MembershipAction::Accept),
+    );
+    assert_eq!(permitted(&r, slot), ["guest", "host", "other"]);
+}
+
 mod fence;

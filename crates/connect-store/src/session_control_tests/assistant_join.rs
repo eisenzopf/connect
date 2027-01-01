@@ -283,3 +283,54 @@ async fn a_lost_leave_ends_the_assistants_own_appearance() {
         .unwrap()
         .expect("a leave is not a loss of membership");
 }
+
+/// An admitted leave or end waits for its record. Nobody who goes has media
+/// meanwhile, whatever rosters still name them, and nobody else loses theirs.
+/// A recorded departure and a later invitation give media again.
+#[test]
+fn whoever_goes_stays_silent_until_the_departure_is_recorded() {
+    for everybody in [false, true] {
+        let f = Fixture::new();
+        f.store.load_runtime_memberships().unwrap();
+        let roster = assistant_roster(&f);
+        let sid = f.invite().session_id;
+        let revision = std::cell::Cell::new(0);
+        let publish = |state: &str| {
+            revision.set(revision.get() + 1);
+            let mut next = roster(true);
+            next.members[0].state = state.into();
+            next.session.revision = revision.get() + 1;
+            next.session.topology_revision = revision.get();
+            f.store.publish_runtime_roster(next).unwrap();
+        };
+        let granted = |who: usize| {
+            let c = f.store.connection().unwrap();
+            crate::runtime_membership::adapters::granted(&c, &sid, &f.pids[who], 1)
+                .ok()
+                .map(|(_, grant)| grant)
+        };
+        publish("present");
+        let (goes, stays) = (granted(0).unwrap(), granted(1).unwrap());
+        assert!(goes.current() && stays.current());
+        let who = (!everybody).then(|| f.pids[0].as_str());
+        f.store.silence_runtime_roster(&sid, who).unwrap();
+        assert!(goes.terminal(), "sound goes on");
+        assert_eq!(stays.current(), !everybody);
+        // The record of the earlier change, and every one after a failed save.
+        for _ in 0..3 {
+            publish("present");
+            assert!(granted(0).is_none(), "a later roster gave media back");
+            assert_eq!(granted(1).is_some(), !everybody);
+            assert_eq!(stays.current(), !everybody);
+        }
+        if everybody {
+            continue;
+        }
+        for (state, heard) in [("left", false), ("invited", false), ("present", true)] {
+            publish(state);
+            assert_eq!(granted(0).is_some(), heard, "{state}");
+            assert!(stays.current(), "{state}");
+        }
+        assert!(!goes.current(), "an ended grant came back");
+    }
+}

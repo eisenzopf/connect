@@ -108,7 +108,7 @@ pub(crate) fn command(e: &Envelope) -> Result<Option<Request>> {
     request.normalize()?;
     Ok(Some(request))
 }
-use crate::session_runtime::membership_journal::host;
+use crate::session_runtime::membership_journal::{host, Silences};
 use connect_protocol::transitions::OperationRecord;
 use connect_session_runtime::membership::PendingInvitation;
 use std::sync::Arc;
@@ -932,8 +932,18 @@ impl crate::canonical_runtime::Runtime {
                 pending
             };
             let resolved = proof.resolved_request(&request)?;
-            let original_request = (resolved != request).then_some(request);
-            let request = resolved;
+            let mut original_request = (resolved != request).then_some(request);
+            let mut request = resolved;
+            // A repeat of a command that followed a switch names the revision
+            // before that switch again. Compare it with what was recorded.
+            if let Some(applied) = writer
+                .views
+                .followed(&proof.actor.identity_id, &request.operation_id)
+                .filter(|_| request.expected_revision.is_some())
+            {
+                original_request.get_or_insert_with(|| request.clone());
+                request.expected_revision = Some(applied);
+            }
             let mut admission = writer.admission(
                 directory.clone(),
                 &proof,
@@ -969,6 +979,22 @@ impl crate::canonical_runtime::Runtime {
                 }
                 _ => None,
             };
+            // Sound stops with the command, not with its record. Only a switch
+            // that waits to be saved can hold that record back.
+            // A server that shuts down proves its right by this same call.
+            if task.is_none()
+                && !proof.routed_shutdown()
+                && writer
+                    .views
+                    .operation(&proof.actor.identity_id, &operation)
+                    .is_none()
+            {
+                admission.silences = Silences::of(&request.action);
+                writer
+                    .silence_now(&mut admission, &request)
+                    .map_err(host::refused)?;
+            }
+            let silences = admission.silences.clone();
             let check = proof.clone();
             let host = writer.host.clone();
             let stop = runtime.stop.clone();
@@ -990,6 +1016,7 @@ impl crate::canonical_runtime::Runtime {
                 None
             };
             let ending = matches!(request.action, Action::End { .. });
+            let session = request.session_id.clone();
             let current = Arc::new(current);
             let disclosure = ending.then(|| current.clone());
             let deadline = writer
@@ -1026,8 +1053,22 @@ impl crate::canonical_runtime::Runtime {
             if ending {
                 // A dropped HTTP or peer waiter must not abandon a fenced owner.
                 let (tx, rx) = tokio::sync::oneshot::channel();
+                let silenced = silences.map(|sound| (runtime.clone(), session.clone(), sound));
                 runtime.spawn_native_control(async move {
-                    let _ = tx.send(apply.await);
+                    let ended = apply.await;
+                    if let (Err(_), Some((runtime, session, _))) =
+                        (&ended, silenced.filter(|(_, _, sound)| sound.stopped()))
+                    {
+                        // Its people were cut off already. A silent call that
+                        // nobody ends would be worse than one without a record
+                        // yet: hang up, and the empty Session ends by itself.
+                        let sid = rvoip_core::ids::SessionId::from_string(session);
+                        let _ = runtime
+                            .core
+                            .end_session(sid, rvoip_core::adapter::EndReason::Normal)
+                            .await;
+                    }
+                    let _ = tx.send(ended);
                 })?;
                 tokio::time::timeout_at(deadline, rx)
                     .await

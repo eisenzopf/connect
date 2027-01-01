@@ -124,6 +124,7 @@ impl RuntimeRoster {
             offers: OnceLock::new(),
             enrollment: OnceLock::new(),
             audience: OnceLock::new(),
+            silent: Default::default(),
         })
     }
 }
@@ -216,6 +217,7 @@ impl Store {
                     m.enrolled = prior.enrolled;
                 }
             }
+            next.keep_silent(old);
         }
         if let Some(directory) = directory {
             let old = entries.sessions.get(id.as_ref());
@@ -418,6 +420,30 @@ impl Store {
         if over {
             owner.session_offers.release_private_moves(sid, None);
         }
+        drop(ended);
+        Ok(())
+    }
+
+    /// An end (`None`, everybody) or a leave is admitted, and its record has
+    /// to wait for an earlier change of this Session. Whoever goes has no
+    /// media in either direction from here on. No later roster gives it back
+    /// to the same appearance, also when that record fails: only the recorded
+    /// departure ends this, and a new invitation starts a new presence.
+    /// Memory only, so it cannot fail because storage is slow or gone.
+    pub fn silence_runtime_roster(&self, sid: &str, who: Option<&str>) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        let index = owner.memberships.0.get().ok_or_else(Error::storage)?;
+        let _settled = crate::wake::Released(self.authority.release_signal().clone());
+        let mut ended = Withdrawals::default();
+        let mut entries = index.directory.write().unwrap_or_else(|e| e.into_inner());
+        let Directory {
+            sessions, bindings, ..
+        } = &mut *entries;
+        let live = sessions.get_mut(sid).ok_or_else(Error::forbidden)?;
+        if live.silence(who, &mut ended)? {
+            bindings.reconcile(live);
+        }
+        drop(entries);
         drop(ended);
         Ok(())
     }

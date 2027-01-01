@@ -177,6 +177,38 @@ async fn a_pending_offer_that_outlived_them_still_ends_with_every_change_of_acce
     }
 }
 
+/// An end or a leave that waits to be saved has stopped the sound already. An
+/// offer still waiting for its client was prepared for the larger group and
+/// ends with it. Whoever stays may offer anew at once, whoever goes may not.
+#[tokio::test]
+async fn a_pending_offer_ends_with_an_admitted_leave_or_end_before_it_is_saved() {
+    for (who, goes) in [(None, true), (Some(1), true), (Some(0), false)] {
+        let f = Fixture::new();
+        let writer = open(&f);
+        let (lease, _, _) = sign(&f, &writer).await;
+        let (_, wake) = lease.origin().session_offer_lifetime().unwrap();
+        let host = f._session_host.as_ref().unwrap();
+        // It outlived a publication, so it no longer hangs on one roster.
+        let mut roster = host.roster_before_removal(&f.keys[0], &f.cid, "session");
+        roster.reconnect_deadline = Some(chrono::Utc::now().timestamp_millis() + 30_000);
+        f.store.publish_runtime_roster(roster).unwrap();
+        assert!(lease.current());
+        let pid = who.map(|n: usize| f.pids[n].as_str());
+        f.store.silence_runtime_roster("session", pid).unwrap();
+        assert!(!lease.current(), "{who:?}");
+        timeout(Duration::from_secs(1), wake).await.unwrap();
+        // The next roster gives nothing back while the record waits.
+        let roster = host.roster_before_removal(&f.keys[0], &f.cid, "session");
+        f.store.publish_runtime_roster(roster).unwrap();
+        assert!(!lease.current(), "{who:?}");
+        let wait = crate::AuthorityWait::new(Duration::from_secs(1));
+        let again = f.enrolled_request(1, "again");
+        let again = f.store.admit_peer_authority(&again, &wait);
+        let again = again.and_then(|proof| f.store.plan_session_offer(&f.keys[1], &proof));
+        assert_eq!(again.is_err(), goes, "{who:?}");
+    }
+}
+
 // An expired reconnect grace ends the Session unless an offer is still being
 // negotiated. The Session owner takes the credentials of this lease as the
 // proof (canonical_native::transport), and asks them again at expiry; see
