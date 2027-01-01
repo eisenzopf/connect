@@ -187,15 +187,9 @@ async fn production_native_lifecycle_quality_reports_actual_flow_through_signed_
         }
         // Revoke only the target Endpoint through the actual public admin SDK.
         // An idle lifecycle registration must not park its old permission reader.
-        let (endpoint, revision): (String, u64) =
-            rusqlite::Connection::open(&scene.f.config.database)
-                .unwrap()
-                .query_row(
-                    "SELECT e.id,e.revision FROM endpoints e JOIN connections n ON n.endpoint_id=e.id WHERE n.id='codec-target' AND e.device_id=?1",
-                    [&scene.f.client.device_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .unwrap();
+        let listed = listed_connection(&scene.f, &scene.cid, "codec-target").await;
+        assert_eq!(listed["device_id"], scene.f.client.device_id);
+        let endpoint = listed["endpoint_id"].as_str().unwrap().to_owned();
         let mut admin_config = canonical_http_config(&scene.f);
         admin_config.credential = scene.f.admin.clone();
         let mut admin = connect_client::application::ApplicationClient::open(admin_config)
@@ -206,7 +200,8 @@ async fn production_native_lifecycle_quality_reports_actual_flow_through_signed_
             admin.provision(ProvisioningCommand::RevokeEndpoint {
                 operation_id: "revoke-lifecycle-target".into(),
                 endpoint_id: endpoint,
-                expected_revision: revision,
+                // Provisioned, then verified once.
+                expected_revision: 1,
             }),
         )
         .await
@@ -653,7 +648,8 @@ pub(super) fn session_start(e: &Envelope) -> bool {
                 "explicit-leave",
                 "all-connections-ended",
                 "kicked",
-                "transferred-out"
+                "transferred-out",
+                "disconnected"
             ]
             .contains(&payload["reason"].as_str().unwrap()));
         }

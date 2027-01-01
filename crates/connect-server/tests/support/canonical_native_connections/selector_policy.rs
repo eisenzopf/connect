@@ -158,18 +158,20 @@ async fn heterogeneous(algorithm: &str) {
     )
     .await;
     assert_audio_reaches_other_participant(&mut clients, sh, &[th], 31200).await;
-    let c = rusqlite::Connection::open(&f.config.database).unwrap();
-    let effects:u64=c.query_row("SELECT COUNT(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id IN ('hetero-missing-stream','hetero-missing-participant','hetero-incompatible-video')",[],|r|r.get(0)).unwrap();
-    assert_eq!(effects, 0);
-    let state: String = c
-        .query_row(
-            "SELECT state FROM operations WHERE operation_id='hetero-wildcard'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(state, "completed");
-    drop(c);
+    for refused in [
+        "hetero-missing-stream",
+        "hetero-missing-participant",
+        "hetero-incompatible-video",
+    ] {
+        reached_no_device(&f, &cid, refused).await;
+    }
+    assert_eq!(
+        operation_read(&f, &f.client.credential, &cid, "hetero-wildcard")
+            .await
+            .unwrap()
+            .state,
+        rvoip_uctp::v2::payloads::OperationState::Completed
+    );
     for client in clients {
         client.close();
     }
@@ -203,11 +205,18 @@ async fn production_native_disjoint_data_formats_refuse_488_without_allocating_a
         488,
     )
     .await;
-    let c = rusqlite::Connection::open(&f.config.database).unwrap();
-    let effects:u64=c.query_row("SELECT COUNT(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id='hetero-no-common-format'",[],|r|r.get(0)).unwrap();
-    assert_eq!(effects, 0);
-    drop(c);
+    reached_no_device(&f, &cid, "hetero-no-common-format").await;
     source.close();
     target.close();
     f.server.shutdown().await.unwrap();
+}
+
+/// A refused selection ends as failed without asking a device.
+async fn reached_no_device(f: &Fixture, cid: &str, operation: &str) {
+    let read = operation_read(f, &f.client.credential, cid, operation).await;
+    let state = read.unwrap().state;
+    let failed = rvoip_uctp::v2::payloads::OperationState::Failed;
+    assert_eq!(state, failed, "{operation}");
+    let c = rusqlite::Connection::open(&f.config.database).unwrap();
+    assert_eq!(command_facts(&c, operation).issued, 0, "{operation}");
 }

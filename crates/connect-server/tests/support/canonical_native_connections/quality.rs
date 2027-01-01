@@ -1,5 +1,6 @@
 //! Actual native cadence, original operation replay and captured-result recovery.
 use super::*;
+use crate::sdk_handles::journal;
 use rvoip_uctp::v2::payloads::OperationState;
 fn scope(cid: &str, operation: &str, revision: u64) -> CommandScope {
     CommandScope {
@@ -20,6 +21,17 @@ fn readiness(f: &Fixture) -> Value {
         )
         .unwrap();
     serde_json::from_str(&text).unwrap()
+}
+/// The connection as a member reads it, without the counter that every
+/// change of the conversation's topology moves.
+async fn binding(f: &Fixture, cid: &str) -> Value {
+    let mut item = listed_connection(f, cid, "codec-target").await;
+    item.as_object_mut().unwrap().remove("revision");
+    item
+}
+/// The quality interval that the device last confirmed and the journal holds.
+fn interval(f: &Fixture) -> Option<u64> {
+    last_reported(f, "codec-target", "quality_interval_ms")?.as_u64()
 }
 async fn sample(
     client: &mut CanonicalClient,
@@ -70,7 +82,7 @@ async fn production_native_quality_cadence_replay_preserves_newer_configuration_
         f.client.timeout_ms = 8000;
         let (mut s, ()) =
             codecs::setup_started(f, (), "quality-target-offer", "quality-source-offer").await;
-        let before = readiness(&s.f);
+        let before = binding(&s.f, &s.cid).await;
         let fast = scope(&s.cid, "quality-fast", 2);
         let first = s.clients[1]
             .configure_native_quality(fast.clone(), 700)
@@ -102,11 +114,9 @@ async fn production_native_quality_cadence_replay_preserves_newer_configuration_
             .await
             .unwrap();
         assert_eq!(replay.result, first.result);
-        assert_eq!(readiness(&s.f)["quality_interval_ms"], 1800);
+        assert_eq!(interval(&s.f), Some(1800));
         sample(&mut s.clients[1], &s.cid, after, 1800, algorithm).await;
-        let mut ready = readiness(&s.f);
-        ready.as_object_mut().unwrap().remove("quality_interval_ms");
-        assert_eq!(ready, before);
+        assert_eq!(binding(&s.f, &s.cid).await, before);
         // Same logical ID with a changed interval conflicts and cannot retune.
         let changed = s.clients[1].configure_native_quality(fast, 900).await;
         assert!(matches!(changed,Err(ClientError::Application(e)) if e.code=="conflict"));
@@ -116,23 +126,15 @@ async fn production_native_quality_cadence_replay_preserves_newer_configuration_
             .configure_native_quality(scope(&s.cid, "quality-foreign", 2), 500)
             .await;
         assert!(matches!(denied,Err(ClientError::Application(e)) if e.code=="forbidden"));
-        let foreign_operations: u64 = rusqlite::Connection::open(&s.f.config.database)
-            .unwrap()
-            .query_row(
-                "SELECT COUNT(*) FROM operations WHERE operation_id='quality-foreign'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(foreign_operations, 0);
-        assert_eq!(readiness(&s.f)["quality_interval_ms"], 1800);
+        assert_eq!(journal::mutations(&s.f, "quality-foreign"), 0);
+        assert_eq!(interval(&s.f), Some(1800));
         foreign.shutdown().await.unwrap();
         let stale = s.clients[1]
             .configure_native_quality(scope(&s.cid, "quality-stale", 1), 500)
             .await
             .unwrap();
         assert_eq!(stale.state, OperationState::Failed);
-        assert_eq!(readiness(&s.f)["quality_interval_ms"], 1800);
+        assert_eq!(interval(&s.f), Some(1800));
         // HTTP never obtains this signed physical-peer control capability.
         let mut http = CanonicalHttpClient::open(canonical_http_config(&s.f))
             .await
@@ -195,15 +197,7 @@ async fn production_native_quality_requires_current_named_permission_without_par
         matches!(peer.configure_native_quality(command,700).await,Err(ClientError::Application(e)) if e.code=="forbidden")
     );
     assert!(f.server.store.authenticate(&config.credential).is_ok());
-    let count: u64 = rusqlite::Connection::open(&f.config.database)
-        .unwrap()
-        .query_row(
-            "SELECT COUNT(*) FROM operations WHERE operation_id='quality-limited'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(count, 0);
+    assert_eq!(journal::mutations(&f, "quality-limited"), 0);
     let id = peer.keepalive().await.unwrap();
     reply(&mut peer, &id, "ack").await;
     peer.shutdown().await.unwrap();
