@@ -42,7 +42,7 @@ mod consultation_origin;
 pub use consultation_origin::ConsultationMediaOrigin;
 pub(crate) mod consultation_sip;
 use admission::NativeMediaAdmission;
-pub(crate) use consultation_sip::is_phone;
+pub(crate) use consultation_sip::{is_phone, moved_telephone_stays};
 pub use consultation_sip::{SipAudienceOrigin, SipAudienceRead};
 pub use handoff::{NativeSessionOwner, NativeSessionReservation};
 mod handoff;

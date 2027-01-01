@@ -241,10 +241,7 @@ impl Runtime {
             )
         })?;
         let retained = origin.request().intent.retained();
-        let sips = self
-            .media
-            .scene_sip_origins(&origin.request().session_id)
-            .map_err(denied)?;
+        let sips = self.scene_phones(&origin.request().session_id)?;
         let mut candidate = None;
         for entry in &all {
             if self
@@ -277,9 +274,6 @@ impl Runtime {
         let Some(candidate) = candidate else {
             return Ok(None);
         };
-        if self.waits_on_moved_telephone(origin)? {
-            return Err(live::not_applied());
-        }
         let mut sources = all
             .into_iter()
             .map(ConsultationMediaOrigin::Native)

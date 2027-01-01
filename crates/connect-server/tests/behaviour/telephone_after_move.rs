@@ -38,6 +38,9 @@ struct Consulted {
     config: CanonicalClientConfig,
     endpoint: String,
     client: CanonicalClient,
+    /// Frames of their voice so far, each stamped with the time it was said.
+    spoken: u32,
+    clock: Instant,
 }
 
 /// A call whose people may use tones, with a third person available to consult.
@@ -69,6 +72,8 @@ async fn call_with_consultant(host: &mut Host) -> (Call, Consulted) {
         config,
         endpoint,
         client,
+        spoken: 0,
+        clock: Instant::now(),
     };
     (call, person)
 }
@@ -208,7 +213,11 @@ async fn consulted_connects(
     let store = host.server().store.clone();
     let key = host.issue(
         &host.peer.identity_id,
-        &["session.consult", "operation.cancel"],
+        &[
+            "session.consult",
+            "session.consult.return",
+            "operation.cancel",
+        ],
     );
     let mut http = CanonicalHttpClient::open(host.http_config(&key.token))
         .await
@@ -291,15 +300,16 @@ async fn consulted_connects(
     Ok((http, handle))
 }
 
-/// The remote party consults the third person while `held` waits. Ok once the
-/// consultation has opened.
+/// The remote party consults the third person while `held` waits. Returns the
+/// asker's client and the stream of the consulted person once the consultation
+/// has opened.
 async fn consult(
     host: &Host,
     call: &mut Call,
     person: &mut Consulted,
     held: &str,
     id: &str,
-) -> Result<(), String> {
+) -> Result<(CanonicalHttpClient, u16), String> {
     let asking = (
         call.cid.as_str(),
         call.remote_participant.as_str(),
@@ -307,14 +317,13 @@ async fn consult(
     );
     let (mut http, handle) = consulted_connects(host, asking, person, held, id).await?;
     // The consultation opens once both people have been heard.
-    let mut voice = PrivateVoice::new(&person.client, handle);
     let until = Instant::now() + Duration::from_secs(20);
     let mut tick = tokio::time::interval(AUDIO_FRAME_PERIOD);
     let mut frame = 0u32;
     loop {
         tick.tick().await;
         let _ = call.remote.speak();
-        voice.speak();
+        person.speak(handle);
         frame += 1;
         if !frame.is_multiple_of(10) {
             continue;
@@ -331,7 +340,7 @@ async fn consult(
             .map_err(failed("status"))?;
         let state = state_of(&current);
         if state == "completed" {
-            return Ok(());
+            return Ok((http, handle));
         }
         if terminal(&state) || Instant::now() >= until {
             return Err(shown(&current));
@@ -339,32 +348,24 @@ async fn consult(
     }
 }
 
-/// The consulted person's voice on their private connection.
-struct PrivateVoice<'a> {
-    client: &'a CanonicalClient,
-    handle: u16,
-    sequence: u32,
-}
-impl<'a> PrivateVoice<'a> {
-    fn new(client: &'a CanonicalClient, handle: u16) -> Self {
-        Self {
-            client,
-            handle,
-            sequence: 0,
-        }
+impl Consulted {
+    /// One frame of their voice on their private connection.
+    fn speak(&mut self, handle: u16) {
+        self.say(handle, marked_frame());
     }
-    fn speak(&mut self) {
+    /// One frame with these samples.
+    fn say(&mut self, handle: u16, samples: Vec<u8>) {
         use rvoip_uctp::substrate::{pack_rtp_datagram, RtpDatagram, RtpMediaPayload};
-        self.sequence += 1;
+        self.spoken += 1;
         let packet = pack_rtp_datagram(&RtpDatagram {
             flags: 0,
-            stream_local_id: self.handle,
-            seq: self.sequence,
+            stream_local_id: handle,
+            seq: self.spoken,
             rtp: RtpMediaPayload {
-                payload: marked_frame().into(),
+                payload: samples.into(),
                 payload_type: 0,
-                sequence_number: self.sequence as u16,
-                timestamp: self.sequence * 160,
+                sequence_number: self.spoken as u16,
+                timestamp: (self.clock.elapsed().as_micros() * 8 / 1000) as u32,
                 ssrc: 0x636f_6e01,
             },
         })
@@ -653,10 +654,8 @@ async fn tones_and_a_private_consultation_work_before_the_call_moves_to_a_phone(
     let mut host = Host::start("EdDSA").await;
     let (mut call, mut person) = call_with_consultant(&mut host).await;
     assert_eq!(tone(&host, &mut call, "tone-native").await, Ok(()));
-    assert_eq!(
-        consult(&host, &mut call, &mut person, OLD, "consult-native").await,
-        Ok(())
-    );
+    let opened = consult(&host, &mut call, &mut person, OLD, "consult-native").await;
+    assert_eq!(opened.map(drop), Ok(()));
     let _ = person.client.shutdown().await;
     close(call).await;
     host.finish().await;
@@ -678,6 +677,9 @@ impl Moved {
     async fn with_account(account: Scope) -> Self {
         let mut host = Host::start("EdDSA").await;
         let route = configure_phone_as(&mut host, Phone::new(true).await, account).await;
+        Self::to(host, route).await
+    }
+    async fn to(mut host: Host, route: PhoneRoute) -> Self {
         let (mut call, person) = call_with_consultant(&mut host).await;
         let (transfer, phone) = transfer_to_phone(&host, &call, &route, "to-phone").await;
         assert!(phone_hears(&mut call.remote, &route.phone).await > 30);
@@ -1454,7 +1456,6 @@ async fn a_moved_phone_without_send_permission_cannot_publish_a_tone() {
 /// The other person can also consult someone while the phone waits, and the
 /// owner can take the call back onto a device.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "contract: a moved phone waits during a private consultation and gives the call back; today native-consultation-not-applied and forbidden"]
 async fn a_private_consultation_and_taking_the_call_back_work_after_it_moved_to_a_phone() {
     let mut results = Vec::new();
     for case in ["consultation", "taking back"] {
@@ -1468,6 +1469,7 @@ async fn a_private_consultation_and_taking_the_call_back_work_after_it_moved_to_
                 "consult-phone",
             )
             .await
+            .map(drop)
         } else {
             take_back(&mut m, ReturnStep::Confirm).await
         };

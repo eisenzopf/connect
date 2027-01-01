@@ -1649,6 +1649,10 @@ impl Store {
                 let Some(revision) = observed["receiver_revisions"][runtime].as_u64() else {
                     continue;
                 };
+                // The live Session owns such a line. No row follows its stream.
+                if binding["source_kind"] == "installed-sip" {
+                    continue;
+                }
                 if journal {
                     if let Some(stream) = attempts::media::capture(
                         &tx,

@@ -105,16 +105,7 @@ impl Sender {
     }
 
     pub(in crate::canonical_media) fn matches_source(&self, source: &MediaSource) -> bool {
-        let owner = &self.phone.owner;
-        source.conversation == *owner.member.conversation()
-            && source.session == *owner.presence.session()
-            && source.participant == *owner.member.participant()
-            && source.membership_epoch == owner.member.epoch()
-            && self
-                .phone
-                .outgoing
-                .iter()
-                .any(|port| !port.is_retired() && port.matches_source(source))
+        Party::publishes_from(&self.phone, source)
     }
 
     pub(in crate::canonical_media) fn principal(&self) -> &AuthenticatedPrincipal {

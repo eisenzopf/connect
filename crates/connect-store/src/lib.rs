@@ -84,7 +84,7 @@ pub use transitions::{
     InitialTelephonePolicy, InitialTelephoneRead, InitialTelephoneReadyObservation,
     InitialTelephoneRuntimeObservation, InitialTelephoneSignalDirection,
     InitialTelephoneSignalRead, InitialTelephoneSignaling, InitialTelephoneSource,
-    InstalledTelephone, InstalledTelephoneOrigin, NativeConsultationApplied,
+    InstalledAudienceRead, InstalledTelephone, InstalledTelephoneOrigin, NativeConsultationApplied,
     NativeConsultationAttempt, NativeConsultationLease, NativeConsultationOrigin,
     NativeConsultationPreparation, NativeConsultationReturnApplied,
     NativeConsultationReturnAttempt, NativeConsultationReturnLease, NativeConsultationReturnOrigin,

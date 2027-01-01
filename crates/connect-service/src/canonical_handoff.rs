@@ -443,9 +443,7 @@ impl Runtime {
         let phones = if session_owner.is_some() {
             Vec::new()
         } else {
-            self.media
-                .scene_sip_origins(&command.session_id)
-                .map_err(denied)?
+            self.scene_phones(&command.session_id)?
         };
         let store = &self.media.store;
         let initial_read = || {

@@ -3,8 +3,8 @@ use super::*;
 use crate::{AuthorityGuardSet, AuthorityScope, NativeMediaOrigin, NativeSignalRead};
 use connect_protocol::membership::MemberView;
 
+pub use installed::{InstalledAudienceRead, InstalledTelephone, InstalledTelephoneOrigin};
 use installed::{InstalledNativeSignalRead, InstalledSignalRead};
-pub use installed::{InstalledTelephone, InstalledTelephoneOrigin};
 
 #[derive(Clone)]
 pub enum SipSignalOrigin {

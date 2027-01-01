@@ -53,6 +53,8 @@ impl Phone {
                 .unwrap()
                 .identity_id,
             route_credential_id: self.route.clone(),
+            codec: "PCMU".into(),
+            receiver_revision: 2,
         }
     }
     fn install(&self, facts: InstalledTelephone) -> Result<Arc<InstalledTelephoneOrigin>> {

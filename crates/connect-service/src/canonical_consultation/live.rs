@@ -543,6 +543,17 @@ impl connect_store::ConsultationOwner for Owner {
             .ok_or_else(Error::forbidden)?
             .moved_telephone(session, connection)
     }
+
+    fn moved_telephones(
+        &self,
+        session: &str,
+    ) -> Result<Vec<Arc<connect_store::InstalledTelephoneOrigin>>> {
+        self.runtime
+            .upgrade()
+            .filter(|r| !r.stop.is_cancelled())
+            .ok_or_else(Error::forbidden)?
+            .moved_telephones_named(session, None)
+    }
 }
 
 impl Runtime {
@@ -552,59 +563,80 @@ impl Runtime {
         session: &str,
         connection: &str,
     ) -> Result<Option<Arc<connect_store::InstalledTelephoneOrigin>>> {
-        let owner = self.live_session()?;
-        let mut lines = owner
+        Ok(self
+            .moved_telephones_named(session, Some(connection))?
+            .pop())
+    }
+
+    fn moved_telephones_named(
+        &self,
+        session: &str,
+        connection: Option<&str>,
+    ) -> Result<Vec<Arc<connect_store::InstalledTelephoneOrigin>>> {
+        let lines = self
+            .live_session()?
             .published_telephones(session)?
             .into_iter()
-            .filter(|line| line.target.connection_id == connection);
-        let Some(line) = lines.next() else {
-            return Ok(None);
-        };
+            .filter(|line| connection.is_none_or(|id| line.target.connection_id == id))
+            // It ended for good. Its entry goes when the end is recorded.
+            .filter(|line| !line.line.ended().is_cancelled())
+            .collect::<Vec<_>>();
+        let names = lines
+            .iter()
+            .map(|line| line.target.connection_id.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
         // Right after a move a person can have two lines. Never pick one. It
         // passes, so the answer is the one that is worth asking again.
-        if lines.next().is_some() {
+        if names.len() != lines.len() {
             return Err(Error::new(
                 "authority-busy",
                 "The telephone is being replaced",
             ));
         }
-        let route = line.line.route_reference().ok_or_else(Error::forbidden)?;
-        let (_, account) = self.telephone_account(route)?;
-        line.line
-            .signal_origin(
-                &self.media.store,
-                &line.conversation,
-                &line.identity,
-                &line.target,
-                &account.route.credential_id,
-            )
-            .map(Some)
+        lines
+            .iter()
+            .map(|line| {
+                let route = line.line.route_reference().ok_or_else(Error::forbidden)?;
+                let (_, account) = self.telephone_account(route)?;
+                line.line.signal_origin(
+                    &self.media.store,
+                    &line.conversation,
+                    &line.identity,
+                    &line.target,
+                    &account.route.credential_id,
+                )
+            })
+            .collect()
     }
 
-    /// Core cannot hold a telephone that a move put on the call yet. Whoever
-    /// is to talk in private is told so before anything is asked of Core, and
-    /// before another phone rings or a provider is started for it.
-    pub(super) fn waits_on_moved_telephone(
+    /// Everybody on a phone in this Session, however the phone got there.
+    pub(crate) fn scene_phones(
         &self,
-        origin: &connect_store::NativeConsultationOrigin,
-    ) -> Result<bool> {
-        let request = origin.request();
-        self.moved_telephone(&request.session_id, request.intent.retained())
-            .map(|line| line.is_some())
+        session: &str,
+    ) -> Result<Vec<connect_store::SipAudienceOrigin>> {
+        let mut phones = self.media.scene_sip_origins(session).map_err(denied)?;
+        phones.extend(
+            self.moved_telephones_named(session, None)?
+                .into_iter()
+                .map(connect_store::SipAudienceOrigin::Installed),
+        );
+        Ok(phones)
     }
 
-    /// A person on their own device is asked, and learns the outcome when that
-    /// device connects. A consultant whom the server itself would call or
-    /// start is not reached for a talk that Core cannot switch yet.
+    /// A consultant whom the server itself would call or start is not reached
+    /// while somebody's call is on a telephone that they moved it to. Neither a
+    /// talk with both kinds of telephone nor one between such a telephone and a
+    /// hosted assistant is supported yet.
     pub(super) async fn require_answerable(
         &self,
         origin: &connect_store::NativeConsultationOrigin,
     ) -> Result<()> {
-        let waits = super::retry_metadata(&self.media.store, &self.stop, || {
-            std::future::ready(self.waits_on_moved_telephone(origin))
+        let session = &origin.request().session_id;
+        let moved = super::retry_metadata(&self.media.store, &self.stop, || {
+            std::future::ready(self.moved_telephones_named(session, None))
         })
         .await?;
-        if !waits {
+        if moved.is_empty() {
             return Ok(());
         }
         let target = super::retry_metadata(&self.media.store, &self.stop, || {
@@ -614,24 +646,20 @@ impl Runtime {
         })
         .await?;
         let started = target.kind == "ai" && self.consultation_initializer.get().is_some();
-        let called = self
-            .initial_telephone_host
-            .get()
-            .and_then(crate::back_reference::BackRef::upgrade)
-            .is_some_and(|host| host.calls(&target.identity_id));
+        let called = target.candidate_kind.as_deref() != Some("native")
+            && self
+                .initial_telephone_host
+                .get()
+                .and_then(crate::back_reference::BackRef::upgrade)
+                .is_some_and(|host| host.calls(&target.identity_id));
         if started || called {
-            return Err(not_applied());
+            return Err(Error::new(
+                "native-consultation-not-applied",
+                "Nobody is called or started for a private talk beside a telephone that a call moved to",
+            ));
         }
         Ok(())
     }
-}
-
-/// The public reason of a consultation that cannot be switched.
-pub(super) fn not_applied() -> Error {
-    Error::new(
-        "native-consultation-not-applied",
-        "A telephone that a move put on the call cannot wait during a private talk yet",
-    )
 }
 
 impl Owner {

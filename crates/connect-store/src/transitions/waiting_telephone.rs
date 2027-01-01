@@ -1,5 +1,5 @@
 //! A person whose call moved to a telephone, as the one who waits during a
-//! private consultation. The Store has no row for such a line. It asks the
+//! private consultation, or as somebody else on the call. The Store has no row for such a line. It asks the
 //! live Session for the line itself, each time, and proves the account behind
 //! it, its endpoint and its member afresh. Nothing about it is kept here.
 use super::*;
@@ -70,4 +70,56 @@ pub(crate) fn live(
     }
     line.waits_for(store, tenant, &actor.identity_id)?;
     Ok(Some(WaitingTelephone(line)))
+}
+
+fn sessions(c: &Connection) -> Result<Option<Arc<dyn crate::ConsultationOwner>>> {
+    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    crate::authority_facts::used_process_state();
+    if !owner.current() {
+        return Err(Error::forbidden());
+    }
+    Ok(owner.consultation_owner.get().cloned())
+}
+
+/// The line that the live Session has under this name now. This says only
+/// that it is there. Its rights are read where they are needed.
+pub(crate) fn on_call(
+    c: &Connection,
+    session: &str,
+    id: &str,
+) -> Result<Option<Arc<InstalledTelephoneOrigin>>> {
+    let Some(sessions) = sessions(c)? else {
+        return Ok(None);
+    };
+    let line = sessions.moved_telephone(session, id)?;
+    if line
+        .as_ref()
+        .is_some_and(|line| line.facts().connection_id != id || line.facts().session_id != session)
+    {
+        return Err(Error::forbidden());
+    }
+    Ok(line)
+}
+
+/// The physical calls of every line on this Session. A selection that leaves
+/// one of them out would leave that telephone in the sound unseen.
+pub(crate) fn roster(
+    c: &Connection,
+    conversation: &str,
+    session: &str,
+) -> Result<std::collections::BTreeSet<String>> {
+    let Some(sessions) = sessions(c)? else {
+        return Ok(Default::default());
+    };
+    let mut calls = std::collections::BTreeSet::new();
+    for line in sessions.moved_telephones(session)? {
+        let f = line.facts();
+        if f.session_id != session
+            || f.conversation_id != conversation
+            || !calls.insert(f.runtime_connection_id.clone())
+        {
+            return Err(Error::forbidden());
+        }
+    }
+    Ok(calls)
 }

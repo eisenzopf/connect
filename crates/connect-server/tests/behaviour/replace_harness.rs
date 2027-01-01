@@ -992,13 +992,17 @@ impl Party {
     }
     /// Send one marked 20 ms PCMU frame (an audible square wave, never silence).
     pub fn speak(&mut self) -> connect_client::Result<()> {
+        self.say(marked_frame())
+    }
+    /// Send one 20 ms PCMU frame with these samples.
+    pub fn say(&mut self, samples: Vec<u8>) -> connect_client::Result<()> {
         self.sequence = self.sequence.wrapping_add(1);
         let packet = pack_rtp_datagram(&RtpDatagram {
             flags: 0,
             stream_local_id: self.handle,
             seq: self.sequence,
             rtp: RtpMediaPayload {
-                payload: marked_frame().into(),
+                payload: samples.into(),
                 payload_type: 0,
                 sequence_number: self.sequence as u16,
                 timestamp: (self.clock.elapsed().as_micros() * 8 / 1000) as u32,
