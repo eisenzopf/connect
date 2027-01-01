@@ -176,6 +176,8 @@ def qualify(plan, runs, scope):
                 require(path not in {name for name, _ in cases}, f"{tx}: {path} is taken after all")
             else:
                 require((path, budget) in cases, f"{tx}: {path} was not measured at its budget {budget}")
+                require(all(writes == budget for name, writes in cases if name == path),
+                        f"{tx}: {path} beyond its budget")
         require(item.get("reads", {}).keys() <= seen, "Journal reads of an unknown case in " + tx)
         require({path for path, _ in cases if path} <= scope[tx].keys(), "Path of another transaction in " + tx)
         require(any(path is None and not writes for path, writes in cases), tx + ": no measured repeat or refusal")

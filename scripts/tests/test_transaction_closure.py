@@ -156,6 +156,14 @@ class Closure(unittest.TestCase):
         self.damaged(lambda c: c[0].__setitem__(0, case(c[0][0]["case"], [2, 2])), "not measured at its budget")
         self.damaged(lambda c: c[1].__setitem__(0, case(f"{TX} replay after a restart", [1])), "A write without a path")
 
+    def test_every_line_of_a_path_keeps_to_its_budget(self):
+        path, budget = next(iter(self.scope[TX].items()))
+        self.cases[1].append(case(f"{TX}/{path} second", budget))
+        self.write()
+        self.judge()
+        for appends in (budget + [2], budget[:-1], [1] * (len(budget) + 1)):
+            self.damaged(lambda c: c[1].append(case(f"{TX}/{path} third", appends)), "beyond its budget")
+
     def test_a_write_names_its_path(self):
         for name in ("second sending by a new member", "replay", "idle", "refusal"):
             self.damaged(lambda c: c[1].append(case(f"{TX} {name}", [2, 2, 2])), "A write without a path")
