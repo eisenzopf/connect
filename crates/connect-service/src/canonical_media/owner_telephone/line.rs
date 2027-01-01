@@ -414,8 +414,7 @@ impl Line {
                 .project_disconnect(self.slot, &self.attachment, active)
                 .is_err()
             {
-                // Publication can lose its route between Core's physical
-                // cut and insertion of its public projection.
+                // Publication can lose its route between Core's cut and its projection.
                 let _ = owner.turn(self.slot, |s| {
                     if s.attachment(&self.attachment)
                         .is_none_or(|a| a.generation != active)
@@ -426,6 +425,7 @@ impl Line {
                     ((), s.detach(&self.attachment))
                 });
             }
+            self.report_gone(&owner, active);
         }
         if let Some(host) = self.host.upgrade() {
             // The admitted route now belongs to Core. Never end a different
@@ -477,5 +477,21 @@ pub(in crate::canonical_media) fn resolve_takeback_loss(
         s.prepare_refused(original)
     } else {
         s.revoke_preparation(original)
+    }
+}
+
+impl Line {
+    /// Whoever records that a person left learns that this line is gone, as
+    /// for a device. A plain detach wakes them only when nobody is connected
+    /// any more, so without this nothing is saved while others stay.
+    fn report_gone(&self, owner: &SessionRuntime, active: u64) {
+        let session = owner.read(self.slot, |s| {
+            s.delivery_fence().map(|(session, _)| session.clone())
+        });
+        if let (Ok(Some(session)), Some(writer)) = (session, owner.membership.get()) {
+            writer
+                .delivery
+                .disconnected(session.as_str(), &self.attachment, active);
+        }
     }
 }

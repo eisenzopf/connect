@@ -6,6 +6,8 @@ use connect_protocol::connection_control::OfferIntent;
 
 #[path = "telephone_consult_moved_phone.rs"]
 mod consult_moved_phone;
+#[path = "telephone_moved_hang_up.rs"]
+mod moved_hang_up;
 #[path = "telephone_moved_identity.rs"]
 mod moved_identity;
 #[path = "telephone_moved_recovery.rs"]
@@ -375,6 +377,7 @@ enum ReturnStep {
 /// Drive the same signed replacement up to the last point before readiness.
 async fn take_back(m: &mut Moved, step: ReturnStep) -> Result<(), String> {
     let host = &m.host;
+    let before = moved_hang_up::last_saved(host);
     let transfer = &mut m.transfer;
     let call = &mut m.call;
     let phone = m.phone.as_str();
@@ -598,6 +601,9 @@ async fn take_back(m: &mut Moved, step: ReturnStep) -> Result<(), String> {
         invites,
         "expected exactly one BYE on the original dialog"
     );
+    // The phone was hung up because its person came back, not because they left.
+    let left = moved_hang_up::settled(host, before, "session_participant_left").await;
+    assert!(left.is_empty(), "recorded as left: {left:?}");
     let _ = returned.client.shutdown().await;
     Ok(())
 }
