@@ -103,6 +103,28 @@ class FocusedRunner(unittest.TestCase):
                 run.assert_called_once()
                 self.assertEqual(run.call_args.kwargs, dict(focused_cell=focus))
 
+    def test_refused_sound_is_kept_only_on_request_and_only_where_a_browser_decodes_it(self):
+        launch = script("run-g6-058-focused")
+        option = "--rtc-browser-audio-facts"
+        for focus in (ARM_CHROME_WSS, ARM_FIREFOX_WSS):
+            for requested in (False, True):
+                with self.subTest(focus=focus, requested=requested), \
+                        patch.object(launch, "run", return_value=0) as run, \
+                        patch.dict(os.environ, {}, clear=True), \
+                        patch.object(sys, "argv", ["focus", "--output", ".local/focused", "--cell", focus,
+                                                   *([option] if requested else [])]):
+                    self.assertEqual(launch.main(), 0)
+                    self.assertIs(run.call_args.args[1].rtc_browser_audio_facts, requested)
+        for focus in (ARM_NATIVE, ARM_REMOTE):
+            with self.subTest(focus=focus), patch.object(launch, "run") as run, \
+                    patch.dict(os.environ, {}, clear=True), \
+                    patch.object(sys, "argv", ["focus", "--output", ".local/focused", "--cell", focus, option]), \
+                    contextlib.redirect_stderr(io.StringIO()) as shown, self.assertRaises(SystemExit) as refused:
+                launch.main()
+            self.assertEqual(refused.exception.code, 2)
+            self.assertIn("records refused sound", shown.getvalue())
+            run.assert_not_called()
+
     def test_unowned_or_wrong_host_worker_refuses_before_touching_output(self):
         driver = script("run-gate6-transport-matrix")
         for owned in [False, True]:

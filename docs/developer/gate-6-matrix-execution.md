@@ -249,7 +249,9 @@ transport or signing cohort. Before the guest starts, it checks the lock file of
 every example on the Mac, where dependencies can be resolved. Raw output stays
 under ignored `.local/`. This command accepts no per-cell selection and no
 partial execution stage. `scripts/run-g6-058-focused.py --cell <id>` runs one
-exact Linux cell for diagnosis and never qualifies the matrix.
+exact Linux cell for diagnosis and never qualifies the matrix. For a browser cell
+over WSS and WebRTC, `--rtc-browser-audio-facts` also keeps the samples of refused
+sound; the server and every criterion stay the same.
 
 Native/browser, capture, current-authority and
 ten-second idle producers are integrated. Their focused checks prove harness
