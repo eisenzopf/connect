@@ -4693,6 +4693,12 @@
       "path": "patches/rvoip/connect-refused-invite-leaves-nothing-to-clean-up.patch",
       "sha256": "28f03844e4aaaaefee4a3e56d583324e132bdf8009534cbf75dbb13121c47a5d",
       "source": "An outbound call whose INVITE the write authority refused before anything was sent leaves nothing to clean up. It was kept as perhaps sent, so its cleanup was reported as failed and a shutdown at that moment returned an error. A write whose receipt was lost is still treated as perhaps sent. With two tests."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-tests-of-unanswered-keys.patch",
+      "sha256": "44a9adc7c95f51e1520c1df8aa05e68650efa8be6dfb732b6ac6fb39bcecccc3",
+      "source": "Tests only. A key pressed before anybody answered is expected to be refused, as it reaches nobody, in two tests that still expected success. A third test gives a cancelled key's owner up to 100 ms to let go of the host's permission instead of asking at the same instant."
     }
   ]
 }
