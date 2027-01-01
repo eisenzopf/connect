@@ -277,6 +277,8 @@ Store unit tests ported off the old device-move set-up (28 December)
 
 ## After the gate
 
+- When a damaged record in the saved history stops a start, the server log names that record. Today
+  the start ends with a general error and does not say which call or which record it was.
 - A branch in the cut step that reading cannot reach: a defence with a unit test that forces it; it
   ends the line and logs at error level.
 - The storage fault at dial begin also as a server-level test (P3).
