@@ -1283,7 +1283,7 @@
    "pub(super) fn commit(": 1
   },
   "crates/connect-store/src/enrollment/mod.rs": {
-   "if self": 1,
+   "let binding = match self.enrollment_bearer_binding(token) {": 1,
    "return Ok(self": 1
   },
   "crates/connect-store/src/enrollment/revoke.rs": {
@@ -3736,7 +3736,7 @@
    "pub(crate) fn insert_events<'a>(": 1
   },
   "crates/connect-store/src/enrollment/mod.rs": {
-   "if self": 4,
+   "let binding = match self.enrollment_bearer_binding(token) {": 4,
    "return Ok(self": 4
   },
   "crates/connect-store/src/enrollment/revoke.rs": {

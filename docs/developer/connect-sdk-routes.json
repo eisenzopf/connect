@@ -397,10 +397,10 @@
       {
         "layer": "service",
         "fn": "ReadWait::again_beside",
-        "ref": "crates/connect-service/src/read_wait.rs:161",
+        "ref": "crates/connect-service/src/read_wait.rs:173",
         "note": "For the exact continuation refusal wait for release within the original budget. Repeat the full checked read only before expiry.",
         "branch_refs": [
-          "crates/connect-service/src/read_wait.rs:34"
+          "crates/connect-service/src/read_wait.rs:36"
         ]
       },
       {
@@ -1096,13 +1096,13 @@
       {
         "layer": "service",
         "fn": "Writer::activate",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:779",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:808",
         "note": "Reuse the current provisioned generation or reconcile the directory."
       },
       {
         "layer": "service",
         "fn": "Writer::admission",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:867",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:896",
         "note": "Resolve the actor, original session key and deadline bounded by credential expiry."
       },
       {
@@ -1210,7 +1210,7 @@
       {
         "layer": "service",
         "fn": "receipt::submit",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:192",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:200",
         "note": "Sort deliveries and hand the fact and completion callback to the ordered writer."
       },
       {
@@ -1234,11 +1234,11 @@
       {
         "layer": "service",
         "fn": "receipt::submit_group",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:277",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:285",
         "note": "Write the frozen group. A witnessed consultation join or a paired Task selects its specialized append in the same transaction.",
         "branch_refs": [
-          "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:265",
-          "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:269"
+          "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:273",
+          "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:277"
         ]
       },
       {
@@ -1268,7 +1268,7 @@
       {
         "layer": "service",
         "fn": "receipt::submit_group",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:283",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:291",
         "note": "Reserve the exact proposal before installing its final group guard."
       },
       {
@@ -1349,7 +1349,7 @@
       {
         "layer": "service",
         "fn": "Host::publish",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:578",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:607",
         "note": "Project the current roster for Store consumers."
       },
       {
@@ -1367,7 +1367,7 @@
       {
         "layer": "service",
         "fn": "Host::dispatch",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:623",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:652",
         "note": "Dispatch the committed decision’s effects and wake the owning deadline shard."
       },
       {
@@ -1676,7 +1676,7 @@
       {
         "layer": "service",
         "fn": "Writer::activate",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:779",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:808",
         "note": "Reuse the current provisioned generation or reconcile the directory."
       },
       {
@@ -1688,7 +1688,7 @@
       {
         "layer": "service",
         "fn": "Writer::admission",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:867",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:896",
         "note": "Resolve the actor, original session key and deadline bounded by credential expiry."
       },
       {
@@ -1793,7 +1793,7 @@
       {
         "layer": "service",
         "fn": "receipt::submit",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:192",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:200",
         "note": "Sort deliveries and hand the fact and completion callback to the ordered writer."
       },
       {
@@ -1817,11 +1817,11 @@
       {
         "layer": "service",
         "fn": "receipt::submit_group",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:277",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:285",
         "note": "Write the frozen group. A witnessed consultation join or a paired Task selects its specialized append in the same transaction.",
         "branch_refs": [
-          "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:265",
-          "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:269"
+          "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:273",
+          "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:277"
         ]
       },
       {
@@ -1851,7 +1851,7 @@
       {
         "layer": "service",
         "fn": "receipt::submit_group",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:283",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:291",
         "note": "Reserve the exact proposal before installing its final group guard."
       },
       {
@@ -1932,7 +1932,7 @@
       {
         "layer": "service",
         "fn": "Host::publish",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:578",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:607",
         "note": "Project the current roster for Store consumers."
       },
       {
@@ -1950,7 +1950,7 @@
       {
         "layer": "service",
         "fn": "Host::dispatch",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:623",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:652",
         "note": "Dispatch the committed decision’s effects and wake the owning deadline shard."
       },
       {
@@ -2202,7 +2202,7 @@
       {
         "layer": "service",
         "fn": "Writer::activate",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:779",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:808",
         "note": "Reuse the current provisioned generation or reconcile the directory."
       },
       {
@@ -2214,7 +2214,7 @@
       {
         "layer": "service",
         "fn": "Writer::admission",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:867",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:896",
         "note": "Resolve the actor, original session key and deadline bounded by credential expiry."
       },
       {
@@ -2319,7 +2319,7 @@
       {
         "layer": "service",
         "fn": "receipt::submit",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:192",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:200",
         "note": "Sort deliveries and hand the fact and completion callback to the ordered writer."
       },
       {
@@ -2343,11 +2343,11 @@
       {
         "layer": "service",
         "fn": "receipt::submit_group",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:277",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:285",
         "note": "Write the frozen group. A witnessed consultation join or a paired Task selects its specialized append in the same transaction.",
         "branch_refs": [
-          "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:265",
-          "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:269"
+          "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:273",
+          "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:277"
         ]
       },
       {
@@ -2377,7 +2377,7 @@
       {
         "layer": "service",
         "fn": "receipt::submit_group",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:283",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:291",
         "note": "Reserve the exact proposal before installing its final group guard."
       },
       {
@@ -2458,7 +2458,7 @@
       {
         "layer": "service",
         "fn": "Host::publish",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:578",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:607",
         "note": "Project the current roster for Store consumers."
       },
       {
@@ -2476,7 +2476,7 @@
       {
         "layer": "service",
         "fn": "Host::dispatch",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:623",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:652",
         "note": "Dispatch the committed decision’s effects and wake the owning deadline shard."
       },
       {
@@ -2728,13 +2728,13 @@
       {
         "layer": "service",
         "fn": "Writer::activate",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:779",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:808",
         "note": "Reuse the current provisioned generation or reconcile the directory."
       },
       {
         "layer": "service",
         "fn": "Writer::admission",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:867",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:896",
         "note": "Resolve the actor, original session key and deadline bounded by credential expiry."
       },
       {
@@ -2821,7 +2821,7 @@
       {
         "layer": "service",
         "fn": "receipt::submit",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:192",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:200",
         "note": "Sort deliveries and hand the fact and completion callback to the ordered writer."
       },
       {
@@ -2845,11 +2845,11 @@
       {
         "layer": "service",
         "fn": "receipt::submit_group",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:277",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:285",
         "note": "Write the frozen group. A witnessed consultation join or a paired Task selects its specialized append in the same transaction.",
         "branch_refs": [
-          "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:265",
-          "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:269"
+          "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:273",
+          "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:277"
         ]
       },
       {
@@ -2879,7 +2879,7 @@
       {
         "layer": "service",
         "fn": "receipt::submit_group",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:283",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:291",
         "note": "Reserve the exact proposal before installing its final group guard."
       },
       {
@@ -2960,7 +2960,7 @@
       {
         "layer": "service",
         "fn": "Host::publish",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:578",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:607",
         "note": "Project the current roster for Store consumers."
       },
       {
@@ -2978,7 +2978,7 @@
       {
         "layer": "service",
         "fn": "Host::dispatch",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:623",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:652",
         "note": "Dispatch the committed decision’s effects and wake the owning deadline shard."
       },
       {
@@ -3132,7 +3132,7 @@
           "crates/connect-store/src/transitions/consultation_source/join.rs:362",
           "crates/connect-service/src/session_runtime/membership_journal/consultation.rs:10",
           "crates/connect-service/src/session_runtime/membership_journal/consultation.rs:39",
-          "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:214",
+          "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:222",
           "crates/connect-durable/src/session_journal/consultation.rs:138",
           "crates/connect-store/src/transitions/private_execution/links/replay.rs:90",
           "crates/connect-service/src/session_runtime/membership_journal.rs:1096",
@@ -3880,13 +3880,13 @@
       {
         "layer": "service",
         "fn": "Writer::activate",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:779",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:808",
         "note": "Reuse the current provisioned generation or reconcile the directory."
       },
       {
         "layer": "service",
         "fn": "Writer::admission",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:867",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:896",
         "note": "Resolve the actor, original session key and deadline bounded by credential expiry."
       },
       {
@@ -4005,7 +4005,7 @@
       {
         "layer": "service",
         "fn": "receipt::submit",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:192",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:200",
         "note": "Submit the staged policy fact and any frozen codec plan in one ordered append. Sort the addressed deliveries before submitting the batch."
       },
       {
@@ -4029,11 +4029,11 @@
       {
         "layer": "service",
         "fn": "receipt::submit_group",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:277",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:285",
         "note": "Write the frozen group. A witnessed consultation join or a paired Task selects its specialized append in the same transaction.",
         "branch_refs": [
-          "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:265",
-          "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:269"
+          "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:273",
+          "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:277"
         ]
       },
       {
@@ -4063,7 +4063,7 @@
       {
         "layer": "service",
         "fn": "receipt::submit_group",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:283",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:291",
         "note": "Reserve the exact proposal before installing its final group guard."
       },
       {
@@ -4144,7 +4144,7 @@
       {
         "layer": "service",
         "fn": "Host::publish",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:578",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:607",
         "note": "Project the current roster for Store consumers."
       },
       {
@@ -4162,7 +4162,7 @@
       {
         "layer": "service",
         "fn": "Host::dispatch",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:623",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:652",
         "note": "Dispatch the committed decision’s effects and wake the owning deadline shard."
       },
       {
@@ -4438,13 +4438,13 @@
       {
         "layer": "service",
         "fn": "Writer::activate",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:779",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:808",
         "note": "Reuse the current provisioned generation or reconcile the directory."
       },
       {
         "layer": "service",
         "fn": "Writer::admission",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:867",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:896",
         "note": "Resolve the actor, original session key and deadline bounded by credential expiry."
       },
       {
@@ -4547,12 +4547,12 @@
       {
         "layer": "service",
         "fn": "Host::join_end",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:355",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:378",
         "note": "Reserve the stamped session.end and persist the private release issue. Only a correlated server ingress can select routed shutdown. A caller supplying the same reason or operation ID still selects session.end. Check the caller at issue commit. A confirmed retry resumes settlement without issuing a second release.",
         "branch_refs": [
-          "crates/connect-service/src/session_runtime/membership_journal/host.rs:272",
-          "crates/connect-service/src/session_runtime/membership_journal/host.rs:300",
-          "crates/connect-service/src/session_runtime/membership_journal/host.rs:307",
+          "crates/connect-service/src/session_runtime/membership_journal/host.rs:295",
+          "crates/connect-service/src/session_runtime/membership_journal/host.rs:323",
+          "crates/connect-service/src/session_runtime/membership_journal/host.rs:330",
           "crates/connect-service/src/session_runtime/membership_journal/end_attempt.rs:419"
         ]
       },
@@ -4562,13 +4562,13 @@
         "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging/media.rs:208",
         "note": "Fence only the stamped Session with an issued release. Authority was checked at the irreversible issue boundary.",
         "branch_refs": [
-          "crates/connect-service/src/session_runtime/membership_journal/host.rs:376"
+          "crates/connect-service/src/session_runtime/membership_journal/host.rs:399"
         ]
       },
       {
         "layer": "service",
         "fn": "Host::join_end",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:394",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:417",
         "note": "End the exact matching Core session when present and join the registered releases. A missing confirmation cannot authorize a successful final append."
       },
       {
@@ -4577,15 +4577,15 @@
         "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging/media.rs:245",
         "note": "Match the actual release to the stamped turn and bind settlement to that same issue.",
         "branch_refs": [
-          "crates/connect-service/src/session_runtime/membership_journal/host.rs:443",
-          "crates/connect-service/src/session_runtime/membership_journal/host.rs:448",
+          "crates/connect-service/src/session_runtime/membership_journal/host.rs:466",
+          "crates/connect-service/src/session_runtime/membership_journal/host.rs:471",
           "crates/connect-service/src/session_runtime/membership_journal/end_attempt.rs:478"
         ]
       },
       {
         "layer": "service",
         "fn": "receipt::submit",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:192",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:200",
         "note": "Submit the confirmed parent and any departures together. A later revocation limits disclosure and cannot veto settlement after physical release.",
         "branch_refs": [
           "crates/connect-service/src/session_runtime/membership_journal.rs:849",
@@ -4613,11 +4613,11 @@
       {
         "layer": "service",
         "fn": "receipt::submit_group",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:277",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:285",
         "note": "Write the frozen group. A witnessed consultation join or a paired Task selects its specialized append in the same transaction.",
         "branch_refs": [
-          "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:265",
-          "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:269"
+          "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:273",
+          "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:277"
         ]
       },
       {
@@ -4647,7 +4647,7 @@
       {
         "layer": "service",
         "fn": "receipt::submit_group",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:283",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:291",
         "note": "Reserve the exact proposal before installing its final group guard."
       },
       {
@@ -4728,7 +4728,7 @@
       {
         "layer": "service",
         "fn": "Host::publish",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:578",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:607",
         "note": "Project the current roster for Store consumers."
       },
       {
@@ -4746,7 +4746,7 @@
       {
         "layer": "service",
         "fn": "Host::dispatch",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:623",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:652",
         "note": "Dispatch the committed decision’s effects and wake the owning deadline shard."
       },
       {
@@ -5060,7 +5060,7 @@
       {
         "layer": "service",
         "fn": "Runtime::session_update",
-        "ref": "crates/connect-service/src/canonical_native_streams/update.rs:135",
+        "ref": "crates/connect-service/src/canonical_native_streams/update.rs:171",
         "note": "Enter the Session-backed Connection worker for this signed command."
       },
       {
@@ -5114,7 +5114,7 @@
       {
         "layer": "service",
         "fn": "Target::prepare",
-        "ref": "crates/connect-service/src/canonical_native_streams/update.rs:30",
+        "ref": "crates/connect-service/src/canonical_native_streams/update.rs:31",
         "note": "Plan the requested gate, codec or quality action and ask Armed::committing for the effect."
       },
       {
@@ -5132,7 +5132,7 @@
       {
         "layer": "service",
         "fn": "Runtime::session_update",
-        "ref": "crates/connect-service/src/canonical_native_streams/update.rs:168",
+        "ref": "crates/connect-service/src/canonical_native_streams/update.rs:204",
         "note": "Call configure_native_quality, control_native_media or renegotiate_native_codecs and capture the result."
       },
       {
@@ -6242,7 +6242,7 @@
       {
         "layer": "runtime",
         "fn": "Runtime::session_operation",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:1010",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:1039",
         "note": "Read the Rust membership writer’s projected operation by issuer and logical ID."
       },
       {
@@ -6388,7 +6388,7 @@
       {
         "layer": "runtime",
         "fn": "Runtime::session_operation",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:1010",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:1039",
         "note": "Look up the membership projection by issuer and original ID. Codec decisions retain an independent reference and a private cancellation fact."
       },
       {
@@ -6632,7 +6632,7 @@
       {
         "layer": "runtime",
         "fn": "Runtime::session_operation",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:1010",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:1039",
         "note": "Read the Rust membership writer’s projected operation by issuer and logical ID."
       },
       {
@@ -7046,7 +7046,7 @@
       {
         "layer": "service",
         "fn": "Writer::activate",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:779",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:808",
         "note": "Activate one current directory before deriving the close scope."
       },
       {
@@ -7089,7 +7089,7 @@
       {
         "layer": "service",
         "fn": "Host::join_end",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:231",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:254",
         "note": "Fence once and join the witnessed teardown."
       },
       {

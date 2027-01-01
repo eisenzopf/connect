@@ -874,7 +874,7 @@
   },
   "sources": {
     "contracts/agent-observations-profile.md": "2d84787fcaca83b23b154d377654f3eac8134142d00369d41c1fd320408e445b",
-    "contracts/application-http-dispatch.json": "8a1b3c4a3aa73576a43a1372fae0802ee52c4d58ebdba38923f414a5bf933836",
+    "contracts/application-http-dispatch.json": "d9b32b1f3afb4d154da39f0da40c0c0efcc095e23f43b3c374339c251ed84e64",
     "contracts/atomic-media-subscriptions.md": "823fbe7ce6385571f8902011b9320cf6b112b3f0c924d012205467eb52640a1a",
     "contracts/connect-audiences.md": "85e2a3997f560e09dac99278339eb70623e368902aabc4a7d9d94342f498ff87",
     "contracts/connect-control-v1.md": "04abcc6026f78018ff369b145470c0a8baf1d0c85b8b02a03940dc3892fb3984",
@@ -989,7 +989,7 @@
     "contracts/gate6-authority-writers.json": "540921f9dc6da9c8509f55a4eaf0f19e506bda86c45d1cb8425bba15f1cf44f7",
     "contracts/gate6-event-writers.json": "69933d440d44b0ed94292f892381486c97a792f47f939ec4134ecbd0b8093e1f",
     "contracts/gate6-transport-matrix.json": "b4247e2aaf632ff4580a5759ac54d2c5e12075d672e6aa976fa84385b8395e7d",
-    "contracts/http-endpoints.json": "6eb2746e8152662e56c3b70e6e489f5aefe95d1e2f81288cc65de7d861a713b5",
+    "contracts/http-endpoints.json": "4ee47846cd47d065d68f0a39477d683569afe76844d30a11ca608269bfd48f7c",
     "contracts/native-activation-profile.md": "813a7f4e78e7addc162e7ceb90a5de93807b771534cb81b0906305e7624a1244",
     "contracts/native-codec-profile.md": "adedb1a419c20301866abeb9064aaadeacc491dfb3f98457c6e466829019e299",
     "contracts/native-control-profile.md": "b98c13909eaa143c34f8ba9830b50fee499a4bcf068ec9c16e62b69b9e28fbaa",
@@ -997,7 +997,7 @@
     "contracts/native-media-profile.md": "d3812b50bafe714f3f48753149c1419a767460364d07c52085169afd17f6aa17",
     "contracts/native-requests-profile.md": "0367f12278b498f2b056d73e5a1f56a83cc25dc201a8870567948f0e0c37586f",
     "contracts/native-signals-profile.md": "7e1125186ba3fa159ff7a033268b402b471a3d5032eb95ea0ce69df2a3eb19e9",
-    "contracts/openapi-application-http.json": "e0ae4aa45abf379bbcae43cde83bb44f85a1cf317359f2b91995f33dfd677209",
+    "contracts/openapi-application-http.json": "ccecd57d7a437eb71e1d6110edc67640fed7953e9528b602f1249ccfccbfa6e7",
     "contracts/openapi-attachments.json": "d991d68e0b50456928a110ac6dc7b58e9210e9c9d09b657b3be40b969f35c685",
     "contracts/openapi-canonical-http.json": "33c88d3a668449a8de0a9d4f4db6d6ae838c49bf730cfc5e1a9190a0d0b958e5",
     "contracts/openapi-context.json": "04edd01183d47c3844a0620937e7bfd809b7e0d092261a17ab157ee767edc9e8",
@@ -1049,7 +1049,7 @@
     "contracts/fixtures/sip_release.json": "4ae7755f9839facf03f25295730afd8fe68d8de84233f993fbca3ed4400e0932"
   },
   "batch_checks_sha256": "a64b595657cb8e18784eba91c21b9f9d7769718f1bb3d6b4e42a9e74ffcce3e7",
-  "journal_sha256": "f456ed2711978b18ff63f522b3debff881a0d43648ec5fe87252ce22aef714e0",
+  "journal_sha256": "6f0321502449e13e6ac8f850a3c33d527e20b0580f65801f2f4b1deef54d77ed",
   "transactions_sha256": "ba73175d7ba4980a5781a79a4a776b46bcfdca1b7e1977ff80988f18de8a1dc9",
   "related_rule_flows": {
     "Participant.join": [

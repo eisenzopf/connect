@@ -119,7 +119,7 @@
         "orchestration/connect.yaml:6415",
         "orchestration/connect.yaml:6446",
         "crates/connect-service/src/session_runtime/membership_journal.rs:849",
-        "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:201",
+        "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:209",
         "crates/connect-service/src/canonical_session_codecs/aggregate/journal.rs:68",
         "crates/connect-service/src/canonical_session_codecs/aggregate/journal.rs:110"
       ],
@@ -839,7 +839,7 @@
         "crates/connect-store/src/transitions/consultation_source/join.rs:362",
         "crates/connect-service/src/session_runtime/membership_journal/consultation.rs:10",
         "crates/connect-service/src/session_runtime/membership_journal/consultation.rs:39",
-        "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:214",
+        "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:222",
         "crates/connect-durable/src/session_journal/consultation.rs:138",
         "crates/connect-store/src/transitions/private_execution/links/replay.rs:90"
       ],
