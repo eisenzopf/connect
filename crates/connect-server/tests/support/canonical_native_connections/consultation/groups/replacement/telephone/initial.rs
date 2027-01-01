@@ -930,6 +930,10 @@ async fn initial_selected_signal_case(
     if signal == Some("received-custody") {
         received::exercise(&f, &peer, &mut native[0], &room.id, algorithm).await;
     }
+    #[cfg(feature = "test-support")]
+    if signal == Some(received::busy::SIGNAL) {
+        received::busy::exercise(&f, &peer, &mut native[0]).await;
+    }
     if signal == Some("received-rejected-timing") {
         received::rejected_timing(&f, &peer, &mut native[0], &room.id, algorithm).await;
     }
@@ -964,14 +968,16 @@ async fn initial_selected_signal_case(
                 | "registration-held"
                 | "matching-store-writer"
                 | "received-custody"
+                | "received-while-busy"
                 | "received-rejected-timing"
                 | "received-authority"
                 | "received-outcome-recovery"
                 | "received-fanout"
         )
     }) {
+        let mut restored = None;
         if method.starts_with("signal-only-") {
-            dtmf::signal_only(&f, &peer, &mut native, &phone_credential).await;
+            restored = Some(dtmf::signal_only(&f, &peer, &mut native, &phone_credential).await);
         }
         peer.reject_info.store(
             method == "info-refusal",
@@ -986,6 +992,9 @@ async fn initial_selected_signal_case(
             method,
         )
         .await;
+        if let Some(operations) = restored {
+            dtmf::media_returns(&f, &peer, &mut native, &phone_credential, operations).await;
+        }
         if method == "info-refusal" {
             peer.reject_info
                 .store(false, std::sync::atomic::Ordering::Release);

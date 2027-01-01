@@ -2,6 +2,9 @@
 use super::*;
 #[path = "received/authority.rs"]
 pub(super) mod authority;
+#[cfg(feature = "test-support")]
+#[path = "received/busy.rs"]
+pub(super) mod busy;
 #[path = "received/fanout.rs"]
 pub(super) mod fanout;
 #[path = "received/outcomes.rs"]
@@ -43,13 +46,13 @@ pub(super) async fn exercise(
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
-    let source: String = db
-        .query_row(
-            "SELECT runtime_connection_id FROM initial_telephone_operations",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    // The runtime's own name of the phone's leg, as the journal recorded it
+    // when the call was allocated.
+    let source = super::journal::attempt(&db)
+        .expect("the call was recorded")
+        .allocated
+        .0;
+    assert!(!source.is_empty(), "the call was never allocated");
     // A fresh same-owner HTTP credential reads status; SIP source custody is
     // never invented from HTTP or borrowed from the native recipient.
     let key = f

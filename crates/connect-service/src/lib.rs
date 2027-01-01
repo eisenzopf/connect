@@ -1363,6 +1363,26 @@ impl Service {
             .media
             .with_native_binding_for_test(connection_id, hold)
     }
+    /// Hold Core's own metadata of one live Session, as any change of it does.
+    #[cfg(feature = "test-support")]
+    pub fn with_core_session_held_for_test(
+        &self,
+        session: &str,
+        hold: impl FnOnce(),
+    ) -> Result<()> {
+        let session = self
+            .canonical_runtime
+            .get()
+            .and_then(|runtime| {
+                runtime
+                    .core
+                    .session(&rvoip_core::ids::SessionId::from_string(session))
+            })
+            .ok_or_else(Error::forbidden)?;
+        let _held = session.write().map_err(|_| Error::storage())?;
+        hold();
+        Ok(())
+    }
     /// Call before closing any transport at server shutdown. Receivers that
     /// a finished device move still serves end here, as a shutdown.
     pub fn end_receiver_drains(&self) {
