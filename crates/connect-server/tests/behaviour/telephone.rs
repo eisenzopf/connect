@@ -25,6 +25,8 @@ mod sip_harness;
 mod telephone_after_move;
 #[path = "telephone_before_switch.rs"]
 mod telephone_before_switch;
+#[path = "telephone_beside_assistant.rs"]
+mod telephone_beside_assistant;
 #[path = "telephone_handoff_support.rs"]
 mod telephone_handoff_support;
 #[path = "telephone_membership.rs"]
