@@ -4681,6 +4681,12 @@
       "path": "patches/rvoip/connect-sip-negotiated-address-wins.patch",
       "sha256": "102d084b0273fb97d43b4fb499c444a2df9d8744aefe05f0eec3c206e08abd7d",
       "source": "The RTP address and port that signaling named win with their first packet, whatever source was learned before, so that a sender of an earlier call on the same machine cannot keep the phone out. Any other first source of an unprotected call is learned after three packets in a row, like a later change of port. A source that SRTP has authenticated is learned at once as before. Decoded sound of the former stream is dropped when another stream takes over."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-bye-on-record-before-release.patch",
+      "sha256": "0857d24e7aea0a9f0ade0d1670c9cad563ced21ca1177272ab35058c7f235150",
+      "source": "A BYE of the far end is recorded as the proof that it is gone before the call's state machine lane is free again. Our own hang-up, which waits for that lane and may release the call first, no longer finishes without the proof. With one test."
     }
   ]
 }

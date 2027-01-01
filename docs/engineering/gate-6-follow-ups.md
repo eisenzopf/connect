@@ -346,7 +346,8 @@ Store unit tests ported off the old device-move set-up (28 December)
   and not for the database's release.
 - A private talk from a moved device (owner wanted).
 - The wait of a sign-in renewal's install: a tighter limit (P3).
-- A phone that hangs up exactly at the answer ends "unknown".
+- A phone that hangs up at the same moment as Connect, and then no longer answers Connect's own BYE,
+  ends "unknown" after 3 seconds, although its BYE arrived. RFC 3261 section 15.1.2 has it answer.
 - Native calls with data only never become ready.
 - Messages queued for a removed route.
 - The Node client closes on an answer it cannot read.
