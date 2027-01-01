@@ -294,3 +294,195 @@ class Availability:
     async def get(self, identity_id: str, options: RequestOptions) -> Json:
         return await _operate(self._client, {"op": "availability_get", "identity_id": _name(identity_id, False)},
                               _read(options), False)
+
+
+def _route(value: Any) -> bool:
+    """The server's ParticipantRoute; candidates are the server's own objects."""
+    return (isinstance(value, dict)
+            and set(value) == {"conversation_id", "conversation_revision", "participant_id", "membership_epoch", "reason", "selected", "candidates"}
+            and identifier(value["conversation_id"]) and identifier(value["participant_id"])
+            and all(type(value[key]) is int and value[key] >= 0 for key in ("conversation_revision", "membership_epoch"))
+            and type(value["reason"]) is str and (value["selected"] is None or isinstance(value["selected"], dict))
+            and isinstance(value["candidates"], list) and all(isinstance(item, dict) for item in value["candidates"]))
+
+
+async def session_observations(client: Client, cid: str, sid: str, query: Any, options: Any) -> Json:
+    value = _fields(query, (), ("after", "limit", "wait_ms"), False)
+    after, limit = value.get("after"), value.get("limit")
+    sent: dict = {"after": None if after is None else _text(after, False), "limit": None if limit is None else _whole(limit, False, _U32)}
+    if "wait_ms" in value:
+        sent["wait_ms"] = _whole(value["wait_ms"], False, _U32)
+    return await _operate(client, {"op": "session_observations", "conversation_id": cid, "session_id": sid, "query": sent},
+                          _read(options), False)
+
+
+async def participant_route(client: Client, cid: str, pid: str, input: Any, options: Any) -> Json:
+    value = _fields(input, ("purpose", "direction", "media", "transports", "failover"), ("preferred_device_id", "reachability"), False)
+    for key in ("media", "transports"):
+        if type(value[key]) not in (list, tuple) or any(type(item) is not str for item in value[key]):
+            _refuse(False)
+    device = value.get("preferred_device_id")
+    request = {"conversation_id": cid, "participant_id": pid, "purpose": _text(value["purpose"], False, 64),
+               "direction": _text(value["direction"], False, 64), "media": list(value["media"]),
+               "transports": list(value["transports"]), "preferred_device_id": None if device is None else _name(device, False),
+               "failover": _text(value["failover"], False, 64)}
+    if value.get("reachability") is not None:
+        request["reachability"] = _text(value["reachability"], False, 64)
+
+    def decode(outcome):
+        if type(outcome) is not dict or set(outcome) != {"kind", "data"} or outcome["kind"] != "participant_route" or not _route(outcome["data"]):
+            raise ValueError()
+        if outcome["data"]["conversation_id"] != cid or outcome["data"]["participant_id"] != pid:
+            raise ValueError()
+        return freeze(outcome["data"])
+    return await client._helper.request({"type": "application", "operation": {"op": "participant_route", "request": request}},
+                                        _read(options), decode, None, False)
+
+
+async def resolve(client: Client, address: str, options: Any) -> Json:
+    return await _operate(client, {"op": "resolve", "address": _text(address, False)}, _read(options), False)
+
+
+async def capabilities_of(client: Client, address: str, conversation_id: Any, options: Any) -> Json:
+    """What the addressed identity can take, as the server answers; not what this package can do."""
+    return await _operate(client, {"op": "capabilities", "address": _text(address, False),
+                                   "conversation_id": None if conversation_id is None else _name(conversation_id, False)},
+                          _read(options), False)
+
+
+async def browser_binding(client: Client, input: Any, options: Any) -> Json:
+    value = _fields(input, (), ("conversation_id", "session_id"), False)
+    operation = {"op": "browser_binding"}
+    for key in ("conversation_id", "session_id"):
+        if value.get(key) is not None:
+            operation[key] = _name(value[key], False)
+    return await _operate(client, operation, _read(options), False)
+
+
+async def health(client: Client, options: Any) -> Json:
+    return await _operate(client, {"op": "health"}, _read(options), False)
+
+
+async def membership_invitations(client: Client, input: Any, options: Any) -> Json:
+    value = _fields(input, ("limit",), ("after",), False)
+    after = value.get("after")
+    return await _operate(client, {"op": "membership_invitations", "after": None if after is None else _text(after, False),
+                                   "limit": _whole(value["limit"], False, _U32)}, _read(options), False)
+
+
+@dataclass(frozen=True, repr=False)
+class Membership:
+    """Invitations, leaving and shared history of one conversation."""
+    _client: Client
+    _cid: str
+
+    async def _change(self, change: dict, expected_revision: Any, options: Any) -> Json:
+        operation_id, request = _write(options)
+        result = await _operate(self._client, {"op": "membership", "request": {
+            "operation_id": operation_id, "conversation_id": self._cid,
+            "expected_revision": _whole(expected_revision, True), "change": change}}, request, True)
+        if result["receipt"]["operation_id"] != operation_id or result["receipt"]["conversation_id"] != self._cid:
+            raise SdkError("protocol", "uncertain")
+        return result
+
+    async def invite(self, input: Mapping[str, Json], expected_revision: int, options: MutationOptions) -> Json:
+        value = _fields(input, ("identity_id", "kind", "role", "expires_at"), (), True)
+        return await self._change({"action": "invite", "identity_id": _name(value["identity_id"], True),
+                                   "kind": _text(value["kind"], True, 64), "role": _text(value["role"], True, 64),
+                                   "expires_at": _whole(value["expires_at"], True, _I64, -_I64)}, expected_revision, options)
+
+    async def join(self, invitation_id: str, expected_revision: int, options: MutationOptions) -> Json:
+        return await self._change({"action": "join", "invitation_id": _name(invitation_id, True)}, expected_revision, options)
+
+    async def decline(self, invitation_id: str, expected_revision: int, options: MutationOptions) -> Json:
+        return await self._change({"action": "decline", "invitation_id": _name(invitation_id, True)}, expected_revision, options)
+
+    async def cancel_invitation(self, invitation_id: str, expected_revision: int, options: MutationOptions) -> Json:
+        return await self._change({"action": "cancel_invitation", "invitation_id": _name(invitation_id, True)}, expected_revision, options)
+
+    async def leave(self, expected_revision: int, options: MutationOptions) -> Json:
+        return await self._change({"action": "leave"}, expected_revision, options)
+
+    async def share_history(self, input: Mapping[str, Json], expected_revision: int, options: MutationOptions) -> Json:
+        value = _fields(input, ("resources", "participants", "provenance"), (), True)
+        if (type(value["resources"]) not in (list, tuple) or any(not isinstance(item, Mapping) for item in value["resources"])
+                or type(value["participants"]) not in (list, tuple)):
+            _refuse(True)
+        return await self._change({"action": "share_history", "resources": [dict(item) for item in value["resources"]],
+                                   "participants": [_name(item, True) for item in value["participants"]],
+                                   "provenance": _text(value["provenance"], True)}, expected_revision, options)
+
+    async def revoke_history_share(self, sharing_id: str, expected_revision: int, options: MutationOptions) -> Json:
+        return await self._change({"action": "revoke_history_share", "sharing_id": _name(sharing_id, True)}, expected_revision, options)
+
+    async def snapshot(self, options: RequestOptions) -> Json:
+        return await _operate(self._client, {"op": "membership_snapshot", "conversation_id": self._cid}, _read(options), False)
+
+
+async def report_delivered(client: Client, cid: str, message_id: str, options: Any) -> Json:
+    request_id, request = _write(options)
+    return await _operate(client, {"op": "message_receipt", "request_id": request_id, "conversation_id": cid,
+                                   "message_id": _name(message_id, True), "state": "delivered"}, request, True)
+
+
+@dataclass(frozen=True, repr=False)
+class ReceiptPreferences:
+    _client: Client
+    _cid: str
+
+    async def get(self, options: RequestOptions) -> Json:
+        return await _operate(self._client, {"op": "receipt_preferences_get", "conversation_id": self._cid}, _read(options), False)
+
+    async def set(self, input: Mapping[str, Json], options: MutationOptions) -> Json:
+        request_id, request = _write(options)
+        value = _fields(input, ("delivery", "read"), (), True)
+        if type(value["delivery"]) is not bool or type(value["read"]) is not bool:
+            _refuse(True)
+        return await _operate(self._client, {"op": "receipt_preferences_set", "request_id": request_id, "conversation_id": self._cid,
+                                             "delivery": value["delivery"], "read": value["read"]}, request, True)
+
+
+async def provider_status(client: Client, cid: str, options: Any) -> Json:
+    return await _operate(client, {"op": "provider_status", "conversation_id": cid}, _read(options), False)
+
+
+def _release(value: Any) -> dict:
+    """The caller's own statement about a call this server cannot settle."""
+    fields = _fields(value, ("attestation",), ("original_stopped", "call_over", "accepted_by_unknown", "without_ring_limit"), True)
+    release: dict = {"attestation": _text(fields["attestation"], True, 512)}
+    for key in ("original_stopped", "call_over", "accepted_by_unknown", "without_ring_limit"):
+        if key in fields:
+            if type(fields[key]) is not bool:
+                _refuse(True)
+            release[key] = fields[key]
+    return release
+
+
+@dataclass(frozen=True, repr=False)
+class Calls:
+    _client: Client
+    _cid: str
+
+    async def status(self, call_id: str, options: RequestOptions) -> Json:
+        return await _operate(self._client, {"op": "call_status", "conversation_id": self._cid, "call_id": _name(call_id, False)},
+                              _read(options), False)
+
+    async def release(self, call_id: str, release: Mapping[str, Json], options: MutationOptions) -> Json:
+        request_id, request = _write(options)
+        return await _operate(self._client, {"op": "call_release", "request_id": request_id, "conversation_id": self._cid,
+                                             "call_id": _name(call_id, True), "release": _release(release)}, request, True)
+
+
+@dataclass(frozen=True, repr=False)
+class PhoneLegs:
+    _client: Client
+    _cid: str
+
+    async def status(self, sip_leg_id: str, options: RequestOptions) -> Json:
+        return await _operate(self._client, {"op": "sip_status", "conversation_id": self._cid, "sip_leg_id": _name(sip_leg_id, False)},
+                              _read(options), False)
+
+    async def release(self, sip_leg_id: str, release: Mapping[str, Json], options: MutationOptions) -> Json:
+        request_id, request = _write(options)
+        return await _operate(self._client, {"op": "sip_release", "request_id": request_id, "conversation_id": self._cid,
+                                             "sip_leg_id": _name(sip_leg_id, True), "release": _release(release)}, request, True)

@@ -53,6 +53,10 @@ def room(client, a):
     return client.conversations.by_id(a['conversation_id'])
 
 
+def session(client, a):
+    return room(client, a).sessions.by_id(a['session_id'])
+
+
 # One line for each function, spelled as METHODS.md names it.
 CALLS = {
     'Conversation.files.download': lambda c, a: room(c, a).files.download(a['file_id'], a['offset'], a['limit'], reading(a)),
@@ -79,6 +83,30 @@ CALLS = {
     'Client.inbox.read': lambda c, a: c.inbox.read(a['input'], reading(a)),
     'Client.availability.set': lambda c, a: c.availability.set(a['input'], changing(a)),
     'Client.availability.get': lambda c, a: c.availability.get(a['identity_id'], reading(a)),
+    'Session.observations': lambda c, a: session(c, a).observations(a['query'], reading(a)),
+    'Participant.route': lambda c, a: room(c, a).participants.by_id(a['participant_id']).route(a['input'], reading(a)),
+    'Client.resolve': lambda c, a: c.resolve(a['address'], reading(a)),
+    'Client.capabilities_of': lambda c, a: c.capabilities_of(a['address'], a.get('conversation_id'), reading(a)),
+    'Client.browser_binding': lambda c, a: c.browser_binding(a['input'], reading(a)),
+    'Client.health': lambda c, a: c.health(reading(a)),
+    'Conversation.provider_status': lambda c, a: room(c, a).provider_status(reading(a)),
+    'Conversation.membership.invite': lambda c, a: room(c, a).membership.invite(a['input'], a['expected_revision'], changing(a)),
+    'Conversation.membership.join': lambda c, a: room(c, a).membership.join(a['invitation_id'], a['expected_revision'], changing(a)),
+    'Conversation.membership.decline': lambda c, a: room(c, a).membership.decline(a['invitation_id'], a['expected_revision'], changing(a)),
+    'Conversation.membership.cancel_invitation': lambda c, a: room(c, a).membership.cancel_invitation(a['invitation_id'], a['expected_revision'], changing(a)),
+    'Conversation.membership.leave': lambda c, a: room(c, a).membership.leave(a['expected_revision'], changing(a)),
+    'Conversation.membership.share_history': lambda c, a: room(c, a).membership.share_history(a['input'], a['expected_revision'], changing(a)),
+    'Conversation.membership.revoke_history_share': lambda c, a: room(c, a).membership.revoke_history_share(a['sharing_id'], a['expected_revision'], changing(a)),
+    'Conversation.membership.snapshot': lambda c, a: room(c, a).membership.snapshot(reading(a)),
+    'Client.membership_invitations': lambda c, a: c.membership_invitations(a['input'], reading(a)),
+    'Conversation.report_delivered': lambda c, a: room(c, a).report_delivered(a['message_id'], changing(a)),
+    'Conversation.receipt_preferences.get': lambda c, a: room(c, a).receipt_preferences.get(reading(a)),
+    'Conversation.receipt_preferences.set': lambda c, a: room(c, a).receipt_preferences.set(a['input'], changing(a)),
+    'Conversation.calls.status': lambda c, a: room(c, a).calls.status(a['call_id'], reading(a)),
+    'Conversation.calls.release': lambda c, a: room(c, a).calls.release(a['call_id'], a['release'], changing(a)),
+    'Conversation.phone_legs.status': lambda c, a: room(c, a).phone_legs.status(a['sip_leg_id'], reading(a)),
+    'Conversation.phone_legs.release': lambda c, a: room(c, a).phone_legs.release(a['sip_leg_id'], a['release'], changing(a)),
+    'Client.conversations.list': lambda c, a: c.conversations.list(a['query'], reading(a)),
 }
 
 
@@ -103,7 +131,10 @@ async def run():
             except SdkError as error:
                 problem = error.problem
                 emit({'phase': 'answer', 'error': {
-                    'kind': error.kind, 'certainty': error.certainty, 'operation': error.operation is not None,
+                    'kind': error.kind, 'certainty': error.certainty,
+                    'operation': None if error.operation is None else {
+                        'id': error.operation.operation_id, 'command': error.operation.command,
+                        'conversation_id': error.operation.scope.conversation_id},
                     'problem': None if problem is None else {'code': problem.code, 'category': problem.category, 'reason': problem.reason},
                     'text': str(error) + ' ' + repr(error)}})
     finally:

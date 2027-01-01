@@ -70,7 +70,7 @@ class OperationKey:
     scope: Scope = Scope()
 
     def __post_init__(self):
-        if not identifier(self.operation_id) or type(self.command) is not str or not re.fullmatch(r"[a-z][a-z0-9.-]{0,127}", self.command) or type(self.scope) is not Scope:
+        if not identifier(self.operation_id) or type(self.command) is not str or not re.fullmatch(r"[a-z][a-z0-9._-]{0,127}", self.command) or type(self.scope) is not Scope:
             raise SdkError("validation", "not-submitted")
 
     def _wire(self):

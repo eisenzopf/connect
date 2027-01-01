@@ -97,6 +97,24 @@ def _encode(value, limit, large=False):
     return value, raw
 
 
+def _application_key(value, action):
+    from .sdk_types import Scope
+    if (not _object(value, ("operationId", "command", "scope"))
+            or not _object(value["scope"], ("conversationId", "sessionId", "connectionId"))
+            or value["scope"]["sessionId"] is not None or value["scope"]["connectionId"] is not None):
+        raise ValueError()
+    body = action["operation"] if action["type"] == "application" else action
+    inner = body.get("request") if type(body.get("request")) is dict else {}
+    sent = body.get("request_id", inner.get("operation_id"))
+    room = body.get("conversation_id", inner.get("conversation_id"))
+    if sent is not None and value["operationId"] != sent or value["scope"]["conversationId"] not in (None, room):
+        raise ValueError()
+    try:
+        return OperationKey(value["operationId"], value["command"], Scope(value["scope"]["conversationId"]))
+    except SdkError:
+        raise ValueError() from None
+
+
 def _load(raw, maximum_bytes):
     if len(raw) > maximum_bytes:
         raise ValueError()
@@ -348,7 +366,12 @@ class _SdkHelper:
         error = result["Err"]
         if not _object(error, ("kind","certainty","operation","problem","observation")) or type(error["kind"]) is not str or error["kind"] not in ERROR_KINDS or type(error["certainty"]) is not str or error["certainty"] not in CERTAINTIES:
             raise ValueError()
-        if error["operation"] is not None and error["operation"] != (job.key._wire() if job.key else None):
+        named = None
+        if job.key is None and job.mutation and job.action["type"] in ("application", "application_bytes") and error["operation"] is not None:
+            # The Rust owner names a refused change of the application endpoint
+            # from the request itself: its id, the operation's name, its conversation.
+            named = _application_key(error["operation"], job.action)
+        elif error["operation"] is not None and error["operation"] != (job.key._wire() if job.key else None):
             raise ValueError()
         problem = error["problem"]
         if problem is not None and (not _object(problem,("code","category","reason")) or type(problem["code"]) is not int or problem["code"] < 0 or type(problem["category"]) is not str or type(problem["reason"]) is not str):
@@ -377,7 +400,7 @@ class _SdkHelper:
         elif terminal and job.observe_error is not None:
             raise ValueError()
         certainty = ("not-submitted" if job.mutation else "read-only") if startup else error["certainty"]
-        return None, SdkError(error["kind"], certainty, job.key,
+        return None, SdkError(error["kind"], certainty, named or job.key,
                               CanonicalProblem(**problem) if problem is not None else None, error["observation"])
 
     async def _read(self):

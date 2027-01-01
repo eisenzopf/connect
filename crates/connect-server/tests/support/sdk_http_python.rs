@@ -23,6 +23,8 @@ pub(super) struct Refusal {
     pub(super) kind: String,
     pub(super) certainty: String,
     pub(super) problem: Option<(u64, String, String)>,
+    /// The id, name and conversation the package names a refused change by.
+    pub(super) operation: Value,
     pub(super) text: String,
 }
 pub(super) struct Stage {
@@ -193,10 +195,6 @@ impl Stage {
             return Ok(value.clone());
         }
         let error = &answer["error"];
-        assert_eq!(
-            error["operation"], false,
-            "these calls are not journalled commands"
-        );
         Err(Refusal {
             kind: error["kind"].as_str().unwrap().into(),
             certainty: error["certainty"].as_str().unwrap().into(),
@@ -207,6 +205,7 @@ impl Stage {
                     problem["reason"].as_str().unwrap().into(),
                 )
             }),
+            operation: error["operation"].clone(),
             text: error["text"].as_str().unwrap().into(),
         })
     }
@@ -338,7 +337,7 @@ impl Stage {
             .call(who, function, arguments)
             .await
             .expect_err(function);
-        let (http, _) = self.http(who, operation).await.expect_err(function);
+        let (http, _) = self.http(who, operation.clone()).await.expect_err(function);
         assert_eq!(http, code, "{function} over HTTP");
         let public = connect_protocol::canonical_http::Problem::from_error(
             &connect_protocol::Error::new(code, "compared"),
@@ -353,6 +352,15 @@ impl Stage {
             if changing { "refused" } else { "read-only" },
             "{function}: {refusal:?}"
         );
+        if let Some(id) = operation.get("request_id") {
+            assert_eq!(
+                refusal.operation,
+                json!({"id":id,"command":operation["op"],"conversation_id":operation.get("conversation_id")}),
+                "{function}"
+            );
+        } else if !changing {
+            assert_eq!(refusal.operation, Value::Null, "{function}");
+        }
         refusal
     }
     /// Wrong input that the package refuses itself: nothing is sent.

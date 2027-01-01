@@ -84,3 +84,36 @@ def report_result(value: Any, client: Client, key: OperationKey, saved: Json) ->
         raise ValueError()
     return ReceiptAcknowledgement(value["conversationId"], value["messageId"], value["participantId"],
                                   value["membershipEpoch"], value["recorded"])
+
+
+async def list_page(client, query, options):
+    """One conversation.list on the signed connection; the acknowledgement's page as it is."""
+    from collections.abc import Mapping
+    from datetime import timezone
+    import uuid
+    from .sdk_raw import _batch
+    from .sdk_types import RequestOptions
+    if type(options) is not RequestOptions:
+        raise SdkError("validation", "not-submitted")
+    if (not isinstance(query, Mapping) or not {"filter"} <= set(query) <= {"filter", "cursor", "limit"}
+            or not isinstance(query["filter"], Mapping)
+            or query.get("cursor") is not None and type(query["cursor"]) is not str
+            or query.get("limit") is not None and (type(query["limit"]) is not int or not 0 <= query["limit"] < 2**32)):
+        raise SdkError("validation", "not-submitted")
+    envelope = {"v": 2, "id": "env_" + uuid.uuid4().hex,
+                "ts": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                "type": "conversation.list", "payload": {key: value for key, value in query.items() if value is not None}}
+
+    def decode(value):
+        page = _batch(value, captured)[-1].value["payload"]
+        if (not isinstance(page, Mapping) or set(page) != {"conversations", "next_cursor"} or type(page["conversations"]) is not tuple
+                or len(page["conversations"]) > 100 or any(not isinstance(item, Mapping) for item in page["conversations"])
+                or page["next_cursor"] is not None and (type(page["next_cursor"]) is not str or len(page["next_cursor"]) > 2048)):
+            raise ValueError()
+        return page
+    from ._sdk_helper import _encode
+    try:
+        captured, _ = _encode(envelope, 1024 * 1024)
+    except (ValueError, TypeError, UnicodeError, RecursionError):
+        raise SdkError("validation", "not-submitted") from None
+    return await client._helper.request({"type": "raw_request", "envelope": captured}, options, decode)

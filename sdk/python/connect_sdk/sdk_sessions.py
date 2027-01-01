@@ -127,6 +127,11 @@ class Session:
         _id(self.conversation_id)
         _id(self.id)
 
+    async def observations(self, query, options: RequestOptions):
+        """One page of this Session's observations; the server holds the request for at most wait_ms."""
+        from .sdk_application import session_observations
+        return await session_observations(self._client, self.conversation_id, self.id, query, options)
+
     @property
     def connections(self) -> Connections:
         from .sdk_connections import Connections
