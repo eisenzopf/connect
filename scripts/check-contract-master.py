@@ -259,7 +259,7 @@ def graph():
         links=list(dict.fromkeys(methods))
         targets=list(dict.fromkeys(flows))
         require(set(links)<=exact_ids and set(targets)<=tx.keys(), 'Dangling endpoint in '+key)
-        require(status in ('Source','Scope','Local','Boundary','Open','Conflict','Partial'),key)
+        require(status in ('Source','Scope','Local','Boundary','Open','Conflict','Partial','Qualified, load owed'),key)
         refs=list(dict.fromkeys(refs))
         for ref in refs:
             location(ref)
@@ -324,10 +324,18 @@ def graph():
         require(action['wire']==expectations[name]['wire'], 'Review model wire set '+name)
         add('Action/'+name,'Action',name,'docs/developer/connect-voip3-uctp-design.html#verbs',action['methods'],
             action['flows'],'Scope',action['scope'],action['refs'])
+    closure=runpy.run_path(str(ROOT/'scripts/check-transaction-closure.py'))
+    closed=closure['closure']()
+    numbered=json.loads((ROOT/'docs/developer/connect-validation-ids.json').read_text())['TX']
     for key,title,groups,ids,owner,cost,*_ in mapping['tx']:
         finding=tx[key]
+        state,note=finding['status'].title(),finding['finding']+' '+finding['writes']
+        if (done:=closed.get(f'TX-{numbered.index("TX/"+key)+1:03}')):
+            state=done[0]
+            note=(f'Measured with refusal, replay and recovery on Linux aarch64 at {done[1][:9]}. Load sweeps are still '
+                  'owed. The earlier audit said: '+note)
         add('TX/'+key,'Transaction',title,'docs/developer/connect-runtime-contract-audit.html#'+key,by_flow[key],
-            [key],finding['status'].title(),finding['finding']+' '+finding['writes'],finding['refs'])
+            [key],state,note,finding['refs'])
     for w in wires.values():
         verb=w['verb']
         bound,flows=wire_links(verb)

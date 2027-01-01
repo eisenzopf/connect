@@ -163,6 +163,25 @@ Measurements
 - The hang-up of a moved phone, measured once up to the saved fact that the person left, with the
   main database's statements printed (six empty transactions were seen and are to be explained).
 - The whole measurement once more on the frozen head.
+- Seven transactions save more than their plan. They stay open as named deviations in the transaction
+  closure plan, each with its reason. Bring them down to the plan: a setting without a device (TX-006)
+  and a quality interval (TX-019) in three appends instead of one; a network restart in five instead
+  of three, and its result is addressed to nobody (TX-007); an earlier choice that the server applies
+  by itself in three instead of two (TX-008); a private consultation and its return (TX-010); a
+  handoff (TX-011); an assistant that joins or leaves (TX-025).
+- A handoff and an assistant that joins read the Store again in every turn of a stage (up to 18
+  turns of three statements, and 3 turns of six). Read each fact once per transaction and pass it on.
+- A handoff writes three delivery rows for its steps "reserve", "begin" and "applied", which only
+  tell the issuer that it is still being prepared. Remove them.
+
+Saved notices beside a change of members
+- The chart's ORCH-MEMBER/identity-revoked carries `notify.membershipFact`. Outside a call the
+  product saves the revocation and no such fact. Name the fact or take it out of the chart.
+- After a committed change of members the call's list is read again for 30 seconds, and after that
+  only at the next committed change. If no change follows, the notice waits for the next start.
+- A device move that is confirmed between a committed change of members and the reload of the
+  list checks the list's generation and not that it is current (`topology.rs`, `stage_movement`),
+  so its saved row can still name the person who is out among its recipients.
 
 Saved notices beside a change of members
 - The chart's ORCH-MEMBER/identity-revoked carries `notify.membershipFact`. Outside a call the
