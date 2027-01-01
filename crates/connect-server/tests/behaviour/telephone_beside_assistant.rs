@@ -305,7 +305,9 @@ async fn settled(
             .wait_for(|s| {
                 matches!(
                     s,
-                    AssistantVapiStatus::ContextReady | AssistantVapiStatus::Stopped { .. }
+                    AssistantVapiStatus::ContextReady
+                        | AssistantVapiStatus::HearsPartly { .. }
+                        | AssistantVapiStatus::Stopped { .. }
                 )
             })
             .await
@@ -520,6 +522,47 @@ async fn no_phone_rings_for_a_move_beside_another_person_and_the_assistant() {
     assert_unsupported_phone_move(controller.http.transition(command).await.unwrap_err());
     natives_still_talk(&mut call, "after the refused move").await;
     assert_eq!(route.phone.calls(), 0, "the phone is never called");
+    ai.close();
+    close(call).await;
+    host.finish().await;
+}
+
+/// A phone that a move put on the call is heard by the person of that move
+/// only. An assistant that is invited afterwards talks with the other person
+/// and says, in its status, that it cannot hear somebody in the call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_assistant_invited_after_the_move_says_that_it_cannot_hear_the_phone() {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(true).await).await;
+    let mut call = establish_call(&host).await;
+    let (transfer, _) = transfer_to_phone(&host, &call, &route, "owner-to-phone").await;
+    let a = add_assistant(&host, &call.cid).await;
+    let coordinator = host_assistant(&host, &a);
+    let revision = topology_revision(&transfer.reader, &call.cid).await;
+    let mut owner = CanonicalHttpClient::open(host.http_config(&host.owner.credential))
+        .await
+        .unwrap();
+    owner
+        .session_command(Request {
+            by_participant: Some(call.owner_participant.clone()),
+            ..session_request(&call.cid, "assistant-invite", revision, invitation(&a))
+        })
+        .await
+        .unwrap();
+    let revision = topology_revision(&transfer.reader, &call.cid).await;
+    let ai = join_assistant(&a, &call.cid, revision).await;
+    assert_eq!(
+        settled(&coordinator, &call.cid, &a).await,
+        AssistantVapiStatus::HearsPartly {
+            problem: "incompatible-capabilities".into()
+        }
+    );
+    assert!(
+        provider_hears(&a.provider, async || call.remote.speak().unwrap()).await,
+        "the assistant hears the person on a device"
+    );
+    assert!(phone_hears(&mut call.remote, &route.phone).await > 30);
+    assert!(hears_phone(&route.phone, &mut call.remote).await > 30);
     ai.close();
     close(call).await;
     host.finish().await;

@@ -95,6 +95,18 @@ the Conversation for moments; a call that finds it held is tried again after
 that step has finished, at most eight times and five seconds each; the
 job's stop ends that wait at once.
 
+An assistant that joins after a person moved to a phone cannot hear that phone:
+its sound goes to the person of the move only. The host says so with the word
+that refuses the same sound to a person who joins later,
+`incompatible-capabilities`: the job reports `HearsPartly` instead of
+`ContextReady`, and the server writes `Hosted assistant cannot hear somebody in
+the call` with the number of such people. An assistant that was the other end of
+the move keeps hearing the phone and reports nothing. The status is set once for
+each provider call, so it can stay `HearsPartly` after that phone has left. An
+assistant is never alone with such a phone: when the person who stayed at the
+move leaves, the phone is hung up. The host does not yet tell this about a phone
+that the server dialled for an invitation.
+
 When a hosted assistant's work stops, the server writes one line with target
 `connect_server::assistant_vapi`: `Hosted assistant stopped` with a closed
 `reason` word (at info level `finished` for an assistant that left and
@@ -105,8 +117,8 @@ carries the provider's text, an address, a provider reference or a key. An AI
 that accepts in a Conversation without a route for it stops at `selection`
 with reason `endpoint-unavailable`.
 
-A job reports `Preparing`, `ContextReady`, `Paused` or `Stopped` with a bounded
-problem code. Known initialization refusal is separate from unconfirmed physical cleanup.
+A job reports `Preparing`, `ContextReady`, `HearsPartly`, `Paused` or `Stopped`
+with a bounded problem code. Known initialization refusal is separate from unconfirmed physical cleanup.
 The server cancels and drains public jobs before closing peers or retiring Store
 authority. Drain has one ten-second budget and retains original task handles on
 timeout for another join; it does not detach them. Unconfirmed cleanup remains an

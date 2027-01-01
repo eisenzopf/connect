@@ -106,6 +106,13 @@ Phones
   removal test and a stated limit for a later joiner's sound to a moved phone.
   The [tone guide](../developer/telephone-replacement.md#tones-after-the-move) covers delivery
   in both directions and the effect of a failed signal subscription.
+- Whoever joins a call after somebody moved to a phone does not hear that phone, and the phone does
+  not hear them: the sound of a move is fixed between its two people at the switch. This is so for a
+  person and for a hosted assistant. A person who asks for the sound is refused with
+  `incompatible-capabilities`; an assistant reports the same word in its status and in the server's
+  log. An assistant who was the other end of the move keeps hearing the phone. When the person who
+  was the other end leaves, the phone is hung up, also with others invited. Recommendation: first
+  a rule for who may hear a phone they were not there for, then one way for everybody who joins later.
 - A phone's route account cannot be renewed while the server runs: a contract sentence, and how
   long the account lives.
 - The 21 phone-move tests that still read the earlier move path are rewritten for the current one,
