@@ -242,7 +242,11 @@ async fn exercise(wire_first: bool) {
             .retained
             .device()
             .expect("the kept person is on a device");
-        for (name, incumbent) in [(OLD, &pair.source), (REMOTE, kept)] {
+        let moving = pair
+            .source
+            .device()
+            .expect("the moving person is on a device");
+        for (name, incumbent) in [(OLD, moving), (REMOTE, kept)] {
             let live = store.held_origin_for_test(SESSION, name).unwrap();
             assert!(Arc::ptr_eq(incumbent, &live));
             assert_eq!(live.generation(), 1);
