@@ -109,22 +109,28 @@ async fn connector_media_registration_preserves_current_credentials_and_cannot_p
     let after = store.revalidate(&key.id).unwrap().scope;
     assert_eq!(before.operations, after.operations);
     assert_eq!(before.recipients, after.recipients);
-    assert_eq!(
-        store
-            .execute_provisioning(
-                &key.id,
-                ProvisioningCommand::Identity {
-                    operation_id: "manifest-cannot-provision".into(),
-                    alias: "forged".into(),
-                    kind: IdentityKind::Human,
-                    display_name: None,
-                }
-            )
-            .err()
-            .unwrap()
-            .code,
-        "forbidden"
-    );
+    // Neither this credential nor one that may write to everybody may add an
+    // identity: that is an administrator's right.
+    let everybody = store
+        .issue(
+            &identity.id,
+            Scope::messaging(vec!["*".into()]),
+            chrono::Utc::now().timestamp() + 60,
+        )
+        .unwrap();
+    for (credential, operation) in [
+        (&key.id, "manifest-cannot-provision"),
+        (&everybody.id, "everybody-cannot-provision"),
+    ] {
+        let command = ProvisioningCommand::Identity {
+            operation_id: operation.into(),
+            alias: "forged".into(),
+            kind: IdentityKind::Human,
+            display_name: None,
+        };
+        let refused = store.execute_provisioning(credential, command);
+        assert_eq!(refused.err().unwrap().code, "forbidden", "{operation}");
+    }
     let mut drift = manifest.clone();
     let MediaSupport::Live { records, .. } = &mut drift.media else {
         panic!()

@@ -123,6 +123,12 @@ async fn production_sigkill_captured_replacement_recovers_stopped_without_ready_
     db.execute_batch("DROP TRIGGER fixture_projection_block")
         .unwrap();
     drop(db);
+    let steps = || {
+        let db = rusqlite::Connection::open(&captured.config.database).unwrap();
+        saved_steps(&db, &captured.command.operation_id)
+    };
+    let before = steps();
+    assert_eq!(before.len(), 8, "{before:?}");
     let server = RunningCanonicalServer::start(captured.config.clone())
         .await
         .unwrap();
@@ -164,9 +170,24 @@ async fn production_sigkill_captured_replacement_recovers_stopped_without_ready_
         .await
         .unwrap();
     assert!(!page.has_more);
-    for item in page.items.iter().filter(|i| i["kind"] == "connection") {
-        assert_eq!(item["data"]["state"], "retired", "{item}");
-    }
+    // The two connections of the running call are over, and the prepared
+    // device never became one of its connections.
+    let mut listed: Vec<_> = page
+        .items
+        .iter()
+        .filter(|item| item["kind"] == "connection")
+        .map(|item| {
+            let field = |name: &str| item["data"][name].as_str().unwrap().to_owned();
+            (field("connection_id"), field("state"))
+        })
+        .collect();
+    listed.sort();
+    assert_eq!(
+        listed,
+        ["codec-source", "codec-target"].map(|id| (id.to_owned(), "retired".to_owned()))
+    );
+    let after = steps();
+    assert_eq!(after[..8], before, "the restart changed a saved step");
     let ready_facts = || {
         let db = rusqlite::Connection::open_with_flags(
             &captured.config.database,
@@ -188,6 +209,26 @@ async fn production_sigkill_captured_replacement_recovers_stopped_without_ready_
     assert_eq!(runtime.connections, 0);
     assert_eq!(runtime.replacement_preparations, 0);
     assert!(ready_facts().is_empty(), "{:?}", ready_facts());
+    assert_eq!(steps(), after, "the repeated command saved a step");
+    let issued = |step: &&(u64, Value)| step.1["change"]["Issue"].is_object();
+    assert_eq!(after.iter().filter(issued).count(), 1, "{after:?}");
     drop(client);
     server.shutdown().await.unwrap();
+}
+
+/// Every saved step of one operation, in order.
+fn saved_steps(db: &rusqlite::Connection, operation: &str) -> Vec<(u64, Value)> {
+    db.prepare(
+        "SELECT fact.seq,CAST(fact.body AS TEXT) FROM durable_journal_facts AS fact
+         JOIN durable_journal_facts AS original ON original.seq=fact.original_seq
+         WHERE original.mutation_id=?1 ORDER BY fact.seq",
+    )
+    .unwrap()
+    .query_map([operation], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))
+    .unwrap()
+    .map(|row| {
+        let (seq, body) = row.unwrap();
+        (seq, serde_json::from_str(&body).unwrap())
+    })
+    .collect()
 }
