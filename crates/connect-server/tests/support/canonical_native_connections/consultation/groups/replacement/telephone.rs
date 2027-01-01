@@ -306,8 +306,16 @@ impl PeerSip {
         let task = tokio::spawn(async move {
             let mut data = [0; 16384];
             let mut original = None;
+            let mut invited: Option<(Vec<u8>, Vec<u8>)> = None;
             loop {
                 let (n, from) = wire.recv_from(&mut data).await.unwrap();
+                // On a busy machine the phone's answer may come so late that the
+                // server repeats its INVITE, byte for byte. That is no new call
+                // and no new effect, so the same answer goes back once more.
+                if let Some((_, answer)) = invited.as_ref().filter(|(i, _)| i == &data[..n]) {
+                    wire.send_to(answer, from).await.unwrap();
+                    continue;
+                }
                 let Ok(message) = parse_message(&data[..n]) else {
                     continue;
                 };
@@ -489,9 +497,11 @@ impl PeerSip {
                     drop(observed_dialog);
                     with_audio_answer(&mut response, address, media_port, pt);
                 }
-                wire.send_to(&Message::Response(response).to_bytes(), from)
-                    .await
-                    .unwrap();
+                let answer = Message::Response(response).to_bytes();
+                wire.send_to(&answer, from).await.unwrap();
+                if request.method() == Method::Invite {
+                    invited = Some((data[..n].to_vec(), answer.to_vec()));
+                }
                 if request.method() == Method::Cancel
                     && !crossed.load(std::sync::atomic::Ordering::Acquire)
                 {
