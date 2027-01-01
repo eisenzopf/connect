@@ -619,3 +619,295 @@ async fn calls_end_when_everybody_was_removed_also_after_a_restart() {
         host.finish().await;
     }
 }
+
+/// What the conversation's history says about the end of `session`.
+async fn end_notice(
+    reader: &mut CanonicalHttpClient,
+    cid: &str,
+    after: &str,
+    session: &str,
+) -> serde_json::Value {
+    let query = serde_json::json!({"after": after, "live": false, "limit": 64});
+    let batch = reader
+        .subscribe_conversation(cid, serde_json::from_value(query).unwrap())
+        .await
+        .unwrap();
+    let mut ends = batch.frames.iter().filter_map(|frame| {
+        let data = frame.original()["payload"]["data"].clone();
+        let text = data.to_string();
+        (frame.kind() == "conversation.event"
+            && text.contains("reason_code")
+            && text.contains(&format!("\"{session}\"")))
+        .then_some(data)
+    });
+    let end = ends.next().expect("the end is in the history");
+    assert!(ends.next().is_none(), "one end");
+    end
+}
+
+/// The saved records of `session` that hold `text`, with the person they are
+/// kept under.
+fn saved_with(read: &rusqlite::Connection, text: &str) -> Vec<(i64, serde_json::Value)> {
+    let mut facts = read
+        .prepare(
+            "SELECT actor_k, body FROM durable_journal_facts
+             WHERE subject_kind IN (7,8) AND CAST(body AS TEXT) LIKE ?1 ORDER BY seq",
+        )
+        .unwrap();
+    let rows = facts
+        .query_map([format!("%{text}%")], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
+        })
+        .unwrap();
+    rows.map(|row| {
+        let (actor, body) = row.unwrap();
+        (actor, serde_json::from_slice(&body).unwrap())
+    })
+    .collect()
+}
+
+/// An end that the server makes on its own names nobody as the one who ended
+/// the call, in the history that members read and in what is saved. The
+/// record needs a person to be kept under, also when everybody was removed;
+/// that is not told as its author.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_end_that_the_server_makes_names_nobody() {
+    let host = short_grace(8, 1).await;
+    let call = establish_call(&host).await;
+    let cid = call.cid.clone();
+    let key = host.issue(
+        &host.owner.identity_id,
+        &["conversation.subscribe", "conversation.participant.remove"],
+    );
+    let mut owner = CanonicalHttpClient::open(host.http_config(&key.token))
+        .await
+        .unwrap();
+    let mut peer = http(&host, &host.peer.identity_id).await;
+    let page = || serde_json::from_value(serde_json::json!({"limit":100})).unwrap();
+    let start = owner
+        .conversation_snapshot(&cid, page())
+        .await
+        .unwrap()
+        .cursor;
+    let audio = serde_json::json!({"audio":["g.711-mu"]});
+    let open = |sid: &str| host.server().store.session_is_open(sid).unwrap();
+    let raw = rusqlite::Connection::open(&host.config.database).unwrap();
+
+    // Everybody left a call without sound: the deadline ends it.
+    owner
+        .session_command(request(&cid, "left", "invite", None, invite(&call)))
+        .await
+        .unwrap();
+    let accept = Action::Accept {
+        capabilities: audio.clone(),
+    };
+    peer.session_command(request(&cid, "left", "accept", Some(0), accept))
+        .await
+        .unwrap();
+    for (n, (client, who)) in [
+        (&mut peer, &call.remote_participant),
+        (&mut owner, &call.owner_participant),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let leave = Action::Leave {
+            participant_id: who.clone(),
+        };
+        let name = format!("leave-{n}");
+        client
+            .session_command(request(&cid, "left", &name, Some(n as u64 + 1), leave))
+            .await
+            .unwrap();
+    }
+    let until = tokio::time::Instant::now() + Duration::from_secs(8);
+    while open("left") {
+        assert!(tokio::time::Instant::now() < until, "still open");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let told = end_notice(&mut owner, &cid, &start, "left").await;
+    let mut shown = told.clone();
+    shown["cursor"] = "…".into();
+    println!("history, everybody left: {shown}");
+    let text = told.to_string();
+    assert!(text.contains("reconnect-grace-expired"), "{text}");
+    assert!(text.contains("\"by_participant\":null"), "{text}");
+    assert!(text.contains("\"by_membership_epoch\":null"), "{text}");
+    assert!(told["operation_id"].is_null() && told["participant_id"].is_null());
+    assert_eq!(told["source"]["kind"], "connect-session-lifecycle");
+
+    // Both are removed from the conversation. An answered call without sound
+    // ends by its deadline then, and nobody is left to keep its end under.
+    owner
+        .session_command(request(&cid, "gone", "invite", None, invite(&call)))
+        .await
+        .unwrap();
+    let accept = Action::Accept {
+        capabilities: audio.clone(),
+    };
+    peer.session_command(request(&cid, "gone", "accept", Some(0), accept))
+        .await
+        .unwrap();
+    // A ringing call whose caller and callee are removed ends at once.
+    let ring = request(&cid, "rung", "invite", None, invite(&call));
+    owner.session_command(ring).await.unwrap();
+    for (n, who) in [&call.remote_participant, &call.owner_participant]
+        .into_iter()
+        .enumerate()
+    {
+        let rooms = owner.list_conversations(Default::default()).await.unwrap();
+        let now = rooms.conversations.iter().find(|r| r.id == cid).unwrap();
+        let removal = serde_json::json!({"type":"conversation.participant.remove",
+            "payload":{"participant_id":who,"reason":"gone"}});
+        owner
+            .participant_change(
+                &cid,
+                &format!("out-{n}"),
+                Some(now.revision),
+                serde_json::from_value(removal).unwrap(),
+            )
+            .await
+            .unwrap();
+    }
+    let until = tokio::time::Instant::now() + Duration::from_secs(5);
+    while open("rung") || open("gone") {
+        assert!(tokio::time::Instant::now() < until, "still open");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // Saved: the end by the deadline has no author either. The end of the
+    // ringing call is the removal of the last person itself, marked as the
+    // end, and it names only the person who was removed.
+    // The call of the two devices ended by its deadline as well.
+    let by_deadline = saved_with(&raw, "reconnect-grace-expired");
+    let mut ended = Vec::new();
+    for (kept_under, end) in &by_deadline {
+        let end = &end["data"]["data"];
+        println!("saved, deadline: kept under {kept_under}: {end}");
+        assert!(end["by_participant"].is_null() && end["by_membership_epoch"].is_null());
+        assert_eq!(end["reason_code"], 408);
+        ended.push(end["session"]["id"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(ended.len(), 3, "{ended:?}");
+    assert!(ended.iter().any(|id| id == "left") && ended.iter().any(|id| id == "gone"));
+    let removals = saved_with(&raw, "\"session\":\"rung\"");
+    assert_eq!(removals.len(), 2);
+    for (n, (kept_under, removal)) in removals.iter().enumerate() {
+        println!("saved, removal: kept under {kept_under}: {removal}");
+        assert_eq!(removal["terminal"], n == 1, "only the last one is the end");
+        let who = [&call.remote_participant, &call.owner_participant][n];
+        assert_eq!(removal["participant"], **who);
+        let fields = removal.as_object().unwrap();
+        assert!(!fields.keys().any(|k| k.starts_with("by")), "{removal}");
+    }
+    drop(call);
+    host.finish().await;
+}
+
+/// A call without sound that everybody left has a saved deadline. What is
+/// saved after it, an end or the removal of somebody who was in the call, was
+/// decided while that deadline ran. The server starts again with both, the
+/// deadline is the same one, and the call ends by it unless it was ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_deadline_with_a_later_command_is_the_same_after_a_restart() {
+    for later in ["end", "removal"] {
+        let mut host = short_grace(8, 6).await;
+        let call = establish_call(&host).await;
+        let cid = call.cid.clone();
+        let key = host.issue(
+            &host.owner.identity_id,
+            &["conversation.participant.remove"],
+        );
+        let mut owner = CanonicalHttpClient::open(host.http_config(&key.token))
+            .await
+            .unwrap();
+        let mut peer = http(&host, &host.peer.identity_id).await;
+        let accept = Action::Accept {
+            capabilities: serde_json::json!({"audio":["g.711-mu"]}),
+        };
+        owner
+            .session_command(request(&cid, "left", "invite", None, invite(&call)))
+            .await
+            .unwrap();
+        peer.session_command(request(&cid, "left", "accept", Some(0), accept))
+            .await
+            .unwrap();
+        let leave = |participant_id: &String| Action::Leave {
+            participant_id: participant_id.clone(),
+        };
+        let peer_left = leave(&call.remote_participant);
+        peer.session_command(request(&cid, "left", "peer", Some(1), peer_left))
+            .await
+            .unwrap();
+        let owner_left = leave(&call.owner_participant);
+        owner
+            .session_command(request(&cid, "left", "owner", Some(2), owner_left))
+            .await
+            .unwrap();
+        let raw = rusqlite::Connection::open(&host.config.database).unwrap();
+        let until = tokio::time::Instant::now() + Duration::from_secs(3);
+        while deadlines(&raw, "left").is_empty() {
+            assert!(tokio::time::Instant::now() < until, "no deadline saved");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let before = deadlines(&raw, "left");
+        let count = |raw: &rusqlite::Connection| -> i64 {
+            raw.query_row(
+                "SELECT count(*) FROM durable_journal_facts WHERE subject_kind IN (7,8)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        let facts = count(&raw);
+        if later == "end" {
+            owner
+                .session_command(request(&cid, "left", "later", Some(3), end()))
+                .await
+                .unwrap();
+        } else {
+            let rooms = owner.list_conversations(Default::default()).await.unwrap();
+            let now = rooms.conversations.iter().find(|r| r.id == cid).unwrap();
+            let removal = serde_json::json!({"type":"conversation.participant.remove",
+                "payload":{"participant_id":call.remote_participant,"reason":"gone"}});
+            owner
+                .participant_change(
+                    &cid,
+                    "later",
+                    Some(now.revision),
+                    serde_json::from_value(removal).unwrap(),
+                )
+                .await
+                .unwrap();
+        }
+        println!(
+            "{later}: {} records of calls after the deadline",
+            count(&raw) - facts
+        );
+        assert!(
+            count(&raw) > facts,
+            "{later}: nothing was saved for the call"
+        );
+        drop(owner);
+        drop(peer);
+
+        host.restart_unsettled().await;
+        host.restart_unsettled().await;
+        let open = |sid: &str| host.server().store.session_is_open(sid).unwrap();
+        assert_eq!(deadlines(&raw, "left"), before, "{later}");
+        if later == "end" {
+            assert!(!open("left"));
+        } else {
+            assert!(open("left"), "it has until its deadline");
+            let until = tokio::time::Instant::now() + Duration::from_secs(10);
+            while open("left") {
+                assert!(tokio::time::Instant::now() < until, "still open");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let late = chrono::Utc::now().timestamp_millis() - before[0];
+            assert!((0..2_000).contains(&late), "{late} ms after its deadline");
+        }
+        assert_eq!(deadlines(&raw, "left"), before, "{later}");
+        drop(call);
+        host.finish().await;
+    }
+}
