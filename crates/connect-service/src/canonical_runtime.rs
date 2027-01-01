@@ -142,6 +142,8 @@ pub(crate) struct Runtime {
     #[cfg(feature = "test-support")]
     pub(crate) publisher_probe: crate::canonical_native_subscriptions::publisher_probe::Slot,
     #[cfg(feature = "test-support")]
+    pub(crate) offer_faults: crate::canonical_native::offer_fault::Slot,
+    #[cfg(feature = "test-support")]
     pub(crate) session_update_pilot:
         std::sync::OnceLock<Arc<crate::session_update_pilot::SessionUpdatePilot>>,
     pub(crate) control_owners: Arc<crate::orchestration_owner::ControlOwners>,
@@ -552,6 +554,8 @@ impl Runtime {
             update_probe: Default::default(),
             #[cfg(feature = "test-support")]
             publisher_probe: Default::default(),
+            #[cfg(feature = "test-support")]
+            offer_faults: Default::default(),
             control_owners,
             media_authorization_watcher: Mutex::new(Some(media_authorization_watcher)),
             native_egress: Mutex::new(Some(native_egress)),

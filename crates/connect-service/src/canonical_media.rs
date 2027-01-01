@@ -932,7 +932,7 @@ impl Policy {
             return Ok(previous.clone());
         }
         if entries.len() >= self.available_native_capacity() {
-            return Err(StreamControlError::Authority);
+            return Err(rvoip_core::stream_lifecycle::MediaTransitionError::Capacity.into());
         }
         let negotiated_remote = Published::new(plan.remote_capabilities().clone());
         let connection = Arc::new(Connection {
