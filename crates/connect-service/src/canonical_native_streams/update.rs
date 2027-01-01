@@ -27,6 +27,43 @@ struct Target<'a> {
     deadline: Instant,
 }
 
+/// Whether the engine could carry out this update on the connection as it
+/// stands. Only plans are made: nothing is reserved, bound or sent.
+fn valid(
+    host: &Arc<Runtime>,
+    engine: &Engine,
+    a: &AuthorizedEnvelope,
+    physical: &Physical,
+    armed: &Armed,
+) -> Result<()> {
+    armed.check(host, a, physical)?;
+    let control = &armed.prepared;
+    let id = ConnectionId::from_string(control.origin().runtime_connection_id());
+    let wire = control.intent();
+    if wire.quality_interval_ms().is_some() {
+        engine.native()?;
+    } else if wire.codec_update() {
+        engine
+            .native()?
+            .plan_native_codec_update(&id, a)
+            .map_err(|_| Error::forbidden())?;
+    } else if connect_protocol::native_gates::is_gate(&wire.payload) {
+        match engine {
+            Engine::Native(native) => {
+                native
+                    .plan_native_control(&id, a)
+                    .map_err(|_| Error::forbidden())?;
+            }
+            Engine::Rtc(_) => {
+                host.rtc_gate_plan(a, &id, control.stream_revision())?;
+            }
+        }
+    } else {
+        return Err(Error::forbidden());
+    }
+    Ok(())
+}
+
 impl Target<'_> {
     fn prepare(&self, armed: &mut Armed) -> Result<Update> {
         let a = &self.signed;
@@ -176,14 +213,21 @@ impl Runtime {
         answer: &Answer,
     ) -> Result<Reply> {
         let engine = Engine::of(self, &physical)?;
-        let mut armed = match self
-            .start_control(&a, &physical, credential, answer)
-            .await?
-        {
+        let started = self
+            .start_control(&a, &physical, credential, answer, |armed| {
+                valid(self, &engine, &a, &physical, armed)
+            })
+            .await?;
+        let mut armed = match started {
             Start::Reply(reply) => return Ok(reply),
             Start::Settle(settling) => {
                 drop(a);
                 return settling.finish(self).await;
+            }
+            Start::Refused(armed, _) => {
+                let refusal = armed.refused();
+                drop(a);
+                return armed.fail(self, refusal).await;
             }
             Start::Dispatch(armed) => armed,
         };

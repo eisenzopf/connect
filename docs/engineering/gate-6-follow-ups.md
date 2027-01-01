@@ -358,6 +358,10 @@ None of these changes approved scope; each is a choice or a known limit to confi
   until the owner names others: only the owner's own numbers; at most 10 calls a day; 5 minutes a
   call; no automatic repeat; a new assistant only; the hour-long call asked separately; provider
   settings beyond the one moved test number, and buying a number, need the owner's yes.
+- A `stream.subscribe` can rarely be recorded as issued and then refused `busy`, mostly right after
+  a join: a few short locks in rvoip (the route installation and the current negotiation in
+  rvoip-uctp) do not name their holder, so nobody can wait for their release. Recommendation: give
+  them the release notice that Core's stream metadata has.
 - A second review machine with more cores would shorten the hour-long service builds.
 - How a hosted assistant is bound to a conversation: in Gates 3 to 5 an operator bound it with a
   route written while the server was stopped; no public operation does it. Recommendation: a public

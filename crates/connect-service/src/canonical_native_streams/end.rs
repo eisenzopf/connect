@@ -191,11 +191,21 @@ impl Runtime {
         credential: &str,
         reply: &Answer,
     ) -> Result<Reply> {
-        let armed = match self.start_control(&a, &physical, credential, reply).await? {
+        // An end names only its own connection, which the admission has
+        // already established.
+        let armed = match self
+            .start_control(&a, &physical, credential, reply, |_| Ok(()))
+            .await?
+        {
             Start::Reply(result) => return Ok(result),
             Start::Settle(settling) => {
                 drop(a);
                 return settling.finish(self).await;
+            }
+            Start::Refused(armed, _) => {
+                let refusal = armed.refused();
+                drop(a);
+                return armed.fail(self, refusal).await;
             }
             Start::Dispatch(armed) => armed,
         };

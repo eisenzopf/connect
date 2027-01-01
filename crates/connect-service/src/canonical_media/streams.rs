@@ -1,5 +1,5 @@
 //! A separate exact subscription command lease; no initial-offer privilege.
-mod session;
+pub(crate) mod session;
 mod source_preflight;
 use super::sources::StreamSource;
 use super::*;

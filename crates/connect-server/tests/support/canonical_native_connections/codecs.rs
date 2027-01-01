@@ -945,9 +945,14 @@ async fn production_native_codec_refusals_and_foreign_physical_replay_preserve_a
             results: 1
         }
     );
+    // Somebody else, and the same person on another physical connection, may
+    // not command this connection.
     let mut foreign = CanonicalClient::open(f.client.clone()).await.unwrap();
-    for operation in ["pending-codec", "foreign-new-codec"] {
-        foreign
+    for (commander, operation) in [
+        (&mut clients[0], "somebody-elses-codec"),
+        (&mut foreign, "foreign-new-codec"),
+    ] {
+        commander
             .send_value(
                 "connection.update",
                 payload.clone(),
@@ -955,8 +960,48 @@ async fn production_native_codec_refusals_and_foreign_physical_replay_preserve_a
             )
             .await
             .unwrap();
-        assert_eq!(foreign.receive_control().await.unwrap().kind(), "error");
+        let answer = commander.receive_control().await.unwrap();
+        assert_eq!(
+            answer.kind(),
+            "error",
+            "{operation}: {:?}",
+            answer.original()
+        );
+        assert_eq!(
+            answer.original()["payload"]["reason"],
+            "forbidden",
+            "{operation}: {:?}",
+            answer.original()
+        );
+        assert!(codec_status(&f, &cid, operation).await.is_err());
+        assert_eq!(
+            command_facts(&c, operation),
+            CommandFacts {
+                accepted: 0,
+                issued: 0,
+                results: 0
+            }
+        );
     }
+    // The same person repeating the settled command after a reconnect reads
+    // the recorded result; nothing is done a second time.
+    foreign
+        .send_value(
+            "connection.update",
+            payload.clone(),
+            scope(&cid, "pending-codec", 2),
+        )
+        .await
+        .unwrap();
+    let repeated = completed(&mut foreign, "failed").await;
+    assert_eq!(
+        repeated.original()["payload"]["problem"],
+        refused.original()["payload"]["problem"]
+    );
+    assert_eq!(
+        repeated.original()["payload"]["record_id"],
+        refused.original()["payload"]["record_id"]
+    );
     let failed = codec_status(&f, &cid, "pending-codec").await.unwrap();
     assert_eq!(
         failed.state,
@@ -973,15 +1018,6 @@ async fn production_native_codec_refusals_and_foreign_physical_replay_preserve_a
             accepted: 1,
             issued: 0,
             results: 1
-        }
-    );
-    assert!(codec_status(&f, &cid, "foreign-new-codec").await.is_err());
-    assert_eq!(
-        command_facts(&c, "foreign-new-codec"),
-        CommandFacts {
-            accepted: 0,
-            issued: 0,
-            results: 0
         }
     );
     c.execute_batch("DROP TRIGGER controlled_codec_begin_failure")
