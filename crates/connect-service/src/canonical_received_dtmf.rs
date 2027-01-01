@@ -30,7 +30,11 @@ use std::{
     time::Duration,
 };
 use tokio::time::Instant;
-use tokio_util::sync::CancellationToken;
+use tokio_util::sync::{CancellationToken, DropGuard};
+
+mod turns;
+use turns::Turn;
+pub(crate) use turns::Turns;
 
 fn observation(observed: &ReceivedDtmfObservation) -> Result<SourceObservation> {
     let input = observed.input();
@@ -65,6 +69,7 @@ impl Runtime {
         self: &Arc<Self>,
         leg: SipLeg,
         observed: ReceivedDtmfObservation,
+        turns: &mut Turns,
     ) -> Result<()> {
         let source = leg.origin().map_err(|_| Error::forbidden())?;
         if observed.disclosure().is_none()
@@ -104,8 +109,9 @@ impl Runtime {
             ));
         }
         let runtime = self.clone();
+        let turn = turns.next();
         work.spawn(async move {
-            if let Err(error) = runtime.received_dtmf_worker(leg, observed, facts, listeners).await {
+            if let Err(error) = runtime.received_dtmf_worker(leg, observed, facts, listeners, turn).await {
                 tracing::debug!(code=%error.code, "Received DTMF remains unsubmitted or awaits journal recovery");
             }
         });
@@ -117,9 +123,16 @@ impl Runtime {
         observed: ReceivedDtmfObservation,
         facts: SourceObservation,
         listeners: BTreeMap<String, Arc<Listener>>,
+        turn: Turn,
     ) -> Result<()> {
         let source = leg.origin().map_err(|_| Error::forbidden())?;
         let deadline = Instant::now() + Duration::from_secs(2);
+        if !turn.begins(&self.stop, deadline).await {
+            return Err(Error::new(
+                "busy",
+                "An earlier signal of this telephone is still being delivered",
+            ));
+        }
         // Kept across the tries. It asks audio to let go until one succeeds.
         let mut wake = connect_store::NativeRecoveryWait::default();
         let batch = loop {
@@ -158,6 +171,7 @@ impl Runtime {
             }
         };
         drop(wake);
+        let over = turn.over();
         let mut jobs = tokio::task::JoinSet::new();
         let mut recorded = true;
         for target in batch.targets() {
@@ -173,8 +187,10 @@ impl Runtime {
                 observed.clone(),
                 target.clone(),
                 listener,
+                over.clone(),
             ));
         }
+        drop(over);
         while let Some(result) = jobs.join_next().await {
             recorded &= matches!(result, Ok(true));
         }
@@ -196,6 +212,7 @@ impl Runtime {
         observed: ReceivedDtmfObservation,
         target: ReceivedDtmfTarget,
         listener: Arc<Listener>,
+        over: Arc<DropGuard>,
     ) -> bool {
         let deadline =
             wait::expiry(target.expires_at()).min(Instant::now() + Duration::from_secs(2));
@@ -241,6 +258,8 @@ impl Runtime {
         cancel.cancel();
         policy.flight.close();
         policy.flight.stopped().await;
+        // The recipient is free again. Recording the outcome may take longer.
+        drop(over);
         let disposition = match result {
             Ok(()) => D::LocalSubmitted,
             Err(DtmfWriteError::OutcomeUnknown) => D::OutcomeUnknown,

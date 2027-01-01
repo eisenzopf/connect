@@ -304,11 +304,12 @@ impl Line {
         // Core now queues INFO on this exact registration, including while
         // the observer is waiting for its first turn to drain it.
         drop(starting);
+        let mut turns = crate::canonical_received_dtmf::Turns::default();
         while let Some(observed) = received.recv().await {
             let Some(host) = self.host.upgrade() else {
                 return;
             };
-            if let Err(error) = host.enqueue_received_dtmf(source.clone(), observed) {
+            if let Err(error) = host.enqueue_received_dtmf(source.clone(), observed, &mut turns) {
                 tracing::debug!(code=%error.code, "Moved telephone signal refused before admission");
             }
         }

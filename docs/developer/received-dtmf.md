@@ -35,6 +35,10 @@ received, or with its subscription; the tone then counts as dropped. Tones keep
 their order and are delivered at most once. A captured source is never captured
 again. An unmanaged source still drops a tone that meets a held lock.
 
+Core delivers one tone per recipient at a time and refuses a second one. Connect
+therefore lets one phone's tones take turns: the next begins when every delivery
+of the one before has ended, or is dropped two seconds after it was handed over.
+
 `received_native_dtmf_audience_fence` combines the sealed original audience with
 the actual native recipient scope during fresh route-policy acquisition. Each
 IO poll owns the SIP source's current managed credential and the scene

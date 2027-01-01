@@ -936,6 +936,7 @@ impl Runner {
             .set(format!("dtmfsip_{}", uuid::Uuid::new_v4().simple()))
             .map_err(|_| Error::forbidden())?;
         let mut received = None;
+        let mut turns = crate::canonical_received_dtmf::Turns::default();
         let mut projected = std::collections::BTreeSet::new();
         // Core has already installed this selection. Only its durable observation may be retried.
         let mut pending_projection: Option<(String, u64)> = None;
@@ -987,7 +988,7 @@ impl Runner {
                 _ = runtime.stop.cancelled() => return Ok(()),
                 _ = leg.cancel.cancelled() => return Ok(()),
                 input = input => match input {
-                    Some(observed) => if let Err(error) = runtime.enqueue_received_dtmf(crate::canonical_sip_signal::SipLeg::Initial(leg.clone()), observed) {
+                    Some(observed) => if let Err(error) = runtime.enqueue_received_dtmf(crate::canonical_sip_signal::SipLeg::Initial(leg.clone()), observed, &mut turns) {
                         tracing::debug!(code=%error.code, "Received SIP signal refused before journal admission");
                     },
                     None => received = None,

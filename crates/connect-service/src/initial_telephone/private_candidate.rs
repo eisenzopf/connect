@@ -250,6 +250,7 @@ pub(super) async fn wait_private(
 ) -> Result<()> {
     let origin = leg.origin().map_err(|_| Error::forbidden())?;
     let mut received = None;
+    let mut turns = crate::canonical_received_dtmf::Turns::default();
     let session = SessionId::from_string(leg.signal.origin().source().session_id.clone());
     let mut changes = changes::CallChanges::new(runtime, &session, leg.admitted_dialog_ended());
     loop {
@@ -292,7 +293,7 @@ pub(super) async fn wait_private(
             _=runtime.stop.cancelled()=>return Ok(()),
             _=leg.cancel.cancelled()=>return Ok(()),
             input=input=>match input {
-                Some(observed)=>if let Err(error)=runtime.enqueue_received_dtmf(crate::canonical_sip_signal::SipLeg::Initial(leg.clone()), observed) {
+                Some(observed)=>if let Err(error)=runtime.enqueue_received_dtmf(crate::canonical_sip_signal::SipLeg::Initial(leg.clone()), observed, &mut turns) {
                     tracing::debug!(code=%error.code,"Received private SIP signal refused before journal admission");
                 },
                 None=>received=None,
