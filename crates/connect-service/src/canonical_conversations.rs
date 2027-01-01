@@ -358,15 +358,19 @@ mod tests {
                     .len(),
                 1
             );
-            assert!(service
+            let late = service
                 .execute(
                     key.clone(),
                     Operation::SessionControl {
-                        request: invite("new")
-                    }
+                        request: invite("new"),
+                    },
                 )
-                .await
-                .is_err());
+                .await;
+            assert!(
+                matches!(&late, Err(e) if e.code == "conversation-closed"),
+                "{:?}",
+                late.err()
+            );
             assert!(
                 matches!(service.execute(key.clone(),Operation::Send{request_id:"late".into(),conversation_id:cid.clone(),
                 message:MessageDraft::text(MessageAudience::all(),"late")}).await, Err(e) if e.code=="conversation-closed")

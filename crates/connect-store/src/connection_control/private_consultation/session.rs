@@ -99,7 +99,8 @@ struct Place {
 
 /// Admission, the consultant's answer and the private leg ask here, so they
 /// cannot disagree about who may be on which kind of connection. A telephone
-/// that the server called can be either of the agent and the one who waits.
+/// that the server called can be either of the agent and the one who waits. A
+/// telephone that a move put on the call can only wait, so `place` finds none.
 fn place(
     store: &Store,
     owner: &Arc<crate::InstallationOwnership>,
@@ -213,7 +214,31 @@ pub(crate) fn current_parent(
     }
     for (id, generation) in &a.connections {
         scopes.push(AuthorityScope::connection(id, AuthorityMode::Read)?);
-        let at = place(store, &owner, &parent, id)?.ok_or_else(Error::forbidden)?;
+        let at = if let Some(at) = place(store, &owner, &parent, id)? {
+            at
+        } else {
+            if *id != asked(&parent)?.retained {
+                return Err(Error::forbidden());
+            }
+            let phone = crate::transitions::waiting_telephone::live(
+                store,
+                &a.tenant,
+                actor,
+                &p.conversation,
+                &p.session,
+                id,
+            )?
+            .ok_or_else(Error::forbidden)?;
+            scopes.push(phone.route_scope()?);
+            let line = phone.facts();
+            Place {
+                participant: line.participant_id.clone(),
+                identity: line.identity_id.clone(),
+                epoch: line.membership_epoch,
+                endpoint: phone.endpoint().into(),
+                generation: line.generation,
+            }
+        };
         if at.generation != *generation
             || !a.endpoints.contains_key(&at.endpoint)
             || a.members.get(&at.participant) != Some(&(at.identity, at.epoch))

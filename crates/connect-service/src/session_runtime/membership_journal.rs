@@ -121,6 +121,20 @@ pub(super) async fn await_receipts<G>(
     }
 }
 
+/// The answer to a Session command once its Conversation has begun to close.
+/// The Store's own check of a closed Conversation makes the same distinction:
+/// work that only ends a Session finds nothing left to end.
+fn closed_refusal(request: &Request) -> Refusal {
+    if matches!(
+        request.action,
+        Action::End { .. } | Action::Leave { .. } | Action::Cancel { .. } | Action::Reject { .. }
+    ) {
+        Refusal::WrongState
+    } else {
+        Refusal::ConversationClosed
+    }
+}
+
 impl Directory {
     fn publication_current(&self, generation: u64) -> bool {
         self.generation.load(MemoryOrder::Acquire) == generation
@@ -618,7 +632,7 @@ impl Writer {
                     .map_err(|_| Refusal::Unavailable)?
                     .is_some()
             {
-                return Err(Refusal::WrongState);
+                return Err(closed_refusal(&request));
             }
             directory.live_actor(&admission, &request)?;
             if self.host.installed()

@@ -87,6 +87,7 @@ connect-server--behaviour_native_routes	guest
 connect-server--behaviour_private_consultation	guest
 connect-server--behaviour_replace_mac	guest
 connect-server--behaviour_replace_revocation	guest
+connect-server--behaviour_reservation_order	guest
 connect-server--behaviour_return_after_departure	guest
 connect-server--behaviour_session_controls	guest
 connect-server--behaviour_session_delivery	guest

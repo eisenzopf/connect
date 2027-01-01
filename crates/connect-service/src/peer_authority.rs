@@ -718,7 +718,10 @@ impl StorePeerAuthority {
         };
         let mut read_wait = crate::read_wait::ReadWait::until(deadline);
         let lease = loop {
-            read_wait.before(&self.store);
+            match &read_of {
+                Some(conversation) => read_wait.before_in(&self.store, conversation),
+                None => read_wait.before(&self.store),
+            }
             let result = through_storage(&self.store, deadline, &self.stop, || {
                 let attempt = attempt.clone();
                 async move {

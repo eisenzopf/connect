@@ -2,7 +2,7 @@
 //! attached to this Session. Never scan the process-wide media directory.
 use super::*;
 use tokio_util::sync::CancellationToken;
-mod capture;
+pub(crate) mod capture;
 use connect_protocol::{Error, Result};
 use connect_store::{PreparedControl, RuntimeOffer};
 use rvoip_uctp::v2::auth_dispatch::ResourceActivationAuthority;
@@ -99,6 +99,25 @@ impl Policy {
         Ok(invocation)
     }
 
+    /// Who and what this planned selection would receive, or why it cannot,
+    /// such as video in a format the receiver does not take. It enrolls no
+    /// reader.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn selection_sources(
+        self: &Arc<Self>,
+        core: &rvoip_core::Orchestrator,
+        id: &ConnectionId,
+        authorized: Arc<AuthorizedEnvelope>,
+        plan: Plan,
+        control: &PreparedControl,
+        deadline: tokio::time::Instant,
+        resumed: Option<(Arc<ResourceActivationAuthority>, &RuntimeOffer)>,
+    ) -> Result<(Arc<StreamInvocation>, BTreeSet<ConnectionId>)> {
+        let invocation = self.prepared_invocation(authorized, plan, control, deadline, resumed)?;
+        let sources = self.validate_session_selection(core, id, &invocation)?;
+        Ok((invocation, sources))
+    }
+
     pub(crate) async fn selection_invocation<P: Clone + Into<Plan>>(
         self: &Arc<Self>,
         core: &rvoip_core::Orchestrator,
@@ -112,15 +131,15 @@ impl Policy {
         let id = ConnectionId::from_string(control.origin().runtime_connection_id());
         let (plan, (invocation, sources)) =
             capture::planned_sources(deadline, stops, plan, |plan| {
-                let invocation = self.prepared_invocation(
+                self.selection_sources(
+                    core,
+                    &id,
                     authorized.clone(),
                     plan.clone().into(),
                     control,
                     deadline,
                     resumed.clone(),
-                )?;
-                let sources = self.validate_session_selection(core, &id, &invocation)?;
-                Ok((invocation, sources))
+                )
             })
             .await?;
         self.enroll_subscription_sources(

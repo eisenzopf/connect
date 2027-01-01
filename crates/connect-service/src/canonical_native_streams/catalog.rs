@@ -15,14 +15,21 @@ impl Runtime {
         answer: &Answer,
     ) -> Result<Reply> {
         let native = self.native_adapter(physical.binding.transport())?;
+        // A declaration is judged by the adapter in the one call that also
+        // records it, so there is nothing to ask beforehand.
         let mut armed = match self
-            .start_control(&signed, &physical, credential, answer)
+            .start_control(&signed, &physical, credential, answer, |_| Ok(()))
             .await?
         {
             Start::Reply(reply) => return Ok(reply),
             Start::Settle(settling) => {
                 drop(signed);
                 return settling.finish(self).await;
+            }
+            Start::Refused(armed, _) => {
+                let refusal = armed.refused();
+                drop(signed);
+                return armed.fail(self, refusal).await;
             }
             Start::Dispatch(armed) => armed,
         };

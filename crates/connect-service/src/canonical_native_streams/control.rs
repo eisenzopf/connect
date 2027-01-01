@@ -7,6 +7,7 @@ use rvoip_uctp::v2::{
 };
 mod chart;
 use crate::{
+    canonical_media::streams::session::capture,
     canonical_native::{answered_save, attempt_journal, finish_journal, Owed, Reply, Saving},
     peer_authority::Grant,
     session_runtime::{
@@ -42,6 +43,9 @@ impl Initiator<'_> {
 
 pub(super) enum Start {
     Reply(Reply),
+    /// The command was accepted and what it asks cannot be done. Nothing
+    /// was noted for the device, so the caller only has to end it.
+    Refused(Box<Armed>, Error),
     Dispatch(Armed),
     /// Refused before any effect. The caller lets go of the signed command
     /// before it saves this, because the save may have to wait.
@@ -428,12 +432,18 @@ impl Armed {
 }
 
 impl Runtime {
+    /// `valid` judges what the command asks, against the device's present
+    /// state and without changing anything. It runs once the command is
+    /// accepted and before the note that something goes to the device, so
+    /// a command that cannot be carried out leaves no such note. It is
+    /// asked again only after a lock that kept it from judging is released.
     pub(super) async fn start_control(
         &self,
         a: &AuthorizedEnvelope,
         physical: &Physical,
         credential: &str,
         answer: &Answer,
+        valid: impl FnMut(&Armed) -> Result<()>,
     ) -> Result<Start> {
         let authority = a
             .authority::<StoreInvocationAuthority>()
@@ -466,6 +476,7 @@ impl Runtime {
             Initiator::Signed(a, physical),
             a.invocation_cancellation().child_token(),
             Some(answer),
+            valid,
         )
         .await
     }
@@ -487,11 +498,12 @@ impl Runtime {
                 Initiator::Reconciliation(source),
                 stop,
                 None,
+                |_| Ok(()),
             )
             .await?
         {
             Start::Dispatch(armed) => Ok(armed),
-            Start::Reply(_) => Err(Error::forbidden()),
+            Start::Reply(_) | Start::Refused(..) => Err(Error::forbidden()),
             Start::Settle(settling) => {
                 settling.finish(self).await?;
                 Err(Error::forbidden())
@@ -508,11 +520,13 @@ impl Runtime {
     ) -> Result<Armed> {
         prepared.check_runtime_codec(&self.media.store, source)?;
         match self
-            .start_prepared(prepared, slot, Initiator::Codec(source), stop, None)
+            .start_prepared(prepared, slot, Initiator::Codec(source), stop, None, |_| {
+                Ok(())
+            })
             .await?
         {
             Start::Dispatch(armed) => Ok(armed),
-            Start::Reply(_) => Err(Error::forbidden()),
+            Start::Reply(_) | Start::Refused(..) => Err(Error::forbidden()),
             Start::Settle(settling) => {
                 settling.finish(self).await?;
                 Err(Error::forbidden())
@@ -527,6 +541,7 @@ impl Runtime {
         initiator: Initiator<'_>,
         stop: CancellationToken,
         answer: Option<&Answer>,
+        mut valid: impl FnMut(&Armed) -> Result<()>,
     ) -> Result<Start> {
         let store = &self.media.store;
         let service = self.replacer.get().ok_or_else(Error::forbidden)?;
@@ -643,6 +658,31 @@ impl Runtime {
         if !armed.prepared.revision_matches() {
             let pending = armed.open.stale_revision(store.clone())?;
             return Ok(Start::Settle(Settling::Armed(Box::new(armed), pending)));
+        }
+        // Whether the command can be carried out is asked before the note
+        // that something goes to the device. A refusal is then known to have
+        // caused no work there, and its record shows none.
+        if let Initiator::Signed(_, physical) = &initiator {
+            #[cfg(feature = "test-support")]
+            selection_probe::hold_check(self, &armed.prepared);
+            // Two people who choose at the same moment plan over the same
+            // catalog. A lock in use is no verdict on the command: this
+            // waits for its holder as the real attempt does.
+            let asked = capture::sources(
+                armed.deadline(),
+                [&self.stop, &physical.lifetime, &armed.stop],
+                || valid(&armed),
+            )
+            .await;
+            match asked {
+                Ok(()) => {}
+                // In use, with nobody to wait for. That says nothing about the
+                // command, so the real attempt decides. If it meets the same
+                // lock, the command is still noted as issued and then refused
+                // as busy.
+                Err(error) if matches!(error.code.as_str(), "busy" | "authority-busy") => {}
+                Err(error) => return Ok(Start::Refused(Box::new(armed), error)),
+            }
         }
         let current = || {
             !armed.stop.is_cancelled()

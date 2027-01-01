@@ -511,23 +511,17 @@ async fn membership_changes_through_every_way_in_need_the_named_right_and_share_
                     "{step}: {way} after {first}"
                 );
             }
+            // The same completed command under the writer's credential tells
+            // nothing of its receipt, although it is the same person's.
+            for way in ENTRIES {
+                let told = narrow.ask(way, &ask).await;
+                assert!(told.is_err(), "{step}: {way} after {first}: {told:?}");
+                assert!(!told.unwrap_err().contains(&person), "{step}: {way}");
+            }
             assert_eq!(room.members(), (changed, after), "{first} {step}");
             assert_eq!(journal::mutations(f, &operation), 1, "{first} {step}");
         }
     }
-    // Nor can the writer's credential read a manager's receipt out of a repeat.
-    let (revision, before) = room.members();
-    for way in ENTRIES {
-        let mut ask = Ask::change(
-            "conversation.participant.remove",
-            &room.cid,
-            &format!("unnamed-{}", way.replace(' ', "-")),
-            json!({"participant_id":room.addressed}),
-        );
-        ask.revision = Some(revision);
-        narrow.ask(way, &ask).await.unwrap_err();
-    }
-    assert_eq!(room.members(), (revision, before));
     narrow.close().await;
     ways.close().await;
     room.f.server.shutdown().await.unwrap();

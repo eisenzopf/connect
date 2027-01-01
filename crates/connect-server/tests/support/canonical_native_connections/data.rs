@@ -439,7 +439,7 @@ async fn production_native_role_projection_preserves_mixed_connections_and_custo
             .canonical_runtime_snapshot()
             .unwrap()
             .role_projections;
-        let revision = codecs::topology_revision(&f, &cid).await;
+        let revision = identities::session_beside(&f).await.topology_revision;
         clients[1]
             .session_command(Request {
                 operation_id: format!("mixed-role-{index}"),
@@ -663,10 +663,11 @@ async fn rejected(
     operation: &str,
     message: &str,
     body: &str,
-) {
+) -> u64 {
     source.send_value("message.send",json!({"msg_id":message,"label":"application","to":[pid],"content_type":"application/json","body":body}),CommandScope{conversation_id:Some(cid.into()),session_id:Some("native-session".into()),connection_id:Some("data-source".into()),operation_id:Some(operation.into()),expected_revision:None}).await.unwrap();
     let e = source.receive_control().await.unwrap();
     assert_eq!(e.kind(), "error", "{:?}", e.original());
+    e.original()["payload"]["code"].as_u64().unwrap()
 }
 /// The pending command as its sender reads it: accepted, nothing submitted.
 async fn accepted_without_effect(f: &Fixture, sender: &CanonicalClientConfig, cid: &str) {
@@ -716,7 +717,7 @@ async fn production_native_data_preflight_and_pending_replay_cannot_borrow_anoth
     .await;
     accepted_without_effect(&f, &config, &cid).await;
     let mut foreign = CanonicalClient::open(config.clone()).await.unwrap();
-    rejected(
+    let refused = rejected(
         &mut foreign,
         &cid,
         &pid,
@@ -725,8 +726,9 @@ async fn production_native_data_preflight_and_pending_replay_cannot_borrow_anoth
         "{}",
     )
     .await;
+    assert_eq!(refused, 403);
     accepted_without_effect(&f, &config, &cid).await;
-    rejected(
+    let refused = rejected(
         &mut foreign,
         &cid,
         &pid,
@@ -735,6 +737,7 @@ async fn production_native_data_preflight_and_pending_replay_cannot_borrow_anoth
         "{}",
     )
     .await;
+    assert_eq!(refused, 403);
     rejected(
         &mut source,
         &cid,

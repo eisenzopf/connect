@@ -131,16 +131,19 @@ impl Runtime {
         answer: &Answer,
     ) -> Result<Reply> {
         let engine = Engine::of(self, &physical)?;
-        let armed = match self
-            .start_control(&a, &physical, credential, answer)
-            .await?
-        {
+        let started = self
+            .start_control(&a, &physical, credential, answer, |armed| {
+                self.selection_valid(&engine, &a, &physical, armed)
+            })
+            .await?;
+        let (armed, refusal) = match started {
             Start::Reply(reply) => return Ok(reply),
             Start::Settle(settling) => {
                 drop(a);
                 return settling.finish(self).await;
             }
-            Start::Dispatch(armed) => armed,
+            Start::Refused(armed, error) => (*armed, Some(error)),
+            Start::Dispatch(armed) => (armed, None),
         };
         let deadline = armed.deadline();
         let id = ConnectionId::from_string(armed.prepared.origin().runtime_connection_id());
@@ -156,8 +159,52 @@ impl Runtime {
             disclosure: Disclosure::Original(a),
             deadline,
         };
-        let result = selection.perform().await;
+        let result = match refusal {
+            Some(error) => Err(error),
+            None => selection.perform().await,
+        };
         selection.finish(result, answer).await
+    }
+
+    /// Whether this selection could be carried out now: the sources it names
+    /// exist and may be chosen, they have a medium and format in common with
+    /// the receiver, and the revision is current. The same plan and reads as
+    /// the real attempt; nothing is reserved, enrolled or sent.
+    fn selection_valid(
+        self: &Arc<Self>,
+        engine: &Engine,
+        a: &Arc<AuthorizedEnvelope>,
+        physical: &Physical,
+        armed: &Armed,
+    ) -> Result<()> {
+        armed.check(self, a, physical)?;
+        let control = &armed.prepared;
+        let id = ConnectionId::from_string(control.origin().runtime_connection_id());
+        let plan = match engine {
+            Engine::Native(native) => native
+                .plan_native_subscriptions(&self.core, &id, a)
+                .map_err(refused)?
+                .into(),
+            Engine::Rtc(_) => self
+                .rtc_subscription_plan(
+                    a,
+                    &id,
+                    control.origin().session_id(),
+                    control.stream_revision(),
+                )?
+                .into(),
+        };
+        self.media
+            .selection_sources(
+                &self.core,
+                &id,
+                a.clone(),
+                plan,
+                control,
+                armed.deadline(),
+                None,
+            )
+            .map(drop)
     }
 }
 
