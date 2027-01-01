@@ -103,15 +103,19 @@ async fn hang_up(phone: &PeerSip) {
     .unwrap();
 }
 
-/// The connection of one person or of the phone, as the server records it.
+/// The connection of one person or of the phone has ended. The Session holds a
+/// person's live connection, which has no row; the phone's has one.
 pub(super) fn connection_ended(f: &Fixture, connection: &str) -> bool {
-    live_row(
-        f,
-        "SELECT NOT EXISTS(SELECT 1 FROM current_native_connections
+    let store = &f.server.store;
+    let held = store.held_origin_for_test("native-session", connection);
+    held.is_err()
+        && live_row(
+            f,
+            "SELECT NOT EXISTS(SELECT 1 FROM current_native_connections
           WHERE id=?1 AND state IN ('ready','active'))",
-        [connection],
-        |r| r.get(0),
-    )
+            [connection],
+            |r| r.get(0),
+        )
 }
 
 pub(in super::super) async fn happens(f: &Fixture, phone: &PeerSip, peers: &[Peer], what: What) {
@@ -191,6 +195,7 @@ pub(super) async fn exercise(
     } else {
         peers[TAKES].id.clone()
     };
+    assert!(!connection_ended(&f, &ends), "nobody has left yet");
     let leaves = (!the_phone_ends).then_some(TAKES);
     let service = &f.server.service;
 
