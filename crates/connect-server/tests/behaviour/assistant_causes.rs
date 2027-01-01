@@ -294,3 +294,96 @@ async fn the_call_tells_a_member_that_the_assistant_whose_provider_failed_is_not
     assert_eq!(streams, ["ended"]);
     close_unconfirmed(r, ai).await;
 }
+
+/// The provider loses a running call and never says that it ended. The call
+/// may still be up on the provider's side, so the same assistant, invited and
+/// accepted again, must not get a second one from this server.
+#[tokio::test]
+async fn an_assistant_lost_with_an_unknown_end_gets_no_second_provider_call() {
+    let mut r = room(guest_scope(), vec![]).await;
+    let call = establish_call(&mut r).await;
+    let a = add_assistant(&mut r, assistant_scope()).await;
+    let host = host_assistant(&r.f, &a);
+    let mut ai = CanonicalClient::open(a.config.clone()).await.unwrap();
+    assert_eq!(
+        join(&mut r, &a, &mut ai, &host).await,
+        AssistantVapiStatus::ContextReady
+    );
+    a.provider.vanish.notify_one();
+    let problem = stopped(&host, &r.cid, &a, Duration::from_secs(20)).await;
+    println!("the lost assistant stopped with {problem:?}");
+    assert!(problem.is_some(), "a lost call is not a clean stop");
+    assert_eq!(a.provider.ends(), 0, "nobody confirmed the end");
+    let (connections, _) = seen_by_a_member(&r, &a.participant).await;
+    assert_eq!(connections, ["retired"], "it did not leave, it was lost");
+
+    // It did not leave, so it cannot be invited a second time yet.
+    let early = r
+        .host
+        .session_command(invite_request(
+            &r.cid,
+            "assistant-invite-early",
+            &a.participant,
+            topology(&r.f, &r.cid).await,
+        ))
+        .await
+        .unwrap_err();
+    assert!(format!("{early:?}").contains("conflict"), "{early:?}");
+    ai.session_command(leave_request(
+        &r.cid,
+        "assistant-leave",
+        &a.participant,
+        topology(&r.f, &r.cid).await,
+    ))
+    .await
+    .unwrap();
+    r.host
+        .session_command(invite_request(
+            &r.cid,
+            "assistant-invite-2",
+            &a.participant,
+            topology(&r.f, &r.cid).await,
+        ))
+        .await
+        .unwrap();
+    ai.session_command(accept_request(
+        &r.cid,
+        "assistant-accept-2",
+        &a.participant,
+        topology(&r.f, &r.cid).await,
+    ))
+    .await
+    .unwrap();
+    // The people talk on meanwhile. A second call would be asked for within
+    // the first moments, as every other test here sees.
+    with_audio(&r.host, call.host_handle, &mut r.guest, 90_000, async {
+        tokio::time::sleep(Duration::from_secs(6)).await
+    })
+    .await;
+    assert_eq!(
+        a.provider.creates(),
+        1,
+        "a second provider call was started"
+    );
+    assert_eq!(a.provider.exports(), 1, "the call was exported again");
+    // What the person who invited it is told: it accepted. No notice follows,
+    // and nobody writes a log line. Only the call's records show that it has
+    // no connection and no sound.
+    let mut told = vec![];
+    while let Ok(event) = tokio::time::timeout(Duration::from_millis(500), r.host.receive()).await {
+        let event = serde_json::to_value(event.unwrap()).unwrap();
+        if event["type"] != "connection.quality" && event["operation_id"] != "assistant-invite" {
+            told.push((event["type"].clone(), event["operation_id"].clone()));
+        }
+    }
+    println!("the person who invited it was told {told:?}");
+    println!("the log says {:?}", logs::of(&r.cid));
+    assert_eq!(
+        told,
+        [(json!("session.accept"), json!("assistant-invite-2"))]
+    );
+    let (connections, streams) = seen_by_a_member(&r, &a.participant).await;
+    assert_eq!(connections, ["retired"]);
+    assert_eq!(streams, ["ended"]);
+    close_unconfirmed(r, ai).await;
+}
