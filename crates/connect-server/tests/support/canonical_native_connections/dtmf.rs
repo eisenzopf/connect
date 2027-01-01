@@ -1188,7 +1188,7 @@ pub(super) async fn before_switch(f: &Fixture, probes: &mut [CanonicalClient], c
     let mut http = CanonicalHttpClient::open(canonical_http_config(f))
         .await
         .unwrap();
-    http_settled(&mut http, f, cid, operation).await;
+    let outcome = http_settled(&mut http, f, cid, operation).await;
     barrier_without_signal(&mut probes[0]).await;
     tokio::time::timeout(Duration::from_secs(3), received(&mut probes[3], operation))
         .await
@@ -1210,6 +1210,16 @@ pub(super) async fn before_switch(f: &Fixture, probes: &mut [CanonicalClient], c
         sent.as_ref()
             .map_or(true, |op| op.state != OperationState::Completed),
         "a key was sent from the private leg before the switch: {sent:?}"
+    );
+    assert_eq!(outcome.state, OperationState::Completed);
+    let summary = outcome.result.unwrap();
+    assert!(
+        summary["recipients"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["connection_id"] != "private-consultant"),
+        "the private leg counts as a listener of the public call: {summary}"
     );
 }
 pub(super) async fn private(

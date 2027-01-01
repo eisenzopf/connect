@@ -62,6 +62,9 @@ async fn key_tones_in_a_talk_after_a_handoff_stay_between_its_two_people() {
     let [a, r, o, c, x] =
         [agent, caller, observer, &asked, colleague].map(|p| p.runtime_connection_id());
     let port = |p: &Arc<NativeMediaOrigin>| crate::ConsultationMediaOrigin::Native(p.clone());
+    for (from, to) in [(agent, &asked), (&asked, agent)] {
+        assert!(!tones_pass(from, to), "nobody is in private yet");
+    }
     let read = f
         .store
         .try_native_consultation_scene_read(
@@ -104,6 +107,9 @@ async fn key_tones_in_a_talk_after_a_handoff_stay_between_its_two_people() {
         for outside in [caller, observer, colleague] {
             assert!(!tones_pass(&asked, outside), "{moment}: a tone leaks");
             assert!(!tones_pass(outside, &asked), "{moment}: one intrudes");
+        }
+        for (from, to) in [(agent, &asked), (&asked, agent)] {
+            assert!(!tones_pass(from, to), "{moment}: the talk is open early");
         }
     };
     still_public("prepared");
