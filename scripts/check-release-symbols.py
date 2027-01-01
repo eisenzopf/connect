@@ -20,6 +20,7 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 NAMES = re.compile(r"_for_test|test_support|fault_injection")
 HASH = re.compile(r"(?<=\w)\[[0-9a-f]{9,16}\]")
+STUB = re.compile(r"__(_?_(?:R|ZN).+)_veneer")
 NEEDED = ("connect_server", "connect_service", "connect_store", "connect_durable")
 MODULE = re.compile(r"((?:^[ \t]*#\[[^\n]*\]\n)*)^([ \t]*)(?:pub(?:\([^)]*\))? )?mod (\w+)\s*([;{])", re.M)
 FILE = re.compile(r'#\[path = "([^"]+)"\]')
@@ -102,6 +103,10 @@ def judge(listing, readable, modules):
     for crate in NEEDED:
         if not any(crate + "::" in name for name in pairs.values()):
             raise ValueError("No function of " + crate + " is readable: stripped, or another program")
+    for raw in pairs:
+        # The ARM64 linker's stub for a far jump, which no nm demangles, is judged as the name it jumps to.
+        if (stub := STUB.fullmatch(raw)) and stub[1] in pairs:
+            pairs[raw] = pairs[stub[1]]
     for raw, name in pairs.items():
         if raw == name and "connect_" in raw and raw.lstrip("_").startswith(("R", "ZN")):
             raise ValueError("This nm cannot read the name " + raw)
