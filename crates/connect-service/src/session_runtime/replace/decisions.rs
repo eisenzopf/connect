@@ -242,15 +242,16 @@ impl Snapshot {
             .operation(actor, saved.target.as_bytes())?
             .ok_or_else(|| invalid.clone())?;
         let scope = target.source.as_deref().ok_or_else(|| invalid.clone())?;
-        let initiator = if target.command == Command::ConnectionReplace {
-            &scope
-                .replacement()
-                .ok_or_else(|| invalid.clone())?
-                .initiator_identity
+        // A move names as its initiator whoever started the call. That need not
+        // be the person who moves and cancels, so it says nothing about them:
+        // the target was read above as an operation of that very person.
+        let owned = if target.command == Command::ConnectionReplace {
+            scope.replacement().is_some()
         } else {
-            &crate::session_runtime::offer_journal::source(&target)?
+            crate::session_runtime::offer_journal::source(&target)?
                 .1
                 .initiator_identity
+                == saved.owner
         };
         // A live observation can precede the current target. A terminal
         // observation cannot be reversed. An interrupted attempt can be
@@ -275,7 +276,7 @@ impl Snapshot {
                 && target.status()? == Status::Unknown);
         if !consistent
             || !released
-            || initiator != &saved.owner
+            || !owned
             || target.op.get() != saved.target_k
             || ids.encode(target.op) != saved.target_record
             || scope.conversation_id != saved.conversation
