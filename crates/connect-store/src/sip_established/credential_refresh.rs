@@ -29,6 +29,9 @@ impl Store {
                 &phone.snapshot().conversation_id,
                 &phone.snapshot().session_id,
             ),
+            SipCutPeer::Installed(phone) => {
+                (&phone.facts().conversation_id, &phone.facts().session_id)
+            }
         };
         if native.conversation_id() != conversation || native.session_id() != session {
             return Err(Error::forbidden());

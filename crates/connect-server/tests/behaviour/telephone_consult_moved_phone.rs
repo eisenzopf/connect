@@ -14,6 +14,8 @@ use std::sync::{
     Arc,
 };
 
+#[path = "telephone_moved_phone_asks.rs"]
+mod asks;
 #[path = "telephone_marked_voices.rs"]
 mod marked_voices;
 use marked_voices::{between, while_all_talk, Heard};
@@ -369,11 +371,13 @@ async fn a_moved_phone_waits_during_a_private_talk_and_gets_the_call_back() {
 async fn no_word_slips_through_while_a_private_talk_opens_or_ends() {
     let mut m = Moved::new().await;
     let id = "consult-without-a-pause";
-    let asking = (
-        m.call.cid.as_str(),
-        m.call.remote_participant.as_str(),
-        &m.call.remote_config,
-    );
+    let asking = Asker {
+        cid: &m.call.cid,
+        identity: &m.host.peer.identity_id,
+        participant: &m.call.remote_participant,
+        from: REMOTE,
+        reader: &m.call.remote_config,
+    };
     let (mut http, handle) = consulted_connects(&m.host, asking, &mut m.person, &m.phone, id)
         .await
         .unwrap();
@@ -665,51 +669,6 @@ async fn a_consultation_ends_when_the_moved_phone_that_waits_goes() {
     }
 }
 
-/// The moved phone can only wait. A request cannot come from it, and its
-/// person cannot be one of the two who talk in private.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_moved_phone_is_never_one_of_the_private_pair() {
-    let mut m = Moved::new().await;
-    let (mut http, _) = agent(&m.host).await;
-    let (agent, owner, person) = (
-        m.call.remote_participant.clone(),
-        m.call.owner_participant.clone(),
-        m.person.participant.clone(),
-    );
-    let phone = m.phone.clone();
-    let cases = [
-        (
-            "asked-from-the-phone",
-            (phone.as_str(), REMOTE),
-            [&owner, &person],
-            "forbidden",
-        ),
-        // Nobody waits and talks in private at once, on any kind of device.
-        (
-            "agent-and-phone",
-            (REMOTE, phone.as_str()),
-            [&agent, &owner],
-            "invalid-request",
-        ),
-    ];
-    for (case, pair, [one, two], answer) in cases {
-        let command = request(&m, case, pair, [one, two]).await;
-        let refused = code(http.transition(command).await);
-        assert_eq!(refused, answer, "{case}");
-    }
-    // The phone's own person cannot ask from it either.
-    let key = m
-        .host
-        .issue(&m.host.owner.identity_id, &["session.consult"]);
-    let mut own = CanonicalHttpClient::open(m.host.http_config(&key.token))
-        .await
-        .unwrap();
-    let command = request(&m, "own-phone", (&phone, REMOTE), [&owner, &person]).await;
-    assert_eq!(code(own.transition(command).await), "forbidden");
-    both_still_talk(&mut m, "after the refusals").await;
-    m.finish().await;
-}
-
 /// The phone of one call cannot wait for a consultation in another call.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_moved_phone_cannot_wait_in_another_call() {
@@ -777,10 +736,9 @@ fn assert_not_applied(ended: &OperationUpdated) {
     );
 }
 
-/// The server would call this consultant on a telephone of their own. It does
-/// not ring, and the agent and the phone talk on.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn nobody_is_called_for_a_private_talk_beside_a_moved_phone() {
+/// A call moved to a phone, on a server that can also call somebody. Returns
+/// the phone of that person and who they are.
+async fn on_a_server_that_calls() -> (Moved, Phone, String) {
     const ROUTE: &str = "behaviour_called_route";
     let mut host = Host::start("EdDSA").await;
     let (phone, theirs) = (Phone::new(true).await, Phone::new(true).await);
@@ -812,7 +770,14 @@ async fn nobody_is_called_for_a_private_talk_beside_a_moved_phone() {
         route_token: account.token,
         sip_bind,
     };
-    let mut m = Moved::to(host, route).await;
+    (Moved::to(host, route).await, theirs, called)
+}
+
+/// The server would call this consultant on a telephone of their own. It does
+/// not ring, and the agent and the phone talk on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nobody_is_called_for_a_private_talk_beside_a_moved_phone() {
+    let (mut m, theirs, called) = on_a_server_that_calls().await;
     let person = added_to_the_call(&m, &called, "human").await;
     let (mut http, _) = agent(&m.host).await;
     let private = [m.call.remote_participant.as_str(), person.as_str()];

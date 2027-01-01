@@ -107,9 +107,9 @@ impl InstalledTelephoneOrigin {
         }
         self.live_account(store, tenant, retained)
     }
-    /// The line may wait while `asker` talks to somebody in private. It gets
+    /// The line may be a party of a consultation that `asker` starts. It gets
     /// no other permission from this, and the asker's own is checked elsewhere.
-    pub(crate) fn waits_for(&self, store: &Store, tenant: &str, asker: &str) -> Result<()> {
+    pub(crate) fn consults_for(&self, store: &Store, tenant: &str, asker: &str) -> Result<()> {
         self.live_account(store, tenant, asker).map(drop)
     }
     /// The line is on the call now, and the account that carries it may still
@@ -233,6 +233,67 @@ impl InstalledTelephoneOrigin {
         let (f, e) = (&self.facts, &self.endpoint);
         let value = serde_json::json!({"source_kind":"installed-sip","record_id":f.record_id,"session_id":f.session_id,"connection_id":f.connection_id,"runtime_connection_id":f.runtime_connection_id,"sip_call_id":f.sip_call_id,"generation":f.generation,"participant_id":p.member.participant_id,"membership_epoch":p.member.membership_epoch,"identity_id":p.member.identity_id,"endpoint_id":e.id,"endpoint_revision":e.revision,"device_id":e.device,"route_credential_id":p.actor.credential_id,"route_owner_id":e.route_owner,"physical_expires_at":p.actor.expires_at});
         Ok((scopes, value, p.expires))
+    }
+    /// The same call on the same line. Its owner names it afresh each time.
+    pub fn same_line(&self, other: &Self) -> bool {
+        let (a, b) = (&self.facts, &other.facts);
+        self.owner.ptr_eq(&other.owner)
+            && Arc::ptr_eq(&self.membership, &other.membership)
+            && Arc::ptr_eq(&self.endpoint, &other.endpoint)
+            && a.record_id == b.record_id
+            && a.connection_id == b.connection_id
+            && a.runtime_connection_id == b.runtime_connection_id
+            && a.sip_call_id == b.sip_call_id
+            && a.session_id == b.session_id
+            && a.conversation_id == b.conversation_id
+            && a.participant_id == b.participant_id
+            && a.membership_epoch == b.membership_epoch
+            && a.generation == b.generation
+            && a.identity_id == b.identity_id
+            && a.route_credential_id == b.route_credential_id
+            && a.codec == b.codec
+    }
+    /// What an installed packet route of a private pair stands on.
+    pub(crate) fn established_facts(
+        &self,
+        store: &Store,
+        c: &Connection,
+        peer: Option<&crate::peer_authority::EstablishedSipPeer>,
+    ) -> Result<crate::sip_established::PhoneFacts> {
+        use crate::sip_established::PhoneFacts;
+        let p = self.audience(store, c, i64::MAX, ProjectionPurpose::Media)?;
+        let (f, e) = (&self.facts, &self.endpoint);
+        if let Some(peer) = peer {
+            let session = &peer.view.session;
+            if session.session.id != f.session_id
+                || session.session.conversation_id != f.conversation_id
+                || !peer.actor.permits_recipient(&f.identity_id)
+                || !p.actor.permits_recipient(&session.actor.identity_id)
+            {
+                return Err(Error::forbidden());
+            }
+        }
+        Ok(PhoneFacts {
+            role: p.role,
+            grant: p.grant,
+            member: p.member,
+            expires_at: p.expires,
+            may_receive: p.actor.permits("stream.subscribe"),
+            keys: PhoneFacts::capture_keys(
+                c,
+                &f.record_id,
+                &f.connection_id,
+                &f.conversation_id,
+                &f.session_id,
+                &f.participant_id,
+                &f.identity_id,
+                &e.id,
+                &e.device,
+                &f.codec,
+                &[&p.actor],
+            )?,
+            scopes: self.scopes(c)?,
+        })
     }
     pub(crate) fn audience_read_in(
         self: &Arc<Self>,

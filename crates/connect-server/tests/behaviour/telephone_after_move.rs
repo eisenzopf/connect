@@ -230,19 +230,29 @@ async fn tone(host: &Host, call: &mut Call, id: &str) -> Result<(), String> {
     }
 }
 
-/// The remote party asks for a consultation with the third person while `held`
-/// waits, and that person connects for it. Returns the asker's client and the
-/// stream of the private connection.
+/// Who asks for a private consultation, and from which connection.
+struct Asker<'a> {
+    cid: &'a str,
+    identity: &'a str,
+    participant: &'a str,
+    from: &'a str,
+    reader: &'a CanonicalClientConfig,
+}
+
+/// `asker` asks for a consultation with the third person while `held` waits,
+/// and that person connects for it. Returns the asker's client and the stream
+/// of the private connection.
 async fn consulted_connects(
     host: &Host,
-    (cid, asker, reader): (&str, &str, &CanonicalClientConfig),
+    asker: Asker<'_>,
     person: &mut Consulted,
     held: &str,
     id: &str,
 ) -> Result<(CanonicalHttpClient, u16), String> {
+    let (cid, reader) = (asker.cid, asker.reader);
     let store = host.server().store.clone();
     let key = host.issue(
-        &host.peer.identity_id,
+        asker.identity,
         &[
             "session.consult",
             "session.consult.return",
@@ -257,11 +267,11 @@ async fn consulted_connects(
         operation_id: id.into(),
         conversation_id: cid.to_owned(),
         session_id: SESSION.into(),
-        connection_id: Some(REMOTE.into()),
+        connection_id: Some(asker.from.into()),
         expected_revision: topology_revision(reader, cid).await,
         intent: TransitionIntent::Consult {
             retained_connid: held.into(),
-            private_participants: vec![asker.to_owned(), person.participant.clone()],
+            private_participants: vec![asker.participant.to_owned(), person.participant.clone()],
             hold_treatment: HoldTreatment::Silence,
         },
     };
@@ -340,11 +350,13 @@ async fn consult(
     held: &str,
     id: &str,
 ) -> Result<(CanonicalHttpClient, u16), String> {
-    let asking = (
-        call.cid.as_str(),
-        call.remote_participant.as_str(),
-        &call.remote_config,
-    );
+    let asking = Asker {
+        cid: &call.cid,
+        identity: &host.peer.identity_id,
+        participant: &call.remote_participant,
+        from: REMOTE,
+        reader: &call.remote_config,
+    };
     let (mut http, handle) = consulted_connects(host, asking, person, held, id).await?;
     // The consultation opens once both people have been heard.
     let until = Instant::now() + Duration::from_secs(20);

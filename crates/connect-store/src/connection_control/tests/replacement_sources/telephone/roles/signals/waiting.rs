@@ -82,9 +82,9 @@ fn a_moved_phone_is_found_only_as_the_one_who_waits_in_its_own_call() {
     let w = Waiting::new();
     let own = w.request(MOVED);
     assert!(w.finds(&own, MOVED).unwrap());
-    // As the connection that asks, or beside another one that waits.
+    // As neither the connection that asks nor the one that waits.
     assert!(!w.finds(&w.request("some-device"), MOVED).unwrap());
-    assert!(!w.finds(&own, "some-device").unwrap());
+    refused(w.finds(&own, "some-device"));
     // Under another name, in another Session and in another conversation.
     refused(w.finds(&w.request("another-line"), "another-line"));
     let mut other = w.request(MOVED);
@@ -100,6 +100,21 @@ fn a_moved_phone_is_found_only_as_the_one_who_waits_in_its_own_call() {
         retained_connid: MOVED.into(),
     };
     assert!(!w.finds(&other, MOVED).unwrap());
+}
+
+/// From the phone only its own person asks, and this actor is somebody else.
+#[test]
+fn nobody_else_asks_from_a_moved_phone() {
+    let w = Waiting::new();
+    let mut from = w.request("some-device");
+    from.connection_id = Some(MOVED.into());
+    refused(w.finds(&from, MOVED));
+    let store = &w.p.f.store;
+    let owner = store.revalidate(&w.p.f.keys[0]).unwrap();
+    assert_eq!(owner.identity_id, w.p.facts().identity_id);
+    let c = store.connection().unwrap();
+    let found = waiting_telephone::find(&c, store, &owner, &from, MOVED).unwrap();
+    assert!(found.is_some());
 }
 
 #[test]

@@ -126,7 +126,7 @@ the primary as supported.
 | Phone | On hold | One of the private pair |
 | --- | --- | --- |
 | Call began on it | Accepted. | Accepted. `place` in `private_consultation/session.rs` finds a device or this kind of phone, for admission of the answer and for the private leg alike. |
-| Call moved to it | Accepted. It waits through the private talk and gets the call back. | Refused. |
+| Call moved to it | Accepted. It waits through the private talk and gets the call back. | Accepted, when its own person asks. |
 
 **How the Store finds a moved phone that waits.** Nothing is passed beside the
 call and nothing is stored. `transitions/waiting_telephone.rs` asks the live
@@ -143,6 +143,11 @@ the scene (`SipAudienceLeg::Installed`), with the receiver revision and the code
 that Core reports for it. Core's own publication keeps the private pair and the
 telephone apart, as it does for everybody outside the pair. The line's two lock-free
 audio routes stay as they are and are valid again after the return.
+
+**As the one who asks.** The private route of the pair names the line
+(`SipCutPeer::Installed`) and is sealed before the switch like that of every other
+phone. While the pair talks, packets of the line are answered by that route alone; its
+public routes come back with the return. The end of the line ends the private routes.
 
 **What is recorded.** The consultation's record names the telephone as
 `installed-sip` with its Session, call and generation. The Session owns its stream
@@ -179,9 +184,9 @@ With the fix:
 **What it covers, and what this design adds.** The fix covers a phone in the
 private pair, for the two kinds the Store already knows (`SipCutPeer::Initial`
 and `Established`). A phone that began the call is one of these, so it gets the
-lock-free route as soon as `register` accepts it. A phone that moved in is
-neither. It needs a third `SipCutPeer` kind whose facts come from the installed
-origin, prepared by the same seal.
+lock-free route as soon as `register` accepts it. A phone that moved in is the
+third kind, `SipCutPeer::Installed`. Its facts come from the live line, and the
+same seal prepares it.
 
 **A phone on hold is not in the private pair,** so it has no private route. It
 must hear the hold treatment, and its own packets must be refused from memory,
@@ -313,11 +318,11 @@ reconciled and never repeated. The phone is not called again.
    pairs for "initial and committed SIP" calls. A completed move to a phone is
    a committed SIP call.
 3. A moved phone on hold, with its contract sentence, in a commit that can be
-   reverted alone. Built. The sentence in
-   `contracts/private-consultation.md` follows this proposal: "A telephone that a completed move put
-   on the call may be the retained party. It hears the hold treatment and none
-   of the private audio, and the same telephone resumes when the consultation
-   ends."
+   reverted alone. Built. The text in `contracts/private-consultation.md` is
+   still to be approved. Until then it describes the behaviour before this
+   change. The proposal was: "A telephone that a completed move put on the call
+   may be the retained party. It hears the hold treatment and none of the private
+   audio, and the same telephone resumes when the consultation ends."
 
 ## Moving back to a device
 

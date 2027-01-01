@@ -33,7 +33,7 @@ pub(crate) struct TelephoneProjection {
     pub(crate) session: connect_protocol::session_control::SessionView,
     conversation_revision: u64,
     pub(crate) role: String,
-    grant: crate::runtime_membership::RoleGrant,
+    pub(crate) grant: crate::runtime_membership::RoleGrant,
     accepted: serde_json::Value,
     pub(crate) expires: i64,
 }
