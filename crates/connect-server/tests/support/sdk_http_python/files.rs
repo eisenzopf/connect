@@ -1,0 +1,625 @@
+//! Files: upload in chunks and by link, read, inspect, links, delete.
+use super::*;
+use base64::engine::general_purpose::STANDARD;
+use connect_protocol::messages::{AttachmentRef, MessageAudience, MessageDraft};
+use sha2::{Digest, Sha256};
+
+const GROUP: &[&str] = &[
+    "Conversation.files.download",
+    "Conversation.files.upload",
+    "Conversation.files.download_by_link",
+    "Conversation.files.upload_by_link",
+    "Conversation.files.begin",
+    "Conversation.files.append",
+    "Conversation.files.finish",
+    "Conversation.files.read",
+    "Conversation.files.inspect",
+    "Conversation.files.issue_upload_link",
+    "Conversation.files.issue_download_link",
+    "Conversation.files.read_by_link",
+    "Conversation.files.append_by_link",
+    "Conversation.files.delete",
+];
+const BODY: &[u8] = b"first half, second half.";
+
+fn begin(cid: &str, id: &str, size: usize) -> (Value, Value) {
+    let sha256 = hex::encode(Sha256::digest(BODY));
+    (
+        json!({"conversation_id":cid,"operation_id":id,"input":{"name":"note.bin",
+            "media_type":"application/octet-stream","size":size,"sha256":sha256,"to":"all"}}),
+        json!({"op":"artifact_begin","to":"all","request_id":id,"conversation_id":cid,
+            "name":"note.bin","media_type":"application/octet-stream","size":size,"sha256":sha256}),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "Requires installed Python application consumer and explicit CONNECT_GATE6_PYTHON_APPLICATION=1"]
+async fn python_sdk_files_functions_match_http() {
+    let mut s = Stage::start().await;
+    let cid = s.conversation("python-files-room", &["peer"]).await;
+    let inspect = |file: &str| json!({"op":"artifact_inspect","conversation_id":cid,"artifact_id":file});
+
+    // begin
+    let (arguments, _) = begin(&cid, "py-begin", BODY.len());
+    let begun = s
+        .call("member", "Conversation.files.begin", arguments.clone())
+        .await
+        .unwrap();
+    let file = begun["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        (begun["conversation_id"].as_str(), begun["received"].as_u64(), begun["size"].as_u64()),
+        (Some(cid.as_str()), Some(0), Some(BODY.len() as u64))
+    );
+    assert_eq!(s.http("member", inspect(&file)).await.unwrap()["data"], begun);
+    // The same call under the same id gives the same file, not a second one.
+    assert_eq!(
+        s.call("member", "Conversation.files.begin", arguments).await.unwrap()["id"],
+        file.as_str()
+    );
+    // Another body under the same id is refused as the server refuses it.
+    let (changed, _) = begin(&cid, "py-begin", BODY.len() + 1);
+    let (_, fresh) = begin(&cid, "py-begin", BODY.len() + 1);
+    s.refused_as_http("member", "Conversation.files.begin", changed, fresh, "idempotency-conflict")
+        .await;
+    for who in ["narrow", "outsider"] {
+        let (arguments, operation) = begin(&cid, &format!("py-begin-{who}"), BODY.len());
+        let refusal = s
+            .refused_as_http(who, "Conversation.files.begin", arguments, operation, "forbidden")
+            .await;
+        assert_eq!(refusal.kind, "authentication");
+    }
+    let (mut wrong, _) = begin(&cid, "py-begin-wrong", BODY.len());
+    wrong["input"]["size"] = json!(-1);
+    s.not_sent("Conversation.files.begin", wrong).await;
+    let (mut wrong, _) = begin(&cid, "py-begin-extension", BODY.len());
+    wrong["extensions"] = json!({"note":"none travel"});
+    s.not_sent("Conversation.files.begin", wrong).await;
+
+    // append: the first half as a chunk of the operation
+    let half = BODY.len() / 2;
+    let chunk = |id: &str, offset: usize, bytes: &[u8]| {
+        (
+            json!({"conversation_id":cid,"operation_id":id,"file_id":file,"offset":offset,"data":STANDARD.encode(bytes)}),
+            json!({"op":"artifact_append","request_id":id,"conversation_id":cid,"artifact_id":file,"offset":offset,"data":STANDARD.encode(bytes)}),
+        )
+    };
+    let (arguments, _) = chunk("py-append", 0, &BODY[..half]);
+    let appended = s
+        .call("member", "Conversation.files.append", arguments.clone())
+        .await
+        .unwrap();
+    assert_eq!(appended["received"], half);
+    assert_eq!(s.http("member", inspect(&file)).await.unwrap()["data"], appended);
+    assert_eq!(
+        s.call("member", "Conversation.files.append", arguments).await.unwrap()["received"],
+        half,
+        "an exact repeat adds nothing"
+    );
+    let (changed, operation) = chunk("py-append", 0, &BODY[half..]);
+    s.refused_as_http("member", "Conversation.files.append", changed, operation, "idempotency-conflict")
+        .await;
+    for who in ["narrow", "outsider"] {
+        let (arguments, operation) = chunk(&format!("py-append-{who}"), half, &BODY[half..]);
+        s.refused_as_http(who, "Conversation.files.append", arguments, operation, "forbidden")
+            .await;
+    }
+    let (arguments, operation) = chunk("py-append-gap", half + 1, b"x");
+    s.refused_as_http("member", "Conversation.files.append", arguments, operation, "invalid-request")
+        .await;
+    let (mut wrong, _) = chunk("py-append-wrong", half, b"x");
+    wrong["data"] = json!(7);
+    s.not_sent("Conversation.files.append", wrong).await;
+
+    // issue_upload_link and append_by_link: the second half through a link
+    let link = s
+        .call(
+            "member",
+            "Conversation.files.issue_upload_link",
+            json!({"conversation_id":cid,"file_id":file,"expires_in":60}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (link["purpose"].as_str(), link["artifact_id"].as_str(), link["conversation_id"].as_str()),
+        (Some("upload"), Some(file.as_str()), Some(cid.as_str()))
+    );
+    let path = link["path"].as_str().unwrap().to_owned();
+    for who in ["narrow", "outsider"] {
+        s.refused_as_http(
+            who,
+            "Conversation.files.issue_upload_link",
+            json!({"conversation_id":cid,"file_id":file,"expires_in":60}),
+            json!({"op":"artifact_upload_link","conversation_id":cid,"artifact_id":file,"expires_in":60}),
+            "forbidden",
+        )
+        .await;
+    }
+    s.refused_as_http(
+        "member",
+        "Conversation.files.issue_upload_link",
+        json!({"conversation_id":cid,"file_id":file,"expires_in":0}),
+        json!({"op":"artifact_upload_link","conversation_id":cid,"artifact_id":file,"expires_in":0}),
+        "invalid-request",
+    )
+    .await;
+    s.not_sent(
+        "Conversation.files.issue_upload_link",
+        json!({"conversation_id":cid,"file_id":"","expires_in":60}))
+    .await;
+    let by_link = |id: &str, link: &str, bytes: &[u8]| {
+        (
+            json!({"conversation_id":cid,"operation_id":id,"file_id":file,"link":link,"offset":half,"data":STANDARD.encode(bytes)}),
+            json!({"op":"artifact_link_append","request_id":id,"conversation_id":cid,"artifact_id":file,"link":link,"offset":half,"data":STANDARD.encode(bytes)}),
+        )
+    };
+    for who in ["narrow", "outsider"] {
+        let (arguments, operation) = by_link(&format!("py-link-append-{who}"), &path, &BODY[half..]);
+        let refusal = s
+            .refused_as_http(who, "Conversation.files.append_by_link", arguments, operation, "forbidden")
+            .await;
+        let secret = path.rsplit('/').next().unwrap();
+        assert!(!refusal.text.contains(secret), "a link never enters an error text");
+    }
+    let (arguments, _) = by_link("py-link-append", &path, &BODY[half..]);
+    let complete = s
+        .call("member", "Conversation.files.append_by_link", arguments.clone())
+        .await
+        .unwrap();
+    assert_eq!(complete["received"], BODY.len());
+    assert_eq!(s.http("member", inspect(&file)).await.unwrap()["data"], complete);
+    assert_eq!(
+        s.call("member", "Conversation.files.append_by_link", arguments).await.unwrap()["received"],
+        BODY.len()
+    );
+    let (changed, operation) = by_link("py-link-append", &path, b"other bytes.");
+    s.refused_as_http("member", "Conversation.files.append_by_link", changed, operation, "idempotency-conflict")
+        .await;
+    let (mut wrong, _) = by_link("py-link-append-wrong", &path, b"x");
+    wrong["link"] = json!("");
+    s.not_sent("Conversation.files.append_by_link", wrong).await;
+
+    // inspect
+    let arguments = json!({"conversation_id":cid,"file_id":file});
+    s.reads_as_http("member", "Conversation.files.inspect", arguments.clone(), inspect(&file), "artifact")
+        .await;
+    for who in ["narrow", "outsider"] {
+        s.refused_as_http(who, "Conversation.files.inspect", arguments.clone(), inspect(&file), "forbidden")
+            .await;
+    }
+    s.refused_as_http(
+        "member",
+        "Conversation.files.inspect",
+        json!({"conversation_id":cid,"file_id":"art_none"}),
+        inspect("art_none"),
+        "not-found",
+    )
+    .await;
+    s.not_sent("Conversation.files.inspect", json!({"conversation_id":cid,"file_id":5}))
+        .await;
+
+    // finish
+    let finish = |id: &str| {
+        (
+            json!({"conversation_id":cid,"operation_id":id,"file_id":file}),
+            json!({"op":"artifact_finish","request_id":id,"conversation_id":cid,"artifact_id":file}),
+        )
+    };
+    for who in ["narrow", "outsider"] {
+        let (arguments, operation) = finish(&format!("py-finish-{who}"));
+        s.refused_as_http(who, "Conversation.files.finish", arguments, operation, "forbidden")
+            .await;
+    }
+    let (arguments, _) = finish("py-finish");
+    let finished = s
+        .call("member", "Conversation.files.finish", arguments.clone())
+        .await
+        .unwrap();
+    assert_eq!(finished["state"], "ready");
+    assert_eq!(s.http("member", inspect(&file)).await.unwrap()["data"], finished);
+    assert_eq!(
+        s.call("member", "Conversation.files.finish", arguments).await.unwrap(),
+        finished
+    );
+    s.refused_as_http(
+        "member",
+        "Conversation.files.finish",
+        json!({"conversation_id":cid,"operation_id":"py-finish","file_id":"art_none"}),
+        json!({"op":"artifact_finish","request_id":"py-finish","conversation_id":cid,"artifact_id":"art_none"}),
+        "idempotency-conflict",
+    )
+    .await;
+    s.not_sent(
+        "Conversation.files.finish",
+        json!({"conversation_id":cid,"operation_id":"py-finish-wrong","file_id":""}))
+    .await;
+
+    // read
+    let read = |offset: u64, limit: u64| {
+        (
+            json!({"conversation_id":cid,"file_id":file,"offset":offset,"limit":limit}),
+            json!({"op":"artifact_get","conversation_id":cid,"artifact_id":file,"offset":offset,"limit":limit}),
+        )
+    };
+    let (arguments, operation) = read(6, 4);
+    let part = s
+        .reads_as_http("member", "Conversation.files.read", arguments, operation, "artifact_chunk")
+        .await;
+    assert_eq!(
+        (part["data"].as_str(), part["offset"].as_u64(), part["eof"].as_bool()),
+        (Some(STANDARD.encode(&BODY[6..10]).as_str()), Some(6), Some(false))
+    );
+    for who in ["narrow", "outsider"] {
+        let (arguments, operation) = read(0, 4);
+        s.refused_as_http(who, "Conversation.files.read", arguments, operation, "forbidden")
+            .await;
+    }
+    let (arguments, operation) = read(BODY.len() as u64 + 1, 4);
+    s.refused_as_http("member", "Conversation.files.read", arguments, operation, "invalid-request")
+        .await;
+    let (mut wrong, _) = read(0, 4);
+    wrong["limit"] = json!(0);
+    s.not_sent("Conversation.files.read", wrong).await;
+
+    // A message carries the file to the peer; the peer asks for a link.
+    let mut draft = MessageDraft::text(MessageAudience::All, "the note");
+    draft.attachments.push(AttachmentRef {
+        id: file.clone(),
+        content_type: "application/octet-stream".into(),
+        size_bytes: BODY.len() as u64,
+    });
+    let message = s
+        .control("member")
+        .await
+        .send_message("py-send-file", &cid, "py-file-message", draft)
+        .await
+        .unwrap()
+        .message_id;
+    let download = |message: &str| {
+        (
+            json!({"conversation_id":cid,"file_id":file,"message_id":message,"expires_in":60}),
+            json!({"op":"artifact_download_link","conversation_id":cid,"artifact_id":file,"message_id":message,"expires_in":60}),
+        )
+    };
+    let (arguments, _) = download(&message);
+    let link = s
+        .call("peer", "Conversation.files.issue_download_link", arguments)
+        .await
+        .unwrap();
+    assert_eq!(
+        (link["purpose"].as_str(), link["message_id"].as_str()),
+        (Some("download"), Some(message.as_str()))
+    );
+    let path = link["path"].as_str().unwrap().to_owned();
+    for who in ["narrow", "outsider"] {
+        let (arguments, operation) = download(&message);
+        s.refused_as_http(who, "Conversation.files.issue_download_link", arguments, operation, "forbidden")
+            .await;
+    }
+    let (arguments, operation) = download("msg_none");
+    s.refused_as_http("peer", "Conversation.files.issue_download_link", arguments, operation, "not-found")
+        .await;
+    let (mut wrong, _) = download(&message);
+    wrong["expires_in"] = json!("soon");
+    s.not_sent("Conversation.files.issue_download_link", wrong).await;
+
+    // read_by_link
+    let linked = |link: &str| {
+        (
+            json!({"conversation_id":cid,"file_id":file,"link":link,"offset":0,"limit":32768}),
+            json!({"op":"artifact_link_get","conversation_id":cid,"artifact_id":file,"link":link,"offset":0,"limit":32768}),
+        )
+    };
+    let (arguments, operation) = linked(&path);
+    let whole = s
+        .reads_as_http("peer", "Conversation.files.read_by_link", arguments, operation, "artifact_chunk")
+        .await;
+    assert_eq!(
+        (whole["data"].as_str(), whole["eof"].as_bool()),
+        (Some(STANDARD.encode(BODY).as_str()), Some(true))
+    );
+    for who in ["narrow", "outsider"] {
+        let (arguments, operation) = linked(&path);
+        let refusal = s
+            .refused_as_http(who, "Conversation.files.read_by_link", arguments, operation, "forbidden")
+            .await;
+        assert!(!refusal.text.contains(path.rsplit('/').next().unwrap()));
+    }
+    let (mut wrong, _) = linked(&path);
+    wrong["offset"] = json!(-1);
+    s.not_sent("Conversation.files.read_by_link", wrong).await;
+
+    // delete
+    let delete = |id: &str| {
+        (
+            json!({"conversation_id":cid,"operation_id":id,"file_id":file}),
+            json!({"op":"artifact_delete","request_id":id,"conversation_id":cid,"artifact_id":file}),
+        )
+    };
+    for who in ["narrow", "outsider"] {
+        let (arguments, operation) = delete(&format!("py-delete-{who}"));
+        s.refused_as_http(who, "Conversation.files.delete", arguments, operation, "forbidden")
+            .await;
+    }
+    let (arguments, _) = delete("py-delete");
+    let deleted = s
+        .call("member", "Conversation.files.delete", arguments.clone())
+        .await
+        .unwrap();
+    assert_eq!(deleted["state"], "deleted");
+    assert_eq!(s.http("member", inspect(&file)).await.unwrap()["data"], deleted);
+    assert_eq!(
+        s.call("member", "Conversation.files.delete", arguments).await.unwrap(),
+        deleted
+    );
+    s.refused_as_http(
+        "member",
+        "Conversation.files.delete",
+        json!({"conversation_id":cid,"operation_id":"py-delete","file_id":"art_none"}),
+        json!({"op":"artifact_delete","request_id":"py-delete","conversation_id":cid,"artifact_id":"art_none"}),
+        "idempotency-conflict",
+    )
+    .await;
+    s.not_sent(
+        "Conversation.files.delete",
+        json!({"conversation_id":cid,"operation_id":"py-delete-wrong","file_id":null}))
+    .await;
+    raw_bytes(&mut s, &cid).await;
+    s.finish(GROUP).await;
+}
+
+/// The byte routes: the same file again, as raw chunks, and one whole MiB.
+async fn raw_bytes(s: &mut Stage, cid: &str) {
+    let inspect = |file: &str| json!({"op":"artifact_inspect","conversation_id":cid,"artifact_id":file});
+    let (arguments, _) = begin(cid, "py-raw-begin", BODY.len());
+    let file = s
+        .call("member", "Conversation.files.begin", arguments)
+        .await
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let route = format!("/v1/conversations/{cid}/artifacts/{file}");
+    let half = BODY.len() / 2;
+
+    // upload
+    let upload = |id: &str, offset: usize, bytes: &[u8]| {
+        json!({"conversation_id":cid,"operation_id":id,"file_id":file,"offset":offset,"data":STANDARD.encode(bytes)})
+    };
+    for who in ["narrow", "outsider"] {
+        let id = format!("py-upload-{who}");
+        s.refused_as_http_bytes(
+            who,
+            "Conversation.files.upload",
+            upload(&id, 0, &BODY[..half]),
+            Some(&BODY[..half]),
+            &format!("{route}?request_id={id}&offset=0"),
+            "forbidden",
+        )
+        .await;
+    }
+    let first = s
+        .call("member", "Conversation.files.upload", upload("py-upload", 0, &BODY[..half]))
+        .await
+        .unwrap();
+    assert_eq!(first["received"], half);
+    assert_eq!(s.http("member", inspect(&file)).await.unwrap()["data"], first);
+    assert_eq!(
+        s.call("member", "Conversation.files.upload", upload("py-upload", 0, &BODY[..half]))
+            .await
+            .unwrap()["received"],
+        half,
+        "an exact repeat adds nothing"
+    );
+    s.refused_as_http_bytes(
+        "member",
+        "Conversation.files.upload",
+        upload("py-upload", 0, &BODY[half..]),
+        Some(&BODY[half..]),
+        &format!("{route}?request_id=py-upload&offset=0"),
+        "idempotency-conflict",
+    )
+    .await;
+    s.refused_as_http_bytes(
+        "member",
+        "Conversation.files.upload",
+        upload("py-upload-gap", half + 1, b"x"),
+        Some(b"x"),
+        &format!("{route}?request_id=py-upload-gap&offset={}", half + 1),
+        "invalid-request",
+    )
+    .await;
+    let mut wrong = upload("py-upload-wrong", half, b"x");
+    wrong["data"] = json!("");
+    s.not_sent("Conversation.files.upload", wrong).await;
+
+    // upload_by_link
+    let link = s
+        .call(
+            "member",
+            "Conversation.files.issue_upload_link",
+            json!({"conversation_id":cid,"file_id":file,"expires_in":60}),
+        )
+        .await
+        .unwrap();
+    let path = link["path"].as_str().unwrap().to_owned();
+    let secret = path.rsplit('/').next().unwrap().to_owned();
+    let by_link = |id: &str, bytes: &[u8]| {
+        json!({"conversation_id":cid,"operation_id":id,"link":link,"offset":half,"data":STANDARD.encode(bytes)})
+    };
+    for who in ["narrow", "outsider"] {
+        let id = format!("py-link-upload-{who}");
+        let refusal = s
+            .refused_as_http_bytes(
+                who,
+                "Conversation.files.upload_by_link",
+                by_link(&id, &BODY[half..]),
+                Some(&BODY[half..]),
+                &format!("{path}?request_id={id}&offset={half}"),
+                "forbidden",
+            )
+            .await;
+        assert!(!refusal.text.contains(&secret), "a link never enters an error text");
+    }
+    let complete = s
+        .call("member", "Conversation.files.upload_by_link", by_link("py-link-upload", &BODY[half..]))
+        .await
+        .unwrap();
+    assert_eq!(complete["received"], BODY.len());
+    assert_eq!(s.http("member", inspect(&file)).await.unwrap()["data"], complete);
+    assert_eq!(
+        s.call("member", "Conversation.files.upload_by_link", by_link("py-link-upload", &BODY[half..]))
+            .await
+            .unwrap()["received"],
+        BODY.len()
+    );
+    s.refused_as_http_bytes(
+        "member",
+        "Conversation.files.upload_by_link",
+        by_link("py-link-upload", b"other bytes."),
+        Some(b"other bytes."),
+        &format!("{path}?request_id=py-link-upload&offset={half}"),
+        "idempotency-conflict",
+    )
+    .await;
+    let mut wrong = by_link("py-link-upload-wrong", b"x");
+    wrong["link"]["conversation_id"] = json!("another-conversation");
+    s.not_sent("Conversation.files.upload_by_link", wrong).await;
+    s.call(
+        "member",
+        "Conversation.files.finish",
+        json!({"conversation_id":cid,"operation_id":"py-raw-finish","file_id":file}),
+    )
+    .await
+    .unwrap();
+
+    // download
+    let download = |offset: usize, limit: usize| json!({"conversation_id":cid,"file_id":file,"offset":offset,"limit":limit});
+    let part = s
+        .call("member", "Conversation.files.download", download(6, 4))
+        .await
+        .unwrap();
+    let (bytes, marks) = s
+        .http_bytes("member", None, &format!("{route}?offset=6&limit=4"))
+        .await
+        .unwrap();
+    assert_eq!((bytes.as_slice(), marks), (&BODY[6..10], Some((6, false))));
+    assert_eq!(
+        part,
+        json!({"data":{"bytes":STANDARD.encode(&BODY[6..10])},"offset":6,"eof":false})
+    );
+    assert_eq!(
+        s.call("member", "Conversation.files.download", download(0, 1024)).await.unwrap(),
+        json!({"data":{"bytes":STANDARD.encode(BODY)},"offset":0,"eof":true})
+    );
+    for who in ["narrow", "outsider"] {
+        s.refused_as_http_bytes(
+            who,
+            "Conversation.files.download",
+            download(0, 4),
+            None,
+            &format!("{route}?offset=0&limit=4"),
+            "forbidden",
+        )
+        .await;
+    }
+    s.refused_as_http_bytes(
+        "member",
+        "Conversation.files.download",
+        download(BODY.len() + 1, 4),
+        None,
+        &format!("{route}?offset={}&limit=4", BODY.len() + 1),
+        "invalid-request",
+    )
+    .await;
+    s.not_sent("Conversation.files.download", download(0, 1024 * 1024 + 1)).await;
+
+    // download_by_link: the peer gets the file with a message
+    let mut draft = MessageDraft::text(MessageAudience::All, "the raw note");
+    draft.attachments.push(AttachmentRef {
+        id: file.clone(),
+        content_type: "application/octet-stream".into(),
+        size_bytes: BODY.len() as u64,
+    });
+    let message = s
+        .control("member")
+        .await
+        .send_message("py-send-raw", cid, "py-raw-message", draft)
+        .await
+        .unwrap()
+        .message_id;
+    let link = s
+        .call(
+            "peer",
+            "Conversation.files.issue_download_link",
+            json!({"conversation_id":cid,"file_id":file,"message_id":message,"expires_in":60}),
+        )
+        .await
+        .unwrap();
+    let path = link["path"].as_str().unwrap().to_owned();
+    let secret = path.rsplit('/').next().unwrap().to_owned();
+    let linked = |offset: usize, limit: usize| json!({"conversation_id":cid,"link":link,"offset":offset,"limit":limit});
+    assert_eq!(
+        s.call("peer", "Conversation.files.download_by_link", linked(0, 1024)).await.unwrap(),
+        json!({"data":{"bytes":STANDARD.encode(BODY)},"offset":0,"eof":true})
+    );
+    assert_eq!(
+        s.http_bytes("peer", None, &format!("{path}?offset=0&limit=1024")).await.unwrap(),
+        (BODY.to_vec(), Some((0, true)))
+    );
+    for who in ["narrow", "outsider"] {
+        let refusal = s
+            .refused_as_http_bytes(
+                who,
+                "Conversation.files.download_by_link",
+                linked(0, 4),
+                None,
+                &format!("{path}?offset=0&limit=4"),
+                "forbidden",
+            )
+            .await;
+        assert!(!refusal.text.contains(&secret));
+    }
+    let mut wrong = linked(0, 4);
+    wrong["link"] = json!(path);
+    s.not_sent("Conversation.files.download_by_link", wrong).await;
+
+    // One whole MiB in one call each way: the bound of the byte routes.
+    let large: Vec<u8> = (0..1024 * 1024u32).map(|n| (n % 251) as u8).collect();
+    let begun = s
+        .call(
+            "member",
+            "Conversation.files.begin",
+            json!({"conversation_id":cid,"operation_id":"py-large-begin","input":{"name":"large.bin",
+                "media_type":"application/octet-stream","size":large.len(),
+                "sha256":hex::encode(Sha256::digest(&large)),"to":"all"}}),
+        )
+        .await
+        .unwrap();
+    let file = begun["id"].as_str().unwrap().to_owned();
+    let sent = s
+        .call(
+            "member",
+            "Conversation.files.upload",
+            json!({"conversation_id":cid,"operation_id":"py-large-upload","file_id":file,"offset":0,"data":STANDARD.encode(&large)}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sent["received"], large.len());
+    s.call(
+        "member",
+        "Conversation.files.finish",
+        json!({"conversation_id":cid,"operation_id":"py-large-finish","file_id":file}),
+    )
+    .await
+    .unwrap();
+    let back = s
+        .call(
+            "member",
+            "Conversation.files.download",
+            json!({"conversation_id":cid,"file_id":file,"offset":0,"limit":large.len()}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(back["eof"], true);
+    assert_eq!(STANDARD.decode(back["data"]["bytes"].as_str().unwrap()).unwrap(), large);
+}

@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from .sdk_incoming import InvitationStream
     from .sdk_raw import RawCanonical
     from .sdk_media import Media
+    from .sdk_application import Availability, Contacts, Context, Files, Inbox, Tasks
 
 from ._sdk_helper import _SdkHelper, _encode
 from .sdk_types import (
@@ -552,6 +553,16 @@ class Conversation:
         from .sdk_sessions import Sessions
         return Sessions(self._client, self.id)
 
+    @property
+    def files(self) -> Files:
+        from .sdk_application import Files
+        return Files(self._client, self.id)
+
+    @property
+    def context(self) -> Context:
+        from .sdk_application import Context
+        return Context(self._client, self.id)
+
     def events(self, after: Cursor | None, options: RequestOptions) -> EventStream:
         from .sdk_events import EventStream
         return EventStream(self._client._helper, self.id, after, options)
@@ -627,7 +638,7 @@ class Capabilities:
                     or len(set(value["features"])) != len(value["features"])):
                 return _bad()
             # Expose only interfaces actually implemented by this Python facade.
-            features={f for f in value["features"] if f in ("original-id-operations", "message-receipts", "durable-events", "incoming-invitations", "raw-canonical")}
+            features={f for f in value["features"] if f in ("original-id-operations", "message-receipts", "application-functions", "durable-events", "incoming-invitations", "raw-canonical")}
             if 'managed-media-ipc-v2' in value['features'] and 'native-programmatic-media' in value['features']:
                 features.add('native-programmatic-media')
             return CapabilitySnapshot("connect/2", "python", "quic", None, frozenset(features))
@@ -650,6 +661,10 @@ class Client:
     capabilities: Capabilities
     raw: RawCanonical
     media: Media
+    contacts: Contacts
+    tasks: Tasks
+    inbox: Inbox
+    availability: Availability
 
     def __init__(self, config: str | os.PathLike, executable: str | os.PathLike = "connect"):
         from .sdk_raw import RawCanonical
@@ -661,6 +676,11 @@ class Client:
         object.__setattr__(self, "capabilities", Capabilities(self))
         object.__setattr__(self, "raw", RawCanonical(self._helper))
         object.__setattr__(self, "media", Media(self))
+        from .sdk_application import Availability, Contacts, Inbox, Tasks
+        object.__setattr__(self, "contacts", Contacts(self))
+        object.__setattr__(self, "tasks", Tasks(self))
+        object.__setattr__(self, "inbox", Inbox(self))
+        object.__setattr__(self, "availability", Availability(self))
 
     def _from_reply(self, value: Any, kind: OperationKind[T], key: OperationKey) -> Operation[T]:
         try:

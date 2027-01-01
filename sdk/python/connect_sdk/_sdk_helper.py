@@ -227,7 +227,9 @@ class _SdkHelper:
             if type(options) is not RequestOptions or type(action) is not dict or type(action.get("type")) is not str:
                 raise ValueError()
             raw_action = action["type"] == "raw_request"
-            captured, _ = _encode(action, 128 * 1024 if self._http else 1024 * 1024 + 1024 if raw_action else 65_536 + 1024 if self._administrative else 63 * 1024, raw_action or self._administrative or self._http)
+            # File bytes travel as base64 on this line only: 1 MiB of raw data.
+            file_bytes = action["type"] == "application_bytes" and not (self._http or self._administrative)
+            captured, _ = _encode(action, 128 * 1024 if self._http else 1024 * 1024 + 1024 if raw_action else 2 * 1024 * 1024 - 1024 if file_bytes else 65_536 + 1024 if self._administrative else 63 * 1024, raw_action or self._administrative or self._http)
         except (ValueError, TypeError, UnicodeError, RecursionError):
             raise fail("validation") from None
         if cancelled(options.signal):
@@ -316,7 +318,7 @@ class _SdkHelper:
             self._cancel(job, "cancelled" if cancelled(job.options.signal) else "deadline")
             return
         try:
-            raw_action = job.action["type"] == "raw_request"
+            raw_action = job.action["type"] == "raw_request" or job.action["type"] == "application_bytes" and not (self._http or self._administrative)
             _, line = _encode({"profile": self._profile, "id": job.id,
                               "request": {"timeout_ms": remaining, "action": job.action}},
                               2 * 1024 * 1024 if raw_action else 128 * 1024 if self._administrative or self._http else 65_536,
