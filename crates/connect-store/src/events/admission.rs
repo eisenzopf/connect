@@ -366,6 +366,15 @@ pub(crate) const READERS: &str = "Snapshot metadata readers are already in use";
 pub(crate) const CONTINUATIONS: &str = "Snapshot continuation slots are in use";
 const CHANGED: &str = "Read sources changed; retry the same cursor under fresh authority";
 
+/// What a read answers when a Session it asks for is getting another roster.
+/// `Store::rosters_settle` ends when that change does. One that changed
+/// under a read that had already consulted it is `changed` instead.
+pub(crate) const ROSTER: &str = "Session roster is changing";
+/// The same, met in one Session of the read.
+pub(crate) const MEMBERSHIP: &str = "Session membership is changing";
+/// The same: its owner has still to publish the next roster.
+pub(crate) const UNPUBLISHED: &str = "Session membership is being published";
+
 /// Why a read was refused as busy, for a caller that holds nothing of the
 /// read any more and may so wait for the reason to pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -378,6 +387,8 @@ pub enum ReadRefusal {
     ReadersInUse,
     /// A frozen first page could not publish its continuation.
     ContinuationInUse,
+    /// A Session of the conversation is getting another roster.
+    RosterChanging,
 }
 
 impl ReadRefusal {
@@ -390,6 +401,7 @@ impl ReadRefusal {
         match (error.code.as_str(), error.message.as_str()) {
             ("authority-busy", UNSETTLED) => Some(Self::SessionChange),
             ("authority-busy", CHANGED) => Some(Self::SourcesChanged),
+            ("authority-busy", ROSTER | MEMBERSHIP | UNPUBLISHED) => Some(Self::RosterChanging),
             ("authority-busy", READERS) => Some(Self::ReadersInUse),
             ("unavailable", CONTINUATIONS) => Some(Self::ContinuationInUse),
             _ => None,

@@ -23,6 +23,7 @@ pub(crate) mod journal_audience;
 mod offer;
 mod routed;
 mod selection;
+mod settling;
 mod snapshots;
 mod terminal_records;
 pub(crate) use invitation_source::invitation;
@@ -305,7 +306,7 @@ impl Index {
             });
             return Err(Error::new(
                 "authority-busy",
-                "Session membership is changing",
+                crate::events::admission::MEMBERSHIP,
             ));
         }
         let session = directory.sessions.get(session_id);

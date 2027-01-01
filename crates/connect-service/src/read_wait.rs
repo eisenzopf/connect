@@ -11,6 +11,8 @@
 use crate::canonical_runtime::Runtime;
 use crate::session_runtime::membership_journal::host::ReadState;
 use connect_store::ReadRefusal;
+use std::future::Future;
+use std::task::Poll;
 use tokio::time::Instant;
 
 /// New plans of a read whose sources changed in a quiet conversation.
@@ -191,6 +193,29 @@ impl<'a> ReadWait<'a> {
             self.stays(refusal);
             return false;
         }
+        // A roster of the conversation was being changed when the read began.
+        // The Store knows when that ends, so no new plan is made before.
+        if refusal == ReadRefusal::RosterChanging {
+            let Some(store) = self.store.take() else {
+                return false;
+            };
+            self.tries += 1;
+            let mut settles = std::pin::pin!(store.rosters_settle(conversation));
+            let look = std::future::poll_fn(|cx| Poll::Ready(settles.as_mut().poll(cx))).await;
+            let again = match look {
+                // The change ended before this look. Nothing was waited for,
+                // so this happens a fixed number of times only.
+                Poll::Ready(settled) => {
+                    self.plans += 1;
+                    settled && self.plans <= PLANS
+                }
+                Poll::Pending => before_limit(self.limit, settles).await == Some(true),
+            };
+            if !again {
+                self.stays(refusal);
+            }
+            return again;
+        }
         let runtime = match (refusal, runtime, self.reader.take()) {
             // Returning this read's own metadata reader cannot tell us
             // whether the competing continuation publisher is finished.
@@ -222,7 +247,9 @@ impl<'a> ReadWait<'a> {
         };
         self.tries += 1;
         let again = match refusal {
-            ReadRefusal::ReadersInUse | ReadRefusal::ContinuationInUse => false,
+            ReadRefusal::ReadersInUse
+            | ReadRefusal::ContinuationInUse
+            | ReadRefusal::RosterChanging => false,
             // The plan was made from sources that changed before the
             // transaction, and a new plan is fresh. While the conversation
             // is being changed the next plan waits for the end of that.
