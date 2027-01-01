@@ -25,6 +25,7 @@
 //! # Ok(()) }
 //! ```
 mod administration;
+mod application_calls;
 mod application_reads;
 mod capabilities;
 mod codec_reconciliation;
@@ -61,6 +62,7 @@ mod snapshot;
 mod streams;
 pub(crate) mod video_feedback;
 mod worker;
+pub use crate::application::FileBytes;
 pub use administration::{AdministrativeClient, TrustedProvisioningCommand};
 pub use capabilities::{features, Capabilities, CapabilitySnapshot, RuntimeRole, Transport};
 pub use codec_reconciliation::{CodecReconciliationCounts, CodecReconciliationOutcome};
