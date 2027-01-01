@@ -439,7 +439,7 @@ async fn production_native_role_projection_preserves_mixed_connections_and_custo
             .canonical_runtime_snapshot()
             .unwrap()
             .role_projections;
-        let revision = codecs::topology_revision(&f, &cid).await;
+        let revision = identities::session_beside(&f).await.topology_revision;
         clients[1]
             .session_command(Request {
                 operation_id: format!("mixed-role-{index}"),
