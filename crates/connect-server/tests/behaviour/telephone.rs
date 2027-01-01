@@ -1215,16 +1215,21 @@ async fn route_credential_revoked_while_ringing_never_completes_and_the_call_con
     let revoked = Instant::now();
     host.revoke(&route.route_token).await;
     let done = settle(&mut transfer.controller, &transfer.command).await;
+    let ended = revoked.elapsed();
     observe(
         "route-revoked-while-ringing",
         format!(
-            "state={} after_revoke={:?} cancel_sent={}",
+            "state={} after_revoke={ended:?} cancel_sent={}",
             state_of(&done),
-            revoked.elapsed(),
             route.phone.received(Method::Cancel)
         ),
     );
     assert_ne!(state_of(&done), "completed");
+    // An unanswered phone ends the transfer too, about ten seconds later.
+    assert!(
+        ended < Duration::from_secs(5),
+        "the transfer went on for {ended:?} after the route was revoked"
+    );
     assert!(
         route
             .phone

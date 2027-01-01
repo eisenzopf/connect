@@ -3,6 +3,8 @@
 //! describe only what the people in the call can hear and read.
 #![allow(clippy::unwrap_used)]
 
+#[path = "replace_busy_preparation.rs"]
+mod replace_busy_preparation;
 #[path = "replace_harness.rs"]
 #[allow(dead_code)]
 mod replace_harness;

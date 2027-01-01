@@ -170,7 +170,9 @@ async fn a_switch_refused_before_it_is_sent_ends_failed_once_and_the_call_stays(
     );
     assert_eq!(routes(&r, "audio"), pair("bob", "laptop"));
     assert!(active(&r, "laptop"));
-    assert!(!active(&r, "phone"));
+    // The new device stays attached, as it was before the move, and no sound
+    // goes to it or comes from it.
+    assert!(!late_success::routed(&r));
 
     // Told that it was being prepared and that it failed, never that it
     // was switching or done.
