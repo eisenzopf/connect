@@ -135,6 +135,10 @@ async fn nobody_notices(busy: Busy, old_listens: bool) {
                 }
             }
         }
+        eprintln!(
+            "CONTRACT-OBSERVATION {busy:?} held for {HELD:?}: the ready word took {:?}",
+            asked.elapsed()
+        );
         held.await.unwrap();
         wait_terminal(&mut controller, &command).await
     })
