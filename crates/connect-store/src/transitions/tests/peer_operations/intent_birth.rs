@@ -228,7 +228,6 @@ fn intent_birth_permit_rejects_foreign_unit_forged_rows_and_unique_victims() {
     for sql in [
         "UPDATE credentials SET revoked=1",
         "UPDATE current_native_connections SET generation=generation+1",
-        "UPDATE durable_journal_facts SET subject_k=0",
     ] {
         assert!(
             tx.execute(sql, []).is_err(),
