@@ -44,6 +44,29 @@ class ReleaseSymbols(unittest.TestCase):
             # In the same parent, and still a function.
             "0000a1 t _RNvCs1_15connect_durable15statement_probe|connect_durable::statement_probe\n"), [])
 
+    def test_a_linker_stub_is_judged_as_the_name_it_jumps_to(self):
+        def both(raw, name):
+            return f"0000a1 t {raw}|{name}\n0000a2 t __{raw}_veneer|__{raw}_veneer\n"
+
+        raw = ("_RINvXs6_NtCs45Z1P9LkCCv_10serde_json5errorNtB6_5ErrorNtNtCsac82B7E315A_10serde_core2de5Error6customBE_"
+               "ECscorzv9MPwPo_16connect_protocol")
+        name = "<serde_json::error::Error as serde_core::de::Error>::custom::<serde_json::error::Error>"
+        self.assertEqual(f"__{raw}_veneer", "___RINvXs6_NtCs45Z1P9LkCCv_10serde_json5errorNtB6_5ErrorNtNtCsac82B7E315A_10"
+                         "serde_core2de5Error6customBE_ECscorzv9MPwPo_16connect_protocol_veneer")
+        self.assertEqual(judge(both(raw, name)), [])
+        for raw, name in (
+            ("_RNvNtCs1_15connect_durable15statement_probe5start", "connect_durable::statement_probe::start"),
+            # Only the readable form of the name inside tells this one.
+            ("_RINvNtCs4_4core3ptr4dropNtNtCs1_15connect_durableB4_E",
+             "core::ptr::drop::<connect_durable::statement_probe::Gate>"),
+        ):
+            self.assertEqual(judge(both(raw, name)), sorted([raw, f"__{raw}_veneer"]))
+        # The name inside is not in the program, or is not readable either.
+        raw = "_RNvNtCs1_15connect_durable8movement5start"
+        for lines in (f"0000a2 t __{raw}_veneer|__{raw}_veneer\n", both(raw, raw)):
+            with self.assertRaisesRegex(ValueError, "cannot read the name"):
+                judge(lines)
+
     def test_another_librarys_module_is_not_ours(self):
         self.assertEqual(judge(
             "0000a1 t _ZN5tokio15statement_probe3run17h0E|tokio::statement_probe::run\n"
