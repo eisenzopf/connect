@@ -185,6 +185,30 @@ struct Direction {
     retained: crate::back_reference::BackRef<Connection>,
     successor: Successor,
     expires: chrono::DateTime<chrono::Utc>,
+    /// The same person's sound to the device that replaces `to`. It is staged
+    /// with that move and says nothing before the switch.
+    next: arc_swap::ArcSwapOption<Direction>,
+}
+
+/// The epoch of sound that somebody sent under one direction.
+///
+/// When the person at the other end moves once more, this direction ends with
+/// their old device. A packet that came in just before still waits for the
+/// mixer then. Its sender kept every right of their own and goes on sending to
+/// the new device, so the packet stays valid while both hold. It grants no
+/// listener anything: each one is decided anew when the packet is mixed.
+struct Sent(Arc<Direction>);
+
+impl PacketEpoch for Sent {
+    fn current(&self) -> bool {
+        self.0.current()
+            || self
+                .0
+                .next
+                .load()
+                .as_ref()
+                .is_some_and(|next| self.0.sender_current() && next.current())
+    }
 }
 
 #[derive(Clone)]
@@ -225,6 +249,18 @@ impl Direction {
     /// It was selected once and is not any more. It never comes back.
     fn ended(&self) -> bool {
         matches!(self.granted.get(), Some(edge) if !edge.current())
+    }
+
+    /// What is left of `authorized` when the device at the other end is gone:
+    /// the sender's own sign-in, role and presence.
+    fn sender_current(&self) -> bool {
+        chrono::Utc::now() < self.expires
+            && self.private.is_none()
+            && self
+                .source_role
+                .as_ref()
+                .is_none_or(|g| g.publication_direction_current())
+            && self.retained_current()
     }
 
     fn authorized(&self) -> bool {
@@ -436,6 +472,7 @@ impl Program {
                 .map(|other| {
                     Arc::new(Lease {
                         program: self.clone(),
+                        sends: false,
                         epoch: other.epoch.clone(),
                     }) as Arc<dyn MediaAuthorityLease + Sync>
                 })
@@ -640,6 +677,7 @@ impl Program {
         }
         Ok(Arc::new(Lease {
             program: self.clone(),
+            sends: publishing && binding.negotiated.requested.medium == Medium::Audio,
             epoch,
         }))
     }
@@ -647,6 +685,8 @@ impl Program {
 
 struct Lease {
     program: Arc<Program>,
+    /// This lease admits sound from the device that owns the programme.
+    sends: bool,
     epoch: Arc<Direction>,
 }
 
@@ -658,6 +698,9 @@ impl MediaAuthorityLease for Lease {
         Some(self.epoch.expires)
     }
     fn packet_epoch(&self) -> Option<Arc<dyn PacketEpoch>> {
+        if self.sends {
+            return Some(Arc::new(Sent(self.epoch.clone())));
+        }
         Some(self.epoch.clone())
     }
 }
@@ -937,6 +980,28 @@ impl Routes {
         slots.prepared = Some(program);
         Ok(())
     }
+    /// The person who owns these routes stays while the one they talk to moves
+    /// from `replaced`. Their sound already on the way follows the switch. An
+    /// attempt that never switches stays unpublished and changes nothing.
+    fn keep_sending(&self, replaced: &str, next: &Arc<Direction>) {
+        let Ok(slots) = self.0.snapshot() else {
+            return;
+        };
+        let sent = slots
+            .active
+            .as_ref()
+            .and_then(|program| program.send.get())
+            .and_then(|send| send.for_port(Medium::Audio).ok());
+        if let Some(sent) = sent.filter(|sent| {
+            sent.private.is_none()
+                && next.private.is_none()
+                && sent.from == next.from
+                && sent.track == next.track
+                && sent.to.as_str() == replaced
+        }) {
+            sent.next.store(Some(next.clone()));
+        }
+    }
     fn withdraw(&self, program: &Arc<Program>) {
         if let Ok(mut slots) = self.0.lock() {
             if slots
@@ -1067,6 +1132,28 @@ impl Routes {
 
 #[cfg(feature = "test-support")]
 impl Routes {
+    /// The epoch of sound that the owner of these routes sends right now,
+    /// admitted as its next packet would be.
+    fn sound_on_the_way(&self) -> Option<Arc<dyn PacketEpoch>> {
+        let slots = self.0.snapshot().ok()?;
+        let program = slots.active.as_ref()?;
+        let port = program
+            .outgoing
+            .iter()
+            .find(|port| port.binding.negotiated.requested.medium == Medium::Audio)?;
+        let scope = MediaScope {
+            connection: program.owner.connection.connection(),
+            conversation: program.owner.member.conversation(),
+            session: program.owner.presence.session(),
+            principal: &program.principal,
+            purpose: MediaPurpose::Publish,
+        };
+        program
+            .admit(&scope, port.transport, &port.binding)
+            .ok()?
+            .packet_epoch()
+    }
+
     pub(super) fn private_directions(&self, target: &str, peer: &str) -> Option<(bool, bool)> {
         let slots = self.0.snapshot().ok()?;
         let route = slots.visible()?;

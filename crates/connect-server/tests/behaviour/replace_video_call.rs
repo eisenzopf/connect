@@ -1041,6 +1041,30 @@ async fn no_packet_is_refused_while_a_move_is_being_sealed() {
     room.close().await;
 }
 
+/// The person who stays speaks on through every move. What they said just
+/// before a second move still waits for the mixer at the switch. It was sent
+/// under the first move, which the second one ends, and it is heard all the
+/// same: every right of its sender is unchanged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sound_sent_just_before_a_second_move_stays_valid() {
+    let both = [(0, 1), (1, 0)];
+    let mut room = Room::open(2, &both, &both).await;
+    let faults = room.host.server().service.switch_faults_for_test().unwrap();
+    room.move_to("video-next", 1, Asks::Signed).await;
+    assert_eq!(faults.sound_sent_before_the_switch_is_valid(), None);
+    room.move_to("video-last", 1, Asks::Http).await;
+    assert_eq!(faults.sound_sent_before_the_switch_is_valid(), Some(true));
+    room.check("after the second move").await;
+    // It is valid for as long as its sender may speak, and no longer.
+    room.host.revoke(&room.people[1].credential).await;
+    let until = Instant::now() + Duration::from_secs(5);
+    while faults.sound_sent_before_the_switch_is_valid() == Some(true) && Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(faults.sound_sent_before_the_switch_is_valid(), Some(false));
+    room.close().await;
+}
+
 /// Two people, as before this rule.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_video_call_of_two_moves_as_before() {

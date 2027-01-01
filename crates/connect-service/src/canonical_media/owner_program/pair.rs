@@ -211,6 +211,7 @@ impl Pair {
                         .expires_at
                         .ok_or_else(denied)?
                         .min(entry.principal.expires_at.ok_or_else(denied)?),
+                    next: Default::default(),
                 });
                 if !epoch.selected() || !epoch.authorized() {
                     return Err(denied());
@@ -506,6 +507,7 @@ impl Pair {
                     retained: Arc::downgrade(retained).into(),
                     successor: successor.clone(),
                     expires,
+                    next: Default::default(),
                 });
                 if !epoch.selected() || !epoch.authorized() {
                     return Err(denied());
@@ -591,7 +593,7 @@ impl Pair {
             routes.prepare(program.clone())?;
             pair.programs.push((routes.clone(), program));
         }
-        let [(_, target), (_, remote)] = pair.programs.as_slice() else {
+        let [(_, target), (kept, remote)] = pair.programs.as_slice() else {
             return Err(denied());
         };
         if !observer && !unheard {
@@ -604,6 +606,14 @@ impl Pair {
             .send
             .set(target.epoch.clone())
             .map_err(|_| denied())?;
+        #[cfg(feature = "test-support")]
+        if let Some(runtime) = root.runtime.upgrade() {
+            (runtime.media.switch_faults).waits_for_the_mixer(kept.sound_on_the_way());
+        }
+        kept.keep_sending(
+            root.source.origin.runtime_connection_id(),
+            &target.epoch.audio,
+        );
         Ok(pair)
     }
 
