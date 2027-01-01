@@ -76,12 +76,9 @@ impl Proposal {
         };
         let manager = match &r.action {
             Action::Invite { .. } => !self.initial,
-            Action::Role { .. }
-            | Action::Cancel { .. }
-            | Action::Upgrade { .. }
-            | Action::Renegotiate { .. } => true,
+            Action::Role { .. } | Action::Cancel { .. } | Action::Renegotiate { .. } => true,
             Action::Leave { participant_id } => participant_id != &self.issuer.participant,
-            Action::End { .. } => self.manager_end,
+            Action::End { .. } | Action::Upgrade { .. } => self.not_present,
             _ => false,
         };
         let record = OperationRecord {

@@ -144,25 +144,35 @@ impl MembershipRequest {
                 })
             }
             MembershipAction::Parameters { codec } => {
-                let command = Command::new(original, actor, Verb::Parameters);
+                let mut command = Command::new(original, actor, Verb::Parameters);
+                // A present member adds media for everybody. The service has
+                // already asked for that member's own acceptance of it.
+                let present = roster
+                    .actor(actor)
+                    .is_some_and(|id| roster.state_of(id) == Some(PresenceState::Accepted));
+                command.requires_manager = *codec || !present;
                 if let Some(revision) = roster.begin(command, expected, false)? {
                     return Ok(Answer::Replay { revision });
                 }
                 let by = roster.actor(actor).cloned().ok_or(Refusal::Forbidden)?;
-                if !roster.is_manager(actor) {
-                    return Err(Refusal::Forbidden);
-                }
                 use connect_orchestration::typed::connection_selection::{
-                    step, Event, GuardValues, State,
+                    step, Event, GuardValues, SessionEngagement, State,
                 };
                 use connect_orchestration::Effect;
+                // Before media starts, in grace and for a codec only a manager.
+                let authority = roster.is_manager(actor)
+                    || (!command.requires_manager
+                        && roster.chart_engagement() == SessionEngagement::Active);
+                if !authority {
+                    return Err(Refusal::Forbidden);
+                }
                 let event = if *codec {
                     Event::SessionUpdateRenegotiate
                 } else {
                     Event::SessionUpdateUpgrade
                 };
                 let inputs = GuardValues {
-                    fact_current_authority: roster.is_manager(actor),
+                    fact_current_authority: authority,
                     event_revision: expected,
                     fact_revision: Some(roster.revision()),
                     fact_compatible: roster.phase == Phase::Accepted,
