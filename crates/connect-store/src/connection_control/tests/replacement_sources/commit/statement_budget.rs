@@ -394,8 +394,15 @@ fn a_running_replacement_drops_only_what_its_own_rows_can_change() {
 /// What is known about one operation holds while only others change.
 #[test]
 fn a_change_to_one_operation_keeps_what_is_known_of_the_others() {
-    let m = fixture(true);
-    let store = &m.f.store;
+    let f = Fixture::new();
+    let store = &f.store;
+    let owner = store.revalidate(&f.keys[0]).unwrap().identity_id;
+    for operation in ["operation-a", "operation-b"] {
+        let c = f.controlled_conversation_writer(0);
+        let c = store.connection_with_authority(&c).unwrap();
+        c.execute("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,state,intent_json,created_at,updated_at) VALUES('record-of-'||?1,'tnt_default',?2,?1,'d','session.handoff','accepted','{}',?3,?3)",params![operation, owner, crate::now()]).unwrap();
+        c.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state) VALUES('effect-of-'||?1,'record-of-'||?1,'fixture',?1,'none','prepared')",[operation]).unwrap();
+    }
     let ids = |sql: &str| {
         let c = store.connection().unwrap();
         c.query_row(sql, [], |row| {
@@ -403,8 +410,8 @@ fn a_change_to_one_operation_keeps_what_is_known_of_the_others() {
         })
         .unwrap()
     };
-    let a = ids("SELECT record_id,operation_id FROM operations o JOIN native_replacements n ON n.operation_record_id=o.record_id");
-    let b = ids("SELECT record_id,operation_id FROM operations WHERE command_type='connection.offer' ORDER BY record_id LIMIT 1");
+    let a = ids("SELECT record_id,operation_id FROM operations WHERE operation_id='operation-a'");
+    let b = ids("SELECT record_id,operation_id FROM operations WHERE operation_id='operation-b'");
     let scopes = every_row(store);
     let loads = std::cell::Cell::new(0);
     let read = |sql: &str, [record, operation]: &[String; 2]| {
@@ -450,8 +457,8 @@ fn a_change_to_one_operation_keeps_what_is_known_of_the_others() {
     let replace = touch.replace("UPDATE", "UPDATE OR REPLACE");
     assert_eq!(after(effects, &format!("{replace}=?1 AND ?3!=''")), [1, 1]);
     // What else the query reads still counts for everyone.
-    let joined = "SELECT /*rows of operation ?1*/ count(state)+(SELECT max(revision) FROM connections)+length(?2)*0 FROM operation_effects WHERE operation_record_id=?1";
-    let routes = "UPDATE connections SET revision=revision+1 WHERE ?1||?2||?3||?4!=''";
+    let joined = "SELECT /*rows of operation ?1*/ count(state)+(SELECT max(revision) FROM conversations)+length(?2)*0 FROM operation_effects WHERE operation_record_id=?1";
+    let routes = "UPDATE conversations SET revision=revision+1 WHERE ?1||?2||?3||?4!=''";
     assert_eq!(after(joined, routes), [1, 1]);
 
     // An event can name its operation in three ways.

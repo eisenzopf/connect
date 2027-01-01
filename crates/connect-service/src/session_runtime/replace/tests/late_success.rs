@@ -80,3 +80,6 @@ async fn a_late_success_after_cancel_changes_nothing() {
     assert!(settled(&r, "late") == before);
     r.stop.cancel();
 }
+
+#[path = "one_attempt.rs"]
+mod one_attempt;
