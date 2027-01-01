@@ -186,6 +186,11 @@ Saved notices beside a change of members
   one, and reads all of them at each start. An ended call needs the list: it says who may still read
   the call, and a removed person loses that right through it. Load ended calls only when somebody asks
   for them. Measured with a development build: 10,600 conversations with one call each, 63 seconds.
+- A call that was answered and whose two devices vanish before any sound was heard gets no deadline, as
+  long as both people are still in it. Somebody has to leave or end it. A deadline needs a rule in the
+  contract first.
+- A call that nobody had answered when its caller was removed stays open if an earlier version saved
+  that removal. A manager can cancel it.
 - A new call that was refused before it was saved keeps its name and an empty place in memory until the
   server stops, so that the same call can be made again. It uses up none of the allowed calls, but the
   number of such names has no limit of its own. Forget them after a while, or with their conversation.

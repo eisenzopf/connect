@@ -336,6 +336,16 @@ impl SessionMembership {
         self.live
     }
 
+    /// Nobody is in the Session, and nobody who is still invited could come:
+    /// an invitation of somebody who was removed can't be answered.
+    pub fn deserted(&self) -> bool {
+        !self.presence.values().any(|p| match p.state {
+            PresenceState::Accepted => true,
+            PresenceState::Invited => self.reply_source(p).is_ok(),
+            _ => false,
+        })
+    }
+
     /// The participant that attached `connection` through this owner.
     pub fn owner_of(&self, connection: &ConnectionId) -> Option<&ParticipantId> {
         self.connections.get(connection)

@@ -146,7 +146,7 @@ impl Withdrawal {
             epoch: self.epoch,
             sessions: vec![SessionId::new(&self.session).map_err(|_| Refusal::InvalidRequest)?],
         };
-        let decision = runtime.revoke_membership(slot, tick(clock), &revoked)?;
+        let decision = runtime.replay_withdrawal(slot, tick(clock), &revoked, self.terminal)?;
         let intent = decision.intent.ok_or(Refusal::Conflict)?;
         if self.fact(directory, session_k, fact.occurred_ms, &intent)? != *fact {
             return Err(Refusal::Conflict);

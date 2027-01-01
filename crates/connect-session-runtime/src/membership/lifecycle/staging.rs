@@ -676,10 +676,17 @@ impl Owner {
         Ok(effects)
     }
 
+    pub(crate) fn forget_quiet_grace(&mut self) {
+        if !self.live.started {
+            self.live.grace = None;
+        }
+    }
+
     pub(crate) fn revoke(
         &mut self,
         session: &mut Session,
         revocation: &Revocation,
+        may_end: bool,
     ) -> Result<Decision, Refusal> {
         if self.reload {
             return Err(Refusal::Unavailable);
@@ -691,7 +698,11 @@ impl Owner {
         }
         let id = &revocation.participant;
         let fresh = revocation.epoch > self.live.closed_epoch(id);
-        let decision = self.live.revoke(session, revocation)?;
+        let decision = if may_end {
+            self.live.revoke(session, revocation)?
+        } else {
+            self.live.revoke_current(session, revocation, false)?
+        };
         if fresh {
             if let Some(proposal) = self.pending.as_mut() {
                 // A delayed closure of a prior epoch must survive publication
