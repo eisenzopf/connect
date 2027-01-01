@@ -9,6 +9,8 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 /// Where the next tone's deliveries meet the test.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToneStop {
+    /// Hold no lock, but let no tone read its recipients yet.
+    Reading,
     /// Hold this source lock once both deliveries are about to prepare.
     /// `None` is the flow's signal lock.
     Preparing(Option<DtmfSourceLockForTest>),
@@ -142,6 +144,12 @@ impl ToneGate {
             ready.recv().unwrap();
         });
     }
+    pub(super) async fn reading(&self) {
+        if self.stop == ToneStop::Reading {
+            self.met.add_permits(1);
+            self.open.cancelled().await;
+        }
+    }
     pub(super) async fn preparing(&self, observed: &NativeDtmfObservation) {
         if let ToneStop::Preparing(lock) = self.stop {
             self.both.wait().await;
@@ -155,7 +163,7 @@ impl ToneGate {
     }
     pub(super) async fn prepared(&self, observed: &NativeDtmfObservation) {
         match self.stop {
-            ToneStop::Preparing(_) | ToneStop::GatewaySettling => {}
+            ToneStop::Reading | ToneStop::Preparing(_) | ToneStop::GatewaySettling => {}
             ToneStop::Writing(lock) => {
                 self.both.wait().await;
                 self.hold(observed, lock);
