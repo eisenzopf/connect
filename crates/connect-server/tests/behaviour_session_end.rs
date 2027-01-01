@@ -63,6 +63,8 @@ fn end(cid: &str, sid: &str, id: &str, expected: u64) -> Request {
     }
 }
 
+#[path = "behaviour/session_end/codec_restart.rs"]
+mod codec_restart;
 #[path = "behaviour/session_end/journal.rs"]
 mod journal;
 use journal::{only_end, position, resume, snapshot};
