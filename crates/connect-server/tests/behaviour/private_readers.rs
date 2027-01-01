@@ -448,3 +448,83 @@ async fn events_opened_while_a_call_starts_are_never_refused() {
     assert!(refused.is_empty(), "{refused:?}");
     drop(call);
 }
+
+/// A person of a call opens the conversation's events and reads it again
+/// and again while the role of somebody else of the conversation is
+/// changed. Each change retires what the server knows of the members until
+/// it has loaded them anew. No opening and no read is refused meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_changed_member_refuses_no_opening_and_no_read() {
+    const CHANGES: u64 = 40;
+    let (mut call, scene) = Scene::new().await;
+    let readers = readers(&call).await;
+    let stop = Arc::new(AtomicBool::new(false));
+    let work: Vec<_> = readers
+        .into_iter()
+        .enumerate()
+        .map(|(which, client)| {
+            let (cid, stop) = (call.cid.clone(), stop.clone());
+            tokio::spawn(async move {
+                let mut events = Subscribed {
+                    client,
+                    cid,
+                    cursor: None,
+                };
+                let (mut asked, mut refused) = (0_usize, Vec::new());
+                while !stop.load(Ordering::Acquire) {
+                    let answer = if which % 2 == 0 {
+                        events.cursor = None;
+                        events.ask().await.0
+                    } else {
+                        read(&mut events.client, &events.cid).await
+                    };
+                    asked += 1;
+                    refused.extend(answer.err());
+                }
+                (asked, refused)
+            })
+        })
+        .collect();
+    let mut admin = CanonicalClient::open(call.observer.clone()).await.unwrap();
+    let limit = serde_json::from_value(json!({"limit":100})).unwrap();
+    let mut revision = admin
+        .conversation_snapshot(&call.cid, limit)
+        .await
+        .unwrap()
+        .revision;
+    for change in 0..CHANGES {
+        let role = ["observer", "consultant"][change as usize % 2];
+        let update = json!({"type":"conversation.participant.update",
+            "payload":{"participant_id":scene.desk.target,"role":role}});
+        let changed = call
+            .old
+            .participant_change(
+                &call.cid,
+                &format!("role-{change}"),
+                Some(revision),
+                serde_json::from_value(update).unwrap(),
+            )
+            .await
+            .unwrap();
+        let connect_client::membership::MembershipOutcome::Participant { revision: now, .. } =
+            changed
+        else {
+            panic!("membership outcome")
+        };
+        revision = now;
+    }
+    stop.store(true, Ordering::Release);
+    let (mut asked, mut refused) = (0, Vec::new());
+    for one in work {
+        let (more, met) = one.await.unwrap();
+        asked += more;
+        refused.extend(met);
+    }
+    eprintln!(
+        "asked {asked} times beside {CHANGES} changes, {} refused",
+        refused.len()
+    );
+    assert!(asked > 40, "only {asked} openings and reads were asked");
+    assert!(refused.is_empty(), "{refused:?}");
+    scene.close(call).await;
+}

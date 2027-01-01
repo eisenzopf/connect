@@ -504,9 +504,15 @@ impl Host {
             return ReadState::Unready;
         };
         let dir = &seen.directory;
-        if !seen.provision.current() || dir.propagation_failed.load(MemoryOrder::Acquire) {
+        let failed = dir.propagation_failed.load(MemoryOrder::Acquire);
+        if failed || !seen.provision.current() {
             // A holder that came meanwhile may be replacing what was seen.
-            return if room.tally().held() {
+            // Before that, the watcher of a generation that a provisioning
+            // change retired loads the next one and holds nothing here yet.
+            // It takes the cell to install it, or to give up, so a caller
+            // that waits for the cell's notice hears of either end.
+            let renewing = !failed && seen.provision.watched();
+            return if renewing || room.tally().held() {
                 ReadState::Changing
             } else {
                 ReadState::Unready
