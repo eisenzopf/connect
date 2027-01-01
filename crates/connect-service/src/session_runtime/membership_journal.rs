@@ -27,6 +27,9 @@ pub(crate) mod counted;
 pub(crate) mod delivery;
 #[path = "membership_journal/end_attempt.rs"]
 mod end_attempt;
+#[path = "membership_journal/switch_turn.rs"]
+mod switch_turn;
+pub(crate) use switch_turn::{Following, Silences, SwitchTurn};
 #[path = "membership_journal/host.rs"]
 pub(crate) mod host;
 #[path = "membership_journal/projection.rs"]
@@ -45,6 +48,8 @@ pub(crate) use catalog::Catalog;
 mod close_journal;
 #[path = "membership_journal/grants.rs"]
 mod grants;
+#[path = "membership_journal/observed.rs"]
+mod observed;
 #[path = "membership_journal/withdrawal.rs"]
 mod withdrawal;
 use connect_session_runtime::membership::{
@@ -281,8 +286,25 @@ pub(crate) struct Admission {
     pub initial: bool,
     pub pending: Option<PendingInvitation>,
     pub original_request: Option<Request>,
+    /// The switch whose record this end or leave waits for.
+    pub follows: Option<Following>,
+    /// Whose sound this end or leave stops before it waits for a record.
+    pub silences: Option<Silences>,
+    /// Given up before this command waits for another change of its Session.
+    pub intervals: Option<connect_store::RuntimeSessionIntervals>,
     pub gateway_digest: Option<String>,
     pub record_retention: Option<connect_protocol::record_retention::Policy>,
+}
+
+impl Admission {
+    /// The change that holds the Session's turn may need the very intervals
+    /// of this command to be recorded. Waiting with them would hold that
+    /// record back until this command runs out.
+    fn give_way(&self) {
+        if let Some(intervals) = &self.intervals {
+            intervals.give_up();
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -557,8 +579,8 @@ impl Writer {
 
     pub(crate) fn execute_with_task(
         &self,
-        admission: Admission,
-        request: Request,
+        mut admission: Admission,
+        mut request: Request,
         mut task: Option<Box<connect_store::RuntimeTaskSession>>,
         routed_shutdown: bool,
         current: impl Fn() -> bool + Send + Sync + 'static,
@@ -583,9 +605,16 @@ impl Writer {
                             .clock
                             .checked_add(std::time::Duration::from_millis(deadline))
                             .ok_or(Refusal::Unavailable)?;
-                        let turn = tokio::time::timeout_at(expires, turn.lock_owned())
-                            .await
-                            .map_err(|_| Refusal::Unavailable)?;
+                        let turn = match turn.clone().try_lock_owned() {
+                            Ok(turn) => turn,
+                            Err(_) => {
+                                admission.give_way();
+                                let turn = self.turn_for(&mut admission, &request, turn, &current);
+                                tokio::time::timeout_at(expires, turn)
+                                    .await
+                                    .map_err(|_| Refusal::Unavailable)??
+                            }
+                        };
                         // The previous decision wakes a lifecycle writer before it
                         // releases this turn. Let that writer finish under the same
                         // absolute cutoff. A withdrawal invalidates the waiter even
@@ -629,6 +658,18 @@ impl Writer {
                         (None, permit)
                     }
                 };
+            if let Some(revision) = admission
+                .follows
+                .as_ref()
+                .and_then(|switch| switch.revision(request.expected_revision))
+            {
+                // The caller named the revision before the switch. The journal
+                // keeps those words beside the revision this applies to.
+                admission
+                    .original_request
+                    .get_or_insert_with(|| request.clone());
+                request.expected_revision = Some(revision);
+            }
             if admission.closing.is_none()
                 && self
                     .host

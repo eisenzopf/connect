@@ -51,12 +51,11 @@ impl ConsultationMediaOrigin {
     }
 }
 impl SipAudienceOrigin {
-    /// A line of the running Session is never one of the private pair.
-    pub(super) fn cut_peer(&self) -> Option<crate::SipCutPeer> {
+    pub(super) fn cut_peer(&self) -> crate::SipCutPeer {
         match self {
-            Self::Initial(origin) => Some(crate::SipCutPeer::Initial(origin.clone())),
-            Self::Established(origin) => Some(crate::SipCutPeer::Established(origin.clone())),
-            Self::Installed(_) => None,
+            Self::Initial(origin) => crate::SipCutPeer::Initial(origin.clone()),
+            Self::Established(origin) => crate::SipCutPeer::Established(origin.clone()),
+            Self::Installed(origin) => crate::SipCutPeer::Installed(origin.clone()),
         }
     }
 }

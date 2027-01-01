@@ -4,6 +4,8 @@ use super::*;
 use connect_client::canonical::CanonicalHttpClient;
 use connect_protocol::connection_control::OfferIntent;
 
+#[path = "telephone_beside_a_listener.rs"]
+mod beside_a_listener;
 #[path = "telephone_consult_moved_phone.rs"]
 mod consult_moved_phone;
 #[path = "telephone_left_device.rs"]
@@ -30,6 +32,34 @@ fn failed(step: &str) -> impl Fn(connect_client::ClientError) -> String + '_ {
 
 fn shown(update: &OperationUpdated) -> String {
     serde_json::to_value(update).unwrap().to_string()
+}
+
+/// A person's role in the call from now on, set by somebody who may.
+async fn give_role(
+    reader: &CanonicalClientConfig,
+    cid: &str,
+    person: &str,
+    operation: &str,
+    role: &str,
+) {
+    use connect_client::session_control::{Action, Request};
+    let mut client = CanonicalClient::open(reader.clone()).await.unwrap();
+    let revision = session_revision(&mut client, cid).await;
+    client
+        .session_command(Request {
+            operation_id: operation.into(),
+            conversation_id: cid.into(),
+            session_id: SESSION.into(),
+            by_participant: None,
+            expected_revision: Some(revision),
+            action: Action::Role {
+                participant_id: person.into(),
+                role: role.into(),
+            },
+        })
+        .await
+        .unwrap();
+    let _ = client.shutdown().await;
 }
 
 /// A person who accepted the call but has no media of their own yet.
@@ -200,19 +230,29 @@ async fn tone(host: &Host, call: &mut Call, id: &str) -> Result<(), String> {
     }
 }
 
-/// The remote party asks for a consultation with the third person while `held`
-/// waits, and that person connects for it. Returns the asker's client and the
-/// stream of the private connection.
+/// Who asks for a private consultation, and from which connection.
+struct Asker<'a> {
+    cid: &'a str,
+    identity: &'a str,
+    participant: &'a str,
+    from: &'a str,
+    reader: &'a CanonicalClientConfig,
+}
+
+/// `asker` asks for a consultation with the third person while `held` waits,
+/// and that person connects for it. Returns the asker's client and the stream
+/// of the private connection.
 async fn consulted_connects(
     host: &Host,
-    (cid, asker, reader): (&str, &str, &CanonicalClientConfig),
+    asker: Asker<'_>,
     person: &mut Consulted,
     held: &str,
     id: &str,
 ) -> Result<(CanonicalHttpClient, u16), String> {
+    let (cid, reader) = (asker.cid, asker.reader);
     let store = host.server().store.clone();
     let key = host.issue(
-        &host.peer.identity_id,
+        asker.identity,
         &[
             "session.consult",
             "session.consult.return",
@@ -227,11 +267,11 @@ async fn consulted_connects(
         operation_id: id.into(),
         conversation_id: cid.to_owned(),
         session_id: SESSION.into(),
-        connection_id: Some(REMOTE.into()),
+        connection_id: Some(asker.from.into()),
         expected_revision: topology_revision(reader, cid).await,
         intent: TransitionIntent::Consult {
             retained_connid: held.into(),
-            private_participants: vec![asker.to_owned(), person.participant.clone()],
+            private_participants: vec![asker.participant.to_owned(), person.participant.clone()],
             hold_treatment: HoldTreatment::Silence,
         },
     };
@@ -310,11 +350,13 @@ async fn consult(
     held: &str,
     id: &str,
 ) -> Result<(CanonicalHttpClient, u16), String> {
-    let asking = (
-        call.cid.as_str(),
-        call.remote_participant.as_str(),
-        &call.remote_config,
-    );
+    let asking = Asker {
+        cid: &call.cid,
+        identity: &host.peer.identity_id,
+        participant: &call.remote_participant,
+        from: REMOTE,
+        reader: &call.remote_config,
+    };
     let (mut http, handle) = consulted_connects(host, asking, person, held, id).await?;
     // The consultation opens once both people have been heard.
     let until = Instant::now() + Duration::from_secs(20);

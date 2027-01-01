@@ -425,7 +425,8 @@ fn validate_with_expiry(
                 (
                     "native",
                     crate::peer_authority::SipSnapshot::InitialSip { .. }
-                    | crate::peer_authority::SipSnapshot::EstablishedSip { .. },
+                    | crate::peer_authority::SipSnapshot::EstablishedSip { .. }
+                    | crate::peer_authority::SipSnapshot::InstalledSip { .. },
                 ) if original.connection_id() == primary => (),
                 _ => return Err(Error::forbidden()),
             }

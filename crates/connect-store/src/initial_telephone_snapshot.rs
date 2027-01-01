@@ -39,6 +39,7 @@ pub enum InitialTelephonePacketPhase {
 }
 impl SnapshotFacts for Facts {
     fn watch(&self, watch: &mut crate::media_authorization::Watch) {
+        self.read.phone().watch(watch);
         if let Read::Pair(pair) = &self.read {
             pair.native().watch(watch);
         }

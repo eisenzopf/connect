@@ -1,7 +1,8 @@
-//! A person whose call moved to a telephone, as the one who waits during a
-//! private consultation, or as somebody else on the call. The Store has no row for such a line. It asks the
-//! live Session for the line itself, each time, and proves the account behind
-//! it, its endpoint and its member afresh. Nothing about it is kept here.
+//! A person whose call moved to a telephone, as the one who asks for a private
+//! consultation, the one who waits during it, or somebody else on the call. The
+//! Store has no row for such a line. It asks the live Session for the line
+//! itself, each time, and proves the account behind it, its endpoint and its
+//! member afresh. Nothing about it is kept here.
 use super::*;
 use crate::InstalledTelephoneOrigin;
 use std::sync::Arc;
@@ -24,8 +25,8 @@ impl WaitingTelephone {
 }
 
 /// `None` unless this request is a consultation and `id` is the connection it
-/// asks to wait. A telephone that was moved to is never one of the two people
-/// who talk in private, and no other command finds it here.
+/// asks to wait, or the one it comes from. Nobody but the line's own person
+/// can ask from it. No other command finds it here.
 pub(crate) fn find(
     c: &Connection,
     store: &Store,
@@ -33,22 +34,31 @@ pub(crate) fn find(
     request: &TransitionRequest,
     id: &str,
 ) -> Result<Option<WaitingTelephone>> {
+    let asks = request.connection_id.as_deref() == Some(id);
     if !matches!(request.intent, TransitionIntent::Consult { .. })
-        || request.intent.retained() != id
+        || !asks && request.intent.retained() != id
     {
         return Ok(None);
     }
-    live(
+    let found = live(
         store,
         &authority::tenant(c, actor)?,
         actor,
         &request.conversation_id,
         &request.session_id,
         id,
-    )
+    )?;
+    if asks
+        && found
+            .as_ref()
+            .is_some_and(|line| line.facts().identity_id != actor.identity_id)
+    {
+        return Err(Error::forbidden());
+    }
+    Ok(found)
 }
 
-/// The caller has established that `id` is the connection that waits.
+/// The caller has established that `id` is the connection that waits or asks.
 pub(crate) fn live(
     store: &Store,
     tenant: &str,
@@ -68,7 +78,7 @@ pub(crate) fn live(
     if f.connection_id != id || f.session_id != session || f.conversation_id != conversation {
         return Err(Error::forbidden());
     }
-    line.waits_for(store, tenant, &actor.identity_id)?;
+    line.consults_for(store, tenant, &actor.identity_id)?;
     Ok(Some(WaitingTelephone(line)))
 }
 

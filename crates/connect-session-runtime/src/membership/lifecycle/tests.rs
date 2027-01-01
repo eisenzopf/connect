@@ -944,6 +944,92 @@ fn pending_and_grace_refuse_roster_updates_without_mutating_the_target() {
     assert_eq!(m.grace_timer(), Some(&grace));
 }
 
+/// A call that everybody left ends by its deadline, also if nobody was ever
+/// heard in it. One that is only waiting for its first sound does not.
+#[test]
+fn the_last_member_to_go_starts_the_deadline_of_a_call_without_sound() {
+    for removed in [false, true] {
+        let (mut m, mut s, _) = opened("alice", &["bob"]);
+        applied(m.accept(&mut s, &orig("yes"), &a("bob"), Some(0)));
+        let mut go = |m: &mut SessionMembership, s: &mut Session, who: &str| {
+            if removed {
+                m.revoke(s, &revocation(who, 1)).unwrap();
+            } else {
+                let revision = m.revision();
+                applied(m.leave(s, &orig(who), &a(who), Some(revision), &p(who)));
+            }
+        };
+        go(&mut m, &mut s, "bob");
+        assert!(m.grace_timer().is_none(), "alice can still connect");
+        go(&mut m, &mut s, "alice");
+        let timer = m.grace_timer().expect("nobody is left").clone();
+        m.grace_expiry(&mut s, &timer, false).unwrap_err();
+        s.at(timer.at);
+        m.grace_expiry(&mut s, &timer, false).unwrap();
+    }
+}
+
+/// Before an answer nobody can leave, the caller cancels instead. If the
+/// caller is removed from the conversation, the call is over at once.
+#[test]
+fn a_call_that_nobody_can_answer_any_more_ends_at_once() {
+    let (mut m, mut s, _) = opened("alice", &["bob", "carol"]);
+    let refused = m.leave(&mut s, &orig("go"), &a("alice"), Some(0), &p("alice"));
+    assert_eq!(refused, Err(Refusal::WrongState));
+    m.revoke(&mut s, &revocation("bob", 1)).unwrap();
+    assert_eq!(m.phase(), Phase::Invited);
+    // Nobody can answer the invitation of somebody who was removed.
+    let last = m.revoke(&mut s, &revocation("alice", 1)).unwrap();
+    assert_eq!(m.phase(), Phase::Ended(EndKind::Cancelled));
+    let told = last.intent.unwrap();
+    assert!(told.audience.contains(&a("carol").identity));
+    let Fact::ParticipantRemoved { ending, .. } = told.fact else {
+        panic!("{:?}", told.fact)
+    };
+    assert_eq!(ending.unwrap().kind, EndKind::Cancelled);
+}
+
+/// The same after an answer: who is still rung by somebody who was removed
+/// does not hold the call that everybody else left.
+#[test]
+fn an_invitation_that_cannot_be_answered_does_not_hold_a_call() {
+    let (mut m, mut s, _) = opened("alice", &["bob", "carol"]);
+    applied(m.accept(&mut s, &orig("in"), &a("bob"), Some(0)));
+    m.revoke(&mut s, &revocation("alice", 1)).unwrap();
+    assert!(m.grace_timer().is_none());
+    let revision = m.revision();
+    applied(m.leave(&mut s, &orig("out"), &a("bob"), Some(revision), &p("bob")));
+    assert!(m.grace_timer().is_some());
+}
+
+/// Somebody who is still being rung can answer after the others left. The
+/// deadline starts when they are gone too.
+#[test]
+fn somebody_who_is_still_rung_keeps_the_call_that_the_others_left() {
+    for answers in [true, false] {
+        let (mut m, mut s, _) = opened("alice", &["bob", "carol"]);
+        applied(m.accept(&mut s, &orig("bob-in"), &a("bob"), Some(0)));
+        applied(m.leave(&mut s, &orig("bob-out"), &a("bob"), Some(1), &p("bob")));
+        applied(m.leave(
+            &mut s,
+            &orig("alice-out"),
+            &a("alice"),
+            Some(2),
+            &p("alice"),
+        ));
+        assert!(m.grace_timer().is_none());
+        if answers {
+            applied(m.accept(&mut s, &orig("in"), &a("carol"), Some(3)));
+            assert!(m.grace_timer().is_none());
+            applied(m.leave(&mut s, &orig("out"), &a("carol"), Some(4), &p("carol")));
+            assert!(m.grace_timer().is_some());
+        } else {
+            applied(m.reject(&mut s, &orig("no"), &a("carol"), Some(3), "no"));
+            assert!(matches!(m.phase(), Phase::Ended(_)));
+        }
+    }
+}
+
 #[test]
 fn last_public_loss_restores_negotiation_before_start_and_resumes_active_only_after_start() {
     let (mut m, mut s, _) = opened("alice", &["bob"]);

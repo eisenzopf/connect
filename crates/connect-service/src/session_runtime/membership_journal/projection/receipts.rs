@@ -76,12 +76,9 @@ impl Proposal {
         };
         let manager = match &r.action {
             Action::Invite { .. } => !self.initial,
-            Action::Role { .. }
-            | Action::Cancel { .. }
-            | Action::Upgrade { .. }
-            | Action::Renegotiate { .. } => true,
+            Action::Role { .. } | Action::Cancel { .. } | Action::Renegotiate { .. } => true,
             Action::Leave { participant_id } => participant_id != &self.issuer.participant,
-            Action::End { .. } => self.manager_end,
+            Action::End { .. } | Action::Upgrade { .. } => self.not_present,
             _ => false,
         };
         let record = OperationRecord {
@@ -91,7 +88,7 @@ impl Proposal {
             conversation_id: Some(r.conversation_id.clone()),
             session_id: Some(r.session_id.clone()),
             connection_id: None,
-            expected_revision: r.expected_revision,
+            expected_revision: self.asked_revision,
             subscription_record_id: None,
             state: OperationState::Completed,
             // A local command completes in its first durable outcome.
@@ -121,6 +118,9 @@ impl Proposal {
             manager,
             seq,
             record,
+            followed: r
+                .expected_revision
+                .filter(|applied| Some(*applied) != self.asked_revision),
         })
     }
 }

@@ -48,6 +48,68 @@ async fn a_private_members_unchanged_renewal_waits_for_media_in_use() {
     disjoint_private_consultations(true, Renewal::UnchangedMediaHeld).await;
 }
 
+/// Somebody's login is renewed during a call, and the new one may no longer
+/// reach one of the others. From then on neither of these two hears the other.
+/// Everybody else keeps their sound in both directions.
+#[cfg(feature = "test-support")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_renewal_with_fewer_recipients_ends_the_sound_with_the_dropped_person_only() {
+    let (f, mut peers, cid) = public_call().await;
+    const RENEWS: usize = 2;
+    const DROPPED: usize = 3;
+    for (index, name) in [(221, "renews-with-fewer"), (222, "dropped-by-renewal")] {
+        let peer = enroll(&f, &mut peers[PA].client, &cid, name, index, true).await;
+        peers.push(peer);
+    }
+    for (hearer, heard) in [
+        (RENEWS, vec![DROPPED, PA]),
+        (DROPPED, vec![RENEWS]),
+        (RA, vec![RENEWS]),
+    ] {
+        let wanted = heard
+            .iter()
+            .map(|who| json!({"from_participant":peers[*who].participant,"kinds":["audio"]}))
+            .collect::<Vec<_>>();
+        let id = peers[hearer].id.clone();
+        stream_control(
+            &mut peers[hearer].client,
+            &cid,
+            &id,
+            &format!("hears-{id}"),
+            stream_revision(&f, &id),
+            "stream.subscribe",
+            json!({ "subscriptions": wanted }),
+        )
+        .await;
+    }
+    probe(&mut peers, RENEWS, &[RA, DROPPED], "renewing-before").await;
+    probe(&mut peers, DROPPED, &[RENEWS], "dropped-before").await;
+    probe(&mut peers, PA, &[RA, RENEWS], "kept-before").await;
+
+    let config = peers[RENEWS].config.clone().unwrap();
+    let store = &f.server.store;
+    let actor = store.authenticate(&config.credential).unwrap();
+    let mut scope = actor.scope.clone();
+    assert!(actor.permits_recipient(&peers[DROPPED].identity));
+    scope.recipients = vec![peers[RA].identity.clone(), peers[PA].identity.clone()];
+    let until = chrono::Utc::now().timestamp() + 600;
+    let next = store.issue(&actor.identity_id, scope, until).unwrap();
+    dtmf::bind_fixture_successor(&f, &config, &next.id, "renewed-with-fewer");
+    let (_, old, _) = binding(&f, &peers[RENEWS].id).await;
+    assert_eq!(old, actor.credential_id);
+    peers[RENEWS]
+        .client
+        .refresh_credential(next.token.clone())
+        .await
+        .expect("a login with fewer recipients renews the connection");
+    let (_, current, epoch) = binding(&f, &peers[RENEWS].id).await;
+    assert_eq!((current, epoch), (next.id, 1));
+
+    probe(&mut peers, RENEWS, &[RA], "renewing-after").await;
+    probe(&mut peers, DROPPED, &[], "dropped-after").await;
+    probe(&mut peers, PA, &[RA, RENEWS], "kept-after").await;
+}
+
 pub(super) async fn renewal_ends_busy_while_the_store_stays_held(
     f: &Fixture,
     peers: &mut [Peer],

@@ -117,6 +117,112 @@ async fn recovered(
     (frame.original().clone(), status)
 }
 
+/// The phone's own account loses a right and gets it back while the call stays.
+async fn source_rights(
+    f: &Fixture,
+    peer: &PeerSip,
+    peers: &mut [Peer],
+    cid: &str,
+    phone: &Value,
+    http: &mut CanonicalHttpClient,
+    receive_recovered_frame: &Value,
+) -> Value {
+    let db = rusqlite::Connection::open_with_flags(
+        &f.config.database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let before = count(&db);
+    let source_key = phone
+        .get("endpoint_credential_id")
+        .unwrap_or(&phone["route_credential_id"])
+        .as_str()
+        .unwrap();
+    let (source_identity, source_operations) = credential(f, source_key);
+    let narrowed = without(&source_operations, "dtmf.send");
+    set_credential_operations(f, &source_identity, source_key, narrowed).await;
+    let (refused, refused_address) = send_info(peer).await;
+    let source_denied_ack = peer.info_response(&refused).await;
+    quiet(peers).await;
+    assert_eq!(
+        count(&db),
+        before,
+        "withdrawn SIP source send right still admitted an input"
+    );
+    set_credential_operations(f, &source_identity, source_key, source_operations.clone()).await;
+    peer.socket
+        .send_to(refused.as_bytes(), refused_address)
+        .await
+        .unwrap();
+    peer.info_response(&refused).await;
+    quiet(peers).await;
+    assert_eq!(
+        count(&db),
+        before,
+        "old refused source input replayed after restoring permission"
+    );
+    let (source_recovered_frame, source_recovered) = recovered(f, peer, peers, http, cid).await;
+    assert_ne!(
+        source_recovered_frame["operation_id"],
+        receive_recovered_frame["operation_id"]
+    );
+    assert_eq!(count(&db), before + 1);
+
+    let info_before = peer.info.lock().unwrap().len();
+    set_credential_operations(
+        f,
+        &source_identity,
+        source_key,
+        without(&source_operations, "dtmf.receive"),
+    )
+    .await;
+    let receive_scope = CommandScope {
+        conversation_id: Some(cid.into()),
+        session_id: Some("native-session".into()),
+        connection_id: Some(peers[1].id.clone()),
+        operation_id: Some("private-phone-receive-denied".into()),
+        ..Default::default()
+    };
+    let phone_receive_denied = super::super::tone(
+        &mut peers[1].client,
+        receive_scope.clone(),
+        "9",
+        100,
+        "info",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        phone_receive_denied.state,
+        rvoip_uctp::v2::payloads::OperationState::Failed
+    );
+    assert_eq!(
+        phone_receive_denied.problem.as_ref().unwrap()["code"],
+        "not-recipient"
+    );
+    quiet(peers).await;
+    let receive_denied_info = peer.info.lock().unwrap().len() - info_before;
+    assert_eq!(receive_denied_info, 0);
+    assert_eq!(db.query_row(signal_evidence!("SELECT count(*) FROM sent_targets d JOIN signals o ON o.record_id=d.operation_record_id WHERE o.operation_id='private-phone-receive-denied'"),[],|r|r.get::<_,u64>(0)).unwrap(),0);
+    set_credential_operations(f, &source_identity, source_key, source_operations).await;
+    let phone_receive_replay =
+        super::super::tone(&mut peers[1].client, receive_scope, "9", 100, "info")
+            .await
+            .unwrap();
+    assert_eq!(
+        phone_receive_replay.state,
+        rvoip_uctp::v2::payloads::OperationState::Failed
+    );
+    assert_eq!(phone_receive_replay.problem, phone_receive_denied.problem);
+    quiet(peers).await;
+    assert_eq!(
+        peer.info.lock().unwrap().len(),
+        info_before,
+        "failed private phone-receive operation was resubmitted after permission restore"
+    );
+    json!({"ack":source_denied_ack,"recovered_frame":source_recovered_frame,"recovered":source_recovered,"receive_denied":phone_receive_denied,"receive_replay":phone_receive_replay,"receive_denied_info_added":receive_denied_info})
+}
+
 pub(in super::super) async fn exercise(
     f: &Fixture,
     peer: &PeerSip,
@@ -234,93 +340,15 @@ pub(in super::super) async fn exercise(
     let (receive_recovered_frame, receive_recovered) = recovered(f, peer, peers, http, cid).await;
     assert_eq!(count(&db), before + 1);
 
-    let source_key = phone
-        .get("endpoint_credential_id")
-        .unwrap_or(&phone["route_credential_id"])
-        .as_str()
-        .unwrap();
-    let (source_identity, source_operations) = credential(f, source_key);
-    let narrowed = without(&source_operations, "dtmf.send");
-    set_credential_operations(f, &source_identity, source_key, narrowed).await;
-    let (refused, refused_address) = send_info(peer).await;
-    let source_denied_ack = peer.info_response(&refused).await;
-    quiet(peers).await;
-    assert_eq!(
-        count(&db),
-        before + 1,
-        "withdrawn SIP source send right still admitted an input"
-    );
-    set_credential_operations(f, &source_identity, source_key, source_operations.clone()).await;
-    peer.socket
-        .send_to(refused.as_bytes(), refused_address)
-        .await
-        .unwrap();
-    peer.info_response(&refused).await;
-    quiet(peers).await;
-    assert_eq!(
-        count(&db),
-        before + 1,
-        "old refused source input replayed after restoring permission"
-    );
-    let (source_recovered_frame, source_recovered) = recovered(f, peer, peers, http, cid).await;
-    assert_ne!(
-        source_recovered_frame["operation_id"],
-        receive_recovered_frame["operation_id"]
-    );
-    assert_eq!(count(&db), before + 2);
-
-    let info_before = peer.info.lock().unwrap().len();
-    set_credential_operations(
-        f,
-        &source_identity,
-        source_key,
-        without(&source_operations, "dtmf.receive"),
-    )
-    .await;
-    let receive_scope = CommandScope {
-        conversation_id: Some(cid.into()),
-        session_id: Some("native-session".into()),
-        connection_id: Some(peers[1].id.clone()),
-        operation_id: Some("private-phone-receive-denied".into()),
-        ..Default::default()
+    // A right that returns to the account of a moved phone ends its line, so
+    // nothing can be taken from it and given back during a call.
+    let moved = phone["source_kind"] == "installed-sip";
+    let source = if moved {
+        Value::Null
+    } else {
+        source_rights(f, peer, peers, cid, phone, http, &receive_recovered_frame).await
     };
-    let phone_receive_denied = super::super::tone(
-        &mut peers[1].client,
-        receive_scope.clone(),
-        "9",
-        100,
-        "info",
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        phone_receive_denied.state,
-        rvoip_uctp::v2::payloads::OperationState::Failed
-    );
-    assert_eq!(
-        phone_receive_denied.problem.as_ref().unwrap()["code"],
-        "not-recipient"
-    );
-    quiet(peers).await;
-    let receive_denied_info = peer.info.lock().unwrap().len() - info_before;
-    assert_eq!(receive_denied_info, 0);
-    assert_eq!(db.query_row(signal_evidence!("SELECT count(*) FROM sent_targets d JOIN signals o ON o.record_id=d.operation_record_id WHERE o.operation_id='private-phone-receive-denied'"),[],|r|r.get::<_,u64>(0)).unwrap(),0);
-    set_credential_operations(f, &source_identity, source_key, source_operations).await;
-    let phone_receive_replay =
-        super::super::tone(&mut peers[1].client, receive_scope, "9", 100, "info")
-            .await
-            .unwrap();
-    assert_eq!(
-        phone_receive_replay.state,
-        rvoip_uctp::v2::payloads::OperationState::Failed
-    );
-    assert_eq!(phone_receive_replay.problem, phone_receive_denied.problem);
-    quiet(peers).await;
-    assert_eq!(
-        peer.info.lock().unwrap().len(),
-        info_before,
-        "failed private phone-receive operation was resubmitted after permission restore"
-    );
+    let info_before = peer.info.lock().unwrap().len();
 
     set_credential_operations(
         f,
@@ -359,5 +387,5 @@ pub(in super::super) async fn exercise(
         "withdrawn native send right still sent INFO"
     );
     set_credential_operations(f, &native_identity, &key, native_operations).await;
-    json!({"sources_after_denial":after_denial,"sources_after_duplicate":after_duplicate,"receive_denied_ack":receive_denied_ack,"receive_recovered_frame":receive_recovered_frame,"receive_recovered":receive_recovered,"source_denied_ack":source_denied_ack,"source_recovered_frame":source_recovered_frame,"source_recovered":source_recovered,"source_rows_before":before,"source_rows_after":count(&db),"refused_source_rows_added":0,"refused_native_info_added":0,"native_send_refusal":"forbidden","phone_receive_denied":phone_receive_denied,"phone_receive_replay":phone_receive_replay,"phone_receive_denied_info_added":receive_denied_info,"media_counts_with_receive_denied":media_counts,"media_marked_with_receive_denied":media_marked})
+    json!({"sources_after_denial":after_denial,"sources_after_duplicate":after_duplicate,"receive_denied_ack":receive_denied_ack,"receive_recovered_frame":receive_recovered_frame,"receive_recovered":receive_recovered,"source_denied_ack":source["ack"],"source_recovered_frame":source["recovered_frame"],"source_recovered":source["recovered"],"source_rows_before":before,"source_rows_after":count(&db),"refused_source_rows_added":0,"refused_native_info_added":0,"native_send_refusal":"forbidden","phone_receive_denied":source["receive_denied"],"phone_receive_replay":source["receive_replay"],"phone_receive_denied_info_added":source["receive_denied_info_added"],"media_counts_with_receive_denied":media_counts,"media_marked_with_receive_denied":media_marked})
 }

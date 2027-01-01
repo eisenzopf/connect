@@ -387,7 +387,7 @@ impl Writer {
     ) -> Result<Option<Snapshot>, Refusal> {
         let sid = &view.id;
         let mut deferred = None;
-        let snapshot = self.runtime.read_membership_with_session(slot, |m, s| {
+        let mut snapshot = self.runtime.read_membership_with_session(slot, |m, s| {
             if m.phase() != RosterPhase::Accepted {
                 return Ok(None);
             }
@@ -427,7 +427,7 @@ impl Writer {
             let mut state = Snapshot {
                 held: BTreeSet::new(),
                 members,
-                actor: actor.ok_or(Refusal::WrongScope)?,
+                actor: actor.unwrap_or_default(),
                 accepted,
                 timer: m.grace_timer().cloned(),
                 flows: Vec::new(),
@@ -513,6 +513,10 @@ impl Writer {
             state.generation = live.generation;
             Ok(Some(state))
         })??;
+        // The directory knows only who is in the conversation now.
+        if let Some(snapshot) = snapshot.as_mut().filter(|s| s.actor == 0) {
+            snapshot.actor = self.views.witness(sid)?;
+        }
         if let Some(needed) = deferred {
             // Register, release the queue, then reread. Publication can
             // race either side of registration without losing a wake.

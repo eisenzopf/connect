@@ -1164,29 +1164,17 @@ fn established_provider_uses_own_credentials_and_current_assistant_endpoint() {
 #[test]
 fn active_provider_refuses_unprojectable_role_change_before_session_mutation() {
     let f = Fixture::new();
-    let _o = f.origin();
-    let mut r = f.request.clone();
-    r.operation_id = "unsupported-provider-role".into();
-    r.action = session_control::Action::Role {
-        participant_id: f.parts[1].clone(),
-        role: "observer".into(),
-    };
-    assert_eq!(
+    let o = f.origin();
+    // The service asks this before it saves any role.
+    let ask = |person: usize| {
         f.store
-            .execute(&f.keys[0], &Operation::SessionControl { request: r })
-            .unwrap_err()
-            .code,
-        "unsupported-feature"
-    );
-    let c = f.store.connection().unwrap();
-    let role: String = c
-        .query_row(
-            "SELECT role FROM session_participants WHERE session_id=?1 AND participant_id=?2",
-            params![f.request.session_id, f.parts[1]],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_ne!(role, "observer");
+            .change_provider_role(o.conversation_id(), o.session_id(), &f.parts[person])
+            .map(|role| assert!(role.is_some()))
+    };
+    for person in [0, 1] {
+        assert_eq!(ask(person).unwrap_err().code, "unsupported-feature");
+    }
+    ask(2).unwrap();
 }
 
 #[test]

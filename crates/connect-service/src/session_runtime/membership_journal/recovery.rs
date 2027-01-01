@@ -178,6 +178,7 @@ impl Writer {
         let ids = self.journal.ids().clone();
         let installation = self.journal.installation_id();
         let unresolved = self.end_unresolved(directory.tenant_k, session_k);
+        let catalog = self.catalog.clone();
         self.journal
             .read(move |reader| {
                 // A single reader job gives every bounded page the same cut in
@@ -194,7 +195,11 @@ impl Writer {
                         let mut membership_through = 0;
                         let mut ends = end_attempt::Fold::default();
                         let mut joining = Vec::new();
-                        let mut observations = delivery::Replay::default();
+                        let mut observations = catalog.observed.replay((
+                            directory.tenant_k,
+                            directory.conversation_k,
+                            session_k,
+                        ));
                         loop {
                             let page = reader
                                 .session_subject(
@@ -333,6 +338,12 @@ impl Writer {
                                 {
                                     return Err(Refusal::WrongScope);
                                 }
+                                if after != 0 {
+                                    let slot = scratch
+                                        .resolve(&recovered_key)
+                                        .map_err(|_| Refusal::Unavailable)?;
+                                    scratch.replay_past_quiet_grace(slot, tick(turn.clock))?;
+                                }
                                 // Historical scope is confined to this private
                                 // decision. All future admissions authenticate anew.
                                 let codec = match body.codec {
@@ -345,6 +356,9 @@ impl Writer {
                                     codec: codec.map(Arc::new),
                                     closing: None,
                                     original_request: body.original_request.clone(),
+                                    follows: None,
+                                    silences: None,
+                                    intervals: None,
                                     gateway_digest: body.gateway_digest.clone(),
                                     record_retention: body.record_retention.clone(),
                                     actor: Actor {

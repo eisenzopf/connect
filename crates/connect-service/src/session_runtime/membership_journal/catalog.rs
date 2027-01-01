@@ -20,6 +20,7 @@ pub(crate) struct Catalog {
     pub(crate) codecs: CodecSnapshot,
     pub(super) mains: projection::Mains,
     pub(crate) decisions: crate::session_runtime::replace::decisions::Snapshot,
+    pub(super) observed: observed::Observed,
     subjects: HashMap<SessionKey, Address>,
     numeric: HashMap<(i64, i64), SessionKey>,
 }
@@ -186,6 +187,7 @@ impl Catalog {
                     return Err(Storage::Invalid("Session sequence gap"));
                 }
                 next = entry.seq;
+                catalog.observed.note(&entry);
                 connect_store::Store::observe_consultation(&mut joining, &entry, ids, installation)
                     .map_err(|_| Storage::Invalid("crossed consultation group"))?;
                 if std::mem::take(&mut task_receipt)
@@ -519,6 +521,7 @@ impl Catalog {
                 }
                 catalog.ends.complete()?;
                 closes.scanned(next);
+                catalog.observed.scanned(next);
                 catalog.has_closes = closes.requires_history();
                 if pending.is_some() {
                     return Err(Storage::Invalid("truncated codec aggregate"));
@@ -744,6 +747,21 @@ impl Writer {
             })
             .map(|(key, a)| (key.session.clone(), a.session_k))
             .collect())
+    }
+
+    /// A call that was refused before it was saved. It keeps its name for a
+    /// repeat, but it has no roster and nobody is in it. Whatever is done for
+    /// every call of a conversation passes it over.
+    pub(super) fn never_saved(&self, key: &SessionKey) -> Result<bool, Refusal> {
+        if self.views.session(key.session.as_str()).is_some() {
+            return Ok(false);
+        }
+        let Ok(slot) = self.runtime.resolve(key) else {
+            return Ok(false);
+        };
+        self.runtime.read_membership(slot, |roster| {
+            roster.phase() == connect_session_runtime::membership::Phase::Reserved
+        })
     }
 
     pub(super) fn lookup_address(

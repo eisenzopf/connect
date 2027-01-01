@@ -140,12 +140,8 @@ def main():
                 ('refresh', 'dtmf-refresh'), ('moved-output', 'moved-sip-dtmf'),
                 ('moved-received', 'moved-received-dtmf')]:
             validate(name, 'validate-gate6-' + script + '.py', observation(name))
-        # The record of a private talk names a phone that the call moved to
-        # installed-sip. The checker of a talk that such a phone asks for still
-        # knows it under its earlier name.
         for kind in ['initial-sip', 'installed-sip']:
-            primary = kind if kind == 'initial-sip' else 'established-sip'
-            validate('private-primary-' + primary, 'validate-gate6-private-sip-primary.py', observation('private-primary-' + primary), '--source-kind', primary)
+            validate('private-primary-' + kind, 'validate-gate6-private-sip-primary.py', observation('private-primary-' + kind), '--source-kind', kind)
             validate('retained-' + kind, 'validate-gate6-retained-sip.py', observation('retained-' + kind), '--source-kind', kind)
             label = 'received-private-initial' if kind == 'initial-sip' else 'received-private-established'
             validate(label, 'validate-gate6-received-dtmf-private.py', observation(label), '--source-kind', kind)
