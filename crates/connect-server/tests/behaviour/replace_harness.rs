@@ -1768,8 +1768,8 @@ async fn wait_phase(
         &command.operation_id,
         phase,
     );
-    tokio::time::timeout_at(until, async {
-        let mut previous: Option<OperationUpdated> = None;
+    let mut previous: Option<OperationUpdated> = None;
+    let reached = tokio::time::timeout_at(until, async {
         loop {
             let current = match phase {
                 Phase::Preparation => controller.preparation_status(command).await,
@@ -1816,8 +1816,16 @@ async fn wait_phase(
             previous = Some(current);
         }
     })
-    .await
-    .unwrap_or_else(|_| panic!("replacement {} exceeded its deadline", command.operation_id))
+    .await;
+    if let Ok(current) = reached {
+        return current;
+    }
+    // Tell a move that hangs from a wake that never came.
+    let now = tokio::time::timeout(Duration::from_secs(5), controller.status(command)).await;
+    panic!(
+        "replacement {} exceeded its deadline: last {previous:?}, now {now:?}",
+        command.operation_id
+    )
 }
 
 /// Wait until the original operation leaves accepted and is preparing.

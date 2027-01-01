@@ -223,6 +223,17 @@ impl PreparedControl {
         Ok(read)
     }
 
+    /// The same read for a command that switches on a camera which has no
+    /// route yet. Only a sealed read may install one.
+    pub fn camera_update_read(
+        &self,
+        store: &Store,
+        proof: &PeerAuthorityGuard,
+    ) -> Result<NativeMediaRead> {
+        let read = self.local_update_read(store, proof)?;
+        store.seal_session_selection(self.origin(), None, read)
+    }
+
     pub fn require_gate(
         &self,
         observed: &connect_protocol::native_gates::GateObservation,
