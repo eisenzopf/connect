@@ -4,6 +4,7 @@ use connect_client::{
     canonical::CanonicalHttpClient,
     session_control::{Action, Request},
 };
+use connect_protocol::transitions::{OperationAction, OperationState};
 #[path = "canonical_pcmu_marker.rs"]
 mod pcmu_marker;
 pub(super) use pcmu_marker::{tone_decoded, tone_packet};
@@ -11,14 +12,14 @@ pub(super) use pcmu_marker::{tone_decoded, tone_packet};
 #[path = "canonical_webtransport_media/identities.rs"]
 mod identities;
 pub(super) use identities::*;
-#[path = "canonical_webtransport_media/quiet_streams.rs"]
-mod quiet_streams;
-#[path = "canonical_webtransport_media/ring.rs"]
-mod ring;
 #[path = "canonical_webtransport_media/browser_moves.rs"]
 mod browser_moves;
 #[path = "media_operation_completion.rs"]
 pub(super) mod operation_completion;
+#[path = "canonical_webtransport_media/quiet_streams.rs"]
+mod quiet_streams;
+#[path = "canonical_webtransport_media/ring.rs"]
+mod ring;
 fn scopes(frame: &mut Value, cid: &str, operation: &str, connection: &str) {
     frame["cid"] = json!(cid);
     frame["sid"] = json!("http3-media-session");
@@ -241,6 +242,62 @@ async fn decoded(
     let (_, result) = tokio::join!(send, receive);
     result.expect("actual authorized decoded WT duplex must reach the other Participant");
 }
+/// The original command as its owner reads it from the server.
+async fn original_offer(
+    f: &Fixture,
+    credential: &str,
+    operation: &str,
+) -> connect_protocol::transitions::OperationRecord {
+    let owner = f.server.store.authenticate(credential).unwrap();
+    let until = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let action = OperationAction::Get {
+            operation_id: operation.into(),
+        };
+        let service = &f.server.service;
+        match service
+            .replace_operation_for_test(&owner.credential_id, action)
+            .await
+        {
+            // A change of the Session is being published. Asking again is what
+            // the answer asks for; every other refusal is final.
+            Err(busy) if busy.code == "authority-busy" && tokio::time::Instant::now() < until => {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            read => return read.unwrap().expect("the original offer is known"),
+        }
+    }
+}
+/// Durable state once both people are gone. The Session says who is connected;
+/// the last write of a departure may follow a moment later, so the state has to
+/// stay the same for a while.
+async fn departed(f: &Fixture, cid: &str) -> connect_store::Snapshot {
+    use connect_protocol::events::SnapshotItem;
+    let owner = f.server.store.authenticate(&f.client.credential).unwrap();
+    let durable = || connect_store::Store::inspect_snapshot(&f.config.database).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let page =
+                f.server
+                    .store
+                    .conversation_snapshot(&owner.credential_id, cid, Default::default());
+            let gone = page.is_ok_and(|page| {
+                assert!(!page.has_more);
+                !page
+                    .items
+                    .iter()
+                    .any(|item| matches!(item, SnapshotItem::Connection(c) if c.state == "ready"))
+            });
+            let before = durable();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            if gone && durable() == before {
+                return before;
+            }
+        }
+    })
+    .await
+    .expect("both original connections must be gone before the status reads")
+}
 async fn duplex(algorithm: &str) {
     Box::pin(duplex_mode(algorithm, None)).await;
 }
@@ -319,34 +376,30 @@ async fn duplex_mode(algorithm: &str, server_end: Option<bool>) {
         .store
         .session_started_template(&cid, "http3-media-session")
         .unwrap();
-    assert_eq!(started.active_connections.len(), 2);
-    assert!(started
-        .active_connections
+    // Each person's own device, through the browser transport and no other.
+    let mut active = started.active_connections.clone();
+    active.sort_by(|a, b| a.connid.cmp(&b.connid));
+    let active: Vec<_> = active
         .iter()
-        .all(|c| c.transport == "webtransport"));
-    let db = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
-    let mut statement=db.prepare("SELECT e.transport,o.state,e.device_id FROM connections n JOIN endpoints e ON e.id=n.endpoint_id JOIN operations o ON o.connection_id=n.id WHERE o.command_type='connection.offer' ORDER BY e.device_id").unwrap();
-    let rows = statement
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        })
-        .unwrap()
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    assert_eq!(rows.len(), 2);
-    assert!(rows
-        .iter()
-        .all(|r| r.0 == "webtransport" && r.1 == "completed"));
-    drop(statement);
-    drop(db);
+        .map(|c| (&*c.connid, &*c.participant_id, &*c.transport))
+        .collect();
+    assert_eq!(
+        active,
+        [
+            ("http3-media-connection-0", &*initiator, "webtransport"),
+            ("http3-media-connection-1", &*recipient, "webtransport"),
+        ]
+    );
+    let mut originals = Vec::new();
+    for (index, credential) in [&f.client.credential, &peer.credential].iter().enumerate() {
+        let operation = format!("http3-media-offer-{index}");
+        let record = original_offer(&f, credential, &operation).await;
+        assert_eq!(record.command_type, "connection.offer");
+        assert_eq!(record.state, OperationState::Completed);
+        let connection = format!("http3-media-connection-{index}");
+        assert_eq!(record.connection_id.as_deref(), Some(&*connection));
+        originals.push(record);
+    }
     if let Some(graceful) = server_end {
         let service = f.server.service.clone();
         if graceful {
@@ -392,26 +445,11 @@ async fn duplex_mode(algorithm: &str, server_end: Option<bool>) {
     .unwrap();
     // New physical readers recover original durable media status; reading a
     // completed offer must not allocate a replacement route or relabel it.
-    // Adapter retirement precedes the tracked Store worker's final commit.
-    // Wait for authoritative cleanup, including the retired lifetime, before
-    // comparing durable state across read-only status recovery.
-    tokio::time::timeout(Duration::from_secs(5),async{loop{
-        let c=rusqlite::Connection::open_with_flags(&f.config.database,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-        let retired:u64=c.query_row("SELECT count(*) FROM connections n JOIN native_connection_lifetimes life ON life.connection_id=n.id WHERE n.session_id='http3-media-session' AND n.state='retired' AND n.observed_runtime_id IS NULL AND life.retired=1",[],|r|r.get(0)).unwrap();
-        if retired==2{return;}tokio::time::sleep(Duration::from_millis(20)).await;
-    }}).await.expect("both original media lifetimes must commit retirement before status reads");
-    let before = connect_store::Store::inspect_snapshot(&f.config.database).unwrap();
-    let expected_record: String = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap()
-    .query_row(
-        "SELECT record_id FROM operations WHERE owner_id=?1 AND operation_id='http3-media-offer-0'",
-        [&f.client.identity_id],
-        |r| r.get(0),
-    )
-    .unwrap();
+    // Wait until nobody in the conversation is shown with a connection and the
+    // writes of the two departures are over, before comparing durable state
+    // across read-only status recovery.
+    let before = departed(&f, &cid).await;
+    let expected_record = &originals[0].record_id;
     let mut fresh = Http3Peer::open(&f).await;
     let mut request = envelope(
         "operation.get",
@@ -428,7 +466,10 @@ async fn duplex_mode(algorithm: &str, server_end: Option<bool>) {
         }
         assert_ne!(frame.kind(), "error", "{:?}", frame.original());
         if frame.kind() == "operation.updated" {
-            assert_eq!(frame.original()["payload"]["record_id"], expected_record);
+            assert_eq!(
+                frame.original()["payload"]["record_id"],
+                expected_record.as_str()
+            );
             assert_eq!(frame.original()["payload"]["state"], "completed");
             observed = true;
         }
@@ -450,7 +491,7 @@ async fn duplex_mode(algorithm: &str, server_end: Option<bool>) {
         .await
         .unwrap();
     let retained = serde_json::to_value(retained).unwrap();
-    assert_eq!(retained["record_id"], expected_record);
+    assert_eq!(retained["record_id"], expected_record.as_str());
     assert_eq!(retained["state"], "completed");
     assert_eq!(
         f.server
