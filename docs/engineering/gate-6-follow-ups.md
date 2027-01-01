@@ -226,8 +226,10 @@ Store unit tests ported off the old device-move set-up (28 December)
   that proof is released, and either say why a proof for another conversation holds this
   retirement or narrow the scope it takes.
 - "A fresh media read is refused after the conversation is closed" was asserted by a Store test
-  through a Store close, which the Store no longer performs. Name the current test of the
-  Conversation owner that proves it, or write one.
+  through a Store close, which the Store no longer performs. Today's proof is
+  `production_native_conversation_close_ends_its_live_session_and_sound_and_blocks_new_work`
+  (gate6_canonical_runtime): after the close no sound arrives in either direction, and a member on
+  a fresh connection cannot join the closed call.
 
 ## Before the release
 
