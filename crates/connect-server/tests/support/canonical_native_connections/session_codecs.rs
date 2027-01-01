@@ -457,13 +457,18 @@ async fn scenario(algorithm: &str, mode: &str) {
             &decision,
             serde_json::to_value(&observed).unwrap(),
         );
-        assert_eq!(clients[1].session_command(live).await.unwrap(), decision);
-        assert_eq!(clients[1].session_command(first).await.unwrap(), original);
+        let replays = [(live, decision), (first, original)];
+        for (request, answer) in &replays {
+            assert_eq!(
+                &clients[1].session_command(request.clone()).await.unwrap(),
+                answer
+            );
+        }
         assert_eq!(probe.dispatches(), 2);
         for client in clients {
             client.close();
         }
-        f.server.shutdown().await.unwrap();
+        starts_again(f, &cid, observed, &replays).await;
         return;
     }
     if mode == "recording-recovery" {
@@ -529,7 +534,7 @@ async fn scenario(algorithm: &str, mode: &str) {
         serde_json::to_value(&settled).unwrap(),
     );
     let counts: connect_protocol::session_codecs::ReconciliationOutcome =
-        serde_json::from_value(settled.result.unwrap()).unwrap();
+        serde_json::from_value(settled.result.clone().unwrap()).unwrap();
     assert_eq!(counts.counts.targets, 2);
     assert_eq!(counts.counts.updated, changed);
     assert_eq!(counts.counts.unchanged, 2 - changed);
@@ -537,7 +542,10 @@ async fn scenario(algorithm: &str, mode: &str) {
         counts.counts.refused + counts.counts.unknown + counts.counts.unavailable,
         0
     );
-    assert_eq!(clients[1].session_command(live).await.unwrap(), decision);
+    assert_eq!(
+        clients[1].session_command(live.clone()).await.unwrap(),
+        decision
+    );
     assert_eq!(
         clients[1].session_command(first.clone()).await.unwrap(),
         original
@@ -599,6 +607,55 @@ async fn scenario(algorithm: &str, mode: &str) {
     }
     for client in clients {
         client.close();
+    }
+    starts_again(f, &cid, settled, &[(live, decision), (first, original)]).await;
+}
+
+/// Stop, start, and read all of it again: the server must start with a codec
+/// change in its journal, and give the same answers as before.
+async fn starts_again(
+    mut f: Fixture,
+    cid: &str,
+    saved: rvoip_uctp::v2::payloads::OperationUpdated,
+    replays: &[(Request, Outcome)],
+) {
+    for _ in 0..2 {
+        f.server.shutdown().await.unwrap();
+        let mut config = f.config.clone();
+        config.bind = f.client.endpoint;
+        f.server = RunningCanonicalServer::start(config).await.unwrap();
+        let scope = Scope {
+            operations: vec!["session.update".into(), "operation.get".into()],
+            recipients: vec!["*".into()],
+        };
+        let until = chrono::Utc::now().timestamp() + 300;
+        let manager = f
+            .server
+            .store
+            .issue(&f.client.identity_id, scope, until)
+            .unwrap();
+        let mut config = canonical_http_config(&f);
+        config.credential = manager.token;
+        let mut manager = CanonicalHttpClient::open(config).await.unwrap();
+        let scope = CommandScope {
+            conversation_id: Some(cid.into()),
+            session_id: Some("native-session".into()),
+            ..Default::default()
+        };
+        let read = manager
+            .operation_get(saved.operation_id.as_str(), scope)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(read).unwrap(),
+            serde_json::to_value(&saved).unwrap()
+        );
+        for (request, answer) in replays {
+            assert_eq!(
+                &manager.session_command(request.clone()).await.unwrap(),
+                answer
+            );
+        }
     }
     f.server.shutdown().await.unwrap();
 }

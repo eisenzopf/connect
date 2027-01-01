@@ -243,15 +243,18 @@ def progress_tests(source):
 
 MOVED = 'crates/connect-server/tests/behaviour/telephone_after_move.rs'
 MOVED_BEFORE = '55f0eb7fd6143f906301a22cf2e99377d34a0dd01d95c66d136e9cb408ad746d'
-MOVED_AFTER = '21fdb09e1d06e29f10ad1dd5d7037df6243fff521ba1c748810d485f52dddf3e'
+MOVED_AFTER = 'd302aaaf9209fd2bcd17ee435f125755683931c6737f78ea783d0d5a242e6885'
 
 
 def moved_tests(source):
     # Compare all eleven T2 bodies byte for byte. The tone wait and the
-    # combined ignored consultation/return case outside them changed.
+    # combined ignored consultation/return case outside them changed. A later
+    # case, about who chose the person before the move, stands between them.
     require(sha(source) in {MOVED_BEFORE, MOVED_AFTER}, 'Review changed moved-phone tests')
     section = (source[source.index(b'/// The same tone'):source.index(b'/// The other person can also consult')]
                + source[source.index(b'/// Core has already moved'):])
+    later = section.index(b'/// The person who stays may have chosen')
+    section = section[:later] + section[section.index(b'/// Beside a phone that somebody moved to'):]
     require(sha(section) == 'c0e259123e0eb57c5de02c11fe831621e30b44f47af36be547f47c525874f4db',
             'Changed moved-phone test section')
     return section
@@ -297,7 +300,7 @@ def ledger(rows):
                 require(section.count(b'async fn ' + name.split('::')[-1].encode() + b'(') == 1,
                         'Changed moved-phone selector')
                 drift = dict(current_source_sha256=MOVED_AFTER, section_sha256=sha(section),
-                             change='f5ff103d7', qualification='Historical only')
+                             change='f5ff103d7, b1ca63afe, 1fe6d5b7', qualification='Historical only')
             if item['path'] == REVOCATION:
                 require((tx, program, run, item['sha256']) == ('TX-009', 'connect_service', 'L', REVOCATION_BEFORE)
                         and sha(source) == REVOCATION_AFTER, 'Review revocation binding')
