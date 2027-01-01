@@ -1295,7 +1295,8 @@ impl Store {
             return Err(Error::forbidden());
         }
         let projected = self.validate_native_stream_attempt(credential, proof, lease)?;
-        let c = self.try_connection()?;
+        // Like the reads around it: nothing of this tone is recorded yet.
+        let c = self.connection()?;
         self.native_signal_actor(&c, target)?.require("dtmf.send")?;
         let (view, scopes, expiry) = self.native_signal_facts_at(&c, target)?;
         if projected.connection.runtime_connection_id != view.runtime_connection_id

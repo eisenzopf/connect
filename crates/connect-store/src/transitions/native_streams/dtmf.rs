@@ -235,7 +235,9 @@ impl Store {
             return Err(Error::forbidden());
         }
         self.validate_native_dtmf_source_with_peer(&source, proof, lease)?;
-        let tx = self.try_connection()?;
+        // Nothing of this tone is recorded yet and its caller has a worker of
+        // its own. The append below waits for this same connection as well.
+        let tx = self.connection()?;
         if observation.received_at.timestamp() > crate::now()
             || observation.received_at.timestamp() >= lease.expires_at()
             || observation.received_at.timestamp() < lease.expires_at().saturating_sub(40)

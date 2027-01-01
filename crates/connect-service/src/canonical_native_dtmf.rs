@@ -186,8 +186,8 @@ impl NativeDtmfSink for Capture {
     }
 }
 impl Runtime {
-    // Core metadata has no release notification. A busy producer may refuse
-    // before dispatch, never recapture a potentially accepted observation.
+    // The source capture runs once. A second one could seal a later audience,
+    // so a busy producer refuses here instead of waiting (`wait::read`).
     fn dtmf_preflight<T>(
         &self,
         request: &AuthorizedEnvelope,
@@ -410,7 +410,9 @@ impl Runtime {
         let preparation_deadline =
             wait::expiry(signal_expires_at).min(Instant::now() + Duration::from_secs(2));
         let prepared = 'prepared: {
-            let capture = (|| {
+            let caller = a.invocation_cancellation();
+            let stops = [&self.stop, &caller];
+            let capture = async {
                 let listeners = self
                     .dtmf_listeners
                     .candidates(source.origin.session_id())
@@ -426,7 +428,7 @@ impl Runtime {
                     })
                     .map(|v| (v.id.clone(), v))
                     .collect::<BTreeMap<_, _>>();
-                let candidates = self.dtmf_preflight(&a, preparation_deadline, || {
+                let candidates = wait::read(stops, preparation_deadline, || {
                     let candidates = listeners
                         .values()
                         .map(|target| NativeDtmfRecipient {
@@ -440,8 +442,9 @@ impl Runtime {
                         candidates,
                         proof(&a)?,
                     )
-                })?;
-                let gateway_legs = self.dtmf_preflight(&a, preparation_deadline, || {
+                })
+                .await?;
+                let gateway_legs = wait::read(stops, preparation_deadline, || {
                     let mut legs = self
                         .media
                         .initial_dtmf_targets(&source.origin)
@@ -476,8 +479,9 @@ impl Runtime {
                         }
                     }
                     Ok(registrations)
-                })?;
-                let gateways = self.dtmf_preflight(&a, preparation_deadline, || {
+                })
+                .await?;
+                let gateways = wait::read(stops, preparation_deadline, || {
                     let candidates = gateway_legs
                         .iter()
                         .map(|(id, leg)| {
@@ -493,12 +497,14 @@ impl Runtime {
                         candidates,
                         proof(&a)?,
                     )
-                })?;
+                })
+                .await?;
                 if candidates.is_empty() && gateways.is_empty() {
                     return Err(Error::new("not-recipient", "No current signal recipient"));
                 }
-                Ok((listeners, candidates, gateway_legs, gateways))
-            })();
+                Ok::<_, Error>((listeners, candidates, gateway_legs, gateways))
+            }
+            .await;
             let (listeners, candidates, gateway_legs, gateways) = match capture {
                 Ok(v) => v,
                 Err(e) => {
