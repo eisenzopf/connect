@@ -4675,6 +4675,12 @@
       "path": "patches/rvoip/connect-carry-sound-to-a-moved-listener.patch",
       "sha256": "d9a6fa830b5bef3d6744c2de9423e5b2a5445eb951493e968e5eac506fff42a0",
       "source": "Keep sound that reached Core before a listener moved to another device and that no mixer tick had taken. It reaches the new device only if its private preparation already had the right to it, and only until the next change of its port, role or programme."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-bye-on-record-before-release.patch",
+      "sha256": "0857d24e7aea0a9f0ade0d1670c9cad563ced21ca1177272ab35058c7f235150",
+      "source": "A BYE of the far end is recorded as the proof that it is gone before the call's state machine lane is free again. Our own hang-up, which waits for that lane and may release the call first, no longer finishes without the proof. With one test."
     }
   ]
 }
