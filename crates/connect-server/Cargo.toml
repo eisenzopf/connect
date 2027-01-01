@@ -115,6 +115,11 @@ name = "connector_host"
 path = "../../examples/connector-host/src/main.rs"
 
 [[test]]
+name = "connector_without_secret"
+path = "tests/connector_without_secret.rs"
+required-features = ["test-support"]
+
+[[test]]
 name = "gate6_canonical_webtransport"
 path = "tests/gate6_canonical_webtransport.rs"
 required-features = ["test-support"]

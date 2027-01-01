@@ -189,17 +189,41 @@ impl Manifest {
     /// Resolution and secure storage are the host composition's responsibility.
     /// An explicitly mounted message account must bind its one required secret
     /// field to the selected protected host reference. Metadata grants no IO.
+    ///
+    /// A connector that declares no secret field at all has nothing to bind.
+    /// It is accepted only if the host calls it and it takes nothing in from
+    /// outside: its operations are sending and context export, and its
+    /// configuration names no secret reference. The account's reference is
+    /// then only the name of the account's custody slot.
     pub fn validate_account_reference(
         &self,
         values: &BTreeMap<String, String>,
         reference: &str,
     ) -> Result<(), ContractError> {
         self.validate_configuration(values)?;
+        if !self.configuration.iter().any(|f| f.secret) {
+            return self.validate_without_secret(values);
+        }
         let mut required = self.configuration.iter().filter(|f| f.required && f.secret);
         let field = required.next().ok_or(ContractError::Configuration)?;
         if required.next().is_some()
             || values.get(&field.name) != Some(&format!("secret:{reference}"))
         {
+            return Err(ContractError::Configuration);
+        }
+        Ok(())
+    }
+    fn validate_without_secret(
+        &self,
+        values: &BTreeMap<String, String>,
+    ) -> Result<(), ContractError> {
+        let called_only = self.operations.iter().all(|operation| {
+            matches!(
+                operation,
+                ConnectorOperation::MessageSend | ConnectorOperation::ContextExport
+            )
+        });
+        if !called_only || values.values().any(|value| value.starts_with("secret:")) {
             return Err(ContractError::Configuration);
         }
         Ok(())
