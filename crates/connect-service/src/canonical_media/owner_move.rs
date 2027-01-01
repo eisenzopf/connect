@@ -91,18 +91,15 @@ impl NativeMove {
         {
             return Err(Error::forbidden());
         }
-        // As with an ordinary offer, a device carries only the media it was
-        // provisioned for. Refuse before anything is reserved for the move.
+        // A device carries only the media it was provisioned for, in a move
+        // as in an ordinary offer. Refuse before anything is reserved.
         let moves_video = matches!(
             &request.intent,
             connect_protocol::transitions::TransitionIntent::Replace { video: Some(_), .. }
         );
         let carries = |kind: &str| endpoint.capabilities.iter().any(|have| have == kind);
         if !carries("audio") || (moves_video && !carries("video")) {
-            return Err(Error::new(
-                "unsupported-media-profile",
-                "The replacement Endpoint does not carry the media of this move",
-            ));
+            return Err(Error::forbidden());
         }
         use connect_durable::ReplacementTransport;
         authority.transport = Some(match endpoint.transport {

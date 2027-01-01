@@ -125,7 +125,6 @@ async fn a_move_of_another_persons_connection_or_to_an_unfit_device_is_refused_a
             };
             let expected = match what {
                 "beside itself" => "invalid-request",
-                "to a device without sound" => "unsupported-command",
                 _ => "forbidden",
             };
             assert_eq!(problem.code, expected, "{what} over {way}");
