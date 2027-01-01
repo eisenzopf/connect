@@ -4681,6 +4681,12 @@
       "path": "patches/rvoip/connect-sip-bye-on-record-before-release.patch",
       "sha256": "0857d24e7aea0a9f0ade0d1670c9cad563ced21ca1177272ab35058c7f235150",
       "source": "A BYE of the far end is recorded as the proof that it is gone before the call's state machine lane is free again. Our own hang-up, which waits for that lane and may release the call first, no longer finishes without the proof. With one test."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-tests-of-unanswered-keys.patch",
+      "sha256": "44a9adc7c95f51e1520c1df8aa05e68650efa8be6dfb732b6ac6fb39bcecccc3",
+      "source": "Tests only. A key pressed before anybody answered is expected to be refused, as it reaches nobody, in two tests that still expected success. A third test gives a cancelled key's owner up to 100 ms to let go of the host's permission instead of asking at the same instant."
     }
   ]
 }
