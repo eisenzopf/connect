@@ -57,12 +57,21 @@ def main():
                                      else source.relative_to(ROOT.resolve()).as_posix())
         prepared.append(record)
         pending.extend(dependencies)
-    lock = tomllib.loads((ROOT / 'Cargo.lock').read_text())
-    checksums = {(p['name'], p['version'], p.get('source')): p.get('checksum') for p in lock['package']}
-    registry = []
-    for item in metadata['packages']:
-        if item['source'] is None:
+    # The example is a workspace of its own and may pin versions the root lock lacks.
+    example_root = ROOT / 'examples/rust-sdk-journey'
+    example_metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--locked', '--offline', '--format-version', '1',
+        '--manifest-path', 'examples/rust-sdk-journey/Cargo.toml'], cwd=ROOT, timeout=120))
+    checksums = {}
+    for path in (ROOT / 'Cargo.lock', example_root / 'Cargo.lock'):
+        for p in tomllib.loads(path.read_text())['package']:
+            identity = (p['name'], p['version'], p.get('source'))
+            if checksums.setdefault(identity, p.get('checksum')) != p.get('checksum'):
+                raise ValueError('The two locked checksums of one registry package differ')
+    registry = []; registered = set()
+    for item in metadata['packages'] + example_metadata['packages']:
+        if item['source'] is None or item['id'] in registered:
             continue
+        registered.add(item['id'])
         if not item['source'].startswith('registry+'):
             raise ValueError('Unsupported unrecorded source kind')
         identity = item['name'] + '-' + item['version']
@@ -79,8 +88,8 @@ def main():
     config = output / '.cargo'; config.mkdir()
     write_toml(config / 'config.toml', {'source': {'crates-io': {'replace-with': 'connect-candidate'}, 'connect-candidate': {'directory': 'vendor'}}})
     example = output / 'examples/rust-sdk-journey'
-    shutil.copytree(ROOT / 'examples/rust-sdk-journey/src', example / 'src')
-    example_manifest = tomllib.loads((ROOT / 'examples/rust-sdk-journey/Cargo.toml').read_text())
+    shutil.copytree(example_root / 'src', example / 'src')
+    example_manifest = tomllib.loads((example_root / 'Cargo.toml').read_text())
     example_manifest.pop('patch', None)
     example_manifest['dependencies']['connect-client'] = '=' + package['version']
     write_toml(example / 'Cargo.toml', example_manifest)
