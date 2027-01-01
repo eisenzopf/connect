@@ -156,7 +156,10 @@ pub(crate) struct NativeMember {
     pub memberships: Arc<[(String, u64)]>,
     /// For a private leg, whom an ordinary offer would have addressed now.
     pub once_public: Arc<[(String, u64)]>,
+    /// What this offer depends on while it waits for its client.
     pub generation: Generation,
+    /// The exact published roster. A device move stays bound to it.
+    pub roster: Generation,
     pub presence: Arc<Presence>,
     pub reconnect_deadline: Option<i64>,
 }
@@ -240,9 +243,12 @@ impl Index {
                 scopes.push(AuthorityScope::identity(&m.identity, Read)?);
             }
             audience.require_complete(count)?;
+            // Somebody who is gone is refused for good, before a retired roster
+            // may ask anyone to wait.
+            let participant = participant.ok_or_else(Error::forbidden)?;
             Ok(SignedOfferScope {
-                generation: session.generation.clone(),
-                participant: participant.ok_or_else(Error::forbidden)?,
+                generation: session.offer_access(audience)?,
+                participant,
                 scopes,
             })
         })?
@@ -363,7 +369,8 @@ impl Index {
                 subjects,
                 memberships: memberships.into(),
                 once_public,
-                generation: session.generation.clone(),
+                generation: session.offer_access(audience)?,
+                roster: session.generation.clone(),
                 reconnect_deadline: session.reconnect_deadline,
             })
         })?
