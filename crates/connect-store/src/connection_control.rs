@@ -94,6 +94,9 @@ pub(crate) fn resources(c: &Connection, actor: &Actor, r: &PrepareRequest) -> Re
     }
     Ok(ids.into_iter().collect())
 }
+/// What the Session itself does not carry is unsupported whoever asks. What
+/// only this caller lacks, by a verified endpoint capability or by what the
+/// Participant accepted, is a matter of rights and answered "forbidden".
 pub(crate) fn check_profile(
     intent: &OfferIntent,
     session: &connect_protocol::session_control::SessionView,
@@ -105,47 +108,49 @@ pub(crate) fn check_profile(
         .ok_or_else(Error::storage)?
     {
         let kind = stream["kind"].as_str().ok_or_else(Error::storage)?;
-        if !session.media.iter().any(|m| m == kind) || !endpoint_caps.iter().any(|m| m == kind) {
+        if !session.media.iter().any(|m| m == kind) {
             return Err(Error::new(
                 "unsupported-media-profile",
                 "Connection media is outside the accepted profile",
             ));
         }
+        if !endpoint_caps.iter().any(|m| m == kind) {
+            return Err(Error::forbidden());
+        }
         let allowed = accepted
             .get(kind)
             .and_then(Value::as_array)
-            .ok_or_else(|| {
-                Error::new(
-                    "unsupported-media-profile",
-                    "Participant did not accept this media",
-                )
-            })?;
+            .ok_or_else(Error::forbidden)?;
         let offered = session
             .capabilities_offer
             .as_ref()
             .and_then(|c| c.get(kind))
             .and_then(Value::as_array)
             .ok_or_else(Error::forbidden)?;
-        if !stream["codec_preferences"]
+        let codecs = stream["codec_preferences"]
             .as_array()
-            .ok_or_else(Error::storage)?
-            .iter()
-            .any(|codec| {
-                if kind == "data" {
-                    codec
-                        .as_str()
-                        .is_some_and(|name| matches!(name, "text" | "json" | "binary"))
-                        && allowed.iter().any(|v| v == "reliable-ordered")
-                        && offered.iter().any(|v| v == "reliable-ordered")
-                } else {
-                    allowed.contains(codec) && offered.contains(codec)
-                }
-            })
-        {
+            .ok_or_else(Error::storage)?;
+        let carried = |by: &[Value], codec: &Value| {
+            if kind == "data" {
+                codec
+                    .as_str()
+                    .is_some_and(|name| matches!(name, "text" | "json" | "binary"))
+                    && by.iter().any(|v| v == "reliable-ordered")
+            } else {
+                by.contains(codec)
+            }
+        };
+        if !codecs.iter().any(|codec| carried(offered, codec)) {
             return Err(Error::new(
                 "unsupported-media-profile",
-                "Connection has no accepted codec",
+                "Session offers none of these codecs",
             ));
+        }
+        if !codecs
+            .iter()
+            .any(|codec| carried(offered, codec) && carried(allowed, codec))
+        {
+            return Err(Error::forbidden());
         }
     }
     Ok(())

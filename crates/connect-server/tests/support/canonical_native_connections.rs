@@ -663,6 +663,78 @@ async fn production_native_offer_confirms_real_resources_admits_and_retires_only
     f.server.shutdown().await.unwrap();
 }
 
+/// What the issuer of a Session's command reads about it, with its effects.
+/// A Session's operations live with the Session, so the Store alone no longer
+/// answers for them.
+fn session_operation(
+    f: &Fixture,
+    credential: &str,
+    operation: &str,
+) -> Option<connect_protocol::transitions::OperationRecord> {
+    let credential = f
+        .server
+        .store
+        .authenticate(credential)
+        .unwrap()
+        .credential_id;
+    f.server
+        .service
+        .session_operation_for_test(&credential, operation)
+        .unwrap()
+}
+
+/// An ordinary offer that the server refuses before it admits it. The answer
+/// is an error for this request and the repeat is refused alike; nothing is
+/// saved under its operation ID, so the offer made no effect and holds no
+/// connection. Returns the refusal's payload.
+async fn refused_before_admission(
+    client: &mut CanonicalClient,
+    cid: &str,
+    operation: &str,
+    offer: serde_json::Value,
+    scope: CommandScope,
+) -> serde_json::Value {
+    let mut original: Option<serde_json::Value> = None;
+    for _ in 0..2 {
+        let request = client
+            .send_value("connection.offer", offer.clone(), scope.clone())
+            .await
+            .unwrap();
+        let refusal = client.receive_control().await.unwrap();
+        assert_eq!(refusal.kind(), "error", "{:?}", refusal.original());
+        assert_eq!(refusal.original()["in_reply_to"], request);
+        let payload = refusal.original()["payload"].clone();
+        let barrier = client.keepalive().await.unwrap();
+        loop {
+            let frame = client.receive_control().await.unwrap();
+            assert_eq!(frame.kind(), "ack", "{:?}", frame.original());
+            if frame.original()["in_reply_to"] == barrier {
+                break;
+            }
+            assert_eq!(frame.original()["in_reply_to"], request);
+        }
+        if let Some(original) = &original {
+            assert_eq!(&payload, original, "the repeat is refused alike");
+        } else {
+            original = Some(payload);
+        }
+        let unread = client
+            .operation_get(
+                operation,
+                CommandScope {
+                    conversation_id: Some(cid.into()),
+                    session_id: Some("native-session".into()),
+                    ..Default::default()
+                },
+            )
+            .await;
+        assert!(
+            matches!(&unread, Err(connect_client::ClientError::Application(error)) if error.code == "forbidden"),
+            "{unread:?}"
+        );
+    }
+    original.unwrap()
+}
 fn party(f: &Fixture, identity: &str, index: usize) -> CanonicalClientConfig {
     party_with_streams(f, identity, index, false)
 }
@@ -2945,28 +3017,13 @@ async fn native_video_selection_case(
         .await;
     }
     if !endpoint_video {
-        clients[0].send_value("connection.offer",json!({"substrate":"quic","capabilities":av_capabilities(),"streams_offered":[{"id":"denied-camera","kind":"video","direction":"sendonly","codec_preferences":["vp8"]}]}),CommandScope{conversation_id:Some(cid.clone()),session_id:Some("native-session".into()),connection_id:Some("denied-video-slot".into()),operation_id:Some("denied-video-claim".into()),expected_revision:Some(0)}).await.unwrap();
-        let failed = clients[0].receive_control().await.unwrap();
-        assert_eq!(failed.kind(), "operation.updated");
-        assert_eq!(failed.original()["payload"]["state"], "failed");
-        assert_eq!(clients[0].receive_control().await.unwrap().kind(), "ack");
-        let credential = f
-            .server
-            .store
-            .authenticate(&source_config.credential)
-            .unwrap()
-            .credential_id;
-        let record = f
-            .server
-            .store
-            .execute_operation_action(
-                &credential,
-                connect_protocol::transitions::OperationAction::Get {
-                    operation_id: "denied-video-claim".into(),
-                },
-            )
-            .unwrap();
-        assert!(record.effects.is_empty());
+        let refusal = refused_before_admission(&mut clients[0], &cid, "denied-video-claim", json!({"substrate":"quic","capabilities":av_capabilities(),"streams_offered":[{"id":"denied-camera","kind":"video","direction":"sendonly","codec_preferences":["vp8"]}]}), CommandScope {conversation_id:Some(cid.clone()),session_id:Some("native-session".into()),connection_id:Some("denied-video-slot".into()),operation_id:Some("denied-video-claim".into()),expected_revision:Some(0)}).await;
+        // Another caller could be served this: the refusal is one of rights.
+        assert_eq!(
+            refusal,
+            json!({"code":403,"category":"auth","reason":"forbidden"})
+        );
+        assert!(session_operation(&f, &source_config.credential, "denied-video-claim").is_none());
         wait_slots(&f, 2).await;
         assert_audio_reaches_other_participant(
             &mut clients,
@@ -3687,28 +3744,13 @@ async fn native_screen_case(refusal: u8, participant_selector: bool) {
     )
     .await;
     if refusal != 0 {
-        clients[0].send_value("connection.offer",json!({"substrate":"quic","capabilities":av_capabilities(),"streams_offered":[{"id":"denied-screen","kind":"screen","direction":"sendonly","codec_preferences":["vp8"]}]}),CommandScope {conversation_id:Some(cid.clone()),session_id:Some("native-session".into()),connection_id:Some("denied-screen-slot".into()),operation_id:Some("denied-screen-offer".into()),expected_revision:Some(0)}).await.unwrap();
-        let failed = clients[0].receive_control().await.unwrap();
-        assert_eq!(failed.kind(), "operation.updated");
-        assert_eq!(failed.original()["payload"]["state"], "failed");
-        assert_eq!(clients[0].receive_control().await.unwrap().kind(), "ack");
-        let credential = f
-            .server
-            .store
-            .authenticate(&source_config.credential)
-            .unwrap()
-            .credential_id;
-        let failed = f
-            .server
-            .store
-            .execute_operation_action(
-                &credential,
-                connect_protocol::transitions::OperationAction::Get {
-                    operation_id: "denied-screen-offer".into(),
-                },
-            )
-            .unwrap();
-        assert!(failed.effects.is_empty());
+        let refusal = refused_before_admission(&mut clients[0], &cid, "denied-screen-offer", json!({"substrate":"quic","capabilities":av_capabilities(),"streams_offered":[{"id":"denied-screen","kind":"screen","direction":"sendonly","codec_preferences":["vp8"]}]}), CommandScope {conversation_id:Some(cid.clone()),session_id:Some("native-session".into()),connection_id:Some("denied-screen-slot".into()),operation_id:Some("denied-screen-offer".into()),expected_revision:Some(0)}).await;
+        // Another caller could be served this: the refusal is one of rights.
+        assert_eq!(
+            refusal,
+            json!({"code":403,"category":"auth","reason":"forbidden"})
+        );
+        assert!(session_operation(&f, &source_config.credential, "denied-screen-offer").is_none());
         wait_slots(&f, 2).await;
         assert_audio_reaches_other_participant(
             &mut clients,
@@ -3865,28 +3907,15 @@ async fn production_native_reliable_data_capability_cannot_grant_an_unknown_prot
         })
         .await
         .unwrap();
-    clients[0].send_value("connection.offer",json!({"substrate":"quic","capabilities":{"data_protocols":["not-an-installed-protocol"],"max_streams_per_connection":8,"identity_assurance_offered":"identified"},"streams_offered":[{"id":"application","kind":"data","direction":"sendonly","codec_preferences":["not-an-installed-protocol"]}]}),CommandScope {conversation_id:Some(cid.clone()),session_id:Some("native-session".into()),connection_id:Some("unknown-data-protocol".into()),operation_id:Some("unknown-data-protocol-offer".into()),expected_revision:Some(0)}).await.unwrap();
-    let failed = clients[0].receive_control().await.unwrap();
-    assert_eq!(failed.kind(), "operation.updated");
-    assert_eq!(failed.original()["payload"]["state"], "failed");
-    assert_eq!(clients[0].receive_control().await.unwrap().kind(), "ack");
-    let credential = f
-        .server
-        .store
-        .authenticate(&source_config.credential)
-        .unwrap()
-        .credential_id;
-    let record = f
-        .server
-        .store
-        .execute_operation_action(
-            &credential,
-            connect_protocol::transitions::OperationAction::Get {
-                operation_id: "unknown-data-protocol-offer".into(),
-            },
-        )
-        .unwrap();
-    assert!(record.effects.is_empty());
+    let refusal = refused_before_admission(&mut clients[0], &cid, "unknown-data-protocol-offer", json!({"substrate":"quic","capabilities":{"data_protocols":["not-an-installed-protocol"],"max_streams_per_connection":8,"identity_assurance_offered":"identified"},"streams_offered":[{"id":"application","kind":"data","direction":"sendonly","codec_preferences":["not-an-installed-protocol"]}]}), CommandScope {conversation_id:Some(cid.clone()),session_id:Some("native-session".into()),connection_id:Some("unknown-data-protocol".into()),operation_id:Some("unknown-data-protocol-offer".into()),expected_revision:Some(0)}).await;
+    // No caller could be given a protocol this installation does not have.
+    assert_eq!(
+        refusal,
+        json!({"code":501,"category":"unsupported","reason":"unsupported_feature"})
+    );
+    assert!(
+        session_operation(&f, &source_config.credential, "unknown-data-protocol-offer").is_none()
+    );
     wait_slots(&f, 2).await;
     assert_audio_reaches_other_participant(&mut clients, source_handle, &[target_handle], 23200)
         .await;
