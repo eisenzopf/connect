@@ -78,6 +78,31 @@ impl InstalledTelephoneOrigin {
         retained: &str,
         retained_connection: &str,
     ) -> Result<&RuntimeCredentialWitness> {
+        let f = &self.facts;
+        if f.identity_id != identity
+            || !self.membership.matches_telephone_move(
+                &self.endpoint,
+                f.generation,
+                retained_connection,
+            )
+        {
+            return Err(Error::forbidden());
+        }
+        self.live_account(store, tenant, retained)
+    }
+    /// The line may wait while `asker` talks to somebody in private. It gets
+    /// no other permission from this, and the asker's own is checked elsewhere.
+    pub(crate) fn waits_for(&self, store: &Store, tenant: &str, asker: &str) -> Result<()> {
+        self.live_account(store, tenant, asker).map(drop)
+    }
+    /// The line is on the call now, and the account that carries it may still
+    /// carry it between its own person and `other`.
+    fn live_account(
+        &self,
+        store: &Store,
+        tenant: &str,
+        other: &str,
+    ) -> Result<&RuntimeCredentialWitness> {
         let owner = store.require_runtime_owner()?;
         let f = &self.facts;
         let e = &self.endpoint;
@@ -85,10 +110,6 @@ impl InstalledTelephoneOrigin {
             || f.record_id.is_empty()
             || f.sip_call_id.is_empty()
             || f.runtime_connection_id.is_empty()
-            || !self
-                .membership
-                .matches_telephone_move(e, f.generation, retained_connection)
-            || f.identity_id != identity
             || e.tenant != tenant
             || e.transport != connect_protocol::provisioning::EndpointTransport::Telephone
             || e.secret_ref.is_none()
@@ -112,8 +133,8 @@ impl InstalledTelephoneOrigin {
         if route.tenant_id != tenant
             || actor.identity_id != e.route_owner
             || actor.credential_id != f.route_credential_id
-            || !actor.permits_recipient(identity)
-            || !actor.permits_recipient(retained)
+            || !actor.permits_recipient(&f.identity_id)
+            || !actor.permits_recipient(other)
             || !pin.current_in(store)
             || !self.current()
         {

@@ -125,13 +125,26 @@ the primary as supported.
 
 | Phone | On hold | One of the private pair |
 | --- | --- | --- |
-| Call began on it | Accepted, by reading. `current_parent` in `private_consultation/session.rs` accepts a device or this kind of phone. | Refused `forbidden`. PR 23's thread ran it. Read here: `session::register` asks `native_slot`, which knows devices only. |
-| Call moved to it | Refused `forbidden` in `adapter_slot`. Run under a debugger. | Refused at the same place, by reading. |
+| Call began on it | Accepted. | Accepted. `place` in `private_consultation/session.rs` finds a device or this kind of phone, for admission of the answer and for the private leg alike. |
+| Call moved to it | The consultation is admitted and waits. It is **not switched**: it ends `native-consultation-not-applied` when the consulted person's device is ready. | Refused `forbidden`. |
 
-The refusal of a phone that began the call is a lost feature. The older SQL
-branch of `register_native_consultation_leg` took the participant of any
-connection. The Session branch that replaced it narrowed this to devices.
-`current_parent`, which runs just before, still accepts the phone.
+**How the Store finds a moved phone that waits.** Nothing is passed beside the
+call and nothing is stored. `transitions/waiting_telephone.rs` asks the live
+Session through `ConsultationOwner::moved_telephone`, at admission and again when
+the consulted person answers. The service answers from the published line
+(`canonical_consultation/live.rs`), and refuses if two lines carry the name. The
+Store then checks by itself that the line belongs to this Session and
+conversation, that it is the party that waits, and that its route account,
+endpoint, device and member are current. No other command asks for it there.
+
+**Who is told, and when.** A person on their own device is asked and learns the
+outcome when that device is ready, on every server. A consultant whom the server
+itself would call or start (a configured phone, a hosted assistant) is not
+reached: the consultation ends at once.
+
+**Not built: holding a moved phone.** The private switch, the hold treatment and
+the return for such a phone are the rest of this section. They are owed before
+the carrier release.
 
 ### Dependency on the phone audio fix
 
