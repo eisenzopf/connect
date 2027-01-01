@@ -681,6 +681,14 @@ async fn private_candidate_case_with_auxiliary_checks(
         },
         payload_extensions: Default::default(),
     };
+    let plain = return_to_public && auxiliary.is_none() && !recording_outage && !verify_records;
+    let mut hidden = if plain || provider == Some(provider::Case::Return) {
+        let caller = &f.peer.identity_id;
+        let watch = provider::hidden_receipt::HiddenReceipt::watch(&f, caller, &cid);
+        Some(Box::pin(watch).await)
+    } else {
+        None
+    };
     let mcp_probe = if mcp_algorithm.is_some() {
         Some(crate::canonical_mcp::TransitionProbe::submit(&f, &command, &credential.token).await)
     } else {
@@ -738,6 +746,7 @@ async fn private_candidate_case_with_auxiliary_checks(
             command,
             admitted,
             provider_case,
+            hidden,
         ))
         .await;
         return;
@@ -1211,6 +1220,10 @@ async fn private_candidate_case_with_auxiliary_checks(
                 mcp_algorithm.is_some(),
             )
             .await;
+            if let Some(hidden) = &mut hidden {
+                let secrets = [origin.record_id(), "private-consultant"];
+                Box::pin(hidden.public_notices(&f, 2, &secrets, "after a person's return")).await;
+            }
             wait_slots(&f, 2).await;
             // Current order is remote, primary, retired candidate, retired public context.
             if let Some(algorithm) = capability_algorithm {

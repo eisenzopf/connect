@@ -346,7 +346,8 @@ def collect(directory, report, additional=False, *, linked=False, settled=False,
     report["sources"] = {str(path): sha(ROOT / path) for path in sorted(sources)}
     env = {**os.environ, "RUST_LOG": TARGET + "=debug"}
     env.pop("RUST_TEST_NOCAPTURE", None)
-    report["environment"] = {k: env.get(k) for k in ("RUST_LOG", "RUST_MIN_STACK", "CARGO_NET_OFFLINE")}
+    report["environment"] = {k: env.get(k) for k in (
+        "RUST_LOG", "RUST_MIN_STACK", "CARGO_NET_OFFLINE", "CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG")}
     build = report["build"] = build_command(cases, renew)
     with (directory / "cargo.jsonl").open("wb") as out, (directory / "cargo.stderr").open("wb") as err:
         status = subprocess.run(build, cwd=ROOT, env=env, stdout=out, stderr=err).returncode

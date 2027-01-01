@@ -201,6 +201,10 @@ connect-server--runtime_subscription_cost	guest
 connect-server--sdk_facade	guest
 connect-server--secrets_native	guest
 connect-server--setup_vault_auth	guest
+connect-server--transaction_costs	guest
+connect-server--transaction_costs_assistant	guest
+connect-server--transaction_costs_handoff	guest
+connect-server--transaction_costs_telephone	guest
 connect-server--transport_parity	guest
 connect-server--transport_pressure	guest
 connect-server--voice_flow	guest

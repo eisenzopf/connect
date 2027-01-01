@@ -1431,7 +1431,9 @@
         "contracts/connectors/profile-v2.md:65",
         "contracts/connect-transitions.md:264",
         "contracts/connect-transitions.md:276",
-        "contracts/device-replacement.md:922"
+        "contracts/device-replacement.md:922",
+        "contracts/connect-control-v1.md:71",
+        "contracts/connect-control-v1.md:267"
       ],
       "variants": [
         {
@@ -1521,8 +1523,8 @@
             },
             {
               "phase": "complete",
-              "addressed": false,
-              "fact": "Actual acknowledgment of the exact authorized projection."
+              "addressed": true,
+              "fact": "Actual acknowledgment of the exact authorized projection, and its receipt for the current members who may view the context."
             }
           ]
         },

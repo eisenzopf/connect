@@ -13,6 +13,8 @@ use connect_protocol::{
     },
 };
 
+#[path = "browser_appends.rs"]
+mod browser_appends;
 #[path = "browser_commands.rs"]
 mod browser_commands;
 #[path = "browser_cost.rs"]
