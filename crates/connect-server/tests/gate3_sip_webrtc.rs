@@ -22,7 +22,50 @@ fn free_udp_address() -> std::net::SocketAddr {
     socket.local_addr().unwrap()
 }
 
-#[tokio::test]
+/// An accepted Session that the media routes of a later start can name. Only a
+/// running server can host a Session, so one runs for the two commands.
+async fn accepted_session(
+    config: &ServerConfig,
+    request: &str,
+    (app, agent): (&str, &str),
+    conversation: &str,
+    participant: &str,
+) -> connect_protocol::Session {
+    let server = RunningServer::start_local(config.clone(), None, false)
+        .await
+        .unwrap();
+    let session = match server
+        .store
+        .execute(
+            app,
+            &Operation::SessionInvite {
+                request_id: format!("{request}-invite"),
+                conversation_id: conversation.into(),
+                participant_id: participant.into(),
+                media: vec!["audio".into()],
+            },
+        )
+        .unwrap()
+    {
+        Outcome::Session(value) => value,
+        other => panic!("expected session, got {other:?}"),
+    };
+    server
+        .store
+        .execute(
+            agent,
+            &Operation::SessionAccept {
+                request_id: format!("{request}-accept"),
+                conversation_id: conversation.into(),
+                session_id: session.id.clone(),
+            },
+        )
+        .unwrap();
+    server.shutdown().await.unwrap();
+    session
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn browser_and_sip_share_one_durable_session_and_duplex_media_bridge() {
     let _ = tracing_subscriber::fmt::try_init();
     let temporary = tempfile::tempdir().unwrap();
@@ -32,6 +75,8 @@ async fn browser_and_sip_share_one_durable_session_and_duplex_media_bridge() {
     let mut app = ClientConfig::load(&directory.join("reviews.toml")).unwrap();
     let agent = ClientConfig::load(&directory.join("agent.toml")).unwrap();
     let store = Store::open(&config.database, config.limits.clone()).unwrap();
+    // A writing process binds the installation's journal before it changes anything.
+    connect_service::Service::mount_connector_store(&store).unwrap();
     let expiry = chrono::Utc::now().timestamp() + 3_600;
     let app_key = store
         .issue(
@@ -62,31 +107,15 @@ async fn browser_and_sip_share_one_durable_session_and_duplex_media_bridge() {
         Outcome::Conversation(value) => value,
         other => panic!("expected conversation, got {other:?}"),
     };
-    let session = match store
-        .execute(
-            &app_key.id,
-            &Operation::SessionInvite {
-                request_id: "interop-invite".into(),
-                conversation_id: conversation.id.clone(),
-                participant_id: agent.identity_id.clone(),
-                media: vec!["audio".into()],
-            },
-        )
-        .unwrap()
-    {
-        Outcome::Session(value) => value,
-        other => panic!("expected session, got {other:?}"),
-    };
-    store
-        .execute(
-            &agent_key.id,
-            &Operation::SessionAccept {
-                request_id: "interop-accept".into(),
-                conversation_id: conversation.id.clone(),
-                session_id: session.id.clone(),
-            },
-        )
-        .unwrap();
+    drop(store);
+    let session = accepted_session(
+        &config,
+        "interop",
+        (&app_key.id, &agent_key.id),
+        &conversation.id,
+        &agent.identity_id,
+    )
+    .await;
     let route = InboundMediaRoute {
         credential_id: app_key.id.clone(),
         conversation_id: conversation.id.clone(),
@@ -107,7 +136,6 @@ async fn browser_and_sip_share_one_durable_session_and_duplex_media_bridge() {
         bind: "127.0.0.1:0".parse().unwrap(),
         route,
     });
-    drop(store);
 
     let sip_peer_address = free_udp_address();
     let mut sip_peer =
@@ -141,15 +169,24 @@ async fn browser_and_sip_share_one_durable_session_and_duplex_media_bridge() {
         .unwrap();
     signaler.wait_ready().await;
 
-    let sip_leg = client
-        .sip_dial(
-            "interop-sip-dial",
-            &conversation.id,
-            &session.id,
-            &format!("sip:peer@{sip_peer_address}"),
+    // The wire no longer accepts this older command; the server itself still
+    // carries it out.
+    let sip_leg = match server
+        .store
+        .execute(
+            &app_key.id,
+            &Operation::SipDial {
+                request_id: "interop-sip-dial".into(),
+                conversation_id: conversation.id.clone(),
+                session_id: session.id.clone(),
+                destination: format!("sip:peer@{sip_peer_address}"),
+            },
         )
-        .await
-        .unwrap();
+        .unwrap()
+    {
+        Outcome::SipLeg(leg) => leg,
+        other => panic!("expected a phone call, got {other:?}"),
+    };
     let incoming = tokio::time::timeout(Duration::from_secs(10), sip_peer.wait_for_incoming())
         .await
         .unwrap()
@@ -218,7 +255,7 @@ async fn browser_and_sip_share_one_durable_session_and_duplex_media_bridge() {
     server.shutdown().await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn browser_and_native_quic_share_one_durable_session_and_duplex_media_bridge() {
     let temporary = tempfile::tempdir().unwrap();
     let directory = temporary.path().join("state");
@@ -227,6 +264,8 @@ async fn browser_and_native_quic_share_one_durable_session_and_duplex_media_brid
     let mut app = ClientConfig::load(&directory.join("reviews.toml")).unwrap();
     let agent = ClientConfig::load(&directory.join("agent.toml")).unwrap();
     let store = Store::open(&config.database, config.limits.clone()).unwrap();
+    // A writing process binds the installation's journal before it changes anything.
+    connect_service::Service::mount_connector_store(&store).unwrap();
     let expiry = chrono::Utc::now().timestamp() + 3_600;
     let app_key = store
         .issue(
@@ -257,31 +296,15 @@ async fn browser_and_native_quic_share_one_durable_session_and_duplex_media_brid
         Outcome::Conversation(value) => value,
         other => panic!("expected conversation, got {other:?}"),
     };
-    let session = match store
-        .execute(
-            &app_key.id,
-            &Operation::SessionInvite {
-                request_id: "native-interop-invite".into(),
-                conversation_id: conversation.id.clone(),
-                participant_id: agent.identity_id.clone(),
-                media: vec!["audio".into()],
-            },
-        )
-        .unwrap()
-    {
-        Outcome::Session(value) => value,
-        other => panic!("expected session, got {other:?}"),
-    };
-    store
-        .execute(
-            &agent_key.id,
-            &Operation::SessionAccept {
-                request_id: "native-interop-accept".into(),
-                conversation_id: conversation.id.clone(),
-                session_id: session.id.clone(),
-            },
-        )
-        .unwrap();
+    drop(store);
+    let session = accepted_session(
+        &config,
+        "native-interop",
+        (&app_key.id, &agent_key.id),
+        &conversation.id,
+        &agent.identity_id,
+    )
+    .await;
     config.webrtc = Some(WebRtcMediaConfig {
         bind: "127.0.0.1:0".parse().unwrap(),
         route: InboundMediaRoute {
@@ -292,7 +315,6 @@ async fn browser_and_native_quic_share_one_durable_session_and_duplex_media_brid
         },
     });
     let restart_config = config.clone();
-    drop(store);
 
     let server = RunningServer::start_local(config, None, false)
         .await
@@ -363,13 +385,20 @@ async fn browser_and_native_quic_share_one_durable_session_and_duplex_media_brid
 
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if native
-                .session_get(&conversation.id, &session.id)
-                .await
+            let Outcome::Session(current) = server
+                .store
+                .execute(
+                    &app_key.id,
+                    &Operation::SessionGet {
+                        conversation_id: conversation.id.clone(),
+                        session_id: session.id.clone(),
+                    },
+                )
                 .unwrap()
-                .state
-                == "accepted"
-            {
+            else {
+                panic!("expected a Session");
+            };
+            if current.state == "accepted" {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
