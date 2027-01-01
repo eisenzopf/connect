@@ -709,6 +709,10 @@ impl Phone {
         packet.extend_from_slice(&marked_frame());
         let _ = self.media.send_to(&packet, target).await;
     }
+    /// Where the server takes this phone's sound, once a call has an answer.
+    pub fn server_audio(&self) -> Option<SocketAddr> {
+        *self.media_target.lock().unwrap()
+    }
     /// Count audible PCMU frames the phone receives within `duration`.
     pub async fn listen(&self, duration: Duration) -> usize {
         let until = Instant::now() + duration;
