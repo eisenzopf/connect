@@ -1392,6 +1392,48 @@ impl Service {
             .media
             .with_native_binding_for_test(connection_id, hold)
     }
+    /// Hold Core's own metadata of one live Session, as any change of it does.
+    #[cfg(feature = "test-support")]
+    pub fn with_core_session_held_for_test(
+        &self,
+        session: &str,
+        hold: impl FnOnce(),
+    ) -> Result<()> {
+        let session = self
+            .canonical_runtime
+            .get()
+            .and_then(|runtime| {
+                runtime
+                    .core
+                    .session(&rvoip_core::ids::SessionId::from_string(session))
+            })
+            .ok_or_else(Error::forbidden)?;
+        let _held = session.write().map_err(|_| Error::storage())?;
+        hold();
+        Ok(())
+    }
+    /// Keep a listener busy, as a tone does that it takes long to receive.
+    /// The place is given back when the answer is dropped.
+    #[cfg(feature = "test-support")]
+    pub fn busy_tone_listener_for_test(
+        &self,
+        session: &str,
+        connection: &str,
+    ) -> Result<impl Send> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        let listeners = runtime
+            .dtmf_listeners
+            .candidates(session)
+            .map_err(|_| Error::storage())?;
+        let listener = listeners
+            .iter()
+            .find(|l| l.registration.current() && l.entry.origin.connection_id() == connection)
+            .ok_or_else(Error::forbidden)?;
+        match listener.order.place() {
+            canonical_native_dtmf::order::Place::First(permit) => Ok(permit),
+            _ => Err(Error::forbidden()),
+        }
+    }
     /// Call before closing any transport at server shutdown. Receivers that
     /// a finished device move still serves end here, as a shutdown.
     pub fn end_receiver_drains(&self) {
