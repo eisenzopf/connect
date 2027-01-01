@@ -74,6 +74,8 @@ use journal::{only_end, position, resume, snapshot};
 
 #[path = "behaviour/session_end/public_contracts.rs"]
 mod public_contracts;
+#[path = "behaviour/session_end/closing.rs"]
+mod closing;
 #[path = "behaviour/session_end/refused_call.rs"]
 mod refused_call;
 #[path = "behaviour/session_end/restart.rs"]
