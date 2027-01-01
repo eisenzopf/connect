@@ -134,7 +134,25 @@ impl Call {
             .await
     }
 
+    /// Wait until what was decided before is saved. A removal from the
+    /// conversation also takes the person out of the call. Until that is
+    /// saved, nobody can read who is in the call.
+    async fn settled(&self) {
+        use crate::session_runtime::membership_journal::host::ReadState;
+        let host = &self.runtime().membership_writer().unwrap().host;
+        let state = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let state = host.read_settles(&self.room).await;
+                if !matches!(state, ReadState::Changing) {
+                    break state;
+                }
+            }
+        });
+        assert!(matches!(state.await.unwrap(), ReadState::Ready));
+    }
+
     async fn refused(&self, phone: usize, observed: u64) {
+        self.settled().await;
         let before = self.state(phone);
         let refusal = self.answer(phone, observed).await.unwrap_err();
         assert!(
