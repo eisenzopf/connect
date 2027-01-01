@@ -7,7 +7,16 @@ const videoDrawGapLimit = 16;
 // A14x pulse amplitude step can make an otherwise clean20ms tone block
 // spectrally ambiguous. Keep every block identifiable while preserving the
 // fixed100ms pulse schedule and unchanged decoded RMS/identity thresholds.
-export const matrixAudioProfile=Object.freeze({lowPeak:.05,highPeak:.2});
+// The level changes within 5 ms, centred on the marker's time. A hard step
+// spreads the tone over the other authored tones, and sound compression adds
+// to that until a healthy block can miss the identity rule. The native source
+// (transport_av.py) never steps either.
+export const matrixAudioProfile=Object.freeze({lowPeak:.05,highPeak:.2,rampSeconds:.005});
+export function matrixAudioLevels(frame) {
+    const {lowPeak,highPeak,rampSeconds}=matrixAudioProfile,at=frame/30;
+    return [[at,lowPeak,highPeak],[at+.1,highPeak,lowPeak]].map(([edge,from,to])=>({
+        from,to,startSeconds:edge-rampSeconds/2,endSeconds:edge+rampSeconds/2}));
+}
 const pulses=Object.freeze(markerFrames().filter(frame=>frame<1860));
 // Source coordinates only: late callbacks draw the current frame once, never
 // catch-up frames or fabricated observer samples.
@@ -161,13 +170,14 @@ export async function browserMatrixSources({nativeFirefoxVideo=false}={}) {
         programme=Object.freeze({audioOriginSeconds,originMs,deadlineMs:originMs+durationMs,durationMs,
             markerProgram,sourcePulseMs:100,audioCaptureMode:'caller-owned-audio-node',videoCaptureMode,
             ...(nativeVideoOrigins ? {nativeVideoOriginMs:Object.freeze([...nativeVideoOrigins])} : {}),
-            audioPeakLow:matrixAudioProfile.lowPeak,audioPeakHigh:matrixAudioProfile.highPeak});
+            audioPeakLow:matrixAudioProfile.lowPeak,audioPeakHigh:matrixAudioProfile.highPeak,
+            audioRampMs:matrixAudioProfile.rampSeconds*1000});
         for(const source of sources){
             clearInterval(source.timer);source.timer=undefined;
             source.gain.gain.setValueAtTime(matrixAudioProfile.lowPeak,audioOriginSeconds);
-            for(const frame of pulses){
-                source.gain.gain.setValueAtTime(matrixAudioProfile.highPeak,audioOriginSeconds+frame/30);
-                source.gain.gain.setValueAtTime(matrixAudioProfile.lowPeak,audioOriginSeconds+frame/30+.1);
+            for(const frame of pulses)for(const level of matrixAudioLevels(frame)){
+                source.gain.gain.setValueAtTime(level.from,audioOriginSeconds+level.startSeconds);
+                source.gain.gain.linearRampToValueAtTime(level.to,audioOriginSeconds+level.endSeconds);
             }
         }
         // All six sources share one original AudioContext coordinate.

@@ -325,6 +325,9 @@ MediaStream capture bridge. It does not revise any retained result. The
 windows, 30fps source clock, 100ms pulse edges, and all decoded media/age/coverage
 limits remain unchanged. Browser source gain is 0.05 low and 0.2 high, the
 separately recorded input-envelope calibration; native source gain is unchanged.
+Since 2027-01-01 the browser source changes its level within 5 ms, centred on
+the marker's time, as the native source already does within 12.5 ms. A hard step
+could miss the unchanged tone identity rule after sound compression alone.
 The graph-input feature and component checks do not qualify a transport cell;
 the complete next 32-cell run must provide current decoded and lifecycle proof.
 
