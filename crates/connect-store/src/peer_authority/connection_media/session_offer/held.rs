@@ -480,18 +480,19 @@ impl SessionOffers {
         Ok(None)
     }
 
-    /// The revision a captured audience change starts from, when this exact
-    /// receiver is still the published one. A late result records without it.
+    /// Whether a captured audience change starts from the present revision of
+    /// this exact receiver. A late result records without it.
     pub(crate) fn receiver(
         &self,
         session: &str,
         id: &str,
         generation: u64,
         runtime_connection: &str,
-    ) -> Option<u64> {
+        previous: u64,
+    ) -> Option<bool> {
         let origin = self.lookup(session, id).ok().flatten()?;
         (origin.generation() == generation && origin.runtime_connection_id() == runtime_connection)
-            .then(|| origin.session_active()?.revision().ok())?
+            .then(|| origin.session_active()?.reached(previous).ok())?
     }
 
     /// An audience change that the journal accepted moves the same receiver
@@ -507,17 +508,12 @@ impl SessionOffers {
         // A connection that is gone has no revision to follow.
         let _ = self.with_current(session, id, |origin| {
             let active = origin.session_active().ok_or_else(Error::forbidden)?;
-            let mut control = active.control.lock().unwrap_or_else(|p| p.into_inner());
-            let moved = active
-                .stream_revision
-                .compare_exchange(from, to, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok();
-            if moved {
-                control.moved += to.saturating_sub(from);
-                let mut streams = active.streams.lock().unwrap_or_else(|p| p.into_inner());
-                streams.audience(from, to, gates);
-                drop(streams);
-                drop(control);
+            let step = control_slot::Step {
+                before: from,
+                after: to,
+                gates: Some(gates.to_vec()),
+            };
+            if active.follow_audience(step)? {
                 active.revision_changed.notify(usize::MAX);
             }
             Ok(())

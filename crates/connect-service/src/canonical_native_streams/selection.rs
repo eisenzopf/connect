@@ -2,7 +2,7 @@
 //! performs the actual selection. Retrying settlement never re-enters it.
 use super::*;
 use crate::canonical_media::streams::{PendingFormats, StreamInvocation};
-use crate::canonical_native::Reply;
+use crate::canonical_native::{Reply, Saving};
 use connect_protocol::native_streams::SelectionObservation;
 use connect_session_runtime::connection::OfferOutcome;
 use control::{Armed, Start};
@@ -128,10 +128,18 @@ impl Runtime {
         a: Arc<AuthorizedEnvelope>,
         physical: Arc<Physical>,
         credential: &str,
+        answer: &Answer,
     ) -> Result<Reply> {
         let engine = Engine::of(self, &physical)?;
-        let armed = match self.start_control(&a, &physical, credential).await? {
+        let armed = match self
+            .start_control(&a, &physical, credential, answer)
+            .await?
+        {
             Start::Reply(reply) => return Ok(reply),
+            Start::Settle(settling) => {
+                drop(a);
+                return settling.finish(self).await;
+            }
             Start::Dispatch(armed) => armed,
         };
         let deadline = armed.deadline();
@@ -149,12 +157,16 @@ impl Runtime {
             deadline,
         };
         let result = selection.perform().await;
-        selection.finish(result).await
+        selection.finish(result, answer).await
     }
 }
 
 impl Selection<'_> {
-    async fn finish(mut self, result: Result<NativeSubscriptionOutcome>) -> Result<Reply> {
+    async fn finish(
+        mut self,
+        result: Result<NativeSubscriptionOutcome>,
+        answer: &Answer,
+    ) -> Result<Reply> {
         let plan = &self.armed.prepared;
         let open = &self.armed.open;
         let store = &self.runtime.media.store;
@@ -211,7 +223,25 @@ impl Selection<'_> {
         };
         #[cfg(feature = "test-support")]
         drop(metadata);
-        let (reply, _) = self.armed.settle_held(self.runtime, pending, None).await?;
+        let (committed, owed) = match self.armed.attempt(self.runtime, pending).await? {
+            Saving::Saved(row) => (row, false),
+            Saving::Owed(owed) => {
+                let wanted = self.armed.owe()?;
+                let reply = self.armed.owed_reply();
+                let reply = match reply {
+                    Ok(reply) => self.authorize_reply(&reply).await.map(|()| reply),
+                    refused => refused,
+                };
+                answer.send(reply);
+                // Neither the signed command nor its observation may stay on
+                // the connection while the save waits.
+                self.disclosure = Disclosure::Preparing;
+                self.observation = None;
+                let saved = self.armed.save_owed(self.runtime, owed, wanted);
+                (saved.await?, true)
+            }
+        };
+        let (reply, _) = self.armed.publish(self.runtime, committed, None)?;
         if reply.record.state == OperationState::Completed {
             if let Some(formats) = self.formats.take() {
                 formats.publish();
@@ -222,7 +252,10 @@ impl Selection<'_> {
         if let Some(probe) = super::selection_probe::watch(self.runtime, &self.armed.prepared) {
             probe.pause(&reply.record).await;
         }
-        self.authorize_reply(&reply).await?;
+        // An owed result has no caller left to disclose it to.
+        if !owed {
+            self.authorize_reply(&reply).await?;
+        }
         Ok(reply)
     }
 

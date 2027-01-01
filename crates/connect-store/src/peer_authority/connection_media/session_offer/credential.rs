@@ -16,11 +16,8 @@ impl Active {
         }
         let slot = self.control.lock().map_err(|_| Error::storage())?;
         // A private ICE attempt holds the same slot, an uncertain one too.
-        if slot.held.is_some() || slot.ice.is_some() || !slot.parked.is_empty() {
-            return Err(Error::new(
-                "authority-busy",
-                "An earlier control still owns this connection",
-            ));
+        if slot.open() || !slot.parked.is_empty() {
+            return Err(slot.busy("authority-busy"));
         }
         self.revision()
     }
@@ -36,11 +33,8 @@ impl Active {
             return Err(Error::forbidden());
         }
         let control = self.control.lock().map_err(|_| Error::storage())?;
-        if control.held.is_some() {
-            return Err(Error::new(
-                "authority-busy",
-                "An earlier control still owns this connection",
-            ));
+        if control.held.is_some() || control.ending.is_some() {
+            return Err(control.busy("authority-busy"));
         }
         let known = next.control.lock().map_err(|_| Error::storage())?.moved;
         control
@@ -144,7 +138,7 @@ impl NativeMediaOrigin {
                     return Err(Error::forbidden());
                 }
                 let mut control = active.control.lock().map_err(|_| Error::storage())?;
-                if control.held.is_some() || control.ice.is_some() {
+                if control.open() {
                     return Err(Error::forbidden());
                 }
                 active
@@ -269,7 +263,7 @@ impl NativeMediaOrigin {
             None
         };
         let control = old.control.lock().map_err(|_| Error::storage())?;
-        if control.ice.is_some() || control.held.is_some() || old.revision()? != revision {
+        if control.open() || old.revision()? != revision {
             return Err(Error::forbidden());
         }
         let next = Arc::new(Active {

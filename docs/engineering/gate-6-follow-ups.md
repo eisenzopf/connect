@@ -251,6 +251,17 @@ Store unit tests ported off the old device-move set-up (28 December)
   place (today the call is renewed, so two people who connect one after the other cost two provider
   calls).
 
+- Every journal commit moves the progress counter that wakes an unsaved result. Review before the
+  release whether each commit is a fair sign that writes work again.
+- A `connection.offer` whose readiness cannot be saved still holds the commands of its physical peer
+  until a later save. The steps after it need the signed offer. Decide on an early answer for it.
+- A sign-in cannot be renewed on a connection while a result of it is unsaved; it is answered
+  `authority-busy`, and that refusal earns the result one more attempt. Decide whether the renewal
+  may pass, as `connection.end` does.
+- While a mute, hold or codec result is unsaved, a handoff or private consultation that starts from
+  this connection can be refused, because the Store still knows its older stream revision. The next
+  try works once the result is saved.
+
 ## After the gate
 
 - A branch in the cut step that reading cannot reach: a defence with a unit test that forces it; it

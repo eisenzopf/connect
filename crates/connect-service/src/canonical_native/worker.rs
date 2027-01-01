@@ -291,7 +291,7 @@ impl Runtime {
                     self.media.project_released_peer(&id, original);
                 }
             }
-            let command = explicit_end.as_ref().map(|claim| claim.deadline());
+            let command = explicit_end.as_ref().map(|claim| claim.waiting());
             operation.released(&self, fact.as_ref(), command).await?;
             if let Some(notice) = &retirement_notice {
                 notice.committed();
