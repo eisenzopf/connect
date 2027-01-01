@@ -125,13 +125,8 @@ the primary as supported.
 
 | Phone | On hold | One of the private pair |
 | --- | --- | --- |
-| Call began on it | Accepted, by reading. `current_parent` in `private_consultation/session.rs` accepts a device or this kind of phone. | Refused `forbidden`. PR 23's thread ran it. Read here: `session::register` asks `native_slot`, which knows devices only. |
+| Call began on it | Accepted. | Accepted. `place` in `private_consultation/session.rs` finds a device or this kind of phone, for admission of the answer and for the private leg alike. |
 | Call moved to it | Refused `forbidden` in `adapter_slot`. Run under a debugger. | Refused at the same place, by reading. |
-
-The refusal of a phone that began the call is a lost feature. The older SQL
-branch of `register_native_consultation_leg` took the participant of any
-connection. The Session branch that replaced it narrowed this to devices.
-`current_parent`, which runs just before, still accepts the phone.
 
 ### Dependency on the phone audio fix
 
