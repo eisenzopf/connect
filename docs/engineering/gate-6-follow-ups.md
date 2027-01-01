@@ -164,6 +164,15 @@ Measurements
   main database's statements printed (six empty transactions were seen and are to be explained).
 - The whole measurement once more on the frozen head.
 
+Saved notices beside a change of members
+- The chart's ORCH-MEMBER/identity-revoked carries `notify.membershipFact`. Outside a call the
+  product saves the revocation and no such fact. Name the fact or take it out of the chart.
+- After a committed change of members the call's list is read again for 30 seconds, and after that
+  only at the next committed change. If no change follows, the notice waits for the next start.
+- A device move that is confirmed between a committed change of members and the reload of the
+  list checks the list's generation and not that it is current (`topology.rs`, `stage_movement`),
+  so its saved row can still name the person who is out among its recipients.
+
 Checks and records
 - The four contract checkers that are red on the integration branch are brought to green in the one
   recording after the confirming run, each run to green and not to "same message as before".

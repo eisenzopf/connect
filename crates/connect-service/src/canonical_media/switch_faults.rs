@@ -31,6 +31,7 @@ pub struct SwitchFaults {
     refused: AtomicBool,
     unsaved_ends: AtomicUsize,
     slow_cleanup: Mutex<Option<std::time::Duration>>,
+    cleaning: AtomicBool,
     notices: Mutex<Vec<std::sync::Weak<dyn std::any::Any + Send + Sync>>>,
     cut_hold: Mutex<Option<Arc<CutHold>>>,
     give_back: Mutex<Option<Arc<GiveBackHold>>>,
@@ -218,6 +219,14 @@ impl SwitchFaults {
     pub fn slow_next_cleanup(&self, time: std::time::Duration) {
         *self.slow_cleanup.lock().unwrap() = Some(time);
     }
+    /// Whether the cleanup of `slow_next_cleanup` has not begun yet.
+    pub fn cleanup_waits(&self) -> bool {
+        self.slow_cleanup.lock().unwrap().is_some()
+    }
+    /// Whether that cleanup is under way.
+    pub fn cleanup_runs(&self) -> bool {
+        self.cleaning.load(Ordering::SeqCst)
+    }
     /// The next device move finds its packet too old at the switch.
     pub fn delay_next_cut(&self) -> Arc<CutHold> {
         let hold = Arc::new(CutHold::default());
@@ -264,7 +273,9 @@ impl SwitchFaults {
     pub(crate) async fn clean_up(&self) {
         let time = self.slow_cleanup.lock().unwrap().take();
         if let Some(time) = time {
+            self.cleaning.store(true, Ordering::SeqCst);
             tokio::time::sleep(time).await;
+            self.cleaning.store(false, Ordering::SeqCst);
         }
     }
     pub(crate) fn save_own_end(&self) -> connect_protocol::Result<()> {

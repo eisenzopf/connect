@@ -656,8 +656,17 @@ impl Writer {
                 Ok(())
             };
         };
+        // A membership change is committed and this directory does not know it
+        // yet. The change may be why a device is gone, so nothing is saved from
+        // here. The next directory wakes this Session when it is installed.
+        if fenced.is_none() && !directory.provisioned() {
+            return Ok(());
+        }
         if let Some(held) = fenced {
             self.end_media(server, &view).await?;
+            if !directory.provisioned() {
+                return Err(Refusal::Unavailable);
+            }
             return self
                 .record_own_end(server, &directory, slot, held, view, &snapshot)
                 .await;

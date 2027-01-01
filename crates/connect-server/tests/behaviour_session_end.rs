@@ -67,6 +67,9 @@ fn end(cid: &str, sid: &str, id: &str, expected: u64) -> Request {
 mod codec_restart;
 #[path = "behaviour/session_end/journal.rs"]
 mod journal;
+#[cfg(feature = "test-support")]
+#[path = "behaviour/session_end/left_notice.rs"]
+mod left_notice;
 use journal::{only_end, position, resume, snapshot};
 
 #[path = "behaviour/session_end/public_contracts.rs"]
