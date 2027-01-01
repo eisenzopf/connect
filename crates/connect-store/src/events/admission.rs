@@ -375,6 +375,11 @@ pub(crate) const MEMBERSHIP: &str = "Session membership is changing";
 /// The same: its owner has still to publish the next roster.
 pub(crate) const UNPUBLISHED: &str = "Session membership is being published";
 
+/// What a read that cannot wait answers when a completed offer of its
+/// conversation is not listed yet. `Store::offer_listing_changes` ends
+/// when that changes.
+pub(crate) const UNLISTED: &str = "A completed offer is not listed yet; retry the same read";
+
 /// Why a read was refused as busy, for a caller that holds nothing of the
 /// read any more and may so wait for the reason to pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -389,6 +394,8 @@ pub enum ReadRefusal {
     ContinuationInUse,
     /// A Session of the conversation is getting another roster.
     RosterChanging,
+    /// A completed offer of the conversation is not listed yet.
+    OfferUnlisted,
 }
 
 impl ReadRefusal {
@@ -403,6 +410,7 @@ impl ReadRefusal {
             ("authority-busy", CHANGED) => Some(Self::SourcesChanged),
             ("authority-busy", ROSTER | MEMBERSHIP | UNPUBLISHED) => Some(Self::RosterChanging),
             ("authority-busy", READERS) => Some(Self::ReadersInUse),
+            ("authority-busy", UNLISTED) => Some(Self::OfferUnlisted),
             ("unavailable", CONTINUATIONS) => Some(Self::ContinuationInUse),
             _ => None,
         }

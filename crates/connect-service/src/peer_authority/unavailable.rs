@@ -59,6 +59,7 @@ pub(crate) fn leaf(message: &str) -> &'static str {
         "Session roster is changing"
         | "Session membership is changing"
         | "Session membership is being published" => "roster-changing",
+        "A completed offer is not listed yet; retry the same read" => "offer-unlisted",
         _ => "unclassified-private-message",
     }
 }

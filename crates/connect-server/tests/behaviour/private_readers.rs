@@ -384,3 +384,67 @@ async fn a_read_beside_a_change_is_answered_when_the_change_ends() {
     .await;
     scene.close(call).await;
 }
+
+/// A person of a call opens the conversation's events again and again while
+/// the Session starts: from the moment it exists until both people hear
+/// each other. No opening is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn events_opened_while_a_call_starts_are_never_refused() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_writer(std::io::stderr)
+        .try_init();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (told, begun) = tokio::sync::oneshot::channel();
+    let started = stop.clone();
+    let opening = tokio::spawn(async move {
+        let (cid, person): (String, CanonicalClientConfig) = begun.await.unwrap();
+        let from = Instant::now();
+        let mut openers = Vec::new();
+        for _ in 0..6 {
+            let (cid, person, started) = (cid.clone(), person.clone(), started.clone());
+            openers.push(tokio::spawn(async move {
+                let client = CanonicalClient::open(person).await.unwrap();
+                let mut events = Subscribed {
+                    client,
+                    cid,
+                    cursor: None,
+                };
+                let (mut asked, mut refused) = (0_usize, Vec::new());
+                while !started.load(Ordering::Acquire) {
+                    events.cursor = None;
+                    let at = from.elapsed();
+                    let (answer, took) = events.ask().await;
+                    asked += 1;
+                    if let Err(said) = answer {
+                        eprintln!(
+                            "events refused {at:?} after the Session was made, after {took:?}: {said}"
+                        );
+                        refused.push((at, took, said));
+                    }
+                }
+                (asked, refused)
+            }));
+        }
+        let (mut asked, mut refused) = (0_usize, Vec::new());
+        for opener in openers {
+            let (more, met) = opener.await.unwrap();
+            asked += more;
+            refused.extend(met);
+        }
+        (asked, refused)
+    });
+    let (call, _) = replace_support::call_watched(&[], false, move |cid, person| {
+        let _ = told.send((cid.to_owned(), person.clone()));
+    })
+    .await;
+    stop.store(true, Ordering::Release);
+    let (asked, refused) = opening.await.unwrap();
+    eprintln!(
+        "events opened {asked} times while the call started, {} refused",
+        refused.len()
+    );
+    assert!(asked > 10, "only {asked} openings were asked");
+    assert!(refused.is_empty(), "{refused:?}");
+    drop(call);
+}
