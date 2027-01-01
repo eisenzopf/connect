@@ -17,7 +17,7 @@
     },
     "footprints_sha256": "093d02c542052738eafefdcfeb258355f1e62f8495a33f61944f2ab41d07a80b"
   },
-  "modules": 1282,
+  "modules": 1283,
   "transactions": {
     "TX-001": "Invite or reinvite",
     "TX-002": "Accept, reject or cancel an invitation",
@@ -519,15 +519,15 @@
           "symbol": "Writer::execute_ordered"
         },
         {
-          "source": "crates/connect-service/src/session_runtime/membership_journal/host.rs:231",
+          "source": "crates/connect-service/src/session_runtime/membership_journal/host.rs:254",
           "symbol": "Host::join_end"
         },
         {
-          "source": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:192",
+          "source": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:200",
           "symbol": "submit"
         },
         {
-          "source": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:214",
+          "source": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:222",
           "symbol": "submit_group"
         },
         {
@@ -1649,7 +1649,7 @@
           "symbol": "recover"
         },
         {
-          "source": "crates/connect-store/src/runtime_membership/snapshots.rs:418",
+          "source": "crates/connect-store/src/runtime_membership/snapshots.rs:420",
           "symbol": "Index::original_epochs"
         },
         {
@@ -5318,19 +5318,19 @@
     {
       "group": "WR-006",
       "method": "append_consultation_join",
-      "source": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:265",
+      "source": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:273",
       "symbol": "submit_group"
     },
     {
       "group": "WR-006",
       "method": "append_task_session",
-      "source": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:269",
+      "source": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:277",
       "symbol": "submit_group"
     },
     {
       "group": "WR-006",
       "method": "append_session_facts",
-      "source": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:277",
+      "source": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:285",
       "symbol": "submit_group"
     },
     {

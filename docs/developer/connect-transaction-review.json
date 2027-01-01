@@ -145,7 +145,7 @@
       "refs": [
         "crates/connect-service/src/canonical_sessions.rs:163",
         "crates/connect-service/src/canonical_sessions.rs:197",
-        "crates/connect-service/src/session_runtime/membership_journal/host.rs:267",
+        "crates/connect-service/src/session_runtime/membership_journal/host.rs:290",
         "crates/connect-durable/src/session_journal.rs:1206",
         "crates/connect-durable/src/session_journal.rs:1326"
       ],
@@ -1203,7 +1203,7 @@
         "crates/connect-service/src/session_runtime/membership_journal.rs:540",
         "crates/connect-service/src/session_runtime/membership_journal.rs:960",
         "crates/connect-store/src/tasks/effects/journal/session.rs:68",
-        "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:252",
+        "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:260",
         "crates/connect-durable/src/session_journal.rs:1022",
         "crates/connect-durable/src/session_journal.rs:1093",
         "crates/connect-service/src/session_runtime/membership_journal/end_attempt.rs:359",
@@ -1640,12 +1640,12 @@
           "guard": "Keep the Store refusal immediate. Recheck authority on a fresh capture and reject any retry at expiry, including simultaneous release.",
           "refs": [
             "crates/connect-store/src/events/snapshots.rs:109",
-            "crates/connect-service/src/read_wait.rs:161",
+            "crates/connect-service/src/read_wait.rs:173",
             "crates/connect-store/src/events/continuation_slots.rs:56"
           ]
         }
       ],
-      "route_sha256": "66dacce3fbf187d4f87efe8d53261513927a49c65a5cb312c95222a49b330c9f"
+      "route_sha256": "6e116b45f9038f9186687d2d540e64aa338692997ac2aded2d5d42cacd61952b"
     },
     "participant.add": {
       "stages": [
@@ -2196,9 +2196,9 @@
           "why": "Return the active directory when the generation matches. Reconcile and republish only on activation or invalidation.",
           "guard": "Change membership during activation and refuse the stale generation before exposing its directory.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:782",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:786",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:795"
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:811",
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:815",
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:824"
           ]
         },
         {
@@ -2270,9 +2270,9 @@
           "why": "Submission enqueues one job. The later submit entry is its writer closure, which inserts the facts once.",
           "guard": "Queue rejection and rollback must release only uncommitted work. Reject a second batch in the same job.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:192",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:200",
             "crates/connect-durable/src/worker_receipt.rs:68",
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:247",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:255",
             "crates/connect-durable/src/session_journal.rs:1040",
             "crates/connect-durable/src/session_journal.rs:1264"
           ]
@@ -2293,12 +2293,12 @@
           "why": "Reserve the proposal and check the retained witness once after grouped jobs. Report success after COMMIT. A failed guard rolls back the group and an unknown result requires resolution.",
           "guard": "Revoke before the gate or fail the outer commit and confirm that no success is published. Also exercise revocation while a grouped commit is pending.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:276",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:284",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:486",
             "crates/connect-durable/src/worker_commit.rs:376",
             "crates/connect-durable/src/worker_commit.rs:496",
             "crates/connect-durable/src/worker_commit.rs:332",
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:282",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:290",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:121",
             "crates/connect-durable/src/worker_commit.rs:391"
           ]
@@ -2310,8 +2310,8 @@
           "guard": "Require an exact sequence, digest, body and audience match. A failed lookup cannot authorize a second effect.",
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:101",
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:161",
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:165"
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:169",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:173"
           ]
         },
         {
@@ -2323,7 +2323,7 @@
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:62",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:517",
             "crates/connect-service/src/session_runtime/membership_journal.rs:960",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:623"
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:652"
           ]
         },
         {
@@ -2376,7 +2376,7 @@
           ]
         }
       ],
-      "route_sha256": "81a955f89db4c930d533b86997b040ae82c05942b55e53929dc86ebdb4ef87f9"
+      "route_sha256": "bafb71a8a5d4ef1423b68d1bf1d6df95b989b50dbb39e88030641d5c67241274"
     },
     "session.accept": {
       "stages": [
@@ -2508,9 +2508,9 @@
           "why": "Return the active directory when the generation matches. Reconcile and republish only on activation or invalidation.",
           "guard": "Change membership during activation and refuse the stale generation before exposing its directory.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:782",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:786",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:795"
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:811",
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:815",
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:824"
           ]
         },
         {
@@ -2603,9 +2603,9 @@
           "why": "Submission enqueues one job. The later submit entry is its writer closure, which inserts the facts once.",
           "guard": "Queue rejection and rollback must release only uncommitted work. Reject a second batch in the same job.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:192",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:200",
             "crates/connect-durable/src/worker_receipt.rs:68",
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:247",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:255",
             "crates/connect-durable/src/session_journal.rs:1040",
             "crates/connect-durable/src/session_journal.rs:1264"
           ]
@@ -2626,12 +2626,12 @@
           "why": "Reserve the proposal and check the retained witness once after grouped jobs. Report success after COMMIT. A failed guard rolls back the group and an unknown result requires resolution.",
           "guard": "Revoke before the gate or fail the outer commit and confirm that no success is published. Also exercise revocation while a grouped commit is pending.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:276",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:284",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:486",
             "crates/connect-durable/src/worker_commit.rs:376",
             "crates/connect-durable/src/worker_commit.rs:496",
             "crates/connect-durable/src/worker_commit.rs:332",
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:282",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:290",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:121",
             "crates/connect-durable/src/worker_commit.rs:391"
           ]
@@ -2643,8 +2643,8 @@
           "guard": "Require an exact sequence, digest, body and audience match. A failed lookup cannot authorize a second effect.",
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:101",
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:161",
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:165"
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:169",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:173"
           ]
         },
         {
@@ -2656,7 +2656,7 @@
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:62",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:517",
             "crates/connect-service/src/session_runtime/membership_journal.rs:960",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:623"
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:652"
           ]
         },
         {
@@ -2698,7 +2698,7 @@
           ]
         }
       ],
-      "route_sha256": "53476b49d5daf84b12c19383ed1f8d2a6b0b9a61163d0749484cc82e45c84f36"
+      "route_sha256": "30a71bf412067b95ec7e50c2ea2d6abf986294c8b9c5ea38b083631684975920"
     },
     "session.reject": {
       "stages": [
@@ -2830,9 +2830,9 @@
           "why": "Return the active directory when the generation matches. Reconcile and republish only on activation or invalidation.",
           "guard": "Change membership during activation and refuse the stale generation before exposing its directory.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:782",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:786",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:795"
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:811",
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:815",
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:824"
           ]
         },
         {
@@ -2852,7 +2852,7 @@
           "why": "Bind the actor, deadline and original key, then check access to the affected identities and the current appearance.",
           "guard": "A manager who lost the required scope or a readmitted actor with a new epoch must not replay the old receipt.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:867",
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:896",
             "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:248",
             "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:273"
           ]
@@ -2935,9 +2935,9 @@
           "why": "Submission enqueues one job. The later submit entry is its writer closure, which inserts the facts once.",
           "guard": "Queue rejection and rollback must release only uncommitted work. Reject a second batch in the same job.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:192",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:200",
             "crates/connect-durable/src/worker_receipt.rs:68",
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:247",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:255",
             "crates/connect-durable/src/session_journal.rs:1040",
             "crates/connect-durable/src/session_journal.rs:1264"
           ]
@@ -2958,12 +2958,12 @@
           "why": "Reserve the proposal and check the retained witness once after grouped jobs. Report success after COMMIT. A failed guard rolls back the group and an unknown result requires resolution.",
           "guard": "Revoke before the gate or fail the outer commit and confirm that no success is published. Also exercise revocation while a grouped commit is pending.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:276",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:284",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:486",
             "crates/connect-durable/src/worker_commit.rs:376",
             "crates/connect-durable/src/worker_commit.rs:496",
             "crates/connect-durable/src/worker_commit.rs:332",
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:282",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:290",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:121",
             "crates/connect-durable/src/worker_commit.rs:391"
           ]
@@ -2975,8 +2975,8 @@
           "guard": "Require an exact sequence, digest, body and audience match. A failed lookup cannot authorize a second effect.",
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:101",
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:161",
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:165"
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:169",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:173"
           ]
         },
         {
@@ -2988,7 +2988,7 @@
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:62",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:517",
             "crates/connect-service/src/session_runtime/membership_journal.rs:960",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:623"
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:652"
           ]
         },
         {
@@ -3030,7 +3030,7 @@
           ]
         }
       ],
-      "route_sha256": "48fde51f1eb288229e950b1cc5c9dff0f05c8f2c952609ff0ceea36e059c1afc"
+      "route_sha256": "0a427c14e6bb65fe6412b2a2949e4e63885148e96e19cf3014d438ecc10bbb71"
     },
     "session.cancel": {
       "stages": [
@@ -3162,9 +3162,9 @@
           "why": "Return the active directory when the generation matches. Reconcile and republish only on activation or invalidation.",
           "guard": "Change membership during activation and refuse the stale generation before exposing its directory.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:782",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:786",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:795"
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:811",
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:815",
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:824"
           ]
         },
         {
@@ -3173,7 +3173,7 @@
           "why": "Bind the actor, deadline and original key, then check access to the affected identities and the current appearance.",
           "guard": "A manager who lost the required scope or a readmitted actor with a new epoch must not replay the old receipt.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:867",
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:896",
             "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:248",
             "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:273"
           ]
@@ -3245,9 +3245,9 @@
           "why": "Submission enqueues one job. The later submit entry is its writer closure, which inserts the facts once.",
           "guard": "Queue rejection and rollback must release only uncommitted work. Reject a second batch in the same job.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:192",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:200",
             "crates/connect-durable/src/worker_receipt.rs:68",
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:247",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:255",
             "crates/connect-durable/src/session_journal.rs:1040",
             "crates/connect-durable/src/session_journal.rs:1264"
           ]
@@ -3268,12 +3268,12 @@
           "why": "Reserve the proposal and check the retained witness once after grouped jobs. Report success after COMMIT. A failed guard rolls back the group and an unknown result requires resolution.",
           "guard": "Revoke before the gate or fail the outer commit and confirm that no success is published. Also exercise revocation while a grouped commit is pending.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:276",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:284",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:486",
             "crates/connect-durable/src/worker_commit.rs:376",
             "crates/connect-durable/src/worker_commit.rs:496",
             "crates/connect-durable/src/worker_commit.rs:332",
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:282",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:290",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:121",
             "crates/connect-durable/src/worker_commit.rs:391"
           ]
@@ -3285,8 +3285,8 @@
           "guard": "Require an exact sequence, digest, body and audience match. A failed lookup cannot authorize a second effect.",
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:101",
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:161",
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:165"
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:169",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:173"
           ]
         },
         {
@@ -3298,7 +3298,7 @@
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:62",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:517",
             "crates/connect-service/src/session_runtime/membership_journal.rs:960",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:623"
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:652"
           ]
         },
         {
@@ -3340,7 +3340,7 @@
           ]
         }
       ],
-      "route_sha256": "8a2e038fee470b4fa1bc36d0c8c60d7f16aed1ba95c039060ee977064f48b0d3"
+      "route_sha256": "0179e47e200e7f7dc42ca21a1a231f41acdc134d79e8de0432e0affa28a8a6fb"
     },
     "session.consult": {
       "stages": [
@@ -3473,7 +3473,7 @@
           ]
         }
       ],
-      "route_sha256": "9c6251a9a93b4f914e4fab9b1ed29c57e031cd6158cbab4a2f8f455a04c2e76f"
+      "route_sha256": "3448dbbf98ec3e92db2fdc8a4495ea15b5b8ee329cdbdb11e71d373a5bac2060"
     },
     "session.consult.return": {
       "stages": [
@@ -3876,9 +3876,9 @@
           "why": "Return the active directory when the generation matches. Reconcile and republish only on activation or invalidation.",
           "guard": "Change membership during activation and refuse the stale generation before exposing its directory.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:782",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:786",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:795"
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:811",
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:815",
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:824"
           ]
         },
         {
@@ -3961,9 +3961,9 @@
           "why": "Submission enqueues one job. The later submit entry is its writer closure, which inserts the facts once.",
           "guard": "Queue rejection and rollback must release only uncommitted work. Reject a second batch in the same job.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:192",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:200",
             "crates/connect-durable/src/worker_receipt.rs:68",
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:247",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:255",
             "crates/connect-durable/src/session_journal.rs:1040",
             "crates/connect-durable/src/session_journal.rs:1264"
           ]
@@ -3984,12 +3984,12 @@
           "why": "Reserve the proposal and check the retained witness once after grouped jobs. Report success after COMMIT. A failed guard rolls back the group and an unknown result requires resolution.",
           "guard": "Revoke before the gate or fail the outer commit and confirm that no success is published. Also exercise revocation while a grouped commit is pending.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:276",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:284",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:486",
             "crates/connect-durable/src/worker_commit.rs:376",
             "crates/connect-durable/src/worker_commit.rs:496",
             "crates/connect-durable/src/worker_commit.rs:332",
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:282",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:290",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:121",
             "crates/connect-durable/src/worker_commit.rs:391"
           ]
@@ -4001,8 +4001,8 @@
           "guard": "Require an exact sequence, digest, body and audience match. A failed lookup cannot authorize a second effect.",
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:101",
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:161",
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:165"
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:169",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:173"
           ]
         },
         {
@@ -4014,7 +4014,7 @@
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:62",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:517",
             "crates/connect-service/src/session_runtime/membership_journal.rs:960",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:623"
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:652"
           ]
         },
         {
@@ -4068,7 +4068,7 @@
           ]
         }
       ],
-      "route_sha256": "9ed84b5fa5b25d55a9aa7963edd162d1bd04c15b57e02e4613ad89f2012a6987"
+      "route_sha256": "cd15b77dd7fa1ba321b157ce9ae54069c934827d7079d7c1a8ce3bd78ebd9476"
     },
     "session.end": {
       "stages": [
@@ -4200,9 +4200,9 @@
           "why": "Return the active directory when the generation matches. Reconcile and republish only on activation or invalidation.",
           "guard": "Change membership during activation and refuse the stale generation before exposing its directory.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:782",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:786",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:795"
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:811",
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:815",
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:824"
           ]
         },
         {
@@ -4211,7 +4211,7 @@
           "why": "Bind the actor, deadline and original key, then check access to the affected identities and the current appearance.",
           "guard": "A manager who lost the required scope or a readmitted actor with a new epoch must not replay the old receipt.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:867",
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:896",
             "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:248",
             "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:273"
           ]
@@ -4293,11 +4293,11 @@
           "why": "Physical release requires a durable private issue and correlated confirmation. A confirmed retry joins settlement without repeating the side effect.",
           "guard": "Check current authority at the issue commit and again on disclosure. Always settle a confirmed physical outcome.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:355",
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:378",
             "crates/connect-service/src/session_runtime/membership_journal/end_attempt.rs:419",
             "crates/connect-session-runtime/src/membership/lifecycle/staging/media.rs:245",
             "crates/connect-service/src/session_runtime/membership_journal/end_attempt.rs:478",
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:192"
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:200"
           ]
         },
         {
@@ -4306,9 +4306,9 @@
           "why": "Submission enqueues one job. The later submit entry is its writer closure, which inserts the facts once.",
           "guard": "Queue rejection and rollback must release only uncommitted work. Reject a second batch in the same job.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:192",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:200",
             "crates/connect-durable/src/worker_receipt.rs:68",
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:247",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:255",
             "crates/connect-durable/src/session_journal.rs:1040",
             "crates/connect-durable/src/session_journal.rs:1264"
           ]
@@ -4329,12 +4329,12 @@
           "why": "Reserve the proposal and check the retained witness once after grouped jobs. Report success after COMMIT. A failed guard rolls back the group and an unknown result requires resolution.",
           "guard": "Revoke before the gate or fail the outer commit and confirm that no success is published. Also exercise revocation while a grouped commit is pending.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:276",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:284",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:486",
             "crates/connect-durable/src/worker_commit.rs:376",
             "crates/connect-durable/src/worker_commit.rs:496",
             "crates/connect-durable/src/worker_commit.rs:332",
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:282",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:290",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:121",
             "crates/connect-durable/src/worker_commit.rs:391"
           ]
@@ -4346,8 +4346,8 @@
           "guard": "Require an exact sequence, digest, body and audience match. A failed lookup cannot authorize a second effect.",
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:101",
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:161",
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:165"
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:169",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:173"
           ]
         },
         {
@@ -4359,7 +4359,7 @@
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:62",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:517",
             "crates/connect-service/src/session_runtime/membership_journal.rs:960",
-            "crates/connect-service/src/session_runtime/membership_journal/host.rs:623"
+            "crates/connect-service/src/session_runtime/membership_journal/host.rs:652"
           ]
         },
         {
@@ -4401,7 +4401,7 @@
           ]
         }
       ],
-      "route_sha256": "d293a7ac476c3d49711cab15078db4c7075c8d837b5e07ee95b244eff7caa164"
+      "route_sha256": "741a624644d4e7629f9999f0448bdc0ef75a1e0f286f457a9851234f7e19a6ba"
     },
     "connection.offer": {
       "stages": [
@@ -4619,12 +4619,12 @@
           "why": "Execute exactly one of quality, stream gates or codec renegotiation. Planning and executing the selected action are separate steps.",
           "guard": "The chart must authorize the exact adapter effect. A rejected synchronous setter differs from a lost asynchronous result.",
           "refs": [
-            "crates/connect-service/src/canonical_native_streams/update.rs:30",
+            "crates/connect-service/src/canonical_native_streams/update.rs:31",
             "crates/connect-service/src/canonical_native_streams/control/chart.rs:61",
             "crates/connect-session-runtime/src/connection/control.rs:73",
-            "crates/connect-service/src/canonical_native_streams/update.rs:170",
-            "crates/connect-service/src/canonical_native_streams/update.rs:178",
-            "crates/connect-service/src/canonical_native_streams/update.rs:200"
+            "crates/connect-service/src/canonical_native_streams/update.rs:206",
+            "crates/connect-service/src/canonical_native_streams/update.rs:214",
+            "crates/connect-service/src/canonical_native_streams/update.rs:249"
           ]
         },
         {
@@ -4686,7 +4686,7 @@
           ]
         }
       ],
-      "route_sha256": "e2272aa756a80091724818561ec1f0eca9b475feda27ca83b9c7a5f0b77183d7"
+      "route_sha256": "9ade3fda85c4aab22535d42f2a85b776d8c4531004adea4f6a9df5a4079f2cc7"
     },
     "connection.replace": {
       "stages": [
@@ -5465,7 +5465,7 @@
           ]
         }
       ],
-      "route_sha256": "26478591198f21dba3abf90c9a37138d3a0b7ed2dce8cdcb5de3cddd3568e8ed"
+      "route_sha256": "344b2d7580da3402a87ea68a87ae304b658dcb2099bb33f7b4423e605dc54bc9"
     },
     "operation.cancel": {
       "stages": [
@@ -5638,7 +5638,7 @@
           ]
         }
       ],
-      "route_sha256": "2df0a06dbea0a31e86480104f0c4787b69aeacc5bbbf72cf9c8dc48689134e5b"
+      "route_sha256": "46813dc20f9f21848efb1cf4d1bacabf70a942e5033656b8e601f8016ea703e0"
     },
     "operation.reconcile": {
       "stages": [
@@ -5782,7 +5782,7 @@
           ]
         }
       ],
-      "route_sha256": "0338652d3f5b208923f2cbfae85f33f4792ca4a154d77bad062d4206af2015b0"
+      "route_sha256": "25c9f8e8b15dae397481405aac95bac43c3312429c58b3b62c355ed4cc53000e"
     },
     "events": {
       "stages": [
@@ -6075,7 +6075,7 @@
           ]
         }
       ],
-      "route_sha256": "abb605c831ff2ae5a81e6b01ee0662e6e1ae147244afbb741a4949ff99c200da"
+      "route_sha256": "1633f5bb398e0d27090ec60242affc83b215f0914e3f0fb18886f4d9f9f6c4d7"
     },
     "message.history": {
       "stages": [

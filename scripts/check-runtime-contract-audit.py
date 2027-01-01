@@ -266,7 +266,7 @@ def generate():
     add(para('<b>Authority timing needs a race test.</b> One current-authority callback is evaluated after the provisional INSERTs. '
         'The membership shard lock and additional jobs in the same writer group can intervene before COMMIT. '
         'Route suspension and immediate withdrawal already protect important paths. Block the shard and revoke between the check and commit, then verify no stale publication. '+
-        refs(['crates/connect-service/src/session_runtime/membership_journal/receipt.rs:197',
+        refs(['crates/connect-service/src/session_runtime/membership_journal/receipt.rs:205',
               'crates/connect-session-runtime/src/directory/membership.rs:134','crates/connect-durable/src/worker_receipt.rs:83',
               'crates/connect-durable/src/worker_commit.rs:195','crates/connect-durable/src/worker_commit.rs:356',
               'crates/connect-store/src/authority_writer_boundary/route_changes.rs:182'])))
