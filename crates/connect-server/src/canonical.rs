@@ -268,8 +268,10 @@ impl RunningCanonicalServer {
     pub fn provider_voice_worker(&self) -> Option<&crate::canonical_provider_voice::Worker> {
         self.provider_voice.as_ref()
     }
+    /// The message worker this server owns, for the host program's own
+    /// request for a status pass (`Worker::request_reconciliation`).
     #[cfg(unix)]
-    pub(crate) fn provider_message_worker(&self) -> Option<&crate::providers::Worker> {
+    pub fn provider_message_worker(&self) -> Option<&crate::providers::Worker> {
         self.provider_messages
             .as_ref()
             .and_then(|host| host.worker())
