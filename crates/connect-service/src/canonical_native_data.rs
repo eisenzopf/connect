@@ -299,9 +299,13 @@ impl Runtime {
             let outcome = native.publish_data(&id, &a);
             drop(invocation);
             if let Err(error) = outcome {
-                tracing::debug!(target: "connect_service::canonical_native_data", stage="core-publication", code="adapter-error", origin="native-adapter", "Native data did not complete");
-                tracing::debug!(?error, "Native data queue admission remains uncertain");
-                break 'captured CapturedStreamOutcome::Uncertain(lease);
+                tracing::debug!(target: "connect_service::canonical_native_data", stage="core-publication", code="adapter-error", origin="native-adapter", ?error, "Native data did not complete");
+                // Core's queue takes the message as the last step of this call,
+                // so a returned error means that nothing was sent. A panic or
+                // an interruption still leaves the attempt uncertain.
+                break 'captured CapturedStreamOutcome::NoEffect(
+                    lease.without_effect(refused_publication(error)),
+                );
             }
             checkpoint("core-publication-admitted");
             let receipt = match lease.queued() {
@@ -331,7 +335,16 @@ impl Runtime {
         drop(credential);
         match captured {
             CapturedStreamOutcome::Committed(receipt) => {
-                settle_original_data_receipt(receipt, store, &self.stop).await;
+                settle_data(receipt, store, &self.stop, |store, receipt, wait| {
+                    store.complete_native_queued_with_wait(receipt, wait)
+                })
+                .await;
+            }
+            CapturedStreamOutcome::NoEffect(refusal) => {
+                settle_data(refusal, store, &self.stop, |store, refusal, wait| {
+                    store.record_native_data_without_effect_with_wait(refusal, wait)
+                })
+                .await;
             }
             other => {
                 other.settle(store, &self.stop).await;
@@ -340,10 +353,31 @@ impl Runtime {
     }
 }
 
-async fn settle_original_data_receipt(
-    mut receipt: connect_store::NativeStreamCommitted,
+/// What the sender is told when Core refused the message before its queue took
+/// it. A muted or held data stream is the usual cause, as after a device move
+/// until the new device unmutes the stream (contracts/device-replacement.md).
+fn refused_publication(error: rvoip_uctp::v2::auth_dispatch::DispatchError) -> Error {
+    use rvoip_uctp::v2::auth_dispatch::DispatchError;
+    match error {
+        DispatchError::Capacity => Error::new("busy", "The native data queue is full"),
+        _ => Error::new(
+            "not-ready",
+            "The native data stream is not open for sending",
+        ),
+    }
+}
+
+/// Record what the one publication call returned, taken or refused, after the
+/// command readers have left. Nothing here publishes again.
+async fn settle_data<R: Send + 'static>(
+    mut receipt: R,
     store: &Arc<connect_store::Store>,
     stop: &tokio_util::sync::CancellationToken,
+    record: fn(
+        &connect_store::Store,
+        &R,
+        &connect_store::AuthorityWait,
+    ) -> Result<connect_protocol::transitions::OperationRecord>,
 ) {
     let mut events = MovementWait::new(store);
     while !stop.is_cancelled() {
@@ -359,7 +393,7 @@ async fn settle_original_data_receipt(
             crate::runtime_retention::Kind::ControlStore,
             move || {
                 crate::canonical_consultation::in_scope(scope, || {
-                    let outcome = store.complete_native_queued_with_wait(&receipt, &blocking_wait);
+                    let outcome = record(&store, &receipt, &blocking_wait);
                     (receipt, outcome)
                 })
             },

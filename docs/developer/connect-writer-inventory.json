@@ -9505,8 +9505,8 @@
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/native_streams/outcomes.rs:702",
-          "symbol": "Store::record_native_stream_without_effect_waiting"
+          "source": "crates/connect-store/src/transitions/native_streams/outcomes.rs:733",
+          "symbol": "Store::record_without_effect"
         },
         {
           "action": "UPDATE",

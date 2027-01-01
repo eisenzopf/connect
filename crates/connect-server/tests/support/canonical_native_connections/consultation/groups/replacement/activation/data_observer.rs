@@ -26,6 +26,17 @@ async fn production_native_data_observer_scope_failure_stops_known_move_without_
 /// both ways, and somebody who only listens sends none, moved or not.
 #[tokio::test]
 async fn production_native_data_of_a_moved_device_is_sent() {
+    data_after_move(false).await;
+}
+
+/// A message the new device sends before it opened its data stream is reported
+/// as not sent, never arrives, and does not stand in the way of the next one.
+#[tokio::test]
+async fn production_native_data_sent_before_a_moved_device_opens_its_stream_blocks_no_later_one() {
+    data_after_move(true).await;
+}
+
+async fn data_after_move(early: bool) {
     exercise_replacement_with_av_control(
         true,
         true,
@@ -37,7 +48,7 @@ async fn production_native_data_of_a_moved_device_is_sent() {
         Some((false, false, false)),
         false,
         false,
-        ActivationAudit::DataAfterMove,
+        ActivationAudit::DataAfterMove(early),
     )
     .await;
 }
@@ -50,6 +61,7 @@ pub(in super::super) async fn after_move(
     peers: &mut [Peer],
     cid: &str,
     candidate: &str,
+    early: bool,
 ) {
     let stayed = peers[0].participant.clone();
     let moved = peers[2].participant.clone();
@@ -65,6 +77,27 @@ pub(in super::super) async fn after_move(
         capabilities(),
     )
     .await;
+    let mut refusal = None;
+    if early {
+        let client = &mut peers[2].client;
+        send(client, cid, from_moved, "early").await.unwrap();
+        // Settled as not sent, with a reason: neither completed nor left open.
+        let settled = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let state = operation(client, cid, candidate, "send-early").await;
+                let payload = state.original()["payload"].clone();
+                if payload["state"] != "preparing" {
+                    break payload;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("a refused message stays open");
+        assert_eq!(settled["state"], "failed", "{settled}");
+        assert_eq!(settled["problem"]["code"], "not-ready", "{settled}");
+        refusal = Some(settled);
+    }
     // The three controls the contract leaves to the devices.
     let controls = [
         (
@@ -93,6 +126,13 @@ pub(in super::super) async fn after_move(
         let revision = stream_revision(f, connection);
         let client = &mut peers[peer].client;
         stream_control(client, cid, connection, operation, revision, kind, input).await;
+    }
+    if let Some(refusal) = refusal {
+        // The same operation keeps its answer, open stream or not. Sent now,
+        // it would arrive ahead of the next message.
+        let client = &mut peers[2].client;
+        let again = send(client, cid, from_moved, "early").await.unwrap();
+        assert_eq!(again.original()["payload"], refusal);
     }
     delivered(peers, (2, 0), cid, from_moved, "first").await;
     delivered(peers, (2, 0), cid, from_moved, "second").await;
@@ -151,12 +191,12 @@ async fn reply(client: &mut CanonicalClient, request: &str) -> Option<Envelope> 
     .expect("a request got no answer and its connection stayed open")
 }
 
-fn scope(cid: &str, connection: &str, operation: String) -> CommandScope {
+fn scope(cid: &str, connection: &str, operation: Option<String>) -> CommandScope {
     CommandScope {
         conversation_id: Some(cid.into()),
         session_id: Some("native-session".into()),
         connection_id: Some(connection.into()),
-        operation_id: Some(operation),
+        operation_id: operation,
         expected_revision: None,
     }
 }
@@ -169,9 +209,26 @@ async fn send(
 ) -> Option<Envelope> {
     let input = json!({"msg_id":name,"label":label,"to":[to],
         "content_type":"application/json","body":body(name)});
-    let scope = scope(cid, connection, format!("send-{name}"));
+    let scope = scope(cid, connection, Some(format!("send-{name}")));
     let request = client.send_value("message.send", input, scope).await.ok()?;
     reply(client, &request).await
+}
+
+async fn operation(
+    client: &mut CanonicalClient,
+    cid: &str,
+    connection: &str,
+    id: &str,
+) -> Envelope {
+    let request = client
+        .send_value(
+            "operation.get",
+            json!({"operation_id":id}),
+            scope(cid, connection, None),
+        )
+        .await
+        .unwrap();
+    reply(client, &request).await.unwrap()
 }
 
 /// Accepted by the server, and read whole by the person it is for.

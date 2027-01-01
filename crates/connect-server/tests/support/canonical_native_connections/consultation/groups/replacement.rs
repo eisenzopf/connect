@@ -851,7 +851,8 @@ enum ActivationAudit {
     #[cfg(feature = "test-support")]
     RefuseDataObserver,
     #[cfg(feature = "test-support")]
-    DataAfterMove,
+    /// `true`: the new device sends once before it opens its data stream.
+    DataAfterMove(bool),
     #[cfg(feature = "test-support")]
     LifecycleRegistryBusy,
     #[cfg(feature = "test-support")]
@@ -861,7 +862,7 @@ impl ActivationAudit {
     fn data_observer(self) -> bool {
         #[cfg(feature = "test-support")]
         {
-            matches!(self, Self::RefuseDataObserver | Self::DataAfterMove)
+            matches!(self, Self::RefuseDataObserver | Self::DataAfterMove(_))
         }
         #[cfg(not(feature = "test-support"))]
         {
@@ -2388,8 +2389,8 @@ async fn replacement_with_av_transfer_body(
                 .await;
             }
             #[cfg(feature = "test-support")]
-            if matches!(activation_audit, ActivationAudit::DataAfterMove) {
-                activation::data_observer::after_move(&f, &mut peers, &cid, candidate).await;
+            if let ActivationAudit::DataAfterMove(early) = activation_audit {
+                activation::data_observer::after_move(&f, &mut peers, &cid, candidate, early).await;
                 for peer in peers {
                     let _ = peer.client.shutdown().await;
                 }
