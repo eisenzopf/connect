@@ -431,6 +431,10 @@ impl Runtime {
                 vcon_store: Arc::new(crate::canonical_records::Records::new(store.clone())),
                 max_concurrent_setups: limits.connections,
                 max_direct_subscribers: limits.connections,
+                // The membership owner compares open Sessions with
+                // `limits.sessions` before it saves an invitation. A second
+                // bound here could only refuse what is already saved.
+                max_external_sessions: usize::MAX,
                 ..connector_profile.unwrap_or_default()
             },
             guarded_media.handle(),
@@ -897,6 +901,10 @@ impl Runtime {
             || crate::canonical_sessions::terminal(&projection.session.state)
             || self.session_fenced(&projection.session.id)?
             || !projection.present
+            // Asked after the fence, which an end drops only once it is
+            // saved. Core forgets a Session some time after its end, and a
+            // command that waited until then must not bring it back.
+            || !self.media.store.session_is_open(&projection.session.id)?
         {
             return Err(Error::forbidden());
         }

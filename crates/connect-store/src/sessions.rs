@@ -138,6 +138,13 @@ impl Store {
         authorize_binding_lifetime(&tx, &actor, session_id)
     }
 
+    /// Whether the Session is known and has not ended, by what is saved.
+    pub fn session_is_open(&self, session_id: &str) -> Result<bool> {
+        self.require_runtime_owner()?
+            .memberships
+            .is_open(session_id)
+    }
+
     /// Return terminal durable media Sessions among the supplied runtime projections.
     /// This operational lookup also reconciles idle projections with no live socket.
     /// Callers own the process namespace; credential admission remains a separate check.

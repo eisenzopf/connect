@@ -182,6 +182,10 @@ Saved notices beside a change of members
 - A device move that is confirmed between a committed change of members and the reload of the
   list checks the list's generation and not that it is current (`topology.rs`, `stage_movement`),
   so its saved row can still name the person who is out among its recipients.
+- The server keeps every saved call in memory, and the member list of every conversation that ever had
+  one, and reads all of them at each start. An ended call needs the list: it says who may still read
+  the call, and a removed person loses that right through it. Load ended calls only when somebody asks
+  for them. Measured with a development build: 10,600 conversations with one call each, 63 seconds.
 - A new call that was refused before it was saved keeps its name and an empty place in memory until the
   server stops, so that the same call can be made again. It uses up none of the allowed calls, but the
   number of such names has no limit of its own. Forget them after a while, or with their conversation.
