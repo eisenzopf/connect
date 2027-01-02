@@ -62,6 +62,7 @@ mod selections;
 mod sessions;
 mod snapshot;
 mod streams;
+mod tasks;
 pub(crate) mod video_feedback;
 mod worker;
 pub use crate::application::FileBytes;
