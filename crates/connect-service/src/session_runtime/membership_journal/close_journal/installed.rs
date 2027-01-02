@@ -129,7 +129,8 @@ impl Writer {
         fact: Fact,
         guard: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Result<i64, Refusal> {
-        match self.append_close(fact.clone(), guard).await {
+        let original = ticket.plan().scope.original.id.as_str();
+        match self.append_close(fact.clone(), original, guard).await {
             Ok(seq) => Ok(seq),
             Err(e @ (Storage::Busy | Storage::Forbidden(_))) => {
                 let scope = &ticket.plan().scope;
