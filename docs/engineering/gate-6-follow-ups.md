@@ -317,6 +317,15 @@ Store unit tests ported off the old device-move set-up (28 December)
 
 ## After the gate
 
+- First key-tone item of the next version (decided for the owner by the coordinator on 2027-01-02): under load the
+  second try of a key-tone reservation whose save failed is refused as `forbidden` from inside the receipt start,
+  though every condition of the rights check holds. Cause not found. It refuses too much and lets nobody in.
+  Test: connect-store library, `connection_control::tests::native_stream_authority::dtmf_gateways::native_gateway_dtmf_reservation_storage_failure_retries_metadata_without_another_attempt`,
+  red now and then under load at `dtmf_gateways.rs:400`; its line in `scripts/fixtures/named-evidence-exceptions.tsv`
+  (accepted-red-at) goes with the repair.
+- Owed for the checker: the program's output log that the final check reads for an accepted-red-at line
+  (`logs/<crate>--<program>.log`) is not bound by a digest, unlike libtest's own file. Bind it in the result file's
+  first line.
 - When a damaged record in the saved history stops a start, the server log names that record. Today
   the start ends with a general error and does not say which call or which record it was.
 - A branch in the cut step that reading cannot reach: a defence with a unit test that forces it; it

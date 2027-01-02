@@ -315,8 +315,95 @@ class NamedEvidence(unittest.TestCase):
         # A further one is a limit of the product that the owner accepted: the reviewer reads it and changes this list.
         lines = named_evidence.read_exceptions(str(SCRIPTS / "fixtures" / "named-evidence-exceptions.tsv"))
         limits = sorted(key for key, line in lines.items() if line[1].startswith("accepted limit in "))
-        self.assertEqual(limits, [("connect-store", "lib", "tasks::tests::recall_sources::"
-                                   "session_recall_has_recorded_timestamp_and_current_ended_leg_metadata")])
+        self.assertEqual(limits, [
+            ("connect-store", "lib", "connection_control::tests::native_stream_authority::dtmf_gateways::"
+             "native_gateway_dtmf_reservation_storage_failure_retries_metadata_without_another_attempt"),
+            ("connect-store", "lib", "tasks::tests::recall_sources::"
+             "session_recall_has_recorded_timestamp_and_current_ended_leg_metadata")])
+        self.assertEqual([lines[key][0] for key in limits], ["accepted-red-at", "not-run-since-migration"])
+        words, file, place = named_evidence.red_at(lines[limits[0]][1])
+        self.assertEqual((words, place), ('Error { code: "forbidden"', 400))
+        # The accepted place is the line of the unwrap of the write after the trigger was dropped.
+        source = (SCRIPTS.parent / file).read_text().splitlines()
+        self.assertEqual([line.strip() for line in source[place - 3:place]],
+                         ["s.f.store", '.try_start_native_dtmf_gateway_write(&read, "original-sip-schedule")', ".unwrap();"])
+        self.assertIn('.execute_batch("DROP TRIGGER fail_gateway_attempt")', source[place - 5])
+
+    def test_an_accepted_red_at_test_is_green_when_green_and_red_only_at_its_place_with_its_words(self):
+        page, release = "docs/engineering/gate-6-follow-ups.md", "docs/releases/v9.md"
+        sentence = "Under load a key tone may be refused instead of retried."
+        place = "crates/x/src/tests/keys.rs"
+        good = f"accepted limit in {release}: \"{sentence}\"; red only with 'code: \"forbidden\"' at {place}:400; seen under load"
+        owner = "adversarial validator; independent validator; owner 2027-01-02 project chat 01:59 UTC: decide for me"
+        report = (f"---- {LONG} stdout ----\n\nthread '{LONG}' (7) panicked at {place}:400:10:\n"
+                  "called `Result::unwrap()` on an `Err` value: Error { code: \"forbidden\", message: \"no\" }\n\n"
+                  "---- other_case stdout ----\nthread 'other_case' panicked at crates/y.rs:1:1:\nforbidden\n\nfailures:\n")
+
+        def judged(state="fail", reason=good, signed=owner, output=report, published=f"- {sentence}\n"):
+            root, _ = self.tree(NAMED, f"{LONG}\t{state}\nother_case\tpass\n")
+            (root / "docs" / "releases").mkdir(parents=True)
+            (root / release).write_text("# Notes\n" + published)
+            (root / named_evidence.MUST_RUN).write_text("connect-server--gate9_sample_program\n")
+            (root / named_evidence.REQUIRED_BY_NAME).write_text("")
+            lines = {PROGRAM + (LONG,): ("accepted-red-at", reason, "nobody", page, signed)}
+            read = named_evidence.read_results([str(root / "results")])
+            asked = []
+            result = named_evidence.judge(str(root), read, lines, exact=self.exact, final=True,
+                                          run_output=lambda crate, program: asked.append((crate, program)) or output)[:2]
+            return result + (asked,)
+
+        lines, failures, asked = judged()
+        self.assertEqual(failures, [])
+        self.assertEqual(asked, [PROGRAM])
+        self.assertEqual([line.split("\t")[0] for line in lines if LONG in line and line.startswith("EVIDENCE")],
+                         ["EVIDENCE RED AS THE ACCEPTED LIMIT"])
+        lines, failures, asked = judged(state="pass")  # a green stays a green, and the record says so
+        self.assertEqual(failures, [])
+        self.assertEqual(asked, [])
+        self.assertTrue(any(line.startswith("EVIDENCE pass") and "was not needed" in line for line in lines))
+        for word, case in (
+                ("red at another place: crates/x/src/tests/keys.rs:401", dict(output=report.replace(":400:10", ":401:10"))),
+                ("red at another place: crates/z.rs:400", dict(output=report.replace(f"{place}:400:10", "crates/z.rs:400:10"))),
+                ("with other words", dict(output=report.replace('code: \"forbidden\"', 'code: \"conflict\"'))),
+                ("holds 0 failure reports", dict(output="")),
+                ("holds 0 failure reports", dict(output=None)),
+                ("holds 2 failure reports", dict(output=report + report)),
+                ("red at another place", dict(output=report.replace(f"panicked at {place}:400:10:", f"panicked at {place}:400:10:\nthen panicked at crates/q.rs:9:9:"))),
+                ("ignored, so it did not run", dict(state="ignored")),
+                ("does not hold the sentence", dict(published="- Another sentence.\n")),
+                ("does not hold the sentence", dict(state="pass", published="- Another sentence.\n")),
+                ("the owner did not sign", dict(signed="adversarial validator; independent validator; owner")),
+        ):
+            failed = judged(**case)[1]
+            self.assertTrue(any(LONG in line and word in line for line in failed), (word, failed))
+        # Only this test's own report counts: the other test's "forbidden" at another place does not help or harm.
+        only_other = report.split("---- other_case")[0].replace(f"---- {LONG} stdout ----", "---- elsewhere stdout ----")
+        self.assertTrue(judged(output=only_other)[1])
+
+    def test_an_accepted_red_at_line_is_read_only_in_its_form_and_with_the_owner(self):
+        head = "connect-store\tlib\t{test}\taccepted-red-at\t{reason}\tcoordinator\tdocs/engineering/gate-6-follow-ups.md\t{signed}\n"
+        reason = "accepted limit in docs/releases/v9.md: \"A sentence.\"; red only with 'forbidden' at crates/x/src/t.rs:4; why"
+        signed = "adversarial validator 2027-01-02: read; independent validator: the same; owner 2027-01-02 project chat 01:59 UTC: go"
+        path = Path(tempfile.mkdtemp()) / "exceptions.tsv"
+        path.write_text(head.format(test="m::t", reason=reason, signed=signed))
+        self.assertEqual(named_evidence.read_exceptions(str(path))[("connect-store", "lib", "m::t")][0], "accepted-red-at")
+        self.assertEqual(named_evidence.red_at(reason), ("forbidden", "crates/x/src/t.rs", 4))
+        for case in (dict(test="*"), dict(reason="accepted limit in docs/releases/v9.md: \"A sentence.\"; why"),
+                     dict(reason="red only with 'forbidden' at crates/x/src/t.rs:4"),
+                     dict(reason=reason.replace("t.rs:4", "t.rs")), dict(signed="adversarial validator; independent validator"),
+                     dict(signed="independent validator; owner 2027-01-02 project chat"),
+                     dict(signed="adversarial validator; independent validator; owner")):
+            path.write_text(head.format(**(dict(test="m::t", reason=reason, signed=signed) | case)))
+            with self.assertRaises(SystemExit, msg=case):
+                named_evidence.read_exceptions(str(path))
+
+    def test_the_runner_lets_an_accepted_red_at_test_be_red_and_leaves_the_place_to_the_final_check(self):
+        listed, states = ["a", "b"], {"a": "fail", "b": "pass"}
+        line = {("c", "p", "a"): ("accepted-red-at", "r", "o", "t", "s")}
+        self.assertEqual(named_evidence.only_retired_failed("c", "p", listed, states, 101, line), ["a"])
+        self.assertEqual(named_evidence.only_retired_failed("c", "p", listed, states, 101, {}), [])
+        self.assertEqual(named_evidence.only_retired_failed("c", "p", listed, {"a": "pass", "b": "pass"}, 0, line), [])
+        self.assertEqual(named_evidence.only_retired_failed("c", "p", listed, {"a": "fail", "b": "fail"}, 101, line), [])
 
     def test_the_runner_takes_red_tests_only_when_every_one_is_retired_and_only_the_final_check_passes_them(self):
         import contextlib
