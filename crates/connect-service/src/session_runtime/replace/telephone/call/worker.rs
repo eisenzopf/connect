@@ -62,7 +62,7 @@ impl Call {
             .before_projection()
             .ok_or_else(Error::forbidden)?;
         let (mut issued, outcome) = self.publish(&ready).await?;
-        let Outcome::Moved(publication) = outcome else {
+        let Outcome::Moved(mut publication) = outcome else {
             // Dropping the issued token returns Unpublished or Uncertain
             // according to the actual Core result, before closing the call.
             if issued.possible
@@ -110,6 +110,7 @@ impl Call {
                 |session| ready.project(self.owner.owner(), session, &receipt, &publication),
             )
         });
+        publication.phone_goes_on();
         let installed = matches!(observed, Ok(ProjectionResult::Sealed));
         // A revoked publication consumes the plan without running project.
         issued.answered = installed || matches!(observed, Ok(ProjectionResult::AppliedWithoutSeal));

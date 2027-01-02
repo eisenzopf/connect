@@ -32,9 +32,17 @@ pub(crate) struct Publication {
     pub(super) private_before: Option<std::collections::BTreeMap<ConnectionId, u64>>,
     /// Everybody else in the call, at the revision the plan was made for.
     pub(super) others_before: std::collections::BTreeMap<ConnectionId, u64>,
+    /// The phone beside the move stands still until [`Self::phone_goes_on`].
+    pub(super) phone_stands: Option<crate::initial_telephone::policy::SwitchBeside>,
 }
 
 impl Publication {
+    /// The new line is installed, or is not going to be. What follows, such as
+    /// saving the move, never holds the phone back.
+    pub(crate) fn phone_goes_on(&mut self) {
+        drop(self.phone_stands.take());
+    }
+
     pub(super) fn others(
         plan: &ManagedAudioDeviceReplacementPlan,
         moved: &AudioDeviceReplacementOutcome,
@@ -317,6 +325,7 @@ impl Prepared {
             // Neither owner capture nor role verification consumes the Core
             // token. A temporary refusal here used to end a ready move.
             let mut entering = Some(token);
+            let phone_stands = root.sip.as_ref().and_then(|sip| sip.switching());
             let (result, refused) = metadata_release::recording(|| {
                 super::owner_source::with_route(route.as_ref(), |proof| {
                     let scope = ParticipantReplacementScope {
@@ -351,6 +360,7 @@ impl Prepared {
                     }
                     token = entering.take().ok_or_else(Error::forbidden)?;
                     drop(pair);
+                    drop(phone_stands);
                     #[cfg(feature = "test-support")]
                     runtime.media.switch_faults.found_busy().await;
                     root.wait_release(&cancel, refused).await?;
@@ -371,6 +381,7 @@ impl Prepared {
                     let too_old = same.packet_too_old();
                     token = same.into_prepared();
                     drop(pair);
+                    drop(phone_stands);
                     if too_old {
                         too_old_rounds += 1;
                         tracing::debug!(
@@ -434,6 +445,7 @@ impl Prepared {
                         } else {
                             Default::default()
                         },
+                        phone_stands,
                         observed: outcome,
                         handle,
                         // Keep the same plan's immutable pre-cut observations.

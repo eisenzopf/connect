@@ -28,6 +28,11 @@ pub(in super::super) enum Case {
     WhileThePhoneAsks,
     /// The same, after Core agreed and before the Store has recorded it.
     BeforeItIsRecorded,
+    /// The phone begins to hear somebody right behind the switch, before the
+    /// new device is installed.
+    RightBehindTheSwitch,
+    /// The new device is installed, and the move cannot be saved for a while.
+    BeforeTheMoveIsSaved,
     /// Somebody the phone just began to hear is removed in that gap.
     RemovedBeforeItIsRecorded,
     /// The one who was asked in private and took the call over changes device,
@@ -60,6 +65,8 @@ pub(super) fn case(signal: &str) -> Option<Case> {
         "device-then-hands-over" => Case::HandsOver,
         "device-while-the-phone-asks" => Case::WhileThePhoneAsks,
         "device-before-it-is-recorded" => Case::BeforeItIsRecorded,
+        "device-right-behind-the-switch" => Case::RightBehindTheSwitch,
+        "device-before-the-move-is-saved" => Case::BeforeTheMoveIsSaved,
         "device-removed-before-it-is-recorded" => Case::RemovedBeforeItIsRecorded,
         "device-by-the-new-agent" => Case::ByTheNewAgent,
         "device-by-the-former-agent" => Case::ByTheFormerAgent,
@@ -123,6 +130,14 @@ async fn production_phone_caller_stays_when_the_switch_lands_before_the_phones_s
     run("device-before-it-is-recorded").await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_agent_keeps_the_phone_caller_who_begins_to_hear_somebody_behind_the_switch() {
+    run("device-right-behind-the-switch").await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_phone_caller_begins_to_hear_somebody_before_the_move_is_saved() {
+    run("device-before-the-move-is-saved").await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_phone_caller_never_hears_somebody_removed_before_the_step_is_recorded() {
     run("device-removed-before-it-is-recorded").await;
 }
@@ -171,6 +186,8 @@ impl Case {
                 | Self::TalksInPrivate
                 | Self::WhileThePhoneAsks
                 | Self::BeforeItIsRecorded
+                | Self::RightBehindTheSwitch
+                | Self::BeforeTheMoveIsSaved
                 | Self::RemovedBeforeItIsRecorded
         )
     }
@@ -670,6 +687,64 @@ pub(super) async fn exercise(
             both_hear(&phone, &mut peers, who, &[]).await;
             the_phone_begins_to_hear(&phone, &mut peers, TAKES).await;
             // The Store knows both steps, the phone's own and the switch.
+            assert_eq!(stream_revision(&f, phone_connection), before + 2);
+        }
+        Case::RightBehindTheSwitch | Case::BeforeTheMoveIsSaved => {
+            let before = stream_revision(&f, phone_connection);
+            let hold = f
+                .server
+                .service
+                .hold_phone_hears_for_test(phone_connection, PhoneHearsStep::BeforeItsChange);
+            joins_with_sound(&f, &mut peers[TAKES], cid).await;
+            is_inside(&hold).await;
+            let mut change =
+                ChangeOfDevice::new(&f, &peers[who], phone_connection, cid, "overtaken", 471).await;
+            change
+                .ask()
+                .await
+                .expect("the change of device is accepted");
+            let (mut next, readiness) =
+                change.prepare(&f, &peers[who], audio_probe_ssrc(who)).await;
+            let record = change.root.as_ref().unwrap().record_id.as_ref().unwrap();
+            let installs = f
+                .server
+                .service
+                .pause_canonical_replacement_projection_for_test(record.as_str())
+                .unwrap();
+            change.confirm(&mut next, readiness).await;
+            tokio::time::timeout(Duration::from_secs(5), installs.entered())
+                .await
+                .expect("Core has switched");
+            assert_eq!(*hold.borrow(), PhoneHearsHold::Moved);
+            // Core refused the phone's first wish, which the switch overtook.
+            // The next one waits until the new device is installed.
+            let early = person_speaks(&phone, &mut peers, TAKES, &[], "too-early").await;
+            println!(
+                "behind the switch the phone hears {early}, its revision went from {before} to {}",
+                stream_revision(&f, phone_connection)
+            );
+            if case == Case::BeforeTheMoveIsSaved {
+                let writer = rusqlite::Connection::open(&f.config.database).unwrap();
+                writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+                drop(installs);
+                use futures_util::FutureExt;
+                let hears = std::panic::AssertUnwindSafe(the_phone_begins_to_hear(
+                    &phone, &mut peers, TAKES,
+                ));
+                let hears = hears.catch_unwind().await;
+                writer.execute_batch("ROLLBACK").unwrap();
+                if let Err(failure) = hears {
+                    std::panic::resume_unwind(failure);
+                }
+            } else {
+                drop(installs);
+            }
+            change.completed(&f).await;
+            let mut old = std::mem::replace(&mut peers[who], next);
+            old.live = false;
+            old.client.close();
+            both_hear(&phone, &mut peers, who, &[]).await;
+            the_phone_begins_to_hear(&phone, &mut peers, TAKES).await;
             assert_eq!(stream_revision(&f, phone_connection), before + 2);
         }
         Case::RemovedBeforeItIsRecorded => {

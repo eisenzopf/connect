@@ -22,6 +22,8 @@ pub(super) struct Open {
     pub journal_turn: Option<connect_store::NativeRecoveryWait>,
     /// A receive route this turn needs has not been published yet.
     pub publication: Option<Wake>,
+    /// Somebody beside this phone is being switched to another device.
+    pub switch: Option<Wake>,
     /// Earliest known expiry (Unix seconds) of what the turn relied on.
     pub expires: Option<i64>,
 }
@@ -83,6 +85,7 @@ impl<'a> CallChanges<'a> {
             recording,
             mut journal_turn,
             publication,
+            switch,
             expires,
         } = open;
         let owed = recording.is_some();
@@ -98,6 +101,7 @@ impl<'a> CallChanges<'a> {
             _ = self.commits.committed() => {}
             _ = selection(selected) => {}
             _ = async { publication.expect("guarded").await }, if publication.is_some() => {}
+            _ = async { switch.expect("guarded").await }, if switch.is_some() => {}
             _ = async { journal_turn.as_mut().expect("guarded").released().await },
                 if journal_turn.as_ref().is_some_and(|turn| turn.blocked()) => {}
             _ = self.recorded.changed(true), if owed => {}

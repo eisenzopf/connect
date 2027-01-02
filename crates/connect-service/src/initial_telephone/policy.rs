@@ -125,7 +125,7 @@ pub(crate) struct Leg {
     pub admitted: OnceLock<ParticipantObservation>,
     pub dtmf_registration: OnceLock<String>,
     pub(crate) tone_order: crate::canonical_native_dtmf::order::Order,
-    pub(crate) unrecorded: Unrecorded,
+    pub(crate) unrecorded: Arc<Unrecorded>,
     #[cfg(feature = "test-support")]
     pub(crate) watcher_turns: std::sync::atomic::AtomicU64,
     /// A test keeps the watcher from looking, to show what holds without it.
@@ -686,7 +686,17 @@ impl Received {
 /// watcher is not recorded yet, a change of device beside the phone cannot be
 /// followed, so its own step waits here and follows right after the record.
 #[derive(Default)]
-pub(crate) struct Unrecorded(std::sync::Mutex<Option<Vec<(u64, u64)>>>);
+pub(crate) struct Unrecorded {
+    steps: std::sync::Mutex<Option<Vec<(u64, u64)>>>,
+    switches: tokio::sync::watch::Sender<usize>,
+}
+/// Held from before Core's switch until it is installed or given up.
+pub(crate) struct SwitchBeside(Arc<Unrecorded>);
+impl Drop for SwitchBeside {
+    fn drop(&mut self) {
+        self.0.switches.send_modify(|open| *open -= 1);
+    }
+}
 impl Unrecorded {
     /// Before Core is asked: a change of device may come right behind it.
     pub(super) fn begin(&self) {
@@ -696,6 +706,23 @@ impl Unrecorded {
         for step in self.steps().take().into_iter().flatten() {
             follow(store, phone, step);
         }
+    }
+    /// Core is about to switch somebody beside this phone. Until the switch is
+    /// installed, or was not made, the phone takes no step of its own: the
+    /// installation must find it exactly where Core left it.
+    pub(crate) fn switching(self: &Arc<Self>) -> SwitchBeside {
+        self.switches.send_modify(|open| *open += 1);
+        SwitchBeside(self.clone())
+    }
+    /// What the watcher waits for while somebody beside the phone is switched.
+    /// Ask after the revision was read: a switch that this reading already
+    /// shows is then always seen here too.
+    pub(super) fn switch_ends(&self) -> Option<impl std::future::Future<Output = ()> + Send> {
+        let mut open = self.switches.subscribe();
+        let switching = *open.borrow_and_update() != 0;
+        switching.then(|| async move {
+            let _ = open.wait_for(|open| *open == 0).await;
+        })
     }
     /// Core switched somebody beside this phone to another device.
     pub(crate) fn moved(
@@ -719,7 +746,7 @@ impl Unrecorded {
         }
     }
     fn steps(&self) -> std::sync::MutexGuard<'_, Option<Vec<(u64, u64)>>> {
-        self.0.lock().unwrap_or_else(|held| held.into_inner())
+        self.steps.lock().unwrap_or_else(|held| held.into_inner())
     }
 }
 fn follow(store: &Store, phone: &InitialTelephoneMediaOrigin, (before, after): (u64, u64)) {

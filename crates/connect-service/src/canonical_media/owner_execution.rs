@@ -180,7 +180,7 @@ impl Completion {
         let outcome = prepared
             .commit(&self.plan, &successor.entry, &accepted.record_id, &external)
             .await;
-        let (published, draining) = match outcome {
+        let (mut published, draining) = match outcome {
             Ok((Outcome::Moved(moved), draining)) => (moved, draining),
             Ok((Outcome::Uncertain, _)) => return None,
             Ok((Outcome::Unpublished, _)) => {
@@ -269,6 +269,7 @@ impl Completion {
             drop(slot);
             Err(connect_protocol::Error::forbidden())
         };
+        published.phone_goes_on();
         let installed = installation.is_ok();
         if let Ok(witness) = installation {
             #[cfg(feature = "test-support")]

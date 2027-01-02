@@ -220,6 +220,13 @@ impl Retained {
         .then_some((before, after))
     }
 
+    /// Hold this from before Core's switch until the switch is installed.
+    pub(in crate::canonical_media) fn switching(
+        &self,
+    ) -> Option<crate::initial_telephone::policy::SwitchBeside> {
+        Some(self.leg.upgrade()?.unrecorded.switching())
+    }
+
     /// The Store follows what Core did to this phone, so that a private talk or
     /// a handoff can begin from there. A failure never undoes the switch.
     pub(in crate::canonical_media) fn follow(

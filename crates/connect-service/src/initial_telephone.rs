@@ -1108,6 +1108,10 @@ impl Runner {
                     // Listen before the attempt that needs the publication.
                     open.publication = leg.snapshot_changes();
                     let before = controller.revision();
+                    if let Some(ends) = leg.unrecorded.switch_ends() {
+                        open.switch = Some(Box::pin(ends));
+                        break;
+                    }
                     let selection =
                         rvoip_core::staged_streams::audio_subscriptions::AudioSubscription::Participant(
                             ParticipantId::from_string(participant.clone()),

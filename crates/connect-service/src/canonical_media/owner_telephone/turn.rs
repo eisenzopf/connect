@@ -169,6 +169,7 @@ impl Ready {
             // If metadata prevents entering the managed turn, keep this
             // exact prepared token. Never reacquire a new external attempt.
             let mut entering = Some(token);
+            let phone_stands = root.sip.as_ref().and_then(|sip| sip.switching());
             let (result, refused) = metadata_release::recording(|| {
                 audio
                     .context
@@ -209,6 +210,7 @@ impl Ready {
                     let retry = failure.is_busy();
                     let error = failure.error();
                     drop(pair);
+                    drop(phone_stands);
                     failure.finish();
                     if !retry {
                         return Err(refused_at("route")(error.into()));
@@ -222,6 +224,7 @@ impl Ready {
                 ManagedCutAttempt::StillUnpublished(same) => {
                     token = same.into_prepared();
                     drop(pair);
+                    drop(phone_stands);
                     root.wait_release(&cancel, refused).await?;
                     continue;
                 }
@@ -244,6 +247,7 @@ impl Ready {
                             .get(&outcome.retained)
                             .copied(),
                         others_before: Publication::others(&plan, &outcome, None),
+                        phone_stands,
                         observed: outcome,
                         sip_before: None,
                         private_before: None,
