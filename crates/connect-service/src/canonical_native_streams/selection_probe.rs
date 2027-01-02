@@ -16,6 +16,8 @@ pub(crate) struct State {
     entered: CancellationToken,
     release: CancellationToken,
     metadata_held: OnceLock<bool>,
+    /// The selection happens, and what it did cannot be described.
+    pub(super) lost: bool,
     /// Set for a probe of the check before the note, instead of the reply.
     check: Option<Mutex<Option<MetadataHolder>>>,
     /// Set for a probe of the adapter's route lock after the note.
@@ -201,7 +203,21 @@ impl crate::Service {
         issuer: &str,
         operation: &str,
     ) -> Result<SelectionReplyProbe> {
-        self.selection_probe_for_test(issuer, operation, None, None)
+        self.selection_probe_for_test(issuer, operation, State::default())
+    }
+
+    /// The selection is carried out, and nobody can say afterwards what it
+    /// did, so its result is unknown.
+    pub fn lose_selection_result_for_test(
+        &self,
+        issuer: &str,
+        operation: &str,
+    ) -> Result<SelectionReplyProbe> {
+        let lost = State {
+            lost: true,
+            ..Default::default()
+        };
+        self.selection_probe_for_test(issuer, operation, lost)
     }
 
     /// Lock the stream metadata as another holder would, from the moment
@@ -211,7 +227,11 @@ impl crate::Service {
         issuer: &str,
         operation: &str,
     ) -> Result<SelectionReplyProbe> {
-        self.selection_probe_for_test(issuer, operation, Some(Default::default()), None)
+        let check = State {
+            check: Some(Default::default()),
+            ..Default::default()
+        };
+        self.selection_probe_for_test(issuer, operation, check)
     }
 
     /// Keep this connection's route in use from the moment the selection is
@@ -221,23 +241,24 @@ impl crate::Service {
         issuer: &str,
         operation: &str,
     ) -> Result<SelectionReplyProbe> {
-        self.selection_probe_for_test(issuer, operation, None, Some(Default::default()))
+        let route = State {
+            route: Some(Default::default()),
+            ..Default::default()
+        };
+        self.selection_probe_for_test(issuer, operation, route)
     }
 
     fn selection_probe_for_test(
         &self,
         issuer: &str,
         operation: &str,
-        check: Option<Mutex<Option<MetadataHolder>>>,
-        route: Option<Mutex<Option<MetadataHolder>>>,
+        kind: State,
     ) -> Result<SelectionReplyProbe> {
         let host = self.canonical_runtime.get().ok_or_else(Error::storage)?;
         let state = Arc::new(State {
             issuer: issuer.to_owned(),
             operation: operation.to_owned(),
-            check,
-            route,
-            ..Default::default()
+            ..kind
         });
         host.selection_probe
             .set(Arc::downgrade(&state))

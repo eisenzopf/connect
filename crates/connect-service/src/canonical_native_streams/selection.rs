@@ -246,6 +246,11 @@ impl Selection<'_> {
             });
             (outcome, bindings)
         });
+        #[cfg(feature = "test-support")]
+        let committed = committed.map(|(outcome, bindings)| {
+            let lost = super::selection_probe::watch(self.runtime, plan).is_some_and(|p| p.lost);
+            (outcome, bindings.filter(|_| !lost))
+        });
         let pending = match committed {
             // The effect happened but cannot be described completely.
             Ok((_, None)) => open.settle(store.clone(), OfferOutcome::Unknown)?,

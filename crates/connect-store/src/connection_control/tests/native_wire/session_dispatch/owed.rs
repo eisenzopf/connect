@@ -1,5 +1,6 @@
 //! A control whose result is not saved yet lets nothing pass but the end of
-//! its connection, and that end waits its turn.
+//! its connection, and that end waits its turn. A control whose result is lost
+//! lets nothing pass but that end either, and it waits for nothing.
 use super::*;
 use crate::{
     connection_control::tests::control_receipt::Attempt, AuthorityWait, PeerAuthorityGuard,
@@ -317,5 +318,58 @@ async fn an_audience_change_before_a_result_is_published_follows_it_and_blocks_n
         // Without an open control the change applies directly, as before.
         call.paused_by_others(now);
         assert_eq!(call.stream().1, Some(now + 1));
+    }
+}
+
+/// A control that was dispatched and ends without a result has the outcome
+/// "unknown". It closes the connection to everything but its end.
+#[tokio::test]
+async fn a_lost_result_admits_only_the_end_which_waits_for_nothing() {
+    let call = Call::new().await;
+    let first = call.quality("first", 1);
+    let end = call.end("end");
+    let (slot, _issued) = call.issue(&first).await;
+    assert!(call.refused(&end), "a working control was overtaken");
+    drop(slot);
+    assert!(call.refused(&call.quality("second", 1)));
+    assert!(call.refused(&call.mute("mute", 1)));
+
+    let ending = call.reserve(&end).expect("an unknown result kept the end");
+    assert!(!ending.behind().unwrap());
+    tokio::time::timeout(Duration::from_secs(1), ending.turn())
+        .await
+        .expect("the end waited for a result that never comes")
+        .unwrap();
+    assert!(end.0.check(&call.f.store, &end.1).is_ok());
+    assert!(call.refused(&call.end("end-beside")), "two ends at once");
+    // An end that did nothing leaves the connection as it was.
+    drop(ending);
+    assert!(call.refused(&call.mute("mute-after", 1)));
+    assert!(call.reserve(&call.end("end-again")).is_ok());
+}
+
+/// The same when it is an end that was lost: as the first command, behind a
+/// lost one, and behind one that is saved afterwards.
+#[tokio::test]
+async fn a_lost_end_admits_another_end_and_nothing_else() {
+    for before in ["nothing", "lost", "saved"] {
+        let call = Call::new().await;
+        let first = call.quality("first", 1);
+        let mut saved = None;
+        if before != "nothing" {
+            let (slot, issued) = call.issue(&first).await;
+            if before == "saved" {
+                slot.owe().unwrap();
+                saved = Some((slot, issued));
+            }
+        }
+        let (ending, _issued) = call.issue(&call.end("end")).await;
+        drop(ending);
+        if let Some((mut slot, issued)) = saved {
+            let (row, mut receipt) = issued.finish(&call.quality_result(1), false).await;
+            slot.publish(&first.0, &mut receipt, &row).unwrap();
+        }
+        assert!(call.refused(&call.quality("second", 1)), "{before}");
+        assert!(call.reserve(&call.end("end-again")).is_ok(), "{before}");
     }
 }
