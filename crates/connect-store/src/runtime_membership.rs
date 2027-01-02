@@ -98,6 +98,8 @@ struct Session {
     status_reads: OnceLock<Generation>,
     controls: OnceLock<Generation>,
     connection_ends: OnceLock<Generation>,
+    // Only for a public connection.offer until it is ready.
+    offers: OnceLock<Generation>,
     enrollment: OnceLock<Generation>,
     /// The exact people present. A role or topology change keeps it.
     audience: OnceLock<Generation>,

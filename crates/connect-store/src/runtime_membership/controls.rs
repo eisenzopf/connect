@@ -1,7 +1,9 @@
 //! Exact signed connection controls depend on the original audience and
 //! current roles. A first-flow journal updates the public view independently.
-//! The broad Session generation still fences original offers, moves and Session End.
+//! A public offer likewise outlives a publication that changes nobody's access.
+//! The broad Session generation still fences private offers, moves and Session End.
 use super::*;
+use crate::connection_control::private_consultation::session::Audience;
 
 impl Index {
     /// Bind the result-free wake and its originating read to the same audience.
@@ -43,7 +45,24 @@ impl Index {
 }
 
 impl Session {
+    /// What a new offer depends on until its connection is ready. Only a
+    /// public offer may outlive a publication. A private one stays bound to
+    /// the exact roster that admitted it.
+    pub(super) fn offer_access(&self, audience: &Audience) -> Result<Generation> {
+        if !matches!(audience, Audience::Public) {
+            return Ok(self.generation.clone());
+        }
+        let grant = self.offers.get_or_init(Generation::default);
+        grant
+            .current()
+            .then(|| grant.clone())
+            .ok_or_else(|| self.retired())
+    }
+
     pub(super) fn withdraw_controls(&self, retired: &mut Withdrawals) {
+        if let Some(grant) = self.offers.get() {
+            retired.invalidate(grant);
+        }
         if let Some(grant) = self.status_reads.get() {
             retired.invalidate(grant);
         }
@@ -90,6 +109,24 @@ impl Session {
                     (grace || self.moved(new))
                         && self.counterpart == new.counterpart
                         && new.connection_ends.set(grant.clone()).is_ok()
+                });
+            if !preserved {
+                retired.invalidate(grant);
+            }
+        }
+        // Somebody else's return ends or moves the reconnect grace, and the
+        // first sound makes the call active. Neither changes what the caller
+        // of a pending offer may do or whom that offer addresses. Its own
+        // credential, device and deadline are checked beside this grant.
+        if let Some(grant) = self.offers.get() {
+            let policy = |s: &Session| s.codec_policy.as_ref().map(|p| p.revision);
+            let preserved = grant.current()
+                && next.is_some_and(|new| {
+                    new.generation.current()
+                        && self.counterpart == new.counterpart
+                        && policy(self) == policy(new)
+                        && self.same_access(new)
+                        && new.offers.set(grant.clone()).is_ok()
                 });
             if !preserved {
                 retired.invalidate(grant);
