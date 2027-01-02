@@ -18,6 +18,7 @@ pub mod directory;
 pub mod files;
 pub mod inbox;
 pub mod membership;
+pub mod receipts;
 pub mod tasks;
 
 pub struct Fixture {

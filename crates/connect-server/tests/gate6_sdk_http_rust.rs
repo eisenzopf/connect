@@ -67,6 +67,12 @@ async fn rust_sdk_membership_functions_match_http() {
     sdk_application::membership::run(&f).await;
     f.server.shutdown().await.unwrap();
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rust_sdk_receipts_functions_match_http() {
+    let f = Fixture::new().await;
+    sdk_application::receipts::run(&f).await;
+    f.server.shutdown().await.unwrap();
+}
 /// While the server checks one file of a tenant, a read of another file is
 /// told to come again. The SDK passes that answer on and does not repeat;
 /// the same call made again afterwards gives the bytes.
