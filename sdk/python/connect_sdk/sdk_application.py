@@ -257,7 +257,7 @@ class Tasks:
         value = _fields(input, ("definition",), (), True)
         if not isinstance(value["definition"], Mapping):
             _refuse(True)
-        return await _routed(self._client, "application_route", "task-access.issue", None, {"definition": value["definition"]}, options, True)
+        return await _routed(self._client, "application_route", "task-access.issue", None, {"definition": value["definition"]}, options, True, True)
 
     async def revoke_access(self, input: Mapping[str, Json], options: MutationOptions) -> Json:
         value = _fields(input, ("grant_id",), (), True)

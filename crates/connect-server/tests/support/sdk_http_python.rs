@@ -34,6 +34,8 @@ mod membership;
 mod receipts;
 #[path = "sdk_http_python/tasks.rs"]
 mod tasks;
+#[path = "sdk_http_python/wave3.rs"]
+mod wave3;
 
 const IGNORED: &str = "CONNECT_GATE6_PYTHON_APPLICATION";
 
@@ -58,6 +60,8 @@ pub(super) struct Stage {
     output: Lines<BufReader<ChildStdout>>,
     pub(super) functions: Vec<String>,
     called: std::collections::BTreeSet<String>,
+    /// What a print of the last result would have held, when asked for.
+    pub(super) shown: Option<String>,
 }
 fn wide() -> Scope {
     let mut scope = Scope::collaboration(vec!["*".into()]);
@@ -86,11 +90,6 @@ impl Stage {
     /// default (32 KiB): the server is started again with that one limit
     /// before anybody signs in.
     pub(super) async fn start_with_chunk_bound(bytes: Option<u32>) -> Self {
-        assert_eq!(
-            std::env::var(IGNORED).as_deref(),
-            Ok("1"),
-            "set {IGNORED}=1 and the installed consumer"
-        );
         let mut f = Fixture::with_native_end_scope("EdDSA", 16).await;
         if let Some(bytes) = bytes {
             f.server.shutdown().await.unwrap();
@@ -99,6 +98,21 @@ impl Stage {
             f.client.endpoint = f.server.address;
             f.peer.endpoint = f.server.address;
         }
+        Self::on(f, Vec::new(), &[]).await
+    }
+    /// The stage on a server the test prepared, with further sign-ins.
+    /// `administrators` names those that sign in with the administrative
+    /// client of the package.
+    pub(super) async fn on(
+        f: Fixture,
+        further: Vec<(&'static str, String, Scope)>,
+        administrators: &[&str],
+    ) -> Self {
+        assert_eq!(
+            std::env::var(IGNORED).as_deref(),
+            Ok("1"),
+            "set {IGNORED}=1 and the installed consumer"
+        );
         let operator = f.server.store.authenticate(&f.admin).unwrap().identity_id;
         let member = f.client.identity_id.clone();
         let peer = f.peer.identity_id.clone();
@@ -108,12 +122,13 @@ impl Stage {
             operations: vec!["conversation.get".into()],
             recipients: vec!["*".into()],
         };
-        let parties = [
+        let mut parties = vec![
             ("member", member.clone(), wide()),
             ("narrow", member, narrow),
             ("peer", peer, wide()),
             ("outsider", operator, wide()),
         ];
+        parties.extend(further);
         let mut credentials = std::collections::BTreeMap::new();
         let mut identities = std::collections::BTreeMap::new();
         let mut clients = serde_json::Map::new();
@@ -153,7 +168,7 @@ impl Stage {
         let spec = f.temp.path().join("python-application.json");
         init::private_write(
             &spec,
-            &serde_json::to_vec(&json!({"project":project,"clients":clients,
+            &serde_json::to_vec(&json!({"project":project,"clients":clients,"administrators":administrators,
                 "executable":env!("CARGO_BIN_EXE_connect")}))
             .unwrap(),
         )
@@ -183,6 +198,7 @@ impl Stage {
             child,
             functions: Vec::new(),
             called: Default::default(),
+            shown: None,
             f,
         };
         let ready = stage.line("ready").await;
@@ -223,6 +239,37 @@ impl Stage {
         .unwrap();
         self.answer(bytes).await
     }
+    /// One call whose result holds a secret: also asks what a print or a log
+    /// line of the result would show, and refuses every secret in it.
+    pub(super) async fn call_secret(
+        &mut self,
+        who: &str,
+        function: &str,
+        arguments: Value,
+        secrets: impl Fn(&Value) -> Vec<String>,
+    ) -> Result<Value, Refusal> {
+        assert!(self.functions.iter().any(|name| name == function), "the consumer does not spell {function}");
+        self.called.insert(function.into());
+        let bytes = serde_json::to_vec(
+            &json!({"action":"call","as":who,"function":function,"arguments":arguments,"show":true}),
+        )
+        .unwrap();
+        let value = self.answer(bytes).await?;
+        let shown = self.shown.take().expect("what a print shows");
+        for secret in secrets(&value) {
+            assert!(secret.len() >= 16, "a real secret");
+            assert!(!shown.contains(&secret), "{function} shows its secret when printed");
+        }
+        Ok(value)
+    }
+    /// Closes one client whose sign-in the test has revoked; its goodbye may
+    /// be refused.
+    pub(super) async fn forget(&mut self, who: &str) {
+        let mut bytes = serde_json::to_vec(&json!({"action":"forget","as":who})).unwrap();
+        bytes.push(b'\n');
+        self.input.write_all(&bytes).await.unwrap();
+        self.line("forgotten").await;
+    }
     /// A line of the helper that no function of the package writes, sent
     /// through the client's own helper process.
     pub(super) async fn helper_line(&mut self, who: &str, line: Value) -> Result<Value, Refusal> {
@@ -234,6 +281,7 @@ impl Stage {
         self.input.write_all(&bytes).await.unwrap();
         let answer = self.line("answer").await;
         if let Some(value) = answer.get("ok") {
+            self.shown = answer["shown"].as_str().map(str::to_owned);
             return Ok(value.clone());
         }
         let error = &answer["error"];

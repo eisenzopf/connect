@@ -416,11 +416,16 @@ class _SdkHelper:
                               CanonicalProblem(**problem) if problem is not None else None, error["observation"])
 
     async def _read(self):
-        maximum = 2 * 1024 * 1024 + (1024 if self._http else 0)
+        usual = 2 * 1024 * 1024 + (1024 if self._http else 0)
         try:
             pending = bytearray()
             while chunk := await self._process.stdout.read(65_536):
                 pending.extend(chunk)
+                # A downloaded record may be 16 MiB; the helper bounds the
+                # answer line of that one verb at 24 MiB. Every other line: 2 MiB.
+                waiting = list(self._readers.values()) + ([self._active] if self._active is not None else [])
+                record = any(job.action["type"] == "record_download" for job in waiting)
+                maximum = 24 * 1024 * 1024 if record and not (self._http or self._administrative) else usual
                 if b"\n" not in chunk:
                     if len(pending) > maximum or not self._readers and self._active is None:
                         raise ValueError()
