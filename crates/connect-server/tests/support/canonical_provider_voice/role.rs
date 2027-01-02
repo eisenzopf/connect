@@ -78,6 +78,7 @@ struct Room {
     phone: CanonicalHttpClient,
     third: CanonicalHttpClient,
     third_key: String,
+    third_identity: String,
     /// Participants: the assistant, the person on the phone, the third.
     people: [String; 3],
 }
@@ -86,6 +87,27 @@ async fn http(f: &Fixture, credential: String) -> CanonicalHttpClient {
     let mut config = canonical_http_config(f);
     config.credential = credential;
     CanonicalHttpClient::open(config).await.unwrap()
+}
+
+/// A Conversation of the three, with their participants in it.
+async fn conversation(
+    f: &Fixture,
+    assistant: &mut CanonicalHttpClient,
+    third: &str,
+    name: &str,
+) -> (String, [String; 3]) {
+    let mut input = connect_client::conversations::CreateRequest::persistent(vec![
+        f.peer.identity_id.clone(),
+        third.into(),
+    ]);
+    input.tenant_id = Some("tnt_default".into());
+    let room = assistant.create_conversation(name, input).await.unwrap();
+    let people = [&f.client.identity_id, &f.peer.identity_id, third].map(|identity| {
+        let mut all = room.participants.iter();
+        let member = all.find(|p| p.identity_id == *identity).unwrap();
+        member.participant_id.clone()
+    });
+    (room.id, people)
 }
 
 fn refused<T: std::fmt::Debug>(result: connect_client::Result<T>, code: &str, case: &str) {
@@ -104,25 +126,13 @@ impl Room {
         let key = |id: &str| store.issue(id, Scope::operator(), until).unwrap().token;
         let (phone_key, third_key) = (key(&f.peer.identity_id), key(&third));
         let mut assistant = http(&f, f.client.credential.clone()).await;
-        let mut input = connect_client::conversations::CreateRequest::persistent(vec![
-            f.peer.identity_id.clone(),
-            third.clone(),
-        ]);
-        input.tenant_id = Some("tnt_default".into());
-        let room = assistant
-            .create_conversation("role-room", input)
-            .await
-            .unwrap();
-        let people = [&f.client.identity_id, &f.peer.identity_id, &third].map(|identity| {
-            let mut all = room.participants.iter();
-            let member = all.find(|p| p.identity_id == *identity).unwrap();
-            member.participant_id.clone()
-        });
+        let (cid, people) = conversation(&f, &mut assistant, &third, "role-room").await;
         Self {
             phone: http(&f, phone_key).await,
             third: http(&f, third_key.clone()).await,
             third_key,
-            cid: room.id,
+            third_identity: third,
+            cid,
             f,
             policy,
             assistant,
@@ -177,7 +187,7 @@ impl Room {
     /// The Session as everybody reads it: its revision and all roles in it.
     async fn session(&mut self, sid: &str) -> (u64, Vec<(String, String)>) {
         let all = serde_json::from_value(json!({})).unwrap();
-        let page = self.third.conversation_snapshot(&self.cid, all).await;
+        let page = self.assistant.conversation_snapshot(&self.cid, all).await;
         let (mut revision, mut roles) = (None, Vec::new());
         for item in page.unwrap().items {
             match serde_json::from_value(item).unwrap() {
@@ -292,8 +302,8 @@ async fn a_role_change_is_refused_while_a_provider_call_is_open_and_the_call_goe
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_role_change_is_refused_while_the_state_of_a_provider_call_is_unknown_and_after_a_restart()
-{
+async fn a_role_change_is_refused_while_the_state_of_a_provider_call_is_unknown_and_after_a_restart(
+) {
     let mut r = Room::open().await;
     let sid = "role-unknown";
     let request = r.invite(sid, None, &[2]);
@@ -326,14 +336,161 @@ async fn a_role_change_is_refused_while_the_state_of_a_provider_call_is_unknown_
     r.f.server.shutdown().await.unwrap();
 }
 
+/// Somebody calls the assistant. With one room for such calls it is taken
+/// there at once. With two it waits, and the owner picks it up into one.
+async fn an_incoming_call_keeps_both_roles(picked_up: bool) {
+    use connect_client::application::{ApplicationClient, ApplicationClientConfig};
+    use connect_protocol::incoming_contacts::*;
+    let mut r = Room::open().await;
+    let driver = Arc::new(IncomingDriver {
+        control: Driver::new(false, false),
+        scans: AtomicUsize::new(0),
+        scan_events: tokio::sync::watch::channel(0).0,
+        created_at: std::sync::OnceLock::new(),
+    });
+    let route = ProviderVoiceRoute {
+        policy: r.policy.clone(),
+        driver: driver.clone(),
+        automatic_outbound: false,
+    };
+    let taken_in = |id: &str, cid: &str| connect_store::ProviderVoiceIngressPolicy {
+        id: id.into(),
+        conversation_id: cid.into(),
+        policy: r.policy.clone(),
+    };
+    let mut rooms = vec![taken_in("incoming-first", &r.cid)];
+    if picked_up {
+        let third = r.third_identity.clone();
+        let (cid, people) = conversation(&r.f, &mut r.assistant, &third, "other-room").await;
+        rooms.push(taken_in("incoming-second", &cid));
+        (r.cid, r.people) = (cid, people);
+    }
+    let worker = Worker::with_routes_and_ingress(&r.f.server.service, vec![route], rooms).unwrap();
+    let late = tokio::time::Instant::now() + Duration::from_secs(6);
+    if picked_up {
+        let config = ApplicationClientConfig {
+            endpoint: r.f.server.http_address.unwrap(),
+            credential: r.f.client.credential.clone(),
+            expires_at: chrono::Utc::now() + chrono::Duration::minutes(5),
+            timeout_ms: 5000,
+        };
+        let mut owner = ApplicationClient::open(config).await.unwrap();
+        let waiting = loop {
+            let list = IncomingContactCommand::List {
+                after: None,
+                limit: 32,
+            };
+            let IncomingContactOutcome::Page { page } =
+                owner.incoming_contact_command(list).await.unwrap()
+            else {
+                panic!()
+            };
+            if let Some(contact) = page.contacts.into_iter().next() {
+                break contact;
+            }
+            assert!(tokio::time::Instant::now() < late, "no call waits");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        let mut all = waiting.candidates.iter();
+        let chosen = all.find(|c| c.conversation_id == r.cid).unwrap();
+        let pick = IncomingContactCommand::Resolve(IncomingContactSelection {
+            operation_id: "pick-up".into(),
+            contact_id: waiting.id.clone(),
+            candidate_id: chosen.id.clone(),
+            expected_revision: 0,
+        });
+        owner.incoming_contact_command(pick).await.unwrap();
+    }
+    let sid = loop {
+        let all = serde_json::from_value(json!({})).unwrap();
+        let page = r.assistant.conversation_snapshot(&r.cid, all).await;
+        let found =
+            page.unwrap().items.into_iter().find_map(|item| {
+                match serde_json::from_value(item).unwrap() {
+                    SnapshotItem::ProviderCall(c) => Some(c.session_id),
+                    _ => None,
+                }
+            });
+        if let Some(sid) = found {
+            break sid;
+        }
+        assert!(tokio::time::Instant::now() < late, "no call came in");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    r.provider(&sid, ProviderCallState::Active).await;
+    let revision = r.session(&sid).await.0;
+    let request = r.accept(&sid, "phone-accepts", revision);
+    r.phone.session_command(request).await.unwrap();
+    r.roles_stay(&sid, "incoming").await;
+    // The next search finds the same call, and it goes on.
+    let scans = driver.scans.load(Ordering::SeqCst);
+    worker.request_reconciliation().unwrap();
+    driver.wait_for_scan(scans).await;
+    r.provider(&sid, ProviderCallState::Active).await;
+    r.roles_stay(&sid, "incoming-seen-again").await;
+    assert_eq!(driver.control.ends.load(Ordering::SeqCst), 0);
+
+    // The caller hangs up, and roles are free again.
+    driver.control.ended.store(true, Ordering::SeqCst);
+    worker.request_reconciliation().unwrap();
+    r.provider(&sid, ProviderCallState::Ended).await;
+    for who in [0, 1] {
+        let revision = r.session(&sid).await.0;
+        let request = r.role(&sid, &format!("after-{who}"), revision, who, "observer");
+        r.assistant.session_command(request).await.unwrap();
+    }
+    worker.shutdown().await.unwrap();
+    assert_eq!(driver.control.starts.load(Ordering::SeqCst), 0);
+    assert_eq!(driver.control.ends.load(Ordering::SeqCst), 0);
+    r.f.server.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_change_is_refused_during_an_incoming_provider_call_and_the_call_goes_on() {
+    an_incoming_call_keeps_both_roles(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_change_is_refused_during_a_picked_up_provider_call_and_the_call_goes_on() {
+    an_incoming_call_keeps_both_roles(true).await;
+}
+
 /// The call is being prepared while the role is given. Whichever is first,
-/// an observer is never in an open call.
+/// an observer is never in an open call. Chance decides eight times. Each
+/// order is also made once, so that both have been seen.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_provider_call_and_a_role_at_the_same_moment_are_never_both_accepted() {
     let mut r = Room::open().await;
     let line = Line::new(64);
-    let worker = r.worker(&line);
     let (mut calls, mut roles) = (0, 0);
+    let worker = r.worker(&line);
+    // Made once each: a call that waits while the role is given, and a role
+    // that is asked for once the call is open.
+    let observes = |r: &Room, sid: &str| r.role(sid, &format!("{sid}-o"), 2, 0, "observer");
+    let made = ["role-made-first", "call-made-first"];
+    for sid in made {
+        let request = r.invite(sid, None, &[2]);
+        r.assistant.session_command(request).await.unwrap();
+        let request = r.accept(sid, &format!("{sid}-accept"), 0);
+        r.third.session_command(request).await.unwrap();
+        let store = r.f.server.store.clone();
+        let being_given = (sid == made[0]).then(|| {
+            let role = store.change_provider_role(&r.cid, sid, &r.people[0]);
+            role.unwrap().unwrap()
+        });
+        let request = r.invite(sid, Some(1), &[1]);
+        r.assistant.session_command(request).await.unwrap();
+        let request = observes(&r, sid);
+        if being_given.is_some() {
+            r.assistant.session_command(request).await.unwrap();
+            roles += 1;
+        } else {
+            r.provider(sid, ProviderCallState::Active).await;
+            let refusal = r.assistant.session_command(request).await;
+            refused(refusal, UNSUPPORTED, sid);
+            calls += 1;
+        }
+    }
     for round in 0..8 {
         let sid = format!("role-race-{round}");
         let request = r.invite(&sid, None, &[2]);
@@ -358,7 +515,10 @@ async fn a_provider_call_and_a_role_at_the_same_moment_are_never_both_accepted()
             }
         }
     }
-    println!("{calls} calls went on, {roles} roles were given first");
+    let state = r.provider_now(made[0]).await;
+    assert!(state.is_none(), "an observer in a call, {state:?}");
+    println!("the call was first {calls} times, the role {roles} times, one of each was made");
+    assert!(calls > 0 && roles > 0, "only one order: {calls} {roles}");
     assert_eq!(line.starts.load(Ordering::SeqCst), calls);
     assert_eq!(line.ends.load(Ordering::SeqCst), 0);
     worker.shutdown().await.unwrap();
