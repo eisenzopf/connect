@@ -37,6 +37,7 @@ __all__ = [
     'SessionRole', 'TopologyChange', 'AudienceMember', 'EventSource', 'JournalEvent',
     'IncomingInvitation', 'EventStream', 'InvitationStream', 'RawCanonical', 'ValidatedEnvelope',
     'AdministrativeClient', 'AdministrativeOperations', 'TrustedProvisioningCommand', 'Json',
+    'Enrollment',
     'CanonicalHttpClient', 'HttpCommandScope', 'HttpControlTransport', 'HttpEnvelope',
     'SynchronousSdk', 'TextData', 'JsonData', 'BinaryData', 'DataPayload', 'ReceivedData',
     'DataAcceptance', 'DataStats'
@@ -134,6 +135,7 @@ _EXPORT_GROUPS = (
     )),
 )
 _EXPORTS = {name: module for module, names in _EXPORT_GROUPS for name in names}
+_EXPORTS['Enrollment'] = '.sdk_enrollment'
 
 if TYPE_CHECKING:
     from .errors import ConnectError

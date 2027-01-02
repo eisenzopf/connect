@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from .sdk_incoming import InvitationStream
     from .sdk_raw import RawCanonical
     from .sdk_media import Media
-    from .sdk_application import Availability, Calls, Contacts, Context, Files, Inbox, Membership, PhoneLegs, ReceiptPreferences, Tasks
+    from .sdk_application import Availability, Calls, Contacts, Context, Files, Inbox, Membership, PhoneLegs, ReceiptPreferences, Records, Tasks
 
 from ._sdk_helper import _SdkHelper, _encode
 from .sdk_types import (
@@ -700,6 +700,7 @@ class Client:
     raw: RawCanonical
     media: Media
     contacts: Contacts
+    records: Records
     tasks: Tasks
     inbox: Inbox
     availability: Availability
@@ -714,8 +715,9 @@ class Client:
         object.__setattr__(self, "capabilities", Capabilities(self))
         object.__setattr__(self, "raw", RawCanonical(self._helper))
         object.__setattr__(self, "media", Media(self))
-        from .sdk_application import Availability, Contacts, Inbox, Tasks
+        from .sdk_application import Availability, Contacts, Inbox, Records, Tasks
         object.__setattr__(self, "contacts", Contacts(self))
+        object.__setattr__(self, "records", Records(self))
         object.__setattr__(self, "tasks", Tasks(self))
         object.__setattr__(self, "inbox", Inbox(self))
         object.__setattr__(self, "availability", Availability(self))
@@ -740,6 +742,11 @@ class Client:
     async def browser_binding(self, input: Mapping[str, Json], options: RequestOptions) -> Json:
         from .sdk_application import browser_binding
         return await browser_binding(self, input, options)
+
+    async def discover_transports(self, options: RequestOptions) -> Json:
+        """The transports this server offers, asked with the application sign-in. One request."""
+        from .sdk_application import discover_transports
+        return await discover_transports(self, options)
 
     async def health(self, options: RequestOptions) -> Json:
         from .sdk_application import health

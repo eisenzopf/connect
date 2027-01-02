@@ -101,7 +101,23 @@ def _application_key(value, action):
     from .sdk_types import Scope
     if (not _object(value, ("operationId", "command", "scope"))
             or not _object(value["scope"], ("conversationId", "sessionId", "connectionId"))
-            or value["scope"]["sessionId"] is not None or value["scope"]["connectionId"] is not None):
+            or value["scope"]["connectionId"] is not None):
+        raise ValueError()
+    if action["type"] in ("application_route", "administration_http"):
+        # A change on a named route: the id is the caller's, the scope is the
+        # body's. Only a record change names a Session, the one of its body.
+        body = action.get("body") or {}
+        if (value["operationId"] != action["mutation"]["operation_id"]
+                or value["scope"]["conversationId"] not in (None, body.get("conversation_id"))
+                or value["scope"]["sessionId"] not in (None, body.get("session_id"))
+                or value["scope"]["sessionId"] is not None and value["scope"]["conversationId"] is None):
+            raise ValueError()
+        try:
+            return OperationKey(value["operationId"], value["command"],
+                                Scope(value["scope"]["conversationId"], value["scope"]["sessionId"]))
+        except SdkError:
+            raise ValueError() from None
+    if value["scope"]["sessionId"] is not None:
         raise ValueError()
     body = action["operation"] if action["type"] == "application" else action
     inner = body.get("request") if type(body.get("request")) is dict else {}
@@ -376,7 +392,7 @@ class _SdkHelper:
         if not _object(error, ("kind","certainty","operation","problem","observation")) or type(error["kind"]) is not str or error["kind"] not in ERROR_KINDS or type(error["certainty"]) is not str or error["certainty"] not in CERTAINTIES:
             raise ValueError()
         named = None
-        if job.key is None and job.mutation and job.action["type"] in ("application", "application_bytes") and error["operation"] is not None:
+        if job.key is None and job.mutation and job.action["type"] in ("application", "application_bytes", "application_route", "administration_http") and error["operation"] is not None:
             # The Rust owner names a refused change of the application endpoint
             # from the request itself: its id, the operation's name, its conversation.
             named = _application_key(error["operation"], job.action)
@@ -413,11 +429,16 @@ class _SdkHelper:
                               CanonicalProblem(**problem) if problem is not None else None, error["observation"])
 
     async def _read(self):
-        maximum = 2 * 1024 * 1024 + (1024 if self._http else 0)
+        usual = 2 * 1024 * 1024 + (1024 if self._http else 0)
         try:
             pending = bytearray()
             while chunk := await self._process.stdout.read(65_536):
                 pending.extend(chunk)
+                # A downloaded record may be 16 MiB; the helper bounds the
+                # answer line of that one verb at 24 MiB. Every other line: 2 MiB.
+                waiting = list(self._readers.values()) + ([self._active] if self._active is not None else [])
+                record = any(job.action["type"] == "record_download" for job in waiting)
+                maximum = 24 * 1024 * 1024 if record and not (self._http or self._administrative) else usual
                 if b"\n" not in chunk:
                     if len(pending) > maximum or not self._readers and self._active is None:
                         raise ValueError()

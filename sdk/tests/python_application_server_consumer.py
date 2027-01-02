@@ -14,7 +14,8 @@ import sys
 import traceback
 
 import connect_sdk
-from connect_sdk import Client, MutationOptions, RequestOptions, SdkError
+from connect_sdk import AdministrativeClient, Client, Enrollment, MutationOptions, RequestOptions, SdkError
+from connect_sdk.sdk_application import RecordingReference
 
 spec = json.loads(Path(sys.argv[1]).read_text())
 assert Path.cwd().resolve() == Path(spec['project']).resolve()
@@ -23,7 +24,15 @@ assert importlib.metadata.version('rudeless-connect') == '0.1.1'
 assert 'PYTHONPATH' not in os.environ
 
 
+# References to recordings stay in this process, as they stay with an
+# application: the test names one by its number.
+REFERENCES = []
+
+
 def plain(value):
+    if isinstance(value, RecordingReference):
+        REFERENCES.append(value)
+        return {'reference_number': len(REFERENCES) - 1, 'shown': repr(value) + str(value)}
     if isinstance(value, Mapping):
         return {k: plain(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
@@ -108,6 +117,25 @@ CALLS = {
     'Conversation.phone_legs.status': lambda c, a: room(c, a).phone_legs.status(a['sip_leg_id'], reading(a)),
     'Conversation.phone_legs.release': lambda c, a: room(c, a).phone_legs.release(a['sip_leg_id'], a['release'], changing(a)),
     'Client.conversations.list': lambda c, a: c.conversations.list(a['query'], reading(a)),
+    'Client.tasks.issue_access': lambda c, a: c.tasks.issue_access(a['input'], changing(a)),
+    'Client.tasks.revoke_access': lambda c, a: c.tasks.revoke_access(a['input'], changing(a)),
+    'Client.discover_transports': lambda c, a: c.discover_transports(reading(a)),
+    'Session.recordings.fetch': lambda c, a: session(c, a).recordings.fetch(a['selector'], reading(a)),
+    'Client.records.download': lambda c, a: c.records.download(
+        REFERENCES[a['reference_number']] if 'reference_number' in a else a.get('reference'), reading(a)),
+    'AdministrativeClient.credentials.issue': lambda c, a: c.credentials.issue(a['input'], changing(a)),
+    'AdministrativeClient.enrollments.approve': lambda c, a: c.enrollments.approve(a['input'], changing(a)),
+    'AdministrativeClient.enrollments.revoke': lambda c, a: c.enrollments.revoke(a['enrollment_id'], changing(a)),
+    'AdministrativeClient.incoming_contacts.list': lambda c, a: c.incoming_contacts.list(a['input'], reading(a)),
+    'AdministrativeClient.incoming_contacts.get': lambda c, a: c.incoming_contacts.get(a['input'], reading(a)),
+    'AdministrativeClient.incoming_contacts.resolve': lambda c, a: c.incoming_contacts.resolve(a['input'], changing(a)),
+    'AdministrativeClient.incoming_contacts.reject': lambda c, a: c.incoming_contacts.reject(a['input'], changing(a)),
+    'AdministrativeClient.delegations.issue': lambda c, a: c.delegations.issue(a['input'], changing(a)),
+    'AdministrativeClient.records.redact': lambda c, a: c.records.redact(a['record_id'], a['input'], changing(a)),
+    'AdministrativeClient.records.delete': lambda c, a: c.records.delete(a['record_id'], a['input'], changing(a)),
+    # No client exists at a claim: the function stands alone.
+    'Enrollment.claim': lambda c, a: Enrollment(a['endpoint'], a.get('trust'), a.get('executable', spec['executable'])).claim(
+        a['enrollment_id'], a['input'], reading(a)),
 }
 
 
@@ -125,8 +153,18 @@ async def run():
             if request['action'] == 'close':
                 break
             who = request['as']
-            if who not in clients:
-                clients[who] = Client(spec['clients'][who], spec['executable'])
+            if request['action'] == 'forget':
+                # A client whose sign-in the test revoked cannot say goodbye.
+                try:
+                    await clients.pop(who).close(RequestOptions(5000))
+                except SdkError:
+                    pass
+                emit({'phase': 'forgotten'})
+                continue
+            if who not in clients and request.get('function') != 'Enrollment.claim':
+                # An administrator signs in with the administrative client.
+                kind = AdministrativeClient if who in spec.get('administrators', ()) else Client
+                clients[who] = kind(spec['clients'][who], spec['executable'])
             try:
                 if request['action'] == 'helper-line':
                     # A request the package's own functions never write, put on
@@ -134,7 +172,10 @@ async def run():
                     emit({'phase': 'answer', 'ok': await clients[who]._helper.request(
                         request['line'], RequestOptions(8000), lambda value: value, None, False)})
                     continue
-                emit({'phase': 'answer', 'ok': await CALLS[request['function']](clients[who], request['arguments'])})
+                result = await CALLS[request['function']](clients.get(who), request['arguments'])
+                # 'shown' is what a log line or a print of the result would hold.
+                emit({'phase': 'answer', 'ok': result, 'shown': repr(result) + ' ' + str(result) + ' ' + format(result)
+                      if request.get('show') else None})
             except SdkError as error:
                 problem = error.problem
                 emit({'phase': 'answer', 'error': {

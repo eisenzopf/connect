@@ -9,10 +9,11 @@ import time
 from .sdk_types import SdkError
 
 
-def _validate(executable: str, command: str, value: bytes, *, arguments: tuple[str, ...] = (), maximum_output: int = 16384) -> bytes:
+def _validate(executable: str, command: str, value: bytes, *, arguments: tuple[str, ...] = (), maximum_output: int = 16384,
+              seconds: float = 2) -> bytes:
     """Own the original one-shot child, including bounded pipes and forced join."""
     child = None
-    expires = time.monotonic() + 2
+    expires = time.monotonic() + seconds
     try:
         child = subprocess.Popen([executable, command, *arguments], stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
