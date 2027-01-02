@@ -952,6 +952,23 @@ impl crate::canonical_runtime::Runtime {
             }
             writer.views.validate_media(&admission, &request)?;
             let operation = request.operation_id.clone();
+            // The provider of an open telephone call cannot follow a role.
+            // Refuse it here, before anything is saved, and the call goes on.
+            let role = match &request.action {
+                Action::Role { participant_id, .. }
+                    if writer
+                        .views
+                        .operation(&proof.actor.identity_id, &operation)
+                        .is_none() =>
+                {
+                    self.media.store.change_provider_role(
+                        &request.conversation_id,
+                        &request.session_id,
+                        participant_id,
+                    )?
+                }
+                _ => None,
+            };
             let check = proof.clone();
             let host = writer.host.clone();
             let stop = runtime.stop.clone();
@@ -990,6 +1007,8 @@ impl crate::canonical_runtime::Runtime {
                         check.routed_shutdown(),
                         move || !stop.is_cancelled() && check.issue_current() && current(),
                         move |slot, decision, seq| {
+                            // The Session shows the new role by now.
+                            drop(role);
                             host.dispatch(slot, decision);
                             if let Some((runtime, scheduled)) = policy {
                                 if let Some(runtime) = runtime.upgrade() {
