@@ -145,7 +145,12 @@ impl Writer {
             let switched = self.host.switched.notified();
             tokio::pin!(switched);
             switched.as_mut().enable();
-            if current() && admission.directory.publication_current(generation) {
+            // Only an end or a leave has sound to stop. Every other command
+            // is asked whether it is still current once, at its commit.
+            if admission.silences.is_some()
+                && current()
+                && admission.directory.publication_current(generation)
+            {
                 self.silence_now(admission, request)?;
             }
             tokio::select! { biased;
