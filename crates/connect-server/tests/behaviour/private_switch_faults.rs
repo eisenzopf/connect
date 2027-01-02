@@ -86,6 +86,23 @@ impl Scene {
         let record = self.desk.controller.operation_get(operation, scope).await;
         serde_json::to_value(record.unwrap()).unwrap()
     }
+    /// The saved roles in this call of who hands over and who takes over.
+    async fn roles(&mut self, call: &Call) -> [String; 2] {
+        use connect_client::events::SnapshotItem;
+        let all = serde_json::from_value(json!({"limit":100})).unwrap();
+        let page = self.desk.controller.conversation_snapshot(&call.cid, all);
+        let page = page.await.unwrap();
+        assert!(!page.has_more);
+        let mut roles = std::collections::BTreeMap::new();
+        for item in page.items {
+            if let SnapshotItem::SessionParticipant(p) = serde_json::from_value(item).unwrap() {
+                if p.session_id == replace_support::SESSION {
+                    roles.insert(p.participant_id, p.role);
+                }
+            }
+        }
+        [&self.desk.primary, &self.desk.target].map(|p| roles[p].clone())
+    }
     async fn state(&mut self, call: &Call, operation: &str) -> String {
         let record = self.record(call, operation).await;
         record["state"].as_str().unwrap().to_owned()
@@ -353,6 +370,8 @@ async fn a_handoff_that_waits_to_be_saved_works_and_then_completes() {
         let s = &mut scene;
         let leg = s.consult(&call, "consult").await;
         s.private(&leg, PRIVATE, "in private").await;
+        let before = s.roles(&call).await;
+        assert_eq!(before[1], "consultant");
         s.faults.hold_outcomes(true);
         s.desk.ask_hand_off(&call, &leg, "handoff").await;
         let on_leg = (&s.candidate, leg.handle, TAKEN);
@@ -361,8 +380,13 @@ async fn a_handoff_that_waits_to_be_saved_works_and_then_completes() {
         })
         .await;
         assert_eq!(s.state(&call, "handoff").await, "preparing");
+        // A save that did not happen changes nobody's saved role.
+        assert_eq!(s.roles(&call).await, before);
         s.faults.hold_outcomes(false);
         s.desk.settled(&call, "handoff").await;
+        let after = s.roles(&call).await;
+        assert_eq!(after[0], "observer");
+        assert_ne!(after[1], before[1]);
         silent(&s.at_caller, &[PRIVATE], "private audio was released");
     })
     .await;
