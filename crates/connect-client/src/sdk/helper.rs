@@ -313,7 +313,11 @@ pub async fn execute(client: &Client, request: Request) -> Result<Value> {
             )
         }
         Action::Application { operation } => {
-            let bad = || Error::request(ErrorKind::Validation, None, false);
+            let bad = || {
+                let mut e = Error::request(ErrorKind::Validation, None, false);
+                e.certainty = Certainty::NotSubmitted;
+                e
+            };
             let operation: connect_protocol::Operation =
                 serde_json::from_value(operation).map_err(|_| bad())?;
             let outcome = client.application_call(operation, options).await?;
@@ -330,7 +334,11 @@ pub async fn execute(client: &Client, request: Request) -> Result<Value> {
             request_id,
         } => {
             use base64::Engine as _;
-            let bad = || Error::request(ErrorKind::Validation, None, false);
+            let bad = || {
+                let mut e = Error::request(ErrorKind::Validation, None, false);
+                e.certainty = Certainty::NotSubmitted;
+                e
+            };
             let conversation_id: ConversationId =
                 serde_json::from_value(conversation_id).map_err(|_| bad())?;
             let artifact_id: String = serde_json::from_value(artifact_id).map_err(|_| bad())?;

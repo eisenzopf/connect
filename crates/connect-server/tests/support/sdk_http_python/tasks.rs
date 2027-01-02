@@ -42,7 +42,7 @@ async fn python_sdk_tasks_functions_match_http() {
         "Client.tasks.command",
         json!({"command":changed}),
         operation(&changed),
-        "idempotency-conflict",
+        "request-conflict",
     )
     .await;
     let command = create("py-task-narrow", until);

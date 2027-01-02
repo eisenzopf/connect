@@ -105,9 +105,11 @@ def _application_key(value, action):
         raise ValueError()
     body = action["operation"] if action["type"] == "application" else action
     inner = body.get("request") if type(body.get("request")) is dict else {}
-    sent = body.get("request_id", inner.get("operation_id"))
-    room = body.get("conversation_id", inner.get("conversation_id"))
-    if sent is not None and value["operationId"] != sent or value["scope"]["conversationId"] not in (None, room):
+    command = inner.get("command") if type(inner.get("command")) is dict else {}
+    definition = command.get("definition") if type(command.get("definition")) is dict else {}
+    sent = body.get("request_id", inner.get("operation_id", command.get("request_id")))
+    room = body.get("conversation_id", inner.get("conversation_id", command.get("conversation_id", definition.get("conversation_id"))))
+    if sent is None or value["operationId"] != sent or value["scope"]["conversationId"] not in (None, room):
         raise ValueError()
     try:
         return OperationKey(value["operationId"], value["command"], Scope(value["scope"]["conversationId"]))

@@ -114,7 +114,7 @@ async fn python_sdk_contacts_functions_match_http() {
     s.refused_as_http("narrow", "Client.contacts.revoke_pairing", arguments, operation, "forbidden")
         .await;
     let (arguments, operation) = revoke("py-revoke-none", "pair_none");
-    s.refused_as_http("member", "Client.contacts.revoke_pairing", arguments, operation, "not-found")
+    s.refused_as_http("member", "Client.contacts.revoke_pairing", arguments, operation, "forbidden")
         .await;
     let (arguments, _) = revoke("py-revoke", &pairing);
     let revoked = s
@@ -128,7 +128,9 @@ async fn python_sdk_contacts_functions_match_http() {
         revoked
     );
     let (changed, operation) = revoke("py-revoke", "pair_none");
-    s.refused_as_http("member", "Client.contacts.revoke_pairing", changed, operation, "conflict")
+    // The server looks for the pairing before it compares the repeat: the
+    // same refusal over HTTP and through the function.
+    s.refused_as_http("member", "Client.contacts.revoke_pairing", changed, operation, "forbidden")
         .await;
     let (mut wrong, _) = revoke("py-revoke-wrong", &pairing);
     wrong["pairing_id"] = json!(null);

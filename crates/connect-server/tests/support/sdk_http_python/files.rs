@@ -59,7 +59,7 @@ async fn python_sdk_files_functions_match_http() {
     // Another body under the same id is refused as the server refuses it.
     let (changed, _) = begin(&cid, "py-begin", BODY.len() + 1);
     let (_, fresh) = begin(&cid, "py-begin", BODY.len() + 1);
-    s.refused_as_http("member", "Conversation.files.begin", changed, fresh, "idempotency-conflict")
+    s.refused_as_http("member", "Conversation.files.begin", changed, fresh, "conflict")
         .await;
     for who in ["narrow", "outsider"] {
         let (arguments, operation) = begin(&cid, &format!("py-begin-{who}"), BODY.len());
@@ -96,7 +96,7 @@ async fn python_sdk_files_functions_match_http() {
         "an exact repeat adds nothing"
     );
     let (changed, operation) = chunk("py-append", 0, &BODY[half..]);
-    s.refused_as_http("member", "Conversation.files.append", changed, operation, "idempotency-conflict")
+    s.refused_as_http("member", "Conversation.files.append", changed, operation, "conflict")
         .await;
     for who in ["narrow", "outsider"] {
         let (arguments, operation) = chunk(&format!("py-append-{who}"), half, &BODY[half..]);
@@ -172,7 +172,7 @@ async fn python_sdk_files_functions_match_http() {
         BODY.len()
     );
     let (changed, operation) = by_link("py-link-append", &path, b"other bytes.");
-    s.refused_as_http("member", "Conversation.files.append_by_link", changed, operation, "idempotency-conflict")
+    s.refused_as_http("member", "Conversation.files.append_by_link", changed, operation, "conflict")
         .await;
     let (mut wrong, _) = by_link("py-link-append-wrong", &path, b"x");
     wrong["link"] = json!("");
@@ -225,7 +225,7 @@ async fn python_sdk_files_functions_match_http() {
         "Conversation.files.finish",
         json!({"conversation_id":cid,"operation_id":"py-finish","file_id":"art_none"}),
         json!({"op":"artifact_finish","request_id":"py-finish","conversation_id":cid,"artifact_id":"art_none"}),
-        "idempotency-conflict",
+        "conflict",
     )
     .await;
     s.not_sent(
@@ -261,7 +261,7 @@ async fn python_sdk_files_functions_match_http() {
     s.not_sent("Conversation.files.read", wrong).await;
 
     // A message carries the file to the peer; the peer asks for a link.
-    let mut draft = MessageDraft::text(MessageAudience::All, "the note");
+    let mut draft = MessageDraft::text(MessageAudience::all(), "the note");
     draft.attachments.push(AttachmentRef {
         id: file.clone(),
         content_type: "application/octet-stream".into(),
@@ -356,7 +356,7 @@ async fn python_sdk_files_functions_match_http() {
         "Conversation.files.delete",
         json!({"conversation_id":cid,"operation_id":"py-delete","file_id":"art_none"}),
         json!({"op":"artifact_delete","request_id":"py-delete","conversation_id":cid,"artifact_id":"art_none"}),
-        "idempotency-conflict",
+        "conflict",
     )
     .await;
     s.not_sent(
@@ -416,7 +416,7 @@ async fn raw_bytes(s: &mut Stage, cid: &str) {
         upload("py-upload", 0, &BODY[half..]),
         Some(&BODY[half..]),
         &format!("{route}?request_id=py-upload&offset=0"),
-        "idempotency-conflict",
+        "conflict",
     )
     .await;
     s.refused_as_http_bytes(
@@ -478,7 +478,7 @@ async fn raw_bytes(s: &mut Stage, cid: &str) {
         by_link("py-link-upload", b"other bytes."),
         Some(b"other bytes."),
         &format!("{path}?request_id=py-link-upload&offset={half}"),
-        "idempotency-conflict",
+        "conflict",
     )
     .await;
     let mut wrong = by_link("py-link-upload-wrong", b"x");
@@ -534,7 +534,7 @@ async fn raw_bytes(s: &mut Stage, cid: &str) {
     s.not_sent("Conversation.files.download", download(0, 1024 * 1024 + 1)).await;
 
     // download_by_link: the peer gets the file with a message
-    let mut draft = MessageDraft::text(MessageAudience::All, "the raw note");
+    let mut draft = MessageDraft::text(MessageAudience::all(), "the raw note");
     draft.attachments.push(AttachmentRef {
         id: file.clone(),
         content_type: "application/octet-stream".into(),
@@ -655,7 +655,7 @@ async fn python_sdk_file_read_is_refused_while_a_file_check_is_held() {
     let (a, b) = (files[0].clone(), files[1].clone());
     let finish = |name: &str, file: &str| json!({"op":"artifact_finish","request_id":format!("held-finish-{name}"),"conversation_id":cid,"artifact_id":file});
     assert_eq!(s.http("member", finish("a", &a)).await.unwrap()["data"]["state"], "ready");
-    let mut draft = MessageDraft::text(MessageAudience::All, "file a");
+    let mut draft = MessageDraft::text(MessageAudience::all(), "file a");
     draft.attachments.push(AttachmentRef {
         id: a.clone(),
         content_type: "application/octet-stream".into(),

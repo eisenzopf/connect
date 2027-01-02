@@ -32,7 +32,7 @@ async fn python_sdk_availability_functions_match_http() {
         stored
     );
     let (changed, operation) = set("py-available", "unavailable");
-    s.refused_as_http("member", "Client.availability.set", changed, operation, "idempotency-conflict")
+    s.refused_as_http("member", "Client.availability.set", changed, operation, "conflict")
         .await;
     assert_eq!(s.http("peer", get(&me)).await.unwrap()["data"], stored);
     let (arguments, operation) = set("py-available-narrow", "unavailable");
@@ -78,7 +78,7 @@ async fn python_sdk_availability_functions_match_http() {
         "Client.availability.get",
         json!({"identity_id":"idn_nobody"}),
         get("idn_nobody"),
-        "not-found",
+        "forbidden",
     )
     .await;
     s.not_sent("Client.availability.get", json!({"identity_id":""})).await;

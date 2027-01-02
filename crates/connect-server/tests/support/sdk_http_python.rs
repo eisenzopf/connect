@@ -399,7 +399,7 @@ impl Stage {
         use connect_protocol::messages::{MessageAudience, MessageDraft};
         self.control(who)
             .await
-            .send_message(&format!("{id}-send"), cid, id, MessageDraft::text(MessageAudience::All, text))
+            .send_message(&format!("{id}-send"), cid, id, MessageDraft::text(MessageAudience::all(), text))
             .await
             .unwrap()
             .message_id
