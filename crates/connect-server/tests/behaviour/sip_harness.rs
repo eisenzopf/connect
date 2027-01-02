@@ -198,6 +198,7 @@ impl Phone {
                 let mut data = [0; 16384];
                 let mut other = [0; 16384];
                 let mut original = None;
+                let mut counted = std::collections::HashSet::new();
                 loop {
                     // The carrier's Contact may be another address of its own.
                     let (wire, received) = tokio::select! {
@@ -245,11 +246,29 @@ impl Phone {
                                     }
                                     let ack = acknowledgment(&response, address, media_at);
                                     let _ = wire.send_to(ack.as_bytes(), from).await;
+                                } else if method == "INVITE" && response.status.as_u16() >= 300 {
+                                    // A refusal is acknowledged too (RFC 3261
+                                    // 17.1.1.3), or the server repeats it for
+                                    // 32 s beside our later requests.
+                                    let ack = refusal_acknowledgment(&response, from);
+                                    let _ = wire.send_to(ack.as_bytes(), from).await;
                                 }
-                                responses
-                                    .lock()
-                                    .unwrap()
-                                    .push((method, response.status.as_u16()));
+                                // A repeated final answer is the same answer:
+                                // each request of a call counts once.
+                                let request = (
+                                    response
+                                        .raw_header_value(&HeaderName::CallId)
+                                        .unwrap_or_default()
+                                        .trim()
+                                        .to_owned(),
+                                    value.trim().to_owned(),
+                                );
+                                if response.status.as_u16() < 200 || counted.insert(request) {
+                                    responses
+                                        .lock()
+                                        .unwrap()
+                                        .push((method, response.status.as_u16()));
+                                }
                             }
                             continue;
                         }
@@ -779,6 +798,21 @@ fn audio_port(sdp: &str) -> Option<u16> {
         .next()?
         .parse()
         .ok()
+}
+
+/// Our ACK for a refusal of an INVITE of ours. It belongs to the refused
+/// request: the same Via branch, request line and CSeq number, no body.
+fn refusal_acknowledgment(response: &rvoip_sip_core::Response, server: SocketAddr) -> String {
+    let header = |name: HeaderName| response.raw_header_value(&name).unwrap_or_default();
+    let cseq = header(HeaderName::CSeq);
+    let sequence = cseq.split_whitespace().next().unwrap_or("1").to_owned();
+    format!(
+        "ACK sip:connect@{server} SIP/2.0\r\nVia: {via}\r\nMax-Forwards: 70\r\nFrom: {from}\r\nTo: {to}\r\nCall-ID: {call}\r\nCSeq: {sequence} ACK\r\nContent-Length: 0\r\n\r\n",
+        via = header(HeaderName::Via),
+        from = header(HeaderName::From),
+        to = header(HeaderName::To),
+        call = header(HeaderName::CallId),
+    )
 }
 
 /// Our ACK for the server's 2xx. It always carries the phone's media, which
