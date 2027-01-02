@@ -417,7 +417,7 @@ def build(numbers):
         'Wire':('wire','WIRE'), 'YAML v3':('rules','YAML'), 'Historical rule':('rules','YAML'),
         'Gap':('proof',None), 'Requirement':('model',None), 'UCTP clause':('contracts',None),
         'SQL table':('storage','SQL'), 'Rust SDK':('sdk','RUST'), 'SDK variant':('sdk','VAR'),
-        'SDK transport':('code','ADP'), 'Managed wrapper':('code','BRG'),
+        'SDK transport':('code','ADP'), 'Managed wrapper':('code','BRG'), 'SDK HTTP function':('sdk','FUNC'),
     }
     for key, r in rows.items():
         kind, source = r['kind'], r['source']
@@ -448,6 +448,13 @@ def build(numbers):
             if w['id']:
                 note = w['id']+' · '+note
         add(page, prefix, key, r['title'], kind, source, note, status, key)
+    # Each SDK function of an HTTP endpoint, beside that endpoint and the Rust handle that calls it.
+    for q in read(DOC/'sdk-http-parity.json')['rows']:
+        function = names.get('SDKHTTP/'+q['id']) if 'id' in q else None
+        if function:
+            edge(function,names['HTTP/'+q['key']],'HTTP endpoint','SDK function')
+            if 'Rust/'+q['rust'].replace('::','.') in names:
+                edge(function,names['Rust/'+q['rust'].replace('::','.')],'Rust handle','SDK function of an endpoint')
     for n, section in enumerate(proof['section_coverage']):
         name = section['section']
         section_id = add('model','DES','Section/'+name,name.replace('-',' ').capitalize(),
@@ -908,6 +915,12 @@ def build(numbers):
         ('crates/connect-session-runtime/src/membership/lifecycle/staging/proposal.rs#Proposal::check_base',
          'crates/connect-session-runtime/src/membership/lifecycle/staging/proposal.rs#Proposal::check_written',
          '055a1420b: the check of what the journal already holds moved to check_written. check_base remains as the wrapper that first refuses a Session the server fenced for its end.'),
+        ('crates/connect-service/src/canonical_native_streams/control.rs#Armed::settle_held',
+         'crates/connect-service/src/canonical_native_streams/control.rs#Armed::settle',
+         'f3e5e3a9: Armed::settle saves through Armed::attempt and publishes; a result that cannot be saved yet is owed and answered first. settle_held is gone.'),
+        ('crates/connect-service/src/session_runtime/membership_journal/withdrawal.rs#Writer::withdraw',
+         'crates/connect-service/src/session_runtime/membership_journal/withdrawal.rs#Writer::withdraw_before',
+         'Item 5 (a removal right after a handoff): the propagation moved to withdraw_before, which also takes the next provisioning. Writer::withdraw remains as the wrapper without one.'),
     ):
         active = names[current]
         former = add('code','RS',previous,previous.split('#')[1],'Former function name',

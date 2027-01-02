@@ -275,6 +275,31 @@ def new_functions(root):
     return list(result.values())
 
 
+RUST_CLIENT = 'crates/connect-client/src'
+
+
+def rust_declaration(root, rust):
+    """'path:line' of the public async function `Type::name`. A private function, or one of that name on
+    another type, is not it, so a function that is no longer public is refused instead of cited."""
+    owner, name = rust.split('::')
+    client = root/RUST_CLIENT
+    wanted = re.compile(r'\s+pub async fn '+re.escape(name)+r'\b')
+    found = []
+    for path in [*sorted(client.glob('sdk/**/*.rs')), client/'sdk.rs', client/'enrollment/http.rs']:
+        inside = None
+        for number, text in enumerate(path.read_text().splitlines(), 1):
+            block = re.match(r'impl(?:<[^>]*>)?\s+(?:\w+::)*(\w+)', text)
+            if block:
+                inside = block[1]
+            elif text.startswith('}'):
+                inside = None
+            elif inside == owner and wanted.match(text):
+                found.append(f'{path.relative_to(root)}:{number}')
+    if len(found) != 1:
+        raise ValueError(f'The Rust package declares {rust} as a public function {len(found)} times, not once')
+    return found[0]
+
+
 def call_pattern(row, language):
     """How a consumer spells the call, as scripts/lib/sdk_parity.py searches for it."""
     if language == 'rust':
