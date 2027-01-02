@@ -46,6 +46,7 @@ mod events;
 mod files;
 pub mod helper;
 mod ids;
+mod inbox;
 mod invitations;
 mod journal_recovery;
 mod lifetime;
@@ -100,6 +101,7 @@ pub use events::{
 };
 pub use files::BeginFile;
 pub use ids::*;
+pub use inbox::{InboxPage, ReadInbox};
 pub use invitations::{IncomingInvitation, InvitationStream};
 pub use media::MediaStats;
 pub use movements::{
