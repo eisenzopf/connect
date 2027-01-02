@@ -329,7 +329,7 @@
       "crates/connect-service/src/canonical_native_streams.rs:82",
       "crates/connect-service/src/canonical_native_streams/control/chart.rs:58",
       "crates/connect-service/src/canonical_native_streams/control.rs:328",
-      "crates/connect-service/src/canonical_native_streams/update.rs:370",
+      "crates/connect-service/src/canonical_native_streams/update.rs:376",
       "crates/connect-service/src/session_runtime/offer_journal/finish.rs:43",
       "crates/connect-service/src/canonical_native_streams/control/chart.rs:65",
       "crates/connect-service/src/session_runtime/offer_journal/attempt.rs:194",

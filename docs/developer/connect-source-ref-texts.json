@@ -3070,12 +3070,12 @@
    ".begin_subscription_observation(&controller)": 1,
    ".plan_native_subscriptions(&self.runtime.core, &self.id, a)": 1,
    ".start_control(&a, &physical, credential, answer, |armed| {": 1,
-   ".subscribe_native_media(": 1,
    "fn committing(&mut self, invocation: &StreamInvocation) -> Result<()> {": 1,
    "if plan.changes_resources() {": 1,
    "pub(super) async fn session_selection(": 1,
    "return self.exchange(plan, invocation).await;": 1,
-   "self.authorize_reply(&reply).await?;": 1
+   "self.authorize_reply(&reply).await?;": 1,
+   "self.select_native(&native, a, &invocation)": 1
   },
   "crates/connect-service/src/canonical_native_streams/selection/disclosure.rs": {
    "pub(super) fn broker_outcome(": 1,
@@ -5112,14 +5112,14 @@
    "pub(super) async fn session_end(": 1
   },
   "crates/connect-service/src/canonical_native_streams/selection.rs": {
-   ".subscribe_native_media(": 2,
    "async fn finish(": 2,
    "async fn perform(&mut self) -> Result<NativeSubscriptionOutcome> {": 2,
    "let (committed, owed) = match self.armed.attempt(self.runtime, pending).await? {": 2,
    "let committed = result.map(|outcome| {": 2,
    "pub(super) async fn session_selection(": 2,
    "self.armed.committing(": 2,
-   "self.authorize_reply(&reply).await?;": 2
+   "self.authorize_reply(&reply).await?;": 2,
+   "self.select_native(&native, a, &invocation)": 2
   },
   "crates/connect-service/src/canonical_native_streams/selection/resources.rs": {
    "pub(super) async fn exchange(": 2

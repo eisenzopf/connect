@@ -178,7 +178,7 @@ def control_review(item, source):
 
 PHONE = 'crates/connect-server/tests/behaviour/telephone.rs'
 PHONE_BEFORE = 'a2b2b049fc5a136c169080a04232d0755f63a12d747a3164fc7a6ba17689ea39'
-PHONE_AFTER = '3db685d72750f3a4a46156e2774dc48d206017e7442dd8a0d310427da440d7fd'
+PHONE_AFTER = 'cc47808b92171859b3d91e58866b1efe2ef1baa84109ecf9b66424e7cba39bf9'
 
 
 def phone_tests(source):
@@ -206,7 +206,7 @@ def phone_review(item, source):
     signature = b'async fn ' + item['selector'].split('::')[-1].encode() + b'() {'
     require(tests.count(signature) == 1, 'Missing telephone selector in unchanged section')
     return dict(current_source_sha256=PHONE_AFTER, section_sha256=sha(tests),
-                change='3caa03382, 89b4ecb3f, 8680b6a8, 955b5b03, b646ed10', qualification='Historical only')
+                change='3caa03382, 89b4ecb3f, 8680b6a8, 955b5b03, b646ed10, two later test files', qualification='Historical only')
 
 
 REVOCATION = 'crates/connect-service/src/canonical_media/owner_revocation/tests.rs'
@@ -488,6 +488,87 @@ KEPT = {
                  None),
             'loss_waits_for_validated_grace_expiry_and_a_reconnect_keeps_the_appearance':
                 ('7df0877f887771b37b5f850a9db6ebe99e83edfbbeb1e19ce5a794b1b476e5ae',
+                 None),
+        }),
+    'crates/connect-server/tests/runtime_offer_cost.rs': dict(
+        program='runtime_offer_cost', run='LIVE', change='0bcaaeca',
+        before='e2e8202531235a27102a0b98d0fd97edaa1857ebab1380330e482f7bba2f7af4',
+        after='fffaeca3b8cc49eb60f7c57e0fb74058cdf64b471469d150b256cd45e28d301f',
+        note='The last check allows the reads of the live listener itself. The recorded run had none.',
+        tests={
+            'signed_offer_counts_durable_and_store_work_through_retirement':
+                ('20a8e4bc722148f52af383160731d7d62e7e79452504da4299670da371730e4a',
+                 '942e62ea6f28bffe3da4c7f82158ec57fcb33e172334b87ab5edd31e3b4b3df8'),
+        }),
+    'crates/connect-server/tests/runtime_replace_cost.rs': dict(
+        program='runtime_replace_cost', run='LIVE', change='old device may end before the result is saved',
+        before='79fe1c322244d0f6c7e68e3caa43fe976cab4bf843aad15cecab9327d0f8b7a4',
+        after='f57b54fab6795cab576829469297cf4471346cf8987649b925e8d587bf347434',
+        note='The check of the saved move allows the end of the old device before its result. A later test was added.',
+        tests={
+            'signed_device_move_counts_store_and_durable_statements_through_terminal_reply':
+                ('58436d72b9dd92556ef182d3069a7e458b6b4b836a4035366bab95d886890b63',
+                 None),
+            'signed_device_move_late_readiness_after_cancel_retains_the_incumbent_duplex_route':
+                ('a1cf09ebddc8bef67311c99d4d36c81cb4f5437a703cd9f5d21d907943601507',
+                 None),
+            'reserved_move_rejects_an_unrelated_or_unaddressed_checkpoint':
+                ('946dc8ff2dfcf67ddf3bda90646637a68f228b4f8ac3652ecd8b07bc32ac2f14',
+                 None),
+        }),
+    'crates/connect-store/src/connection_control/tests/native_wire/webrtc_ice.rs': dict(
+        program='connect_store', run='A', change='network restart without a known end',
+        before='9d84035d75c0f2ee2dc87bf2f8f57a1a4faa47765c4d36e3485bdbe3c2ed8725',
+        after='139cc1acc04a5b92f5dcf3b7eaeea66b556346e27dea89d6b2e553b15b6e9b69',
+        note='Later tests in another file use one fixture. That is outside the tests.',
+        tests={
+            'captured_original_receipts_advance_only_ice_and_old_replay_cannot_reset_a_new_generation':
+                ('fe1d4f9dd331aa528aecda7cec5ec88f2762e163a9797e2103279d3bf6061ce6',
+                 None),
+            'stale_counter_and_changed_media_refuse_without_leaving_new_operation_or_effect_rows':
+                ('aa48d28d3d4c535ae10b5e0b5e6b07de4acf5d64fc94c38eae6152bad09782c0',
+                 None),
+            'a_restored_runtime_recovers_original_unknown_metadata_without_a_new_attempt':
+                ('1a0f2c0dcb7394e6964f8a4b3da0bc7fa9d55a3b91d7c40f1cc67758042a4dad',
+                 None),
+            'a_retained_answer_cannot_be_reclassified_as_no_effect':
+                ('1087a2c4fd36ff81f8f2146d4a81ff9eb53c533931c46f2b1a7f59df34d8f4a9',
+                 None),
+            'an_uncertain_original_keeps_its_answer_and_cannot_be_begun_again':
+                ('a8b187215e7ce4261593be01fcbdac357625dd2a3fed5b2e4b07d3a068345f34',
+                 None),
+            'answer_is_private_original_replay_metadata_and_does_not_complete_a_generation':
+                ('41e75c5c49f29a33e761762d19d92ad465476f63150c25e4941d375b99b8db69',
+                 None),
+            'backup_digest_covers_private_original_negotiation_bytes':
+                ('7abc64ea31ed69579f6b7fc65e68b88284e04feb5965f59f164b77896dd17709',
+                 None),
+            'cancellation_of_a_started_restart_fences_io_and_late_confirmation_uses_only_that_attempt':
+                ('42b3c03ea8af13e0c1ff04398155add0882ed32cf3049c36709e793828d6e01e',
+                 None),
+            'competing_or_changed_original_intent_cannot_allocate_another_attempt':
+                ('737c5bb7416c27ead346a615c7823d5a93430eeebe5d9595e460f7d9d2812147',
+                 None),
+            'continuation_cannot_cross_original_effects_or_installation_runtimes':
+                ('7ddea2934bd3de5fc5e9024f75d684b2713efcacce6587b170f812148fc5206c',
+                 None),
+            'continuation_denies_membership_withdrawal_and_an_unknown_attempt':
+                ('998f4b8c5db2c2a1a5250813e87ec57e59e57adfb6495bbd1257afbee6907453',
+                 None),
+            'continuation_reacquires_only_the_original_attempt_and_retains_no_authority_reader':
+                ('710d6de1cb72ba7bc064cfdc80f429612352ef5a1c6064c3b413ce0d6099698d',
+                 None),
+            'current_membership_withdrawal_waits_for_the_reader_then_refuses_the_retained_answer':
+                ('9cb478c33e53d1d79a3d7b0de953d3179b956877bc29cd6ed25bc75a51552c24',
+                 None),
+            'declined_header_candidate_requires_same_original_answer_before_any_receipt':
+                ('2916d8ee285c9b6f7cb966755497b9c1cfbf1e5b3c43f55105b57d3f0c62ca60',
+                 None),
+            'removing_negotiated_header_fails_original_candidate_without_saving_answer_or_advancing_counter':
+                ('9ced73e10b1fb54ad7cdded782c2e74346d198c3148e513618e785d1f15b2a40',
+                 None),
+            'sql_cannot_replace_original_sdp_or_claim_an_unconfirmed_generation':
+                ('62751a2717c52688a33ab5db3adeb7b60cda2ce4bf80762da6551135dc82728d',
                  None),
         }),
 }
