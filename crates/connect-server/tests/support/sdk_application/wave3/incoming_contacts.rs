@@ -282,10 +282,12 @@ pub(super) async fn prepare(mut f: Fixture) -> (Fixture, Held) {
             MessageAccount {
                 connector: "vapi".into(),
                 secret_reference: "MESSAGE_VAPI".into(),
+                receive_only: false,
             },
             MessageAccount {
                 connector: "telnyx".into(),
                 secret_reference: "MESSAGE_SMS".into(),
+                receive_only: false,
             },
         ],
         endpoints,

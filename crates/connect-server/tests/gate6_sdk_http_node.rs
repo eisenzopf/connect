@@ -1421,10 +1421,12 @@ async fn held_contacts(mut f: Fixture) -> (Fixture, HeldContacts) {
             MessageAccount {
                 connector: "vapi".into(),
                 secret_reference: "MESSAGE_VAPI".into(),
+                receive_only: false,
             },
             MessageAccount {
                 connector: "telnyx".into(),
                 secret_reference: "MESSAGE_SMS".into(),
+                receive_only: false,
             },
         ],
         endpoints,
