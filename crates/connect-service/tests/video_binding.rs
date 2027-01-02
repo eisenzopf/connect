@@ -711,10 +711,8 @@ fn explicit_end_races_attach_without_terminal_resurrection_or_duplicate_events()
         );
         for key in [&f.ak, &f.bk] {
             assert_eq!(event_count(&f, key, "session_ended"), 1);
-            assert_eq!(
-                event_count(&f, key, "session_ready"),
-                usize::from(attachment.is_ok())
-            );
+            // That a call became ready or lost a device is no saved fact.
+            assert_eq!(event_count(&f, key, "session_ready"), 0);
             assert_eq!(event_count(&f, key, "session_interrupted"), 0);
         }
         assert_terminal(&f, "ended");
@@ -747,11 +745,9 @@ fn terminal_end_and_transient_cleanup_preserve_both_orderings() {
         assert_terminal(&f, "ended");
         for key in [&f.ak, &f.bk] {
             assert_eq!(event_count(&f, key, "session_ended"), 1);
-            assert_eq!(
-                event_count(&f, key, "session_interrupted"),
-                usize::from(cleanup_first)
-            );
-            assert_eq!(event_count(&f, key, "session_ready"), 1);
+            // That a call became ready or lost a device is no saved fact.
+            assert_eq!(event_count(&f, key, "session_ready"), 0);
+            assert_eq!(event_count(&f, key, "session_interrupted"), 0);
         }
     }
 }
