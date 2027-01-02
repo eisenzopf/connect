@@ -499,16 +499,28 @@ enabled = true
     pub async fn messages_for(&self, credential: &str) -> Vec<Said> {
         let mut config = self.operator.clone();
         config.credential = credential.into();
-        CanonicalHttpClient::open(config)
-            .await
-            .unwrap()
-            .history(
-                &self.conversation,
-                serde_json::from_value(serde_json::json!({"limit": 100})).unwrap(),
-            )
-            .await
-            .unwrap()
-            .messages
+        let mut client = CanonicalHttpClient::open(config).await.unwrap();
+        let until = tokio::time::Instant::now() + Duration::from_secs(20);
+        let page = loop {
+            match client
+                .history(
+                    &self.conversation,
+                    serde_json::from_value(serde_json::json!({"limit": 100})).unwrap(),
+                )
+                .await
+            {
+                // The conversation is being written just now (the delivery
+                // worker saves a result). Asking again is what the answer asks
+                // for; every other refusal is final.
+                Err(connect_client::ClientError::Application(busy))
+                    if busy.code == "authority-busy" && tokio::time::Instant::now() < until =>
+                {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                read => break read.unwrap(),
+            }
+        };
+        page.messages
             .into_iter()
             .map(|m| Said {
                 id: m.msg_id.as_str().to_owned(),
