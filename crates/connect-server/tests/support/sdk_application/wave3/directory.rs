@@ -58,6 +58,15 @@ pub(crate) async fn functions_match_http() {
         .await
         .unwrap();
     assert_eq!(found, direct);
+    // The helper line of Node and Python answers the same.
+    same(
+        line(
+            &reader,
+            json!({"type":"application_route","route":"discovery"}),
+        )
+        .await,
+        &found,
+    );
 
     // Without an application part the call is refused before it is sent.
     let bare = client(

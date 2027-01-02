@@ -92,6 +92,36 @@ pub(crate) async fn functions_match_http() {
         "the repeat answers the original credential"
     );
 
+    // The one-shot command of Node and Python: the claim as the caller signed
+    // it, sent once; the same line again answers the same credential.
+    let origin = format!("http://{}", f.server.http_address.unwrap());
+    let command = |id: &str, body: Value| {
+        serde_json::to_vec(&json!({"endpoint":origin,"trust":null,"enrollment_id":id,"body":body,"timeout_ms":10_000})).unwrap()
+    };
+    let claim = serde_json::to_value(saved.claim().unwrap()).unwrap();
+    let answer =
+        sdk::helper::enrollment_claim_bytes(&command(&offer.enrollment_id, claim.clone())).await;
+    assert_eq!(answer["profile"], "connect-sdk-enrollment-claim/1");
+    assert!(answer["result"] == serde_json::to_value(&issued).unwrap());
+    // Another enrollment named beside the body: refused before sending.
+    let answer =
+        sdk::helper::enrollment_claim_bytes(&command("another-enrollment", claim.clone())).await;
+    assert_eq!(answer["error"]["kind"], "validation");
+    assert_eq!(answer["error"]["certainty"], "not-submitted");
+    // A claim whose proof was changed: the server's refusal by its public code.
+    let mut forged = claim.clone();
+    forged["challenge"] = json!("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+    let answer = sdk::helper::enrollment_claim_bytes(&command(&offer.enrollment_id, forged)).await;
+    assert_eq!(answer["error"]["kind"], "authentication");
+    assert_eq!(answer["error"]["certainty"], "refused");
+    assert_eq!(
+        answer["error"]["problem"],
+        json!({"code":403,"category":"auth","reason":"forbidden"})
+    );
+    assert_eq!(answer["error"]["operation"]["command"], "enrollment.claim");
+    assert!(answer.get("result").is_none());
+    assert!(!answer.to_string().contains(&issued.credential.credential));
+
     // Without the right: the approval was revoked before the claim.
     let (revoked, offer) = approved(&f, &admin, "w3-revoked").await;
     admin

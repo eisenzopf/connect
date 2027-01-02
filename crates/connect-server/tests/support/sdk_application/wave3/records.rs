@@ -218,6 +218,15 @@ pub(crate) async fn functions_match_http() {
         ErrorKind::Validation,
     );
 
+    // The helper's line for the same fetch.
+    let fetch = || json!({"type":"recording_fetch","conversation_id":made.cid,"session_id":made.sid,"selector":{"uuid":made.uuid}});
+    let inline = line(&reader, fetch()).await.unwrap();
+    assert_eq!(inline["delivery"], "inline");
+    assert_eq!(inline["record"]["content_hash"], first.content_hash);
+    assert_eq!(inline["record"]["body"], first.body);
+    line_refused(
+        line(&reader, json!({"type":"recording_fetch","conversation_id":made.cid,"session_id":made.sid,"selector":{"name":"x"}})).await,
+    );
     // record.redact
     let curator = administrative(
         &f,
@@ -350,6 +359,33 @@ pub(crate) async fn functions_match_http() {
     let bytes = reader.download_record(&reference, options()).await.unwrap();
     assert_eq!(bytes.media_type, "application/vcon+json");
     assert!(bytes.data.len() > 256 * 1024);
+    // The helper keeps the reference under a handle and reads by it.
+    let by_url = line(&reader, fetch()).await.unwrap();
+    assert_eq!(by_url["delivery"], "url");
+    let handle = by_url["reference"].as_str().unwrap().to_owned();
+    assert!(!by_url.to_string().contains("record-references"));
+    let read = line(
+        &reader,
+        json!({"type":"record_download","reference":handle}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read["media_type"], "application/vcon+json");
+    assert!(STANDARD.decode(read["data"].as_str().unwrap()).unwrap() == bytes.data);
+    line_refused(
+        line(
+            &reader,
+            json!({"type":"record_download","reference":"ref_00000000000000000000000000000000"}),
+        )
+        .await,
+    );
+    assert_refused(
+        line(&outsider, fetch()).await,
+        403,
+        "forbidden",
+        ErrorKind::Authentication,
+        None,
+    );
     let body: Value = serde_json::from_slice(&bytes.data).unwrap();
     assert_eq!(body["uuid"], made.uuid);
     assert_refused(
@@ -437,6 +473,19 @@ pub(crate) async fn functions_match_http() {
         None,
     );
 
+    // The helper lines of the two record changes: the same request under the
+    // same ID answers the original receipt.
+    same(
+        admin_line(&curator, json!({"type":"administration_http","route":"record.redact","id":made.uuid,"body":{"conversation_id":made.cid,"session_id":made.sid,"expected_revision":made.revision,"sources":redaction(made.revision).sources},"mutation":{"operation_id":"w3-redact"}})).await,
+        &receipt,
+    );
+    same(
+        admin_line(&keeper, json!({"type":"administration_http","route":"record.delete","id":made.uuid,"body":{"conversation_id":made.cid,"session_id":made.sid,"expected_revision":current},"mutation":{"operation_id":"w3-delete"}})).await,
+        &deleted,
+    );
+    line_refused(
+        admin_line(&keeper, json!({"type":"administration_http","route":"record.delete","body":{"conversation_id":made.cid,"session_id":made.sid,"expected_revision":current},"mutation":{"operation_id":"w3-line-8"}})).await,
+    );
     keeper.close(options()).await.unwrap();
     curator.close(options()).await.unwrap();
     plain.close(options()).await.unwrap();

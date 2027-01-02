@@ -112,6 +112,37 @@ async fn credentials(f: &Fixture, admin: &AdministrativeClient, plain: &Administ
         admin.issue_scoped_credential(input(), extended).await,
         ErrorKind::Validation,
     );
+
+    // The helper line of Node and Python calls the same function: the same
+    // request under the same ID answers the same credential.
+    let body = json!({"identity_id":original.identity_id,"operations":original.operations,"recipients":original.recipients,"expires_at":original.expires_at});
+    let action = |route: &str, id: &str| json!({"type":"administration_http","route":route,"body":body,"mutation":{"operation_id":id}});
+    same(
+        admin_line(admin, action("credential.issue", "w3-credential")).await,
+        &issued,
+    );
+    assert_refused(
+        admin_line(
+            plain,
+            action("credential.issue", "w3-credential-plain-line"),
+        )
+        .await,
+        403,
+        "forbidden",
+        ErrorKind::Authentication,
+        Some(("credential.issue", "w3-credential-plain-line")),
+    );
+    // Wrong lines are refused before anything is sent.
+    line_refused(admin_line(admin, action("credential.mint", "w3-line-1")).await);
+    let mut with_id = action("credential.issue", "w3-line-2");
+    with_id["id"] = json!("some-id");
+    line_refused(admin_line(admin, with_id).await);
+    let mut unknown_field = action("credential.issue", "w3-line-3");
+    unknown_field["body"]["operation_id"] = json!("w3-line-3");
+    line_refused(admin_line(admin, unknown_field).await);
+    let mut no_mutation = action("credential.issue", "w3-line-4");
+    no_mutation.as_object_mut().unwrap().remove("mutation");
+    line_refused(admin_line(admin, no_mutation).await);
 }
 
 fn approval(f: &Fixture, id: &str) -> ApproveEnrollment {
@@ -188,6 +219,27 @@ async fn enrollments(f: &Fixture, admin: &AdministrativeClient, plain: &Administ
         Some(("enrollment.approve", "w3-approve-late")),
     );
 
+    // The helper line of the approval, again under its ID.
+    let body = json!({
+        "completion_operation_id": original.completion_operation_id,
+        "identity_id": original.identity_id,
+        "device": original.device,
+        "key_id": original.key_id,
+        "algorithm": original.algorithm,
+        "public_key": original.public_key,
+        "transport": original.transport,
+        "endpoint_address": original.endpoint_address,
+        "capabilities": original.capabilities,
+        "browser_origin": original.browser_origin,
+        "operations": original.operations,
+        "recipients": original.recipients,
+        "credential_expires_at": original.credential_expires_at,
+        "challenge_expires_at": original.challenge_expires_at,
+    });
+    same(
+        admin_line(admin, json!({"type":"administration_http","route":"enrollment.approve","body":body,"mutation":{"operation_id":"w3-approve"}})).await,
+        &offer,
+    );
     // Revocation.
     assert_refused(
         plain
@@ -239,6 +291,19 @@ async fn enrollments(f: &Fixture, admin: &AdministrativeClient, plain: &Administ
             .revoke_enrollment("..", mutation("w3-revoke-dots"))
             .await,
         ErrorKind::Validation,
+    );
+
+    // The helper line of the revocation, again under its ID.
+    same(
+        admin_line(admin, json!({"type":"administration_http","route":"enrollment.revoke","id":offer.enrollment_id,"mutation":{"operation_id":"w3-revoke"}})).await,
+        &revoked,
+    );
+    // A revocation names its enrollment in `id` and has no body.
+    line_refused(
+        admin_line(admin, json!({"type":"administration_http","route":"enrollment.revoke","mutation":{"operation_id":"w3-line-5"}})).await,
+    );
+    line_refused(
+        admin_line(admin, json!({"type":"administration_http","route":"enrollment.revoke","id":offer.enrollment_id,"body":{},"mutation":{"operation_id":"w3-line-6"}})).await,
     );
 }
 
@@ -316,6 +381,10 @@ async fn delegations(f: &Fixture, plain: &AdministrativeClient) {
         "forbidden",
         ErrorKind::Authentication,
         Some(("delegation.issue", "w3-delegation-wider")),
+    );
+    same(
+        admin_line(&human, json!({"type":"administration_http","route":"delegation.issue","body":{"identity_id":original.identity_id,"operations":original.operations,"recipients":original.recipients,"expires_at":original.expires_at},"mutation":{"operation_id":"w3-delegation"}})).await,
+        &issued,
     );
     human.close(options()).await.unwrap();
 }
@@ -607,4 +676,48 @@ async fn contacts(
         panic!("a get answers a contact")
     };
     assert_eq!(contact, rejected);
+    // The helper lines of the four contact functions.
+    let page = admin
+        .list_incoming_contacts(
+            ListIncomingContacts {
+                after: None,
+                limit: 8,
+            },
+            options(),
+        )
+        .await
+        .unwrap();
+    same(
+        admin_line(admin, json!({"type":"administration_http","route":"incoming-contact.list","body":{"after":null,"limit":8}})).await,
+        &page,
+    );
+    same(
+        admin_line(admin, json!({"type":"administration_http","route":"incoming-contact.get","body":{"contact_id":second.id}})).await,
+        &IncomingContactOutcome::Contact {
+            contact: rejected.clone(),
+        },
+    );
+    same(
+        admin_line(admin, json!({"type":"administration_http","route":"incoming-contact.resolve","body":{"contact_id":first.id,"candidate_id":chosen.id,"expected_revision":0},"mutation":{"operation_id":"w3-resolve"}})).await,
+        &IncomingContactOutcome::Contact {
+            contact: resolved.clone(),
+        },
+    );
+    same(
+        admin_line(admin, json!({"type":"administration_http","route":"incoming-contact.reject","body":{"contact_id":second.id,"expected_revision":0,"reason":"not for these rooms"},"mutation":{"operation_id":"w3-reject"}})).await,
+        &IncomingContactOutcome::Contact {
+            contact: rejected.clone(),
+        },
+    );
+    // A read carries no mutation.
+    line_refused(
+        admin_line(admin, json!({"type":"administration_http","route":"incoming-contact.get","body":{"contact_id":second.id},"mutation":{"operation_id":"w3-line-7"}})).await,
+    );
+    assert_refused(
+        admin_line(plain, json!({"type":"administration_http","route":"incoming-contact.list","body":{"after":null,"limit":8}})).await,
+        403,
+        "forbidden",
+        ErrorKind::Authentication,
+        None,
+    );
 }

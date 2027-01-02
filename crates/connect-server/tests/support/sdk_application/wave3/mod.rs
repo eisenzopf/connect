@@ -180,3 +180,38 @@ fn assert_not_sent<T>(result: sdk::Result<T>, kind: sdk::ErrorKind) {
         "{error:?}"
     );
 }
+
+/// One line of the ordinary helper, as Node and Python send it.
+async fn line(client: &sdk::Client, action: Value) -> sdk::Result<Value> {
+    let request = serde_json::from_value(json!({"timeout_ms":10_000,"action":action}))
+        .expect("a well-formed helper line");
+    sdk::helper::execute(client, request).await
+}
+/// One line of the administrative helper.
+async fn admin_line(client: &AdministrativeClient, action: Value) -> sdk::Result<Value> {
+    let request = serde_json::from_value(json!({"timeout_ms":10_000,"action":action}))
+        .expect("a well-formed administrative helper line");
+    sdk::helper::administrative::execute(client, request).await
+}
+/// The helper answers the JSON form of what the function answers.
+#[track_caller]
+fn same<T: serde::Serialize>(line: sdk::Result<Value>, answer: &T) {
+    let line = line.unwrap_or_else(|e| panic!("the helper line was refused: {e:?}"));
+    assert!(
+        line == serde_json::to_value(answer).unwrap(),
+        "the helper's answer is not the function's"
+    );
+}
+/// A wrong value on a helper line: refused before sending, no operation named.
+#[track_caller]
+fn line_refused(result: sdk::Result<Value>) {
+    let Err(error) = result else {
+        panic!("the line was answered")
+    };
+    assert_eq!(error.kind, sdk::ErrorKind::Validation, "{error:?}");
+    assert_eq!(error.certainty, sdk::Certainty::NotSubmitted, "{error:?}");
+    assert!(
+        error.operation.is_none() && error.problem.is_none(),
+        "{error:?}"
+    );
+}

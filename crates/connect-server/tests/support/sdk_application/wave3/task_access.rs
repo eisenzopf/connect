@@ -188,6 +188,44 @@ pub(crate) async fn functions_match_http() {
         ErrorKind::Validation,
     );
 
+    // The helper lines of Node and Python for the same calls.
+    let issue = |id: &str, external: &str| json!({"type":"application_route","route":"task-access.issue","body":{"definition":definition(external)},"mutation":{"operation_id":id}});
+    same(
+        line(&developer, issue("w3-grant", "w3-binding")).await,
+        &issued,
+    );
+    assert_refused(
+        line(&plain, issue("w3-plain-line", "w3-plain-line-binding")).await,
+        403,
+        "forbidden",
+        ErrorKind::Authentication,
+        Some(("task-access.issue", "w3-plain-line")),
+    );
+    same(
+        line(
+            &developer,
+            json!({"type":"application_route","route":"discovery"}),
+        )
+        .await,
+        &developer.discover_transports(options()).await.unwrap(),
+    );
+    line_refused(
+        line(
+            &developer,
+            json!({"type":"application_route","route":"task-access"}),
+        )
+        .await,
+    );
+    line_refused(
+        line(
+            &developer,
+            json!({"type":"application_route","route":"discovery","body":{}}),
+        )
+        .await,
+    );
+    line_refused(
+        line(&developer, json!({"type":"application_route","route":"task-access.issue","body":{"definition":definition("w3-line-binding")}})).await,
+    );
     // task.access.revoke
     assert_refused(
         plain
@@ -249,6 +287,10 @@ pub(crate) async fn functions_match_http() {
         .await
         .unwrap();
     assert!(matches!(&again, TaskAccessOutcome::Revoked { grant_id: id } if *id == grant_id));
+    same(
+        line(&developer, json!({"type":"application_route","route":"task-access.revoke","body":{"grant_id":grant_id},"mutation":{"operation_id":"w3-revoke"}})).await,
+        &again,
+    );
     // A grant whose time has run out: what the route answers for it.
     let mut brief = definition("w3-brief-binding");
     brief.expires_at = chrono::Utc::now().timestamp() + 2;
