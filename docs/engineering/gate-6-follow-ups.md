@@ -320,9 +320,15 @@ Store unit tests ported off the old device-move set-up (28 December)
 - First key-tone item of the next version (decided for the owner by the coordinator on 2027-01-02): under load the
   second try of a key-tone reservation whose save failed is refused as `forbidden` from inside the receipt start,
   though every condition of the rights check holds. Cause not found. It refuses too much and lets nobody in.
+  The refusing place is shared, so other commands retried after a failed save under load may meet it too.
   Test: connect-store library, `connection_control::tests::native_stream_authority::dtmf_gateways::native_gateway_dtmf_reservation_storage_failure_retries_metadata_without_another_attempt`,
   red now and then under load at `dtmf_gateways.rs:400`; its line in `scripts/fixtures/named-evidence-exceptions.tsv`
   (accepted-red-at) goes with the repair.
+- A set-up test that keeps the server's log and finds which place answers "unknown" for a first stream
+  subscription under load. Seen once in about 290 loaded runs. Cause not found.
+- Measure the time to the first sound at the start of a call on a machine that is not busy. Ten starts in the
+  test guest decoded the first sound 0.7 to 1.8 s after the tone began, before any handoff. Whether the product
+  or the machine causes it is not known.
 - Owed for the checker: the program's output log that the final check reads for an accepted-red-at line
   (`logs/<crate>--<program>.log`) is not bound by a digest, unlike libtest's own file. Bind it in the result file's
   first line.

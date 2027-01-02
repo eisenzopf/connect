@@ -148,17 +148,17 @@
     {
       "area": "Native authority and media",
       "sources": [
-        "crates/connect-service/src/canonical_native.rs:372",
+        "crates/connect-service/src/canonical_native.rs:378",
         "crates/connect-service/src/canonical_native_lifecycle.rs:211",
-        "crates/connect-service/src/canonical_native_dtmf.rs:210",
-        "crates/connect-service/src/canonical_native_dtmf.rs:659"
+        "crates/connect-service/src/canonical_native_dtmf.rs:251",
+        "crates/connect-service/src/canonical_native_dtmf.rs:748"
       ],
       "edit": "Replace 5 and 10 ms retries with affected-grant, route-ready and writer-available signals. Bind the physical generation and retire on cancellation. A captured tone outcome may retry recording on recovery, never physical execution."
     },
     {
       "area": "Assistant adapter",
       "sources": [
-        "crates/connect-server/src/assistant_vapi.rs:472"
+        "crates/connect-server/src/assistant_vapi.rs:478"
       ],
       "edit": "Replace the 20 ms current-context loop with a generation-scoped revocation listener armed before I/O. Race completion against withdrawal and actual expiry. Check disclosure authority before returning."
     },
@@ -209,8 +209,8 @@
       "sources": [
         "sdk/typescript/src/operation_watch.ts:45",
         "sdk/typescript/src/operation_watch.ts:121",
-        "sdk/typescript/src/browser_sdk.ts:1610",
-        "sdk/typescript/src/browser_sdk.ts:2894"
+        "sdk/typescript/src/browser_sdk.ts:1746",
+        "sdk/typescript/src/browser_sdk.ts:3107"
       ],
       "edit": "Browser status and pre-cut video readiness now use registered notices, decoder events, disconnects and actual deadlines. Verify zero idle probes and bounded cancellation."
     },
@@ -218,8 +218,8 @@
       "area": "Managed incoming and cancellation",
       "sources": [
         "crates/connect-client/src/sdk/helper/managed.rs:250",
-        "sdk/typescript/src/sdk_helper.ts:302",
-        "sdk/python/connect_sdk/_sdk_helper.py:190"
+        "sdk/typescript/src/sdk_helper.ts:320",
+        "sdk/python/connect_sdk/_sdk_helper.py:226"
       ],
       "edit": "Replace IncomingPoll and its repeated capability refresh with one owned wait. Multiplex reader events and cancellation by request ID over a bounded control channel. Eliminate the Python 10 ms cancellation loop. Leave the command queue available to close, submit and revoke while a reader is parked."
     },

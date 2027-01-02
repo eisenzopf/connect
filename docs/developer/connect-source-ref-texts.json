@@ -661,8 +661,8 @@
    "if proof(&a).is_ok_and(|proof| proof.offer_record().is_some()) {": 1
   },
   "crates/connect-service/src/canonical_native_streams/control.rs": {
+   "attempt_journal(runtime, &self.open, pending).await": 1,
    "fn rejected(error: durable::Error) -> Error {": 1,
-   "let committed = finish_journal(runtime, &self.open, pending).await?;": 1,
    "pub(crate) async fn start_codec_control(": 1
   },
   "crates/connect-service/src/canonical_native_streams/control/chart.rs": {
@@ -930,10 +930,10 @@
    "pub(super) async fn issue_bound(": 2
   },
   "crates/connect-service/src/session_runtime/membership_journal/host.rs": {
-   "fn from_provisioning(tenant: &TenantId, input: &Provisioning) -> ApiResult<Self> {": 1,
    "pub(crate) async fn projection_namespace(&self, cid: &str) -> ApiResult<TenantId> {": 2,
    "pub(crate) fn test_provisioned(tenant: &TenantId, input: &Provisioning) -> ApiResult<Self> {": 1,
    "pub(super) async fn join_end(": 2,
+   "pub(super) fn from_provisioning(tenant: &TenantId, input: &Provisioning) -> ApiResult<Self> {": 1,
    "session: SessionId::new(&request.session_id).map_err(|_| Refusal::WrongScope)?,\n};\nif runtime.stop.is_cancelled() || owner.resolve(&key) != Ok(slot) {": 1,
    "})\n{\ncontinue;": 1
   },
@@ -1012,7 +1012,7 @@
    "tx.finish_kept(handle, Outcome::Succeeded(Some(bytes)))?": 1
   },
   "crates/connect-service/src/session_runtime/offer_journal/live.rs": {
-   "pub(super) fn still_observed(&self, expected: OperationState, revision: u64) -> bool {": 1
+   "pub(super) fn still_observed(&self, expected: OperationState, revision: u64) -> Option<bool> {": 1
   },
   "crates/connect-service/src/session_runtime/offer_journal/live/publication.rs": {
    "fn publish_inner(": 1
@@ -1283,7 +1283,7 @@
    "pub(super) fn commit(": 1
   },
   "crates/connect-store/src/enrollment/mod.rs": {
-   "if self": 1,
+   "if binding.is_some_and(|binding| binding.browser_origin.as_deref() != actual_origin) {": 1,
    "return Ok(self": 1
   },
   "crates/connect-store/src/enrollment/revoke.rs": {
@@ -2081,7 +2081,9 @@
    "in one Conversation. A membership has a monotonically increasing epoch. Leaving": 2
   },
   "contracts/connect-control-v1.md": {
-   "A mutation's request_id identifies one logical operation, scoped to the stable": 1
+   "A mutation's request_id identifies one logical operation, scoped to the stable": 1,
+   "`context_deliveries(conversation_id, before?, limit)` requires `context_view` and": 1,
+   "| context_view | conversation_id, limit | authorized ordered context with source provenance, watermark, omission count, and bounded provider-delivery outcomes |": 1
   },
   "contracts/connect-events.md": {
    "Accepted Session membership and verified public presence are separate.": 1,
@@ -3047,8 +3049,8 @@
    "if proof(&a).is_ok_and(|proof| proof.offer_record().is_some()) {": 1
   },
   "crates/connect-service/src/canonical_native_streams/control.rs": {
+   "attempt_journal(runtime, &self.open, pending).await": 1,
    "fn rejected(error: durable::Error) -> Error {": 2,
-   "let committed = finish_journal(runtime, &self.open, pending).await?;": 1,
    "match armed.open.begin().wait().await {": 1,
    "pub(crate) async fn start_codec_control(": 1
   },
@@ -3067,13 +3069,13 @@
   "crates/connect-service/src/canonical_native_streams/selection.rs": {
    ".begin_subscription_observation(&controller)": 1,
    ".plan_native_subscriptions(&self.runtime.core, &self.id, a)": 1,
+   ".start_control(&a, &physical, credential, answer, |armed| {": 1,
    ".subscribe_native_media(": 1,
    "fn committing(&mut self, invocation: &StreamInvocation) -> Result<()> {": 1,
    "if plan.changes_resources() {": 1,
-   "let armed = match self.start_control(&a, &physical, credential).await? {": 1,
-   "probe.pause(&reply.record).await;\n}\nself.authorize_reply(&reply).await?;": 1,
    "pub(super) async fn session_selection(": 1,
-   "return self.exchange(plan, invocation).await;": 1
+   "return self.exchange(plan, invocation).await;": 1,
+   "self.authorize_reply(&reply).await?;": 1
   },
   "crates/connect-service/src/canonical_native_streams/selection/disclosure.rs": {
    "pub(super) fn broker_outcome(": 1,
@@ -3346,7 +3348,6 @@
   "crates/connect-service/src/session_runtime/membership_journal/host.rs": {
    ".map_err(|_| Refusal::Unavailable)??;\nend_attempt::settle_bound(journal, fact, stamp, departures)?;\nOk(issue_cost)": 1,
    ".turn(slot, |s| match s.fence_staged_end(stamp) {": 1,
-   "fn from_provisioning(tenant: &TenantId, input: &Provisioning) -> ApiResult<Self> {": 2,
    "let issue_cost = end_attempt::issue_bound(": 1,
    "pub(crate) async fn activate(": 1,
    "pub(crate) async fn projection_namespace(&self, cid: &str) -> ApiResult<TenantId> {": 8,
@@ -3355,6 +3356,7 @@
    "pub(crate) fn session_operation(": 1,
    "pub(crate) fn test_provisioned(tenant: &TenantId, input: &Provisioning) -> ApiResult<Self> {": 2,
    "pub(super) async fn join_end(": 3,
+   "pub(super) fn from_provisioning(tenant: &TenantId, input: &Provisioning) -> ApiResult<Self> {": 2,
    "session: SessionId::new(&request.session_id).map_err(|_| Refusal::WrongScope)?,\n};\nif runtime.stop.is_cancelled() || owner.resolve(&key) != Ok(slot) {": 1,
    "})\n{\ncontinue;": 1
   },
@@ -3440,7 +3442,7 @@
   },
   "crates/connect-service/src/session_runtime/offer_journal/live.rs": {
    "pub(crate) fn cancellation_requested(&self) -> Result<bool> {": 1,
-   "pub(super) fn still_observed(&self, expected: OperationState, revision: u64) -> bool {": 3
+   "pub(super) fn still_observed(&self, expected: OperationState, revision: u64) -> Option<bool> {": 3
   },
   "crates/connect-service/src/session_runtime/offer_journal/live/publication.rs": {
    "fn publish_inner(": 2
@@ -3736,7 +3738,7 @@
    "pub(crate) fn insert_events<'a>(": 1
   },
   "crates/connect-store/src/enrollment/mod.rs": {
-   "if self": 4,
+   "if binding.is_some_and(|binding| binding.browser_origin.as_deref() != actual_origin) {": 4,
    "return Ok(self": 4
   },
   "crates/connect-store/src/enrollment/revoke.rs": {
@@ -4352,7 +4354,7 @@
   "crates/connect-store/src/transitions/native_handoffs.rs": {
    "fn begin_native_handoff_in(": 1,
    "fn record_native_handoff_reservation(": 1,
-   "let conversation_revision = if *role_scope == RoleScope::Conversation {": 1,
+   "let kept_roles = if *role_scope == RoleScope::Conversation {": 1,
    "let pending = self.stage_confirmed_topology(": 1,
    "pending.commit(tx, || {})?;": 1
   },
@@ -5055,7 +5057,7 @@
    "pub(in crate::canonical_media) async fn confirmed_absent(&self) -> bool {": 1,
    "pub(in crate::canonical_media) fn installed_controller(": 1,
    "pub(in crate::canonical_media) fn resolve_takeback_loss(": 1,
-   "pub(in crate::canonical_media) fn takeback_authority_current(&self) -> bool {": 1,
+   "pub(in crate::canonical_media) fn takeback_authority_current(&self, held: &HeldRoles) -> bool {": 1,
    "pub(in crate::canonical_media) fn takeback_origin(": 1
   },
   "crates/connect-service/src/canonical_media/owner_video/release.rs": {
@@ -5099,7 +5101,7 @@
    ".clone()\n.acceptance(&self.durable, store.clone())\n.wait()": 1,
    "async fn start_prepared(": 4,
    "pub(crate) async fn start_codec_control(": 1,
-   "pub(super) async fn settle_held(": 3,
+   "pub(super) async fn settle(": 3,
    "pub(super) async fn start_control(": 4
   },
   "crates/connect-service/src/canonical_native_streams/control/chart.rs": {
@@ -5111,9 +5113,9 @@
   },
   "crates/connect-service/src/canonical_native_streams/selection.rs": {
    ".subscribe_native_media(": 2,
-   "async fn finish(mut self, result: Result<NativeSubscriptionOutcome>) -> Result<Reply> {": 2,
+   "async fn finish(": 2,
    "async fn perform(&mut self) -> Result<NativeSubscriptionOutcome> {": 2,
-   "let (reply, _) = self.armed.settle_held(self.runtime, pending, None).await?;": 2,
+   "let (committed, owed) = match self.armed.attempt(self.runtime, pending).await? {": 2,
    "let committed = result.map(|outcome| {": 2,
    "pub(super) async fn session_selection(": 2,
    "self.armed.committing(": 2,
@@ -5276,7 +5278,7 @@
    "pub(super) async fn join_end(": 1,
    "pub(super) fn publish(": 6,
    "s.confirm_staged_end(stamp, &turn, correlated, same),": 1,
-   "s.reserve_staged_end(stamp, &admission.actor, request.expected_revision)": 1,
+   "s.reserve_staged_end(stamp, &caller, request.expected_revision)": 1,
    "s.reserve_staged_shutdown(": 1,
    "{\nend_attempt::settle_bound(journal, fact, stamp, departures)?;\nreturn Ok(Cost::default());": 1
   },
@@ -5434,8 +5436,8 @@
   "crates/connect-session-runtime/src/membership/lifecycle/staging/proposal.rs": {
    ") -> Result<Decision, Refusal> {": 6,
    "MembershipAction::Parameters { codec } => {": 1,
-   "fact_current_authority: roster.is_manager(actor),": 1,
    "let (_, row) = step(": 1,
+   "let authority = roster.is_manager(actor)": 1,
    "pub(super) fn decide(": 6,
    "pub(super) fn in_window(": 6,
    "return Err(Refusal::Forbidden);\n}\nif let Some(token) = &self.end_fence {": 6
@@ -6073,7 +6075,7 @@
    "let profile = CanonicalProfile::new(": 6
   },
   "crates/connect-server/src/cli/sdk_stdio.rs": {
-   "(id, reader, backend.run(job).await)": 3,
+   "(id, reader, bound, backend.run(job).await)": 3,
    "let job = backend.decode(value.request, line.len())?;": 3
   },
   "crates/connect-server/src/sip_outbound.rs": {
@@ -6166,7 +6168,7 @@
   },
   "crates/connect-service/src/canonical_media/owner_execution.rs": {
    "let (published, draining) = match outcome {": 1,
-   "let observed = root.observation(&published, &successor.entry.origin);\n#[cfg(feature = \"test-support\")]\nruntime": 1,
+   "let observed = root.observation(&published, &successor.entry.origin);": 1,
    "pub(crate) fn dispatch_cut(self: Arc<Self>, owner: Arc<ServiceReplacer>, plan: CutPlan) {": 1
   },
   "crates/connect-service/src/canonical_media/owner_start/dispatch.rs": {
@@ -6204,12 +6206,12 @@
   "crates/connect-service/src/canonical_native_streams/control.rs": {
    ".clone()\n.acceptance(&self.durable, store.clone())\n.wait()": 1,
    "Reservation::Replay(row) => {": 4,
+   "attempt_journal(runtime, &self.open, pending).await": 4,
    "if let Some(prior) = grant.session_control_replay(credential, &wire)? {": 4,
    "if observation": 4,
-   "let committed = finish_journal(runtime, &self.open, pending).await?;": 4,
    "match armed.open.begin().wait().await {": 1,
    "pub(crate) async fn start_codec_control(": 1,
-   "pub(super) async fn settle_held(": 1,
+   "pub(super) async fn settle(": 1,
    "} else {\nself.registered\n.publish_control(committed, &self.prepared, &mut self.slot)?;": 3
   },
   "crates/connect-service/src/canonical_native_streams/control/chart.rs": {
@@ -6234,7 +6236,7 @@
   "crates/connect-service/src/canonical_native_streams/update.rs": {
    "Update::Codecs(invocation) => {": 1,
    "Update::Gates(invocation) => {": 1,
-   "Update::Quality(policy) => match engine": 1,
+   "Update::Quality(policy) => {": 1,
    "fn prepare(&self, armed: &mut Armed) -> Result<Update> {": 1
   },
   "crates/connect-service/src/canonical_operations.rs": {
@@ -6250,7 +6252,7 @@
    "OperationAction::Reconcile { .. } => return Err(Error::forbidden()),": 1,
    "if observation.is_none() && permitted.is_none() {": 2,
    "if peer.is_none() {": 1,
-   "let (target, signal) = replacer.prepare_cancel(observation, &key, permitted_record)?;": 1,
+   "let observe = || replacer.prepare_cancel(observation, &key, permitted_record);": 1,
    "let response = match (observation, permitted) {": 1,
    "};\nif !current() {\nreturn Err(Error::forbidden());": 1
   },
@@ -6283,7 +6285,7 @@
    "if let Some(held) = authority {": 6,
    "if matches!(&query.action, OperationAction::Get { .. }) {": 1,
    "if terminal(&projection.session.state) {": 6,
-   "let _ = tx.send(apply.await);": 1,
+   "let _ = tx.send(ended);": 1,
    "let cid = record": 1,
    "let explicit_end = matches!(request.action, Action::End { .. });": 1,
    "let operation = match &claim.action {": 2,
@@ -6527,7 +6529,7 @@
   },
   "crates/connect-session-runtime/src/membership/lifecycle/cancellation.rs": {
    "PresenceState::Invited => Some(replies::check_invitation(": 1,
-   "if !self.is_manager(actor) || self.actor(actor) != Some(request.by) {": 1,
+   "if !self.is_manager(actor)": 1,
    "let authorized = self.is_manager(actor);": 1
   },
   "crates/connect-session-runtime/src/membership/lifecycle/changes.rs": {
@@ -8010,9 +8012,10 @@
    "pub async fn provision_with_cancel(": 1
   },
   "crates/connect-client/src/canonical.rs": {
-   "}\n}\nimpl CanonicalClient {": 1
+   "pub async fn open(config: CanonicalClientConfig) -> Result<Self> {": 1
   },
   "crates/connect-client/src/sdk.rs": {
+   "pub async fn connect(": 1,
    "pub use tokio_util::sync::CancellationToken;": 1
   },
   "crates/connect-client/src/sdk/application_reads.rs": {
@@ -8117,6 +8120,8 @@
   "sdk/python/connect_sdk/client.py": {
    "async def __aenter__(self) -> Client:": 1,
    "async def close(self, options: RequestOptions) -> None:": 1,
+   "async def wait(self, options: RequestOptions) -> Completion[T]:": 1,
+   "async def wait_until_ready(self, options: RequestOptions) -> OperationSnapshot:": 1,
    "object.__setattr__(self, \"_helper\", _SdkHelper(config, executable))": 1,
    "session_codec_reconcile: OperationKind[CodecReconciliationOutcome] = field(": 1
   },
@@ -8136,12 +8141,20 @@
   "sdk/typescript/src/browser_sdk.ts": {
    ".beginControl(": 1,
    "answerConsultation: async (": 1,
-   "async restartIce(": 1,
+   "async restartIce(": 2,
+   "async wait(": 1,
+   "async waitUntilReady(": 1,
    "codecReconciliation(): BrowserOperation<SdkCodecReconciliationOutcome> | undefined {": 1,
    "const finish = (error: unknown, value?: T) => {": 1,
    "const frames = await peer.request(type, payload, scope, options);": 1,
    "frames = await s.request(": 1,
    "session_codec_reconcile: kind(codecCommand, \"session\", (value, client, key) => {": 1
+  },
+  "sdk/typescript/src/browser_video.ts": {
+   "restartIce(": 1
+  },
+  "sdk/typescript/src/browser_voice.ts": {
+   "restartIce(": 1
   },
   "sdk/typescript/src/browser_webrtc_signaling.ts": {
    "restartIce(": 1
@@ -8152,7 +8165,9 @@
   },
   "sdk/typescript/src/node_sdk.ts": {
    "session_codec_reconcile: kind(\"session_codec_reconcile\", codecCommand,": 1,
-   "this.helper = new SdkHelper(captured);": 1
+   "this.helper = new SdkHelper(captured);": 1,
+   "wait(options: CanonicalRequestOptions): Promise<SdkCompletion<T>> {": 1,
+   "waitUntilReady(": 1
   },
   "sdk/typescript/src/node_sessions.ts": {
    "codecReconciliation(): CodecOperation | undefined {": 1
@@ -8225,7 +8240,7 @@
    "pub(crate) fn stage_native_epoch(&self, parent: &str, epoch: u64) -> Result<()> {": 1
   },
   "crates/connect-store/src/transitions/native_handoffs.rs": {
-   "let result = serde_json::json!({\"retained_connection_ids\":[retained_connid],\"admitted_connection_ids\":[admitted],\"retired_connection_ids\":retired,\"session_revision\":revision,\"conversation_revision\":co… sha256:ef221e55291f6442": 1
+   "let mut result = serde_json::json!({\"retained_connection_ids\":[retained_connid],\"admitted_connection_ids\":[admitted],\"retired_connection_ids\":retired,\"session_revision\":revision,\"conversation_revision… sha256:df8dc6a10a12ec8a": 1
   },
   "scripts/check-gate6-sdk-contract.py": {
    "'crates/connect-store/src/transitions/consultation_source/join.rs',": 1
