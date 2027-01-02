@@ -59,17 +59,22 @@ was when everybody the consultation names uses a signed Connect device of the
 Session: the primary and the retained remote go on hearing each other, also
 while the switch waits for another change, and when the consultation is
 refused, cancelled or times out before its switch nothing was interrupted.
-When the consultation names a telephone or an AI, the call closes when the
-consultation is prepared.
+When the consultation names a telephone that the server called or an AI, the
+call closes when the consultation is prepared.
 
-The person who waits may be on a telephone to which they moved the call. That
-telephone can only wait: it is refused as the primary, and its person as one of
-the private pair. The consultation is admitted and the consulted person may
-answer it. It is not switched yet: it ends `failed` with
-`native-consultation-not-applied` when that person's device is ready, or at once
-when the server itself would call or start the consultant. If nobody answers it
-ends with its time or its cancel. In each of these cases the call stays open and
-goes on as it was. If that telephone leaves the call the consultation ends then.
+The person who waits may be on a telephone to which they moved the call. Until the
+switch the call goes on as it was, also beside such a telephone. From the switch on
+it hears silence and none of the private audio, nobody of the private pair
+hears it, and its key presses reach neither of them. The same telephone, on the
+same call, resumes when the consultation ends. It is not dialled again. If that
+telephone leaves the call while the consultation is prepared, the consultation
+ends then. That telephone can only wait: it is refused as the primary, its person
+as one of the private pair, and the call cannot be handed to the consultant.
+
+The server calls nobody and starts no assistant for a consultation in a call that
+somebody moved to a telephone. When it would have to do so to reach the consultant,
+the consultation ends `failed` with `native-consultation-not-applied`, no telephone
+rings, and the call goes on as it was.
 
 ## Switch the intended bridge
 
