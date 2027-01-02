@@ -862,6 +862,9 @@ impl Writer {
                     tenant: directory.tenant.clone(),
                     session: sid,
                 };
+                if self.never_saved(&key).map_err(refused)? {
+                    continue;
+                }
                 match self.runtime.resolve(&key) {
                     Ok(_) => {}
                     Err(connect_session_runtime::RuntimeError::UnknownSession) => {

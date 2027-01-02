@@ -347,6 +347,12 @@ impl Writer {
         let mut sessions = self.directory_sessions(dir)?;
         sessions.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         for (session, key) in sessions {
+            if self.never_saved(&SessionKey {
+                tenant: dir.tenant.clone(),
+                session: session.clone(),
+            })? {
+                continue;
+            }
             let view = self
                 .views
                 .session(session.as_str())
