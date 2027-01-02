@@ -13,6 +13,7 @@ use std::{path::PathBuf, time::Duration};
 
 pub mod contacts;
 pub mod files;
+pub mod tasks;
 
 pub struct Fixture {
     _temp: tempfile::TempDir,
