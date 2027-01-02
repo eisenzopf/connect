@@ -1,13 +1,14 @@
 //! A conversation can be closed after its members changed.
 use super::refused_call::{change, command, open, over, replace_harness::*, MANAGE};
-use connect_client::conversations::CloseOptions;
+use connect_client::{canonical::CanonicalHttpClient, conversations::CloseOptions};
 
-/// Somebody was added while a call was going on, and was removed again. The
-/// conversation is closed at the revision that everybody is told, and a close
-/// at the revision of before is refused.
+/// Somebody was added, and in some rounds removed again, while a call is going
+/// on or after it. A close at the revision of before the last change is
+/// refused. One at the revision that everybody is told closes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_conversation_closes_after_its_members_changed() {
-    for with_a_call in [true, false] {
+    let both = &["added", "removed"][..];
+    for (with_a_call, steps) in [(true, &both[..1]), (true, both), (false, both)] {
         let host = Host::start("EdDSA").await;
         let call = establish_call(&host).await;
         let cid = call.cid.clone();
@@ -18,27 +19,33 @@ async fn a_conversation_closes_after_its_members_changed() {
             owner.session_command(end).await.unwrap();
         }
         let newcomer = host.server().store.create_identity("newcomer").unwrap().id;
-        let mut revisions = Vec::new();
-        for step in ["added", "removed"] {
+        let mut revisions = vec![revision(&mut owner, &cid).await];
+        for step in steps {
             change(&mut owner, &cid, step, &newcomer).await;
-            let rooms = owner.list_conversations(Default::default()).await.unwrap();
-            let room = rooms.conversations.iter().find(|r| r.id == cid).unwrap();
-            revisions.push(room.revision);
+            revisions.push(revision(&mut owner, &cid).await);
         }
-        for (name, revision, closes) in [
-            ("too-old", revisions[0], false),
-            ("close-it", revisions[1], true),
+        let now = revisions.pop().unwrap();
+        for (name, at, closes) in [
+            ("too-old", *revisions.last().unwrap(), false),
+            ("close-it", now, true),
         ] {
             let options = CloseOptions {
-                expected_revision: Some(revision),
+                expected_revision: Some(at),
                 reason_code: None,
                 reason: None,
             };
             let told = owner.close_conversation(name, &cid, options).await;
-            let what = format!("a call {with_a_call}, {name}: {told:?}");
+            let what = format!("a call {with_a_call}, {steps:?}, {name}: {told:?}");
+            assert!(closes || what.contains("\"conflict\""), "{what}");
             assert_eq!(told.is_ok_and(|room| room.closed), closes, "{what}");
         }
         drop(call);
         host.finish().await;
     }
+}
+
+async fn revision(owner: &mut CanonicalHttpClient, cid: &str) -> u64 {
+    let rooms = owner.list_conversations(Default::default()).await.unwrap();
+    let mut rooms = rooms.conversations.iter();
+    rooms.find(|room| room.id == cid).unwrap().revision
 }
