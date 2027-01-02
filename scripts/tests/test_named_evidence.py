@@ -277,6 +277,47 @@ class NamedEvidence(unittest.TestCase):
         self.assertTrue(any("a known-red line may not excuse" in line for line in judged(kind="known-red")[1]))
         self.assertTrue(any("may not take it out" in line for line in judged(test="*")[1]))
 
+    def test_a_red_test_of_a_must_run_program_may_stand_for_a_limit_only_when_it_is_published_and_the_owner_signed(self):
+        page, release = named_evidence.NOT_RUN_PAGE, "docs/releases/v9.md"
+        sentence = "A task's recall does not list calls."
+        good = f'accepted limit in {release}: "{sentence}"; the old test fails in its fixture'
+        owner = "adversarial validator; independent validator; owner 2027-01-02 project chat 01:59 UTC: decide for me"
+
+        def judged(reason=good, signed=owner, published=f"- {sentence}\n", release_page=True):
+            root, _ = self.tree(NAMED, f"{LONG}\tfail\nother_case\tpass\n")
+            (root / "docs" / "engineering").mkdir(parents=True)
+            (root / page).write_text(f"{named_evidence.NOT_RUN_WORDS}\n- `gate9_sample_program` `{LONG}`\n")
+            if release_page:
+                (root / "docs" / "releases").mkdir(parents=True)
+                (root / release).write_text("# Notes\n" + published)
+            (root / named_evidence.MUST_RUN).write_text("connect-server--gate9_sample_program\n")
+            (root / named_evidence.REQUIRED_BY_NAME).write_text("")
+            lines = {PROGRAM + (LONG,): ("not-run-since-migration", reason, "nobody", page, signed)}
+            read = named_evidence.read_results([str(root / "results")])
+            return named_evidence.judge(str(root), read, lines, exact=self.exact, final=True)[:2]
+
+        lines, failures = judged()
+        self.assertEqual(failures, [])
+        self.assertEqual([line for line in lines if line.startswith("ACCEPTED LIMIT")],
+                         [f"ACCEPTED LIMIT\tconnect-server\tgate9_sample_program\t{LONG}\t{good}"])
+        self.assertFalse(any(line.startswith("EVIDENCE pass") and LONG in line for line in lines))
+        for word, case in (
+                ("does not hold the sentence", dict(published="- A task's recall lists calls.\n")),
+                ("does not exist", dict(release_page=False)),
+                ("names no accepted limit", dict(reason="accepted limit in docs/releases/v9.md: no quotes")),
+                ("names no accepted limit", dict(reason=f'accepted limit in ../v9.md: "{sentence}"')),
+                ("the owner did not sign", dict(signed="adversarial validator; independent validator; owner")),
+        ):
+            failed = judged(**case)[1]
+            self.assertTrue(any("MUST RUN" in line and word in line for line in failed), (word, failed))
+
+    def test_the_committed_exceptions_hold_exactly_one_accepted_limit(self):
+        # A further one is a limit of the product that the owner accepted: the reviewer reads it and changes this list.
+        lines = named_evidence.read_exceptions(str(SCRIPTS / "fixtures" / "named-evidence-exceptions.tsv"))
+        limits = sorted(key for key, line in lines.items() if line[1].startswith("accepted limit in "))
+        self.assertEqual(limits, [("connect-store", "lib", "tasks::tests::recall_sources::"
+                                   "session_recall_has_recorded_timestamp_and_current_ended_leg_metadata")])
+
     def test_the_runner_takes_red_tests_only_when_every_one_is_retired_and_only_the_final_check_passes_them(self):
         import contextlib
         import io

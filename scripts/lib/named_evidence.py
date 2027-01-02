@@ -152,6 +152,29 @@ def covering_problem(repo, results, exceptions, reason):
     return None
 
 
+# A test of such a program may also stand for something the product does not do in this version, when the
+# owner accepted that as a limit: "accepted limit in docs/releases/<page>.md: "<sentence>"; why". The page must
+# hold the sentence word for word, so the limit is published, and the owner signs the line. No covering test
+# exists for what the product does not do; the check says so in its own kind of line.
+LIMIT = re.compile(r'accepted limit in (docs/releases/[A-Za-z0-9._-]+\.md): "([^"]+)"')
+
+
+def limit_problem(repo, reason, signed):
+    """None when the line's reason names a published limit sentence and the owner signed the line."""
+    found = LIMIT.fullmatch(reason.split(";")[0].strip())
+    if not found:
+        return 'it names no accepted limit ("accepted limit in docs/releases/<page>.md: "<sentence>"; why")'
+    page, sentence = found.groups()
+    path = os.path.join(repo, page)
+    if not os.path.isfile(path):
+        return f"{page} does not exist"
+    if sentence not in " ".join(_read(path).split()):
+        return f"{page} does not hold the sentence word for word"
+    if not OWNER_SIGNED.search(signed):
+        return "the owner did not sign the line"
+    return None
+
+
 def only_retired_failed(crate, program, listed, states, code, exceptions):
     """The red tests of one run when the run may still count: each has a not-run-since-migration line, libtest
     ended with its own exit for failed tests (101), and its file holds every listed test. Else none, and the
@@ -825,6 +848,15 @@ def judge(repo, results, exceptions, exact=None, problems=(), final=False, log_r
             if key[:2] == (crate, program) and key[2] != "*" and exceptions[key][0] in ("known-red", "not-run-since-migration", "no-fault-fails-it"):
                 why = ""
                 if exceptions[key][0] == "not-run-since-migration":
+                    if exceptions[key][1].startswith("accepted limit in "):
+                        why = limit_problem(repo, exceptions[key][1], exceptions[key][4])
+                        if why is None:
+                            lines.append(f"ACCEPTED LIMIT\t{crate}\t{program}\t{key[2]}\t{exceptions[key][1]}")
+                            continue
+                        lines.append(f"MUST RUN\t{crate}\t{program}\t{key[2]}\t{MUST_RUN} names the program; "
+                                     f"a not-run-since-migration line may not excuse a test of it: {why}")
+                        failures.append(lines[-1])
+                        continue
                     why = covering_problem(repo, results, exceptions, exceptions[key][1])
                     if why is None:
                         lines.append(f"RETIRED TEST\t{crate}\t{program}\t{key[2]}\t{exceptions[key][1]}")
