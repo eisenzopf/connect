@@ -85,7 +85,21 @@ impl Backend {
                 let request: helper::Request = serde_json::from_value(value)
                     .map_err(|_| anyhow::anyhow!("Invalid SDK request"))?;
                 anyhow::ensure!(
-                    bytes <= 65536 || matches!(&request.action, helper::Action::RawRequest { .. }),
+                    bytes <= 65536
+                        || match &request.action {
+                            // One file piece of at most 1 MiB travels as
+                            // base64: on the byte routes, and inside the two
+                            // operations that append to a file. The server
+                            // decides what a piece may hold; no bound of the
+                            // helper's own lies below the server's.
+                            helper::Action::RawRequest { .. }
+                            | helper::Action::ApplicationBytes { .. } => true,
+                            helper::Action::Application { operation } => matches!(
+                                operation.get("op").and_then(serde_json::Value::as_str),
+                                Some("artifact_append" | "artifact_link_append")
+                            ),
+                            _ => false,
+                        },
                     "Typed SDK request exceeds 64 KiB"
                 );
                 Ok(Job::Participant(request))
