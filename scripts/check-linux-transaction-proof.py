@@ -283,13 +283,23 @@ writes per append including trigger work. Exact replay and transient operations 
                 if case == next(c for c in row['linux_cases'] if c['path'] == evidence.MOVED):
                     out.append(f'<p><strong>Historical results only.</strong> The '
                                f'<a href="../../{case["path"]}">moved-phone tests</a> retain their recorded '
-                               f'bodies. T2 predates the event-driven tone wait and the native takeback cases.</p>')
+                               f'bodies, apart from one call of a helper that returns more now. T2 predates the event-driven '
+                               f'tone wait and the native takeback cases.</p>')
             elif drift and case['path'] == evidence.REVOCATION:
                 if case == next(c for c in row['linux_cases'] if c['path'] == evidence.REVOCATION):
                     out.append(f'<p><strong>Historical results only.</strong> '
                                f'<a href="../../{case["path"]}">Revocation tests</a> gained cancellation and phone withdrawal '
                                f'cases at <code>{drift["change"]}</code>. The two recorded checks remain '
                                f'unchanged. Neither exercises the new ordering.</p>')
+            elif drift and case['path'] in evidence.KEPT:
+                same = [c for c in row['linux_cases'] if c['path'] == case['path']]
+                if case == same[0]:
+                    edited = [c['selector'].split('::')[-1] for c in same if 'current_test_sha256' in c['source_drift']]
+                    state = ('The recorded tests are unchanged.' if not edited else 'Edited since their run: '
+                             + ', '.join(f'<code>{escape(name)}</code>' for name in edited) + '.')
+                    out.append(f'<p><strong>Historical results only.</strong> '
+                               f'<a href="../../{case["path"]}">{escape(Path(case["path"]).name)}</a> changed at '
+                               f'<code>{drift["change"]}</code>. {escape(drift["note"])} {state}</p>')
             elif drift:
                 out.append(f'<p><strong>Historical result only.</strong> '
                            f'<a href="../../{case["path"]}">control.rs</a> changed at '

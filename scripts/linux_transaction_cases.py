@@ -178,14 +178,19 @@ def control_review(item, source):
 
 PHONE = 'crates/connect-server/tests/behaviour/telephone.rs'
 PHONE_BEFORE = 'a2b2b049fc5a136c169080a04232d0755f63a12d747a3164fc7a6ba17689ea39'
-PHONE_BEFORE_LEAVE = 'f13e934cf27ac49c4bc32e6ef7d84e4aff5c456073112eb87fa7e0c3804f4df3'
-PHONE_AFTER = '663e30ddbbae3d533450d6781447b8686e13397b63fdffdeabbc6934442e25bf'
+PHONE_AFTER = '3db685d72750f3a4a46156e2774dc48d206017e7442dd8a0d310427da440d7fd'
 
 
 def phone_tests(source):
     if sha(source) == PHONE_AFTER:
         source = source[:source.index(b'\n/// SDK-014 / ORCH-SESSION-UPDATE/leave.')]
-        require(sha(source) == PHONE_BEFORE_LEAVE, 'Signed leave changed an earlier selector')
+        # Without the later test about a third voice, and with the one end that
+        # a stopped transfer had then, the section must be the recorded one.
+        start = source.index(b'\n/// The person who stays had chosen the third person as well.')
+        source = source[:start] + source[source.index(b'\n}\n', start) + 3:]
+        start = source.index(b'    // A stop cancels the ringing phone. With the proof')
+        source = (source[:start] + b'    assert_eq!(state_of(&closed), "unknown");\n'
+                  + source[source.index(b'    );\n', start) + 7:])
     # All five registered TX-009 selectors follow the no-answer and BYE tests.
     _, marker, tests = source.partition(b'async fn a_person_who_may_not_dial_cannot_move_a_call_to_a_phone()')
     require(marker and sha(tests) == '81ff73ab11669aa11296749efb6e4fd8ddf39d7be9d7dbc4579a9c96145a1f04',
@@ -201,7 +206,7 @@ def phone_review(item, source):
     signature = b'async fn ' + item['selector'].split('::')[-1].encode() + b'() {'
     require(tests.count(signature) == 1, 'Missing telephone selector in unchanged section')
     return dict(current_source_sha256=PHONE_AFTER, section_sha256=sha(tests),
-                change='3caa03382, 89b4ecb3f', qualification='Historical only')
+                change='3caa03382, 89b4ecb3f, 8680b6a8, 955b5b03, b646ed10', qualification='Historical only')
 
 
 REVOCATION = 'crates/connect-service/src/canonical_media/owner_revocation/tests.rs'
@@ -243,7 +248,7 @@ def progress_tests(source):
 
 MOVED = 'crates/connect-server/tests/behaviour/telephone_after_move.rs'
 MOVED_BEFORE = '55f0eb7fd6143f906301a22cf2e99377d34a0dd01d95c66d136e9cb408ad746d'
-MOVED_AFTER = '218578969a63084cd08ad7ff777d5e4305ffdb759c7cff79102d37413bb2ac92'
+MOVED_AFTER = '212d10a19b0ccb76af531fd0e2076bac3291c140aaec5e2edf24048be17b470e'
 
 
 def moved_tests(source):
@@ -255,9 +260,261 @@ def moved_tests(source):
                + source[source.index(b'/// Core has already moved'):])
     later = section.index(b'/// The person who stays may have chosen')
     section = section[:later] + section[section.index(b'/// Beside a phone that somebody moved to'):]
+    if sha(source) == MOVED_AFTER:
+        # The consultation helper returns more than it did, and a phone can be
+        # set up by the caller of the fixture. Undo exactly these two edits.
+        for now, then in ((b'''    let opened = consult(&host, &mut call, &mut person, OLD, "consult-native").await;
+    assert_eq!(opened.map(drop), Ok(()));
+''', b'''    assert_eq!(
+        consult(&host, &mut call, &mut person, OLD, "consult-native").await,
+        Ok(())
+    );
+'''), (b'''        Self::to(host, route).await
+    }
+    async fn to(mut host: Host, route: PhoneRoute) -> Self {
+''', b'')):
+            require(section.count(now) == 1, 'Changed moved-phone edit')
+            section = section.replace(now, then)
     require(sha(section) == 'c0e259123e0eb57c5de02c11fe831621e30b44f47af36be547f47c525874f4db',
             'Changed moved-phone test section')
     return section
+
+
+# Files that changed after their recorded run. Every recorded test is bound by
+# the digest of its own text, with attributes and comments: first as it ran,
+# then as it is now where that differs. A changed test keeps its old result as
+# history only. Helpers outside the tests are described in the note.
+KEPT = {
+    'crates/connect-session-runtime/src/membership/lifecycle/staging/tests.rs': dict(
+        program='connect_session_runtime', run='R', change='8daab8b5, c4376997, 01f9362d',
+        before='bbf61a76f1ad47eb4e6ea046ec6a9ebb8efe3edf28846ef7c9d0610fb99f76b6',
+        after='efb9bd17cafbf767d2c73b7bd947a71eba8329b00d1bb3efc5ffe2711ac3b065',
+        note='Later tests were added.',
+        tests={
+            'equal_public_ids_different_issuers_and_exact_replies_survive_reinvitation':
+                ('73efa6ea5cd2625f4e01ffb5f5fc7f05fe2fdf76955dba2f0206d7b01d6a24d8',
+                 None),
+        }),
+    'crates/connect-session-runtime/src/membership/lifecycle/tests.rs': dict(
+        program='connect_session_runtime', run='R', change='2cd9fa0b',
+        before='1bd18a1c960ffbb60e7f62bd82cb24cc895fd5eaad98d269c06b7e3168b014d6',
+        after='efba29c7bea90ea711dad9f518214d382861639f8c528f5d80b12c79d051ef68',
+        note='Later tests were added.',
+        tests={
+            'leave_fences_the_leaver_in_the_same_turn_and_spares_others':
+                ('79de054051cd75c44e5a7a8f2e19f19e7bbc217197a9e236a25785bd8e04bb7f',
+                 None),
+            'leave_for_someone_else_needs_a_manager':
+                ('5a78d8745498e399bb75727f635aa20343c64595548d03b32a9524af43c66eee',
+                 None),
+            'revocation_during_a_cut_in_flight_fences_the_sender_now':
+                ('c738aef011dc2e6a985b834b2c43d37b85364899e77360d137ccf64b89e363bf',
+                 None),
+        }),
+    'crates/connect-service/src/canonical_native/running.rs': dict(
+        program='connect_service', run='L', change='f3e5e3a9',
+        before='571e843c2a8de2f0888cefb177d94fd9a0b4635f00c8348129e64d769cf787d1',
+        after='981a3295fd182cf52acc77686100e2288190149c437f9145098e483e72ddb569',
+        note='The command that ends a connection waits for its save. That is outside the test.',
+        tests={
+            'no_offer_room_is_distinct_from_contention_and_authority_loss':
+                ('8caf1136e43068428d664a36f1df281a712e28b6074fa7fb09af0468349d0bd9',
+                 None),
+        }),
+    'crates/connect-service/src/canonical_consultation/live.rs': dict(
+        program='connect_service', run='L3', change='601733c8, b8c48718',
+        before='77f373fd47a12579273822813a863c9b4c98b4d4024709a1ad24558bc89c54da',
+        after='509ac4e1ebaa8b574d72b5f1235e578fa99fb9c9ff32b518776c433e2ad01c1a',
+        note='The product code can name a moved telephone. That is outside the tests.',
+        tests={
+            'a_refused_return_settles_here_but_a_fenced_publication_has_one_physical_owner':
+                ('125590dc37b37b2f2bc06cd70473bc755248783c1e846523e1d1359c14e34f8a',
+                 None),
+            'leaving_before_answer_settles_the_withdrawn_original_once':
+                ('56532edc2e91abdc74d7ac91d7867eada35c0b197a8bd4c55b9c2330fb575448',
+                 None),
+        }),
+    'crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close.rs': dict(
+        program='connect_service', run='C', change='79f61f00, 01f9362d',
+        before='bbbc5896b765e03e792a7745ea850ecc01f00d44f102db4e7a433938dae7aa1b',
+        after='8add3372ae661c0ecb1e1918b7869b8f764e8be539784793f2d0538f258a01d8',
+        note='A later test was added. One fixture names the new empty field place.',
+        tests={
+            'empty_close_persists_its_exact_scope_reason_and_audience_in_one_append':
+                ('1052fca14b629ebc1db942488b25632e2edf347ba5b0d3c56379c66b6de944b6',
+                 None),
+            'close_roster_never_delivers_to_a_withdrawn_member':
+                ('ad281c91f1d8b0f7422bc6327a37fe5ad710037222e517283eff818173185a8a',
+                 None),
+            'a_close_waits_for_a_held_receipt_writer_and_its_deadline_records_nothing':
+                ('cf90009f500ffde80d4d9cd76f4002004bb75c5b6a052c14f4556c720a51e6a9',
+                 None),
+            'close_archive_rejects_a_changed_roster_and_another_installation':
+                ('dbb9f369baad2314cba6f8a3587ebf853c4dcb46699c805a71d0eee8b2a425be',
+                 None),
+            'close_driver_joins_only_live_children_then_replays_the_same_terminal':
+                ('6220e13dfcd4d636dc7c23d5dda6456d83bbb0282184447f9b8e06a2402077df',
+                 None),
+            'close_losing_its_pin_after_admission_keeps_the_child_and_original_pending':
+                ('6992c20b7a2d442eff71e10e140054aa6e3df8433dd26355bb6fab8b15e44483',
+                 None),
+            'close_rejected_before_commit_never_strands_an_empty_or_owned_room':
+                ('21403943651a9166a53ac01b3e267b9572e2d5977f80928e69c4a05f019c0396',
+                 None),
+            'close_stale_directory_preflight_keeps_the_owner_open':
+                ('959dfbac68093cbd6eb0ceb6015f6117e6014695151a8cf0b8729b7d592713c9',
+                 None),
+            'dropping_a_close_waiter_cannot_abandon_the_queued_admission':
+                ('f466474de81d6be1407c76a4213a5586070a96f9fa230ace1a46ec12f0bcdc03',
+                 None),
+            'joined_child_retries_only_the_receipt_after_precommit_denial':
+                ('21100022fd37a4adc088258c3c231fb4e82e374c31cf4bbaaf95bb28ea29d059',
+                 None),
+            'only_an_authorized_end_for_the_exact_joining_child_reaches_the_writer':
+                ('2e9affda1ed976835d8b01449a69a173177eab348913f788ef3352ae4ff0cca1',
+                 None),
+            'unissued_child_needs_fresh_same_scope_authority_on_the_live_cut':
+                ('dd69817cb810a5dbbe6392d0daf24ee3eaafd03a0b5240bc713e8573dd28aa7c',
+                 None),
+            'validator_a_pin_lost_at_any_check_never_strands_the_close':
+                ('de6b37954eace403763ef4b42ce44f17bc14988ff86f21a897e23cb97bf8b4ca',
+                 'e9ca7fdca2a38aec3eb75733640b7c93bb413bc37d062e3f30ccdded0933045f'),
+        }),
+    'crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close/align004.rs': dict(
+        program='connect_service', run='C', change='c4376997, 79f61f00, 01f9362d',
+        before='1fc4fbfc6cde8fd5146bf4bc5d4d0f34d1fcbe1cfc61f098f14588b4845a7dc7',
+        after='d2886d145aa11e86b287ff5fdf1a02ba09fdc9daf78839a87a783418521a9435',
+        note='A later test was added. Fixtures name the new empty fields place, follows, silences and intervals.',
+        tests={
+            'align004_close_interrupted_after_issue_completes_once_across_two_restarts':
+                ('0ce3f57b9136f81138c9cee19d5c1143560e0186aaf0905586d5342cdfcba215',
+                 None),
+            'align004_committed_child_joins_from_the_journal':
+                ('c67d99ca3e1b520b29e6b6c2045ef9985a0bc2433eb8c7148a7ddfa219ef256e',
+                 '4dbc9e9ea4452e4692fea6977b94584af6f0a745436bf114f545a8bcd54edb6d'),
+            'align004_late_release_settles_once_only_after_release':
+                ('1e1fccc470a2c610a3a53edc02355b4ef5c9f7b64531db455ed5828a467d1709',
+                 None),
+            'align004_one_close_final_commit_fault_parks_then_finishes_once':
+                ('b4e6169b6870b1a6e0a72d1dda3e84e667ef0ed0a88fea0e49da8f2ff7d93ec7',
+                 None),
+            'align004_one_settlement_commit_fault_parks_then_finishes_once':
+                ('50a2efac2800ad616f30f37d129f6e3b48540be9241847cb08e23aa4f72c018a',
+                 None),
+            'align004_resumed_child_in_a_new_or_missing_slot_stays_parked':
+                ('71182095ed4e07c6100673819b7d9046e8378416612d68f54e2f16e366e3c754',
+                 None),
+            'align004_resumed_child_that_awaits_no_commit_fails_closed':
+                ('bb9409abe49f85bbec48d04a05079f195193042cf81de2cf5bd920592b4d6a7b',
+                 None),
+            'align004_slot_evicted_before_resolve_parks_then_adopts_the_same_session':
+                ('53c74d9439805681ac9d69dba5a83691ca2b9cb2e499d8c8005c0f2310572633',
+                 None),
+        }),
+    'crates/connect-service/src/session_runtime/replace/decisions/tests.rs': dict(
+        program='connect_service', run='L', change='ab8cdfca, 15fd8ac1',
+        before='79fb7372c8478054c20eac0ed344d2f66de945a353a55e3808175fbc722f1d24',
+        after='2a5400c6589e96040596667d410039bbed913c0e2e99736a00cd898b8612cf90',
+        note='A later test was added. The busy cancel now waits for the lock and looks at the target again.',
+        tests={
+            'private_decision_is_one_insert_after_one_held_check_and_restores_the_same_evidence':
+                ('34dbbe874aea1fd6c2ef08b81c440f7725906bf1cd19618d210bcd27c72db47e',
+                 None),
+            'a_racing_cancel_cannot_disclose_pending_or_settled_foreign_scope':
+                ('6cf11df417dc6f3a19005d7d1e8d794e3e033b21c0e15125cdf8a335f2ea2d0c',
+                 None),
+            'busy_cancel_rolls_back_then_retries_once_and_denies_crossed_replay':
+                ('65658adabf344410d2b58591bf79bb352459ffe11aced3446a2a5ed253997d78',
+                 'abc9adacaea72cb21b808a129ca1783989043fa95aaaa0529dd6aa6c4cff8032'),
+            'reject_crossed_decision_identity_phase_delivery_and_duplicate':
+                ('dae7d525a9ec794f3cbf1b56cf7f04156789ef152006010699f93dc3e660f74e',
+                 None),
+        }),
+    'crates/connect-server/tests/behaviour/telephone_two_receivers.rs': dict(
+        program='behaviour_telephone', run='T2', change='e081971f',
+        before='d180abed4cbca76c5f55d30bba1e92f4d93b2d79056b6d1ce6047768f112e923',
+        after='3df71c68adc2cbcc7565705762174d9650e648062a751c4288faea51d449e080',
+        note='A later test was added.',
+        tests={
+            'a_tone_cancelled_while_its_writes_wait_goes_to_nobody':
+                ('2a42ff0a9f2b732fa2ea7948ca4348921d3b6bbcba2955fc5337f10f327c4c94',
+                 None),
+            'a_device_and_a_phone_each_get_every_tone_once':
+                ('8164cc2269465caad95dcf940aecef8bf0f38814aa9b53b0807502a756108a13',
+                 None),
+            'a_sender_revoked_after_preparation_sends_no_tone':
+                ('769ffd348ebd1864cf983c31859406afbfc3a5d0e64d39d99f6b3a3e6993a603',
+                 None),
+            'a_device_and_a_phone_each_get_one_tone_when_the_call_record_was_busy':
+                ('8bdbc86a0e1a47cfd364b6fe338c0f1ab27a2b89d770fe0585efd6342c5ccb6b',
+                 None),
+            'a_call_record_that_stays_busy_ends_both_tones_as_not_started':
+                ('0b06c2418c91f7920c887f3284be7410576d0fd2316eb4698fb80fb5e6adda56',
+                 None),
+            'a_recipient_removed_while_the_write_waits_gets_no_tone':
+                ('fd721d8be4ecc82b8b1116feeb723d848a4ea4cfbdcafc2e4fdc26d843f20f91',
+                 None),
+            'a_phone_that_hangs_up_while_its_write_waits_gets_no_tone':
+                ('a43f9110bd8e7e9fd1b7f4d5965f45fbaa1ab210680b29a18cda615080533bf2',
+                 None),
+            'each_lock_of_the_sender_can_be_busy_before_the_first_write':
+                ('2ad7ad6607c2b29b80aa3604b50a8447b95f687ceba1f656fb0b087c5160cbe9',
+                 None),
+            'each_lock_of_the_sender_can_be_busy_while_both_deliveries_prepare':
+                ('42fb99ae91a6e9fb15773e49331860262326d6381150e106b73ffc1976ef7ee1',
+                 None),
+        }),
+    'crates/connect-server/tests/behaviour/telephone_moved_recovery.rs': dict(
+        program='behaviour_telephone', run='T2', change='274114ea',
+        before='2cc6d512c5a84762b453afbed9ba0e0d4e8d3d65f86237ef001a181b75eeb744',
+        after='5fd2f730bf4f805ea6bba1f1c3b6ba1b44f6e87422fa61d451ab5633f4b48378',
+        note='The rollback test counts the saved facts where it read them in full before.',
+        tests={
+            'reserved_phone_and_confirmed_device_replay_after_restart_without_a_second_send':
+                ('d0e5e8204b70066c5672d55a5c6718d63d3ce295a27c2afbd77408a66ce7853c',
+                 None),
+            'rolled_back_phone_attempt_retries_only_the_original_frame_before_io':
+                ('e4ed4527b5fd2cd2aab9ac905e9beb7ca5e586342edb1ea166a511700987de5c',
+                 'fea9451c895ebd5345cbb964ef972a2c928b5b67b77a9fe9c2dc3c8e556a5062'),
+        }),
+    'crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/reconcile.rs': dict(
+        program='connect_service', run='L', change='6f997725, 2cd9fa0b',
+        before='5d5e6d943414ec3cb47fd9a6363a6536680d919b03f4eb20b993fd8350e791b2',
+        after='732b3618b08da46a44964861859c260a80c7b813a99bffded85c7ad2444b80d8',
+        note='The product code waits for the membership directory of a committed change. That is outside the tests.',
+        tests={
+            'a_grace_fence_wakes_delivery_before_join_and_duplicate_fences_stay_quiet':
+                ('b5a42bdb326893e52fc20ebd71b6364b9535e50a62c5ebd802b7744670508f1e',
+                 None),
+            'loss_waits_for_validated_grace_expiry_and_a_reconnect_keeps_the_appearance':
+                ('7df0877f887771b37b5f850a9db6ebe99e83edfbbeb1e19ce5a794b1b476e5ae',
+                 None),
+        }),
+}
+
+
+def test_text(source, name):
+    starts = list(re.finditer(rb'(?m)^([ \t]*)(?:async )?fn ' + re.escape(name.encode()) + rb'\(', source))
+    require(len(starts) == 1, 'Missing or repeated test ' + name)
+    start, indent = starts[0].start(), starts[0][1]
+    end = source.index(b'\n' + indent + b'}\n', start) + len(indent) + 3
+    above = source[:start].splitlines(keepends=True)
+    while above and re.match(rb'\s*(?:#\[|//)', above[-1]):
+        start -= len(above.pop())
+    return source[start:end]
+
+
+def kept_review(item, source):
+    kept, name = KEPT[item['path']], item['selector'].split('::')[-1]
+    require((item['program'], item['run'], item['sha256']) == (kept['program'], kept['run'], kept['before'])
+            and sha(source) == kept['after'] and name in kept['tests'], 'Review binding of ' + item['path'])
+    ran, now = kept['tests'][name]
+    require(now != ran and sha(test_text(source, name)) == (now or ran), 'Changed recorded test ' + name)
+    drift = dict(current_source_sha256=kept['after'], test_sha256=ran, change=kept['change'],
+                 note=kept['note'], qualification='Historical only')
+    if now:
+        drift['current_test_sha256'] = now
+    return drift
 
 
 def ledger(rows):
@@ -293,6 +550,8 @@ def ledger(rows):
             drift = control_review(item, source) if item['path'] == CONTROL else None
             if item['path'] == PHONE:
                 drift = phone_review(item, source)
+            if item['path'] in KEPT:
+                drift = kept_review(item, source)
             if item['path'] == MOVED:
                 require((program, run, item['sha256']) == ('behaviour_telephone', 'T2', MOVED_BEFORE)
                         and sha(source) == MOVED_AFTER, 'Review moved-phone binding')
@@ -300,7 +559,7 @@ def ledger(rows):
                 require(section.count(b'async fn ' + name.split('::')[-1].encode() + b'(') == 1,
                         'Changed moved-phone selector')
                 drift = dict(current_source_sha256=MOVED_AFTER, section_sha256=sha(section),
-                             change='f5ff103d7, b1ca63afe, 1fe6d5b7, 64994888', qualification='Historical only')
+                             change='f5ff103d7, b1ca63afe, 1fe6d5b7, 64994888, f4d2b94c, b8c48718, 2ac05a05', qualification='Historical only')
             if item['path'] == REVOCATION:
                 require((tx, program, run, item['sha256']) == ('TX-009', 'connect_service', 'L', REVOCATION_BEFORE)
                         and sha(source) == REVOCATION_AFTER, 'Review revocation binding')
