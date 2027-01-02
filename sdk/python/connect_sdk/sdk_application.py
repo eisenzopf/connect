@@ -54,8 +54,10 @@ def _name(value: Any, mutation: bool) -> str:
     return value
 
 
-def _text(value: Any, mutation: bool, maximum: int = 4096) -> str:
-    if type(value) is not str or not 0 < len(value) <= maximum:
+def _text(value: Any, mutation: bool, maximum: int | None = None) -> str:
+    # No bound of the package's own: the server decides how long a cursor or a
+    # pairing challenge may be. Only a file link has a bound, the server's.
+    if type(value) is not str or not value or (maximum is not None and len(value) > maximum):
         _refuse(mutation)
     return value
 

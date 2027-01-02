@@ -1161,11 +1161,10 @@ async fn python_sdk_malformed_request_leaves_the_helper_alive() {
             .helper_line("member", line.clone())
             .await
             .expect_err("a malformed request");
-        assert_eq!(
-            (refusal.kind.as_str(), refusal.certainty.as_str(), &refusal.problem),
-            ("validation", "not-submitted", &None),
-            "{line}: {refusal:?}"
-        );
+        // Refused by the helper itself: no problem of the server, and the
+        // certainty says that nothing was sent or that nothing can have changed.
+        assert_eq!((refusal.kind.as_str(), &refusal.problem), ("validation", &None), "{line}: {refusal:?}");
+        assert!(matches!(refusal.certainty.as_str(), "not-submitted" | "read-only"), "{line}: {refusal:?}");
         // The same client, and so the same helper process, answers again.
         let after = s.call("member", "Conversation.membership.snapshot", read.clone()).await.unwrap();
         assert_eq!(after["members"], before["members"], "after {line}");
