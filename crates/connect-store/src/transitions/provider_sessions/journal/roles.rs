@@ -5,8 +5,8 @@
 use super::*;
 use std::{
     collections::HashMap,
-    sync::{Mutex, MutexGuard},
-    time::{Duration, Instant},
+    sync::{Condvar, Mutex, MutexGuard},
+    time::Duration,
 };
 
 /// Session and participant.
@@ -23,7 +23,7 @@ type People = HashMap<Person, Pending>;
 #[derive(Default)]
 pub(super) struct Gate {
     people: Mutex<People>,
-    settled: Arc<crate::wake::Signal>,
+    settled: Condvar,
 }
 
 fn lock(people: &Mutex<People>) -> MutexGuard<'_, People> {
@@ -79,14 +79,13 @@ impl Drop for Claim {
             }
         }
         drop(open);
-        self.index.1.settled.notify();
+        self.index.1.settled.notify_all();
     }
 }
 
 impl Index {
     /// Wait for a role that is being saved, then read the roles for the call.
     /// Hold no transaction here: that role may be next in the same writer.
-    /// Refused, the caller's recording attempt is told when that role is saved.
     pub(in crate::transitions::provider_sessions) fn call(
         self: &Arc<Self>,
         mut people: Vec<Person>,
@@ -94,26 +93,23 @@ impl Index {
     ) -> Result<Call> {
         people.sort_unstable();
         people.dedup();
-        let until = Instant::now() + wait;
-        loop {
-            let seen = self.1.settled.seen();
-            let mut open = lock(&self.1.people);
-            if !people
-                .iter()
-                .any(|person| open.get(person).is_some_and(|p| p.roles > 0))
-            {
-                return Ok(Call(Claim::take(self, &mut open, people, false)));
-            }
-            drop(open);
-            if Instant::now() >= until {
-                crate::installation_ownership::native_work_expired(&self.1.settled, seen);
-                return Err(Error::new(
-                    "authority-busy",
-                    "A role in this Session is being changed",
-                ));
-            }
-            self.1.settled.wait_past(seen, until, || false);
+        let open = lock(&self.1.people);
+        let (mut open, late) = self
+            .1
+            .settled
+            .wait_timeout_while(open, wait, |open| {
+                people
+                    .iter()
+                    .any(|person| open.get(person).is_some_and(|p| p.roles > 0))
+            })
+            .map_err(err)?;
+        if late.timed_out() {
+            return Err(Error::new(
+                "authority-busy",
+                "A role in this Session is being changed",
+            ));
         }
+        Ok(Call(Claim::take(self, &mut open, people, false)))
     }
 
     fn role(self: &Arc<Self>, cid: &str, person: Person) -> Result<ProviderRoleChange> {

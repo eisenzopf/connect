@@ -18,7 +18,7 @@ mod flow;
 mod held;
 pub(crate) use held::{
     connection_participant, held_by, held_connection, held_port_ended, held_port_live,
-    held_port_took_part, hidden_preparation,
+    hidden_preparation,
 };
 pub(super) use held::{held_occupant, held_slot, installed_roster, receiver_revision};
 mod private_scope;

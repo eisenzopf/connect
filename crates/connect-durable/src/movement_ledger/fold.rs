@@ -241,7 +241,7 @@ impl Ledger {
                         }
                         current.setup = Some(SetupState::Pending(setup, seq));
                     }
-                    result @ (Change::Prepared | Change::CancelledStart) => {
+                    result @ (Change::Prepared | Change::Unstarted | Change::CancelledStart) => {
                         let Some(SetupState::Pending(setup, attempt_seq)) = current.setup.take()
                         else {
                             return Err(BAD);
@@ -258,13 +258,15 @@ impl Ledger {
                         {
                             return Err(BAD);
                         }
-                        current.setup = Some(match result {
-                            Change::Prepared => SetupState::Confirmed(setup),
+                        current.setup = match result {
+                            Change::Prepared => Some(SetupState::Confirmed(setup)),
+                            // As before the preparation was begun.
+                            Change::Unstarted if setup.step == Step::Prepare => None,
                             Change::CancelledStart if setup.step == Step::Start => {
-                                SetupState::CancelledStart
+                                Some(SetupState::CancelledStart)
                             }
                             _ => return Err(BAD),
-                        });
+                        };
                     }
                     attempt @ (Change::Issue { .. } | Change::Dial { .. }) => {
                         let (effect, provider, provider_ref) = match attempt {

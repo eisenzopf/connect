@@ -47,7 +47,7 @@ impl Call {
     async fn proceed(
         &mut self,
     ) -> Result<(Arc<Line>, impl Future<Output = ()> + Send + 'static + use<>)> {
-        self.allocate()?;
+        self.allocate().await?;
         self.submit().await?;
         let ready = self.prepare().await?;
         // Core may retire the old port inside the SIP cut. Hold only its

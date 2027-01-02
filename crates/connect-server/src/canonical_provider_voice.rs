@@ -56,7 +56,7 @@ pub struct ProviderVoiceRoute {
     pub driver: Arc<dyn VoiceConnector>,
     pub automatic_outbound: bool,
 }
-use crate::store_wait::{recording_turn, until_released, RecordingProgress};
+use crate::store_wait::{recording_turn, RecordingProgress};
 
 struct Profile {
     progress: Arc<RecordingProgress>,
@@ -600,19 +600,11 @@ impl SessionInitializer for Initializer {
             let cid = invocation.request.conversation_id.clone();
             let profile = profile.clone();
             let invocation = invocation.clone();
-            host.queue(
-                key,
-                cid,
-                sid,
-                false,
-                move |store, role, cancel| async move {
-                    let Some(origin) = prepare(&store, &profile, &cancel, &invocation, &pid).await
-                    else {
-                        return Ok(());
-                    };
-                    run(store, role, origin, profile, cancel, false).await
-                },
-            )?;
+            host.queue(key,cid,sid,false,move|store,role,cancel|async move{
+                let prepare_store=store.clone();let policy=profile.policy.clone();
+                let origin=match database(move||prepare_store.prepare_provider_session_voice(&invocation.credential_id,invocation.request,&pid,policy)).await {Ok(o)=>o,Err(error)=>{tracing::debug!(target:"connect_server::canonical_provider_voice",code=%error.code,"Provider invitation refused before dispatch");return Ok(());}};
+                run(store,role,origin,profile,cancel,false).await
+            })?;
         }
         Ok(())
     }
@@ -625,75 +617,6 @@ impl SessionInitializer for Initializer {
     fn replacement_ready(&self) -> bool {
         self.0.replacement_ready()
     }
-}
-/// Save the call before anything is dialed. Whoever holds a lock it needs
-/// only delays it: it asks again when that holder is done, until the Session
-/// ends. A call that the rules do not allow is not placed.
-async fn prepare(
-    store: &Arc<Store>,
-    profile: &Profile,
-    cancel: &CancellationToken,
-    invocation: &SessionInitialization,
-    pid: &str,
-) -> Option<Origin> {
-    let saved = until_released(cancel, None, || {
-        let (store, policy) = (store.clone(), profile.policy.clone());
-        let (credential, request) = (invocation.credential_id.clone(), invocation.request.clone());
-        let pid = pid.to_owned();
-        move || store.prepare_provider_session_voice(&credential, request, &pid, policy)
-    })
-    .await;
-    match saved {
-        Ok(origin) => return Some(origin),
-        Err(_) if cancel.is_cancelled() => {}
-        Err(error)
-            if matches!(
-                error.code.as_str(),
-                "forbidden" | "unauthorized" | "unsupported-feature" | "conflict"
-            ) =>
-        {
-            tracing::debug!(target:"connect_server::canonical_provider_voice",code=%error.code,"Provider invitation refused before dispatch");
-        }
-        Err(error) => {
-            tracing::warn!(target:"connect_server::canonical_provider_voice",code=%error.code,"A provider call could not be saved and was not placed");
-        }
-    }
-    None
-}
-/// The first dispatch of a saved call. It too waits for a holder, until the
-/// call expires or its Session ends.
-async fn begin_start(
-    store: &Arc<Store>,
-    role: &Arc<Role>,
-    origin: &Origin,
-    profile: &Arc<Profile>,
-    cancel: &CancellationToken,
-) -> Result<Option<Dispatch>> {
-    let left = origin
-        .expires_at()
-        .saturating_sub(chrono::Utc::now().timestamp());
-    let until = tokio::time::Instant::now() + Duration::from_secs(left.max(0) as u64);
-    until_released(cancel, Some(until), || {
-        let (store, role) = (store.clone(), role.clone());
-        let (origin, profile) = (origin.clone(), profile.clone());
-        move || {
-            store.begin_provider_session_voice(&role, &origin, ActionKind::Start, &profile.manifest)
-        }
-    })
-    .await
-}
-/// Record that a saved call was never dialed.
-async fn refuse_unstarted(
-    store: &Arc<Store>,
-    origin: &Origin,
-    profile: &Profile,
-    problem: &str,
-) -> Result<bool> {
-    until_released(&profile.recording_stop, None, || {
-        let (store, origin, problem) = (store.clone(), origin.clone(), problem.to_owned());
-        move || store.refuse_provider_session_voice_unstarted(&origin, &problem)
-    })
-    .await
 }
 async fn begin(
     store: Arc<Store>,
@@ -1115,10 +1038,20 @@ async fn run(
     // Both fresh and recovered intents keep their original binding/deadline.
     if !started {
         if cancel.is_cancelled() {
-            refuse_unstarted(&store, &origin, &profile, "cancelled").await?;
+            let s = store.clone();
+            let o = origin.clone();
+            database(move || s.refuse_provider_session_voice_unstarted(&o, "cancelled")).await?;
             return Ok(());
         }
-        match begin_start(&store, &role, &origin, &profile, &cancel).await {
+        match begin(
+            store.clone(),
+            role.clone(),
+            origin.clone(),
+            profile.clone(),
+            ActionKind::Start,
+        )
+        .await
+        {
             Ok(Some(dispatch)) => {
                 attempt(
                     store.clone(),
@@ -1139,12 +1072,12 @@ async fn run(
                         | "forbidden"
                 ) {
                     error.code.clone()
-                } else if cancel.is_cancelled() {
-                    "cancelled".into()
                 } else {
                     "not-started".into()
                 };
-                if refuse_unstarted(&store, &origin, &profile, &code).await? {
+                let s = store.clone();
+                let o = origin.clone();
+                if database(move || s.refuse_provider_session_voice_unstarted(&o, &code)).await? {
                     return Ok(());
                 }
                 return Err(error);

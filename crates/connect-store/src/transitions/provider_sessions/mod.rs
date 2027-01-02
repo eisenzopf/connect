@@ -432,7 +432,9 @@ impl Store {
             },
         )?;
         let mut c = self.connection()?;
-        let tx = self.recording_immediate_transaction(&mut c)?;
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| Error::storage())?;
         let actor = actor_from_connection(&tx, credential)?;
         let (source, expiry) = source(&tx, &actor, &request, target, &policy)?;
         let id = format!(

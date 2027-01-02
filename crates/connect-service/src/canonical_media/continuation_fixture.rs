@@ -644,6 +644,18 @@ impl Policy {
             .await;
     }
 
+    /// Stop a move just before it looks at Core's participants.
+    pub(super) async fn await_core_reservation_for_test(
+        &self,
+        operation: &str,
+        deadline: tokio::time::Instant,
+        stop: &CancellationToken,
+    ) -> connect_protocol::Result<()> {
+        let key = format!("core-reservation:{operation}");
+        self.await_replacement_projection_for_test(&key, false, deadline, stop)
+            .await
+    }
+
     /// Stop between the muted phone leg and its activation.
     pub(super) async fn await_muted_activation_for_test(
         &self,

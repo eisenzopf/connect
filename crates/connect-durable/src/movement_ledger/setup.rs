@@ -165,6 +165,13 @@ impl Tx<'_> {
         self.settle_setup(ticket, Change::Prepared)
     }
 
+    /// Record that this preparation ended before it asked the media core for
+    /// anything. Its end is then known, and the operation can end as failed.
+    /// Never use it once that question was put, whatever the answer.
+    pub fn record_unstarted_setup(&mut self, ticket: Ticket) -> Result<()> {
+        self.settle_setup(ticket, Change::Unstarted)
+    }
+
     /// Record only the exact Core preparation's successful pre-cut cancel.
     /// A lost route, timeout or failed cancel cannot substitute for this
     /// observation. The caller must still finish the public operation.
