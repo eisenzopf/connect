@@ -443,3 +443,73 @@ async fn nobody_adds_a_screen_after_leaving_or_being_removed() {
     }
     close(r).await;
 }
+
+/// The second person is still connecting when the call's media or codecs
+/// change. Their Connection is completed as it was offered, and both hear
+/// each other.
+async fn connects_while_the_call_changes(action: Action, media: Value) -> Room {
+    let answers = vec![Some(everything())];
+    let mut r = room_with_answers(
+        guest_scope(),
+        vec![],
+        everything(),
+        answers,
+        &["audio", "screen"],
+    )
+    .await;
+    let cid = r.cid.clone();
+    let done = OperationState::Completed;
+    let host = offer_connection(&mut r.host, &cid, "host-conn", "host-offer", "host-voice").await;
+    let own = r.f.client.credential.clone();
+    wait_operation(&r.f, &own, &cid, "host-offer", done).await;
+    let guest = begin_offer(
+        &mut r.guest,
+        &cid,
+        "guest-conn",
+        "guest-offer",
+        "guest-voice",
+    )
+    .await;
+
+    let (_, revision) = call_now(&r).await;
+    let request = change(&r, "while-connecting", revision, action);
+    r.host.session_command(request).await.unwrap();
+    let after = (media, revision + 1);
+    assert_eq!(call_now(&r).await, after);
+
+    confirm(&mut r.guest, &guest).await;
+    wait_signed_operation(&r.f, &r.guest_config, &cid, "guest-offer", done).await;
+    subscribe(&mut r.host, &cid, "host-conn", "host-hears", "guest-voice").await;
+    subscribe(
+        &mut r.guest,
+        &cid,
+        "guest-conn",
+        "guest-hears",
+        "host-voice",
+    )
+    .await;
+    let at_host = baseline(&r.guest, guest.handle(), &mut r.host, 1000).await;
+    let at_guest = baseline(&r.host, host.handle(), &mut r.guest, 1000).await;
+    assert!(
+        at_host.after > 10 && at_guest.after > 10,
+        "{at_host:?} {at_guest:?}"
+    );
+    r
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_screen_added_while_the_second_person_connects_costs_nobody_the_sound() {
+    let media = vec!["screen".into()];
+    let after = json!(["audio", "screen"]);
+    let mut r = connects_while_the_call_changes(Action::Upgrade { media }, after).await;
+    share_screen(&mut r).await;
+    close(r).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_codec_preferred_while_the_second_person_connects_costs_nobody_the_sound() {
+    let codec_preferences = vec!["g.711-mu".into()];
+    let action = Action::Renegotiate { codec_preferences };
+    let r = connects_while_the_call_changes(action, json!(["audio"])).await;
+    close(r).await;
+}
