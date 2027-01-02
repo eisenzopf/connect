@@ -450,6 +450,7 @@ class NamedEvidence(unittest.TestCase):
             self.assertIn(" ".join(runner.command(crate, program, 1)), listing)
         self.assertIn(("connect-server", "gate6_canonical_webtransport"), must)
         for program in (("connect-server", "gate6_canonical_runtime"),
+                        ("connect-server", "gate6_canonical_webtransport"),
                         ("connect-installation-conformance", "orchestration_qualification")):
             self.assertEqual(runner.ENVIRONMENT[program], {"RUST_MIN_STACK": "67108864"})
         for line in cargo:
