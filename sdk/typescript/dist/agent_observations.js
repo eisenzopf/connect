@@ -1,3 +1,4 @@
+import { utf8Length } from "./validation.js";
 const num = (v) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 const closed = (v, keys) => v !== null &&
     typeof v === "object" &&
@@ -6,7 +7,7 @@ const closed = (v, keys) => v !== null &&
     keys.split(" ").every((k) => k in v);
 const reference = (v) => typeof v === "string" &&
     v.trim().length > 0 &&
-    Buffer.byteLength(v) <= 512 &&
+    utf8Length(v) <= 512 &&
     !/\p{Cc}/u.test(v);
 const nil = (v, f) => v === null || f(v);
 function gap(v) {
@@ -28,7 +29,7 @@ export function validAgent(v) {
         !(v.missing_before === null ||
             (gap(v.missing_before) &&
                 v.missing_before.last_sequence < v.local_sequence)) ||
-        Buffer.byteLength(JSON.stringify(v)) > 65536)
+        utf8Length(JSON.stringify(v)) > 65536)
         return false;
     const c = v.content;
     if (c === null || typeof c !== "object" || Array.isArray(c))
