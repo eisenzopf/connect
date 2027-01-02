@@ -252,15 +252,25 @@ impl Direction {
     }
 
     /// What is left of `authorized` when the device at the other end is gone:
-    /// the sender's own sign-in, role and presence.
+    /// the sender's own sign-in, role and presence. The sender is either the
+    /// person who stayed at this switch or the one who moved.
     fn sender_current(&self) -> bool {
+        let moved = matches!(&self.successor, Successor::Native { origin, .. }
+            if origin.runtime_connection_id() == self.from.as_str());
         chrono::Utc::now() < self.expires
             && self.private.is_none()
             && self
                 .source_role
                 .as_ref()
                 .is_none_or(|g| g.publication_direction_current())
-            && self.retained_current()
+            && if moved {
+                self.credential.current()
+                    && self
+                        .successor
+                        .current(&self.from, &self.to, self.telephone_role.as_ref())
+            } else {
+                self.retained_current()
+            }
     }
 
     fn authorized(&self) -> bool {
