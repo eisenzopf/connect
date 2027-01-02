@@ -324,6 +324,9 @@ pub(super) async fn talk_for_seventy_seconds(f: &Fixture, phone: &PeerSip, own: 
         hears(other, begun),
     );
     writer.execute_batch("ROLLBACK").unwrap();
+    // Both spoke until the last moment, and their last packets are still on the
+    // way. Whoever listens next must not take them for somebody else's sound.
+    tokio::time::sleep(Duration::from_millis(300)).await;
     eprintln!("70 seconds, packets a second: there={there:?} back={back:?}");
     for (way, (seconds, longest)) in [("there", there), ("back", back)] {
         assert!(longest < SHORT, "{way}: silent for {longest:?}");
