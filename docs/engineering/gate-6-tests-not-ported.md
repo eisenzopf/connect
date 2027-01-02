@@ -865,25 +865,16 @@ Both `retirement::only_connection_refused_proves_a_listener_closed` and
 ## Retired tests on the old SDK client (v0.1.1)
 
 The owner said on 1 January 2027 that no test should use the old SDK clients (`ConnectClient` in Rust,
-`NativeClient` and `HttpClient` in Python and TypeScript). The 21 tests below use `ConnectClient` and are red
+`NativeClient` and `HttpClient` in Python and TypeScript). The 10 tests below use `ConnectClient` and are red
 because the server answers its conversation commands with `unsupported-command`. They stay in the repository
 until the first change after v0.1.1, which deletes them with the lists that name their files, and they are not
 run as evidence. For the old client itself it is not known whether the product still does this; what a test
 guarded is stood for today by the tests named on its line, each required by name in the same run. They were
 chosen by reading and none was proven by a planted fault. Where no newer
 test is named, the proof is owed and the line says so.
+Eleven more tests stood here until the programs `connector_template` and `entry_connector` were ported to
+the current client; both programs are in the confirming run again and required as a whole.
 
-- `duplicate_composition_is_rejected_before_worker_claims` in `connect-server` `connector_template`: owed: the port to the current client from draft PR 78
-- `final_callback_before_attempt_response_retains_answer_once` in `connect-server` `connector_template`: owed: the port to the current client from draft PR 78
-- `independent_incoming_replay_checks_current_expiry_and_external_binding` in `connect-server` `connector_template`: owed: the port to the current client from draft PR 78
-- `invalid_or_unready_composition_cannot_persist_contracts_or_claim_work` in `connect-server` `connector_template`: owed: the port to the current client from draft PR 78
-- `normalized_host_receipts_preserve_sources_terminal_order_and_current_authority` in `connect-server` `connector_template`: owed: the port to the current client from draft PR 78
-- `receive_only_manifest_retains_ingress_but_fails_outbound_before_claim_or_provider_call` in `connect-server` `connector_template`: owed: the port to the current client from draft PR 78
-- `template_context_and_independent_contact_survive_host_and_adapter_restart` in `connect-server` `connector_template`: owed: the port to the current client from draft PR 78
-- `unknown_effect_is_not_repeated_after_worker_and_adapter_restart` in `connect-server` `connector_template`: owed: the port to the current client from draft PR 78
-- `wrong_attempt_receipt_preserves_original_uncertainty_and_exact_id_reconciliation` in `connect-server` `connector_template`: owed: the port to the current client from draft PR 78
-- `failed_result_commit_updates_health_and_preserves_uncertain_work_without_resend` in `connect-server` `entry_connector`: owed: the port to the current client from draft PR 78
-- `independent_context_adapter_uses_composition_only_and_survives_restart` in `connect-server` `entry_connector`: owed: the port to the current client from draft PR 78
 - `installed_task_host_keeps_sms_callbacks_separate_from_control_and_requires_signature` in `connect-server` `gate4_vapi_host_webhook`: newer tests named, not proven by a planted fault: `canonical_https_hosting::production_https_surfaces_enforce_current_auth_origins_and_tls_only_credentials` (connect-server--gate6_canonical_runtime): on the callback listener of today's server a callback without a signature or with a changed body is refused, a signed one is taken, and an application or administration address is not found there; the old task host that opened such a listener itself is not tested
 - `two_native_clients_recover_messages_and_receive_wait_boundary_insert` in `connect-server` `native_messaging`: newer tests named, not proven by a planted fault: `canonical_signed_send_shares_receipt_with_control_and_history_is_ordered_and_scoped` (connect-service--gate6_canonical_dispatch), `dropping_initial_event_wait_preserves_the_one_owned_subscription_and_ack_boundary` (connect-client--lib): two signed clients, send and read in order, a waiting reader gets the next fact
 - `deadline_closes_peer_without_hidden_retries_or_new_logical_ids` in `connect-server` `sdk_facade`: newer tests named, not proven by a planted fault: `incomplete_exchange_deadline_retires_all_active_exchanges` (connect-client--lib), `a_write_that_expires_before_its_first_byte_is_not_submitted` (connect-client--lib): a deadline ends the exchange, nothing is sent again under a new name
