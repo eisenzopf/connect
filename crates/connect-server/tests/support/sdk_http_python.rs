@@ -232,14 +232,14 @@ impl Stage {
         // switch set the consumer runs against a COPY of the installed
         // package in which one function sends another operation. The
         // installed package and the consumer are not touched.
-        let script = match std::env::var(PLANT).ok().as_deref() {
-            None | Some("") => script,
+        let started = match std::env::var(PLANT).ok().as_deref() {
+            None | Some("") => script.clone(),
             Some("files-finish") => planted(&interpreter, &script, f.temp.path()),
             Some(other) => panic!("{PLANT} knows the fault files-finish only, not {other}"),
         };
         let mut child = tokio::process::Command::new(interpreter)
             .arg("-I")
-            .arg(&script)
+            .arg(&started)
             .arg(spec)
             .current_dir(project)
             .env_remove("PYTHONPATH")
