@@ -26,7 +26,19 @@ async fn python_sdk_calls_release_of_a_held_call_matches_http() {
     let root = f.server.store.authenticate(&f.admin).unwrap().identity_id;
     // `operator` is a member with the rights to settle what a copy holds;
     // `peer` is a member with an ordinary sign-in.
-    let mut s = Stage::on(f, vec![("operator", root, Scope::operator())], &[]).await;
+    // `releaser` is a member who may use the release operations and may NOT
+    // settle what a copy holds (no operation.reconcile, no operation.observe).
+    let peer = f.peer.identity_id.clone();
+    let only_release = Scope {
+        operations: ["call_status", "call_release", "sip_status", "sip_release"].map(String::from).to_vec(),
+        recipients: vec![],
+    };
+    let mut s = Stage::on(
+        f,
+        vec![("operator", root, Scope::operator()), ("releaser", peer, only_release)],
+        &[],
+    )
+    .await;
     let cid = held.conversation_id.clone();
     let release = json!({"attestation":"the line is dead, checked by hand","original_stopped":true,"call_over":true});
     for (status, free, field, id, status_op, release_op, kind) in [
@@ -54,16 +66,41 @@ async fn python_sdk_calls_release_of_a_held_call_matches_http() {
                 .await;
             assert_eq!((read["id"].as_str(), read["state"].as_str(), read["custody"].as_str()), (Some(id.as_str()), Some("uncertain"), Some("held")));
         }
-        // release without the right to settle: refused, and nothing changes.
-        let plain = format!("py-held-{release_op}-peer");
+        // release without the right to settle a copy: refused on both paths,
+        // for the ordinary sign-in and for the one that has the release
+        // operations themselves.
+        for who in ["peer", "releaser"] {
+            let plain = format!("py-held-{release_op}-{who}");
+            s.refused_as_http(
+                who,
+                free,
+                json!({"conversation_id":cid,"operation_id":plain,field:id,"release":release}),
+                json!({"op":release_op,"request_id":plain,"conversation_id":cid,field:id,"release":release}),
+                "forbidden",
+            )
+            .await;
+        }
+        // A statement that does not say the call is over settles nothing.
+        let open = json!({"attestation":"not sure","original_stopped":true,"call_over":false});
+        let unsure = format!("py-held-{release_op}-unsure");
         s.refused_as_http(
-            "peer",
+            "operator",
             free,
-            json!({"conversation_id":cid,"operation_id":plain,field:id,"release":release}),
-            json!({"op":release_op,"request_id":plain,"conversation_id":cid,field:id,"release":release}),
-            "forbidden",
+            json!({"conversation_id":cid,"operation_id":unsure,field:id,"release":open}),
+            json!({"op":release_op,"request_id":unsure,"conversation_id":cid,field:id,"release":open}),
+            "reconciliation-required",
         )
         .await;
+        let still = s
+            .reads_as_http(
+                "releaser",
+                status,
+                json!({"conversation_id":cid,field:id}),
+                json!({"op":status_op,"conversation_id":cid,field:id}),
+                kind,
+            )
+            .await;
+        assert_eq!(still["custody"], "held", "the refusals changed nothing");
         // release: the result, and the same over HTTP under the same id,
         // which is the repeat.
         let operation_id = format!("py-held-{release_op}");
@@ -83,7 +120,7 @@ async fn python_sdk_calls_release_of_a_held_call_matches_http() {
                 kind,
             )
             .await;
-        assert!(after["custody"].is_null(), "{after}");
+        assert_eq!((after["state"].as_str(), after["custody"].as_str()), (Some("uncertain"), Some("released")), "{after}");
         // Another statement under the same id.
         let other = json!({"attestation":"somebody else said so","original_stopped":true,"call_over":true});
         s.refused_as_http(

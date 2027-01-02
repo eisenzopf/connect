@@ -101,18 +101,24 @@ def _application_key(value, action):
     from .sdk_types import Scope
     if (not _object(value, ("operationId", "command", "scope"))
             or not _object(value["scope"], ("conversationId", "sessionId", "connectionId"))
-            or value["scope"]["sessionId"] is not None or value["scope"]["connectionId"] is not None):
+            or value["scope"]["connectionId"] is not None):
         raise ValueError()
     if action["type"] in ("application_route", "administration_http"):
-        # A change on a named route: the id is the caller's, the scope is the body's.
+        # A change on a named route: the id is the caller's, the scope is the
+        # body's. Only a record change names a Session, the one of its body.
         body = action.get("body") or {}
         if (value["operationId"] != action["mutation"]["operation_id"]
-                or value["scope"]["conversationId"] not in (None, body.get("conversation_id"))):
+                or value["scope"]["conversationId"] not in (None, body.get("conversation_id"))
+                or value["scope"]["sessionId"] not in (None, body.get("session_id"))
+                or value["scope"]["sessionId"] is not None and value["scope"]["conversationId"] is None):
             raise ValueError()
         try:
-            return OperationKey(value["operationId"], value["command"], Scope(value["scope"]["conversationId"]))
+            return OperationKey(value["operationId"], value["command"],
+                                Scope(value["scope"]["conversationId"], value["scope"]["sessionId"]))
         except SdkError:
             raise ValueError() from None
+    if value["scope"]["sessionId"] is not None:
+        raise ValueError()
     body = action["operation"] if action["type"] == "application" else action
     inner = body.get("request") if type(body.get("request")) is dict else {}
     command = inner.get("command") if type(inner.get("command")) is dict else {}
