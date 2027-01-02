@@ -131,6 +131,52 @@ async fn retirement_wakes_even_an_unpolled_or_late_listener() {
     check(Change::Retirement).await;
 }
 
+/// Somebody else's return or the first sound publishes the members again and
+/// changes nobody's access. The offer still waiting for its client goes on.
+async fn after_publications(change: Option<Change>) {
+    let f = Fixture::new();
+    let writer = open(&f);
+    let (lease, _, _) = sign(&f, &writer).await;
+    let (_, wake) = lease.origin().session_offer_lifetime().unwrap();
+    tokio::pin!(wake);
+    let host = f._session_host.as_ref().unwrap();
+    for deadline in [Some(chrono::Utc::now().timestamp_millis() + 30_000), None] {
+        let mut roster = host.roster_before_removal(&f.keys[0], &f.cid, "session");
+        roster.reconnect_deadline = deadline;
+        f.store.publish_runtime_roster(roster).unwrap();
+        assert!(lease.current(), "{deadline:?}");
+    }
+    f.engage_session();
+    assert_eq!(f.runtime_session().session.state, "active");
+    assert!(lease.current());
+    tokio::select! {biased;
+        _=&mut wake=>panic!("nobody's access changed"),
+        _=tokio::task::yield_now()=>{},
+    }
+    let Some(change) = change else { return };
+    change.apply(&f, &lease);
+    assert!(!lease.current(), "{change:?}");
+    timeout(Duration::from_secs(1), wake).await.unwrap();
+}
+#[tokio::test]
+async fn a_pending_offer_outlives_the_reconnect_grace_and_the_activation() {
+    after_publications(None).await;
+}
+#[tokio::test]
+async fn a_pending_offer_that_outlived_them_still_ends_with_every_change_of_access() {
+    for change in [
+        Change::Retirement,
+        Change::Member,
+        Change::OtherRole,
+        Change::Credential,
+        Change::Endpoint,
+        Change::SigningKey,
+        Change::Permission,
+    ] {
+        after_publications(Some(change)).await;
+    }
+}
+
 // An expired reconnect grace ends the Session unless an offer is still being
 // negotiated. The Session owner takes the credentials of this lease as the
 // proof (canonical_native::transport), and asks them again at expiry; see

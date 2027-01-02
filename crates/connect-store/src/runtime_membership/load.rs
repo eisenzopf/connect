@@ -121,6 +121,7 @@ impl RuntimeRoster {
             status_reads: OnceLock::new(),
             controls: OnceLock::new(),
             connection_ends: OnceLock::new(),
+            offers: OnceLock::new(),
             enrollment: OnceLock::new(),
             audience: OnceLock::new(),
         })
@@ -499,6 +500,9 @@ impl Index {
         if let Some(status) = session.status_reads.take() {
             retire.invalidate(&status);
         }
+        if let Some(offers) = session.offers.take() {
+            retire.invalidate(&offers);
+        }
         retire.invalidate(&session.generation);
         session.generation = Generation::default();
         if let Some(presence) = member.presence.get() {
@@ -534,6 +538,9 @@ impl Index {
         accepted.remove("video");
         if let Some(status) = session.status_reads.take() {
             retire.invalidate(&status);
+        }
+        if let Some(offers) = session.offers.take() {
+            retire.invalidate(&offers);
         }
         retire.invalidate(&session.generation);
         session.generation = Generation::default();
