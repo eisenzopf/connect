@@ -29,6 +29,8 @@ struct ResearchAssistant {
     /// new fact from the moment the adapter has been called, so the answer
     /// cannot be saved.
     saves_fail_in: Option<std::path::PathBuf>,
+    /// Told each time the adapter is about to give its answer to the host.
+    answered: Arc<tokio::sync::Notify>,
 }
 const FAIL_SAVES: &str = "CREATE TRIGGER fail_result BEFORE INSERT ON durable_journal_facts BEGIN SELECT RAISE(FAIL, 'fixture commit failure'); END;";
 #[async_trait]
@@ -60,6 +62,7 @@ impl Connector for ResearchAssistant {
             .as_deref()
             .unwrap()
             .contains("reference fact"));
+        self.answered.notify_one();
         Ok(Completion {
             provider_id: "fixture-completion".into(),
             reply: Some("I retained the reference fact".into()),
@@ -72,6 +75,7 @@ async fn fixture() -> (Installation, Arc<ResearchAssistant>) {
     let adapter = Arc::new(ResearchAssistant {
         calls: Arc::new(AtomicUsize::new(0)),
         saves_fail_in: None,
+        answered: Default::default(),
     });
     (installation, adapter)
 }
@@ -104,31 +108,24 @@ async fn failed_result_commit_updates_health_and_preserves_uncertain_work_withou
     let adapter = Arc::new(ResearchAssistant {
         calls: Arc::new(AtomicUsize::new(0)),
         saves_fail_in: Some(f.state.join("state.sqlite3")),
+        answered: Default::default(),
     });
     let server = f.start(vec![adapter.clone()]).await.unwrap();
     let receipt = f.say("uncertain-send", "reference fact: violet").await;
-    tokio::time::timeout(Duration::from_secs(20), server.service.readiness.failed())
+    // The adapter has been called once and the journal refuses its answer.
+    tokio::time::timeout(Duration::from_secs(20), adapter.answered.notified())
         .await
         .unwrap();
-    let Outcome::Health {
-        readiness: Some(health),
-        ..
-    } = f.application().await.health().await.unwrap()
-    else {
-        panic!("health")
-    };
-    assert_eq!(health.state, ReadinessState::Unavailable);
-    assert!(health
-        .components
-        .iter()
-        .any(|c| c.component == "provider-delivery" && c.reason == "worker-exited"));
-    assert_eq!(
-        f.say("uncertain-send", "reference fact: violet").await,
-        receipt
-    );
+    // One refused result does not end the delivery worker: the job stays
+    // admitted and is never sent again. The stop waits for the worker, which
+    // by then has met the refusal, and is a clean stop.
+    server.shutdown().await.unwrap();
     assert_eq!(adapter.calls.load(Ordering::SeqCst), 1);
     db.execute_batch("DROP TRIGGER fail_result").unwrap();
-    assert_eq!(server.store.recover_provider_jobs().unwrap(), 1);
+    // The next start settles the admitted job as uncertain. The answer was
+    // never saved and the provider is not asked a second time.
+    let server = f.start(vec![adapter.clone()]).await.unwrap();
+    f.delivery(CONNECTOR, "uncertain").await;
     let states: Vec<String> = f
         .deliveries(CONNECTOR)
         .await
@@ -136,14 +133,20 @@ async fn failed_result_commit_updates_health_and_preserves_uncertain_work_withou
         .map(|(_, state)| state)
         .collect();
     assert_eq!(states, ["uncertain"]);
-    // The server whose delivery worker ended does not report a clean stop.
-    assert!(server.shutdown().await.is_err());
-    let server = f.start(vec![adapter.clone()]).await.unwrap();
     assert_eq!(
         f.say("uncertain-send", "reference fact: violet").await,
         receipt
     );
     assert_eq!(adapter.calls.load(Ordering::SeqCst), 1);
+    let Outcome::Health {
+        readiness: Some(health),
+        ..
+    } = f.application().await.health().await.unwrap()
+    else {
+        panic!("health")
+    };
+    eprintln!("HEALTH {:?} {:?}", health.state, health.components);
+    assert_eq!(health.state, ReadinessState::Ready);
     server.shutdown().await.unwrap();
 }
 

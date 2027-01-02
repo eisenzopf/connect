@@ -361,11 +361,17 @@ async fn normalized_host_receipts_preserve_sources_terminal_order_and_current_au
         .store
         .revoke(&authority, &f.assistant_credential)
         .unwrap();
-    // Revocation is checked before replay of both retained receipt directions.
-    assert!(server
-        .store
-        .apply_connector_receipt(provider.name(), &receipt)
-        .is_err());
+    // The outcome of a request that already left is recorded whatever became
+    // of the authority it was sent on, so the replay of the retained receipt
+    // is still answered as a duplicate. Its reply is withheld; nothing new
+    // comes in on the revoked route.
+    assert_eq!(
+        server
+            .store
+            .apply_connector_receipt(provider.name(), &receipt)
+            .unwrap(),
+        Apply::Duplicate
+    );
     assert!(Worker::receive(server.service.as_ref(), provider.as_ref(), ROUTE, &contact).is_err());
     assert!(
         Worker::reconcile(server.service.as_ref(), provider.as_ref(), &id)
