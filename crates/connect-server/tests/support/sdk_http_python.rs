@@ -16,6 +16,8 @@ use tokio::process::{Child, ChildStdin, ChildStdout};
 mod availability;
 #[path = "sdk_http_python/calls.rs"]
 mod calls;
+#[path = "sdk_http_python/calls_held.rs"]
+mod calls_held;
 #[path = "sdk_http_python/contacts.rs"]
 mod contacts;
 #[path = "sdk_http_python/context.rs"]
