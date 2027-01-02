@@ -4,7 +4,7 @@ use super::membership_change::{talk, talk_as, Frames};
 use super::*;
 
 /// Both people hear each other now, not only in frames that were waiting.
-async fn both_hear(hears: &mut [Frames; 2]) {
+pub(super) async fn both_hear(hears: &mut [Frames; 2]) {
     for (rx, sign) in hears.iter_mut().zip([-1, 1]) {
         while rx.try_recv().is_ok() {}
         audible(rx, sign).await;
@@ -13,12 +13,26 @@ async fn both_hear(hears: &mut [Frames; 2]) {
 
 /// A second credential for the same device and signing key, for `seconds`.
 fn successor(f: &Fixture, config: &CanonicalClientConfig, seconds: i64) -> String {
+    successor_who_may(f, config, seconds, &[])
+}
+
+/// The same, for these operations too.
+pub(super) fn successor_who_may(
+    f: &Fixture,
+    config: &CanonicalClientConfig,
+    seconds: i64,
+    operations: &[&str],
+) -> String {
     let store = &f.server.store;
     let actor = store.authenticate(&config.credential).unwrap();
+    let mut scope = actor.scope.clone();
+    scope
+        .operations
+        .extend(operations.iter().map(|name| (*name).to_owned()));
     let next = store
         .issue(
             &actor.identity_id,
-            actor.scope.clone(),
+            scope,
             chrono::Utc::now().timestamp() + seconds,
         )
         .unwrap();
@@ -51,7 +65,7 @@ fn successor(f: &Fixture, config: &CanonicalClientConfig, seconds: i64) -> Strin
 }
 
 /// The first person no longer hears or is heard, at most `within` from now.
-async fn cut_off(hears: &mut [Frames; 2], within: Duration) {
+pub(super) async fn cut_off(hears: &mut [Frames; 2], within: Duration) {
     let [gone, stays] = hears;
     let quiet = Duration::from_millis(300);
     tokio::time::timeout(within, async {

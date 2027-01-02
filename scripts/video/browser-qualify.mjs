@@ -19,6 +19,7 @@ import { workerPipeline } from "./encoded_worker_observation.mjs";
 import { installMediaControlHold, observeMediaDuringControlHold } from "./browser-media-control-hold.mjs";
 import { installPeerDiagnostics, installControlDiagnostics, browserFailure } from "./browser_failure.mjs";
 import { installIceOwnership, restartOriginalBrowsers } from "./browser_ice_restart.mjs";
+import { hangUpAfterUnsavedRestart } from "./browser_hang_up.mjs";
 import { refusedRelay } from "./browser_relay_expiry.mjs";
 import { installNetworkProxyProof, observedProxyPaths } from "./browser_network_proxy.mjs";
 import { installBridgeObserver, observedBridgePaths } from "./browser_bridge_proof.mjs";
@@ -154,7 +155,7 @@ try {
         const refusal=await refusedRelay(browser,spec,reason);
         const version=browser.version();await cleanup();
         console.log(JSON.stringify({status:'passed',browser:version,[`${reason}_relay`]:refusal}));
-    } else {
+    } else scene: {
     const pages = await Promise.all(spec.participants.map(async (configuration,index) => {
         const context = await browser.newContext(); contexts.push(context);
         if(spec.browser==='chrome'&&process.platform==='linux'&&process.env.CONNECT_GATE6_OWNED_BROWSER_CONTAINER==='1'){
@@ -400,6 +401,12 @@ try {
         }
         throw Error("Identifiable duplex decoded audio did not become ready within five seconds");
     },{expected:spec.expectedToneHz?.[index]??(index===0?660:440)})));
+    if(spec.unsavedRestart){
+        const hangUp=await hangUpAfterUnsavedRestart(pages,spec.participants,spec.expectedToneHz);
+        const version=browser.version();await cleanup();
+        console.log(JSON.stringify({status:hangUp.status,browser:version,hang_up_after_unsaved_restart:hangUp}));
+        break scene;
+    }
     const relayPath=async()=>Promise.all(pages.map(page=>page.evaluate(async()=>{
         const stats=await window.videoFixture.session.diagnostics();
         const incoming=stats.find(row=>row.direction==="inbound");

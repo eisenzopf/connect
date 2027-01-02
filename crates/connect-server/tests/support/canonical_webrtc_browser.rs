@@ -449,6 +449,8 @@ struct Profile {
     transport_recovery: bool,
     transport_faults: bool,
     ice_restart: bool,
+    /// The server does not save how the first ICE restart ended.
+    unsaved_restart: bool,
     relay_refusal: Option<RelayRefusal>,
     relay: Option<relay::Fixture>,
     network: Option<network::Fixture>,
@@ -473,6 +475,7 @@ async fn run_full_profile(
             transport_recovery,
             transport_faults,
             ice_restart,
+            unsaved_restart: false,
             relay_refusal: None,
             relay: None,
             network: None,
@@ -489,6 +492,7 @@ async fn run_configured_profile(algorithm: &str, browser_kind: &str, profile: Pr
         transport_recovery,
         transport_faults,
         ice_restart,
+        unsaved_restart,
         relay_refusal,
         relay,
         network,
@@ -866,6 +870,11 @@ async fn run_configured_profile(algorithm: &str, browser_kind: &str, profile: Pr
     if ice_restart {
         spec["iceRestart"] = json!(true);
     }
+    if unsaved_restart {
+        #[cfg(feature = "fault-injection")]
+        f.server.service.lose_ice_result_for_test().unwrap();
+        spec["unsavedRestart"] = json!(true);
+    }
     if relay.is_some() && !expired_relay {
         spec["requireRelay"] = json!(true);
     }
@@ -1168,6 +1177,20 @@ async fn canonical_chrome_original_peer_ice_restart_clean_es256() {
         "ES256", "chrome", false, false, false, false, true,
     ))
     .await;
+}
+
+/// The person changes their network path, the save of its result fails, and
+/// they hang up through the SDK. The other person no longer hears them and
+/// keeps their own connection.
+#[cfg(feature = "fault-injection")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit installed Chrome, private normal CA trust, owned loopback; one failed save of an ICE result"]
+async fn canonical_chrome_hangs_up_after_an_unsaved_ice_restart_eddsa() {
+    let profile = Profile {
+        unsaved_restart: true,
+        ..Profile::default()
+    };
+    Box::pin(run_configured_profile("EdDSA", "chrome", profile)).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
