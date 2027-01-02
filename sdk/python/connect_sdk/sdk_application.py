@@ -26,6 +26,8 @@ _I64 = 2**63
 APPEND_BYTES = 32 * 1024
 # The bound of one chunk on the byte routes.
 CHUNK_BYTES = 1024 * 1024
+# The server bounds the whole path of a file link at 8,192 bytes.
+LINK_BYTES = 8192
 
 
 def _refuse(mutation: bool) -> Never:
@@ -98,7 +100,7 @@ async def _operate(client: Client, operation: dict, options: RequestOptions, mut
 def _link(value: Any, cid: str, mutation: bool) -> dict:
     """An ArtifactLink as the server issued it. Its path is a secret."""
     if (not isinstance(value, Mapping) or value.get("conversation_id") != cid or not identifier(value.get("artifact_id"))
-            or type(value.get("path")) is not str or not 0 < len(value["path"]) <= 4096):
+            or type(value.get("path")) is not str or not 0 < len(value["path"]) <= LINK_BYTES):
         _refuse(mutation)
     return {key: child for key, child in value.items()}
 
@@ -193,14 +195,14 @@ class Files:
 
     async def read_by_link(self, file_id: str, link: str, offset: int, limit: int, options: RequestOptions) -> Json:
         return await _operate(self._client, {"op": "artifact_link_get", "conversation_id": self._cid,
-                                             "artifact_id": _name(file_id, False), "link": _text(link, False),
+                                             "artifact_id": _name(file_id, False), "link": _text(link, False, LINK_BYTES),
                                              "offset": _whole(offset, False), "limit": _whole(limit, False, _U32, 1)},
                               _read(options), False)
 
     async def append_by_link(self, file_id: str, link: str, offset: int, data: bytes, options: MutationOptions) -> Json:
         request_id, request = _write(options)
         return await _operate(self._client, {"op": "artifact_link_append", "request_id": request_id, "conversation_id": self._cid,
-                                             "artifact_id": _name(file_id, True), "link": _text(link, True),
+                                             "artifact_id": _name(file_id, True), "link": _text(link, True, LINK_BYTES),
                                              "offset": _whole(offset, True), "data": _chunk(data, APPEND_BYTES)}, request, True)
 
     async def delete(self, file_id: str, options: MutationOptions) -> Json:

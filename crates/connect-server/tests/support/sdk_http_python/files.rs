@@ -756,22 +756,31 @@ async fn raw_bytes(s: &mut Stage, cid: &str) {
         .await
         .unwrap();
     assert_eq!(appended["received"], 32 * 1024);
-    // Through the function the 413 without a problem object is a protocol
-    // error, and no problem is made up. Another sign-in sends it, and last,
-    // because the package closes a client after a protocol error.
+    // Through the function that bare 413 is a refusal like any other: the
+    // public problem the server's table has for the status, nothing stored,
+    // and the client goes on working.
     let refusal = s
         .call(
-            "peer",
+            "member",
             "Conversation.files.upload",
             json!({"conversation_id":cid,"operation_id":"py-whole-over","file_id":file,"offset":0,"data":STANDARD.encode(&whole[..70 * 1024])}),
         )
         .await
         .expect_err("a chunk over the server's body limit");
     assert_eq!(
-        (refusal.kind.as_str(), refusal.problem.as_ref()),
-        ("protocol", None),
-        "no problem object came, so none is made up: {refusal:?}"
+        (refusal.kind.as_str(), refusal.certainty.as_str(), refusal.problem.clone()),
+        ("validation", "refused", Some((413, "validation".to_owned(), "request_too_large".to_owned()))),
+        "{refusal:?}"
     );
+    assert_eq!(refusal.operation["id"], "py-whole-over");
+    s.reads_as_http(
+        "member",
+        "Conversation.files.inspect",
+        json!({"conversation_id":cid,"file_id":file}),
+        inspect(&file),
+        "artifact",
+    )
+    .await;
 }
 
 /// One whole MiB in one call each way, on the plain route and on a link: the
