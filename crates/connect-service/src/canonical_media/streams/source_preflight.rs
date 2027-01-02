@@ -36,7 +36,15 @@ impl SourcePreflight<'_> {
     }
     fn source(&self, id: &ConnectionId) -> ControlResult<&StreamSource> {
         self.current()?;
-        self.sources.get(id).ok_or(StreamControlError::Authority)
+        self.sources.get(id).ok_or_else(|| {
+            // Somebody who joined after the move has no sound path to the
+            // phone. Say so, instead of claiming that they lack a right.
+            if self.policy.moved_beside_others(self.connection, id) {
+                StreamControlError::Unsupported
+            } else {
+                StreamControlError::Authority
+            }
+        })
     }
     fn receive(&self, source: &MediaSource, medium: Medium) -> ControlResult<()> {
         let owner = self.source(&source.connection)?.receive(
@@ -248,6 +256,11 @@ impl Policy {
         use connect_protocol::Error;
         let sid = SessionId::from_string(connection.origin.session_id().to_owned());
         for source in selected {
+            if matches!(sources.get(&source), Some(StreamSource::Moved(..))) {
+                // The move installed both ports of this pair. There is no
+                // other route that a choice could enroll.
+                continue;
+            }
             let stages_source = match sources.get(&source) {
                 Some(StreamSource::Native(entry, _)) => entry.stages_control_rtp(),
                 Some(StreamSource::Initial(leg, _)) => leg.uses_installed_rtp(),

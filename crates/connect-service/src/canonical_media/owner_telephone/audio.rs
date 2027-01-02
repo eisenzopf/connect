@@ -102,7 +102,7 @@ impl Dialog {
                 tone_start: runtime.stop.child_token(),
                 endpoint: root.endpoint.clone(),
                 issued: permit.generation,
-                active: OnceLock::new(),
+                stay: OnceLock::new(),
                 codec: negotiated.clone(),
                 projection: OnceLock::new(),
                 origin: OnceLock::new(),

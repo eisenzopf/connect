@@ -280,11 +280,11 @@ impl NativeMove {
         let endpoint = self.endpoint.clone();
         let deadline = self.deadline;
         let private = self.private.as_ref().map(|p| p.witness());
-        let phone = self.source.phone().cloned();
+        let phone = self.source.phone_guard();
         move || {
             Instant::now() < deadline
                 && private.as_ref().is_none_or(|current| current())
-                && phone.as_ref().is_none_or(|line| line.current())
+                && phone.as_ref().is_none_or(|current| current())
                 && controller.current()
                 && membership.current()
                 && !endpoint.withdrawn()

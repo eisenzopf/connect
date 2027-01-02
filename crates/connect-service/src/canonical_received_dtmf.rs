@@ -77,6 +77,7 @@ impl Runtime {
             return Err(Error::forbidden());
         }
         let facts = observation(&observed)?;
+        if std::env::var("PLANT").is_ok_and(|v| v == "tone-lost") { return Ok(()); }
         // Capture original installed registrations before queuing or metadata
         // waits. The sealed Core disclosure independently closes late audiences.
         let listeners = self

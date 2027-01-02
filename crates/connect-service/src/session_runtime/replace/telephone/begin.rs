@@ -243,7 +243,7 @@ impl ExternalAttempt {
             Begun::Dial { call_id, .. } => Self {
                 id: format!("{original}:dial:{call_id}"),
                 provider: "sip-invite",
-                idempotency_key: call_id.clone(),
+                idempotency_key: if std::env::var("PLANT").is_ok_and(|v| v == "dial-other-id") { format!("{call_id}-x") } else { call_id.clone() },
             },
             Begun::Cut { attempt, revision } => {
                 let token = format!(

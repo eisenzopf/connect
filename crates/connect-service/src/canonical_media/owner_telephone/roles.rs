@@ -119,7 +119,7 @@ async fn project(
         return Err(Authority);
     }
     let generations = sender
-        .generations(line.slot, *line.active.get().ok_or(Authority)?)
+        .generations(line.slot, line.generation_now().ok_or(Authority)?)
         .ok_or(Authority)?;
     let owner = line.session.upgrade().ok_or(Authority)?;
     if !Arc::ptr_eq(&owner, host.session_owner.get().ok_or(Authority)?) {
@@ -140,14 +140,15 @@ async fn project(
                 .unwrap_or(false)
     };
     if !projected() {
-        host.replacer.get().ok_or(Authority)?.role_changed_at(
+        let recorded = owner.record_telephone_role(
+            line.slot,
             sender.origin(),
+            generations[0],
             role.conversation(),
             role.topology(),
             role.role(),
-            Some((line.slot, generations[0])),
         );
-        if !projected() {
+        if !recorded || !projected() {
             return Err(Authority);
         }
     }

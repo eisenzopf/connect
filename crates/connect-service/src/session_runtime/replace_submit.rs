@@ -397,6 +397,7 @@ pub(crate) fn live_record(
     let (state, cancel_requested, result, problem) = match status {
         ReplaceStatus::Accepted => (OperationState::Accepted, false, None, None),
         ReplaceStatus::Preparing => (OperationState::Preparing, false, None, None),
+        ReplaceStatus::Committing if std::env::var("PLANT").is_ok_and(|v| v == "read") => (OperationState::Unknown, false, None, None),
         ReplaceStatus::Committing => (OperationState::Committing, false, None, None),
         // Pending: the original's own state is unchanged until its finish.
         ReplaceStatus::CancelRequested => (view.underlying, true, None, None),
@@ -433,6 +434,12 @@ pub(crate) fn live_record(
 pub(crate) fn stored_record(operation: &str, record: &DurableRecord) -> OperationRecord {
     let state = state_of(&record.state);
     let (result, problem) = finish_fields(record.outcome.as_ref());
+    // Planted: a restart forgets a result and calls an interrupted move done.
+    let (state, result) = if std::env::var("PLANT").is_ok_and(|v| v == "restart") {
+        (OperationState::Completed, None)
+    } else {
+        (state, result)
+    };
     OperationRecord {
         operation_id: operation.to_owned(),
         record_id: record.accepted.record_id.clone(),

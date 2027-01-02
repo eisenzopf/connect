@@ -604,6 +604,38 @@ fn a_silent_mover_is_granted_no_other_direction() {
 }
 
 #[test]
+fn a_listener_who_stays_keeps_being_chosen_and_speaks_to_nobody() {
+    let (mut s, _) = silent_move();
+    // The listener's old device, to somebody who may hear the call.
+    assert!(s.permits_silence(&c("a"), &c("r")));
+    // A speaker is never silent, nobody chooses themselves, and a device that
+    // is not in the call yet is the business of its own move.
+    for (source, receiver) in [("r", "a"), ("a", "a"), ("phone", "r"), ("a", "phone")] {
+        assert!(!s.permits_silence(&c(source), &c(receiver)));
+    }
+    assert!(s
+        .directed_witness(&c("a"), &c("r"), &TrackId::new("audio").unwrap())
+        .is_none_or(|edge| !edge.current()));
+    let may = |s: &mut Session, who: &str, may_send, may_receive| {
+        s.permit(
+            &p(who),
+            Some(Permit {
+                epoch: 1,
+                may_send,
+                may_receive,
+            }),
+        );
+        s.permits_silence(&c("a"), &c("r"))
+    };
+    assert!(!may(&mut s, "customer", true, false));
+    assert!(may(&mut s, "customer", true, true));
+    assert!(!may(&mut s, "agent", true, true));
+    assert!(may(&mut s, "agent", false, true));
+    s.set_floor(&c("r"), Some(Floor::Private(o("talk"))));
+    assert!(!s.permits_silence(&c("a"), &c("r")));
+}
+
+#[test]
 fn a_silent_mover_is_admitted_only_to_someone_who_may_still_receive() {
     let silent = |change: &dyn Fn(&mut Session)| {
         let (mut s, original) = silent_move();

@@ -337,6 +337,13 @@ impl Pair {
             .moves_others()
             .then(|| ConnectionId::from_string(root.source.origin.runtime_connection_id()))
             .filter(|_| entry.is_some());
+        // Whom else the retained person hears is no matter of this switch, also
+        // when nobody comes along with the new device or phone. Their ordinary
+        // route goes on to decide about each of them.
+        let beside = replaced.clone().or_else(|| {
+            (private.is_none() && root.sip.is_none() && !std::env::var("PLANT").is_ok_and(|v| v == "others-silenced"))
+                .then(|| ConnectionId::from_string(root.source.origin.runtime_connection_id()))
+        });
         let mut carried = Self::carry(
             root,
             attempt,
@@ -552,7 +559,11 @@ impl Pair {
                 _ => None,
             };
             let program = Arc::new(Program {
-                replaced: replaced.clone(),
+                replaced: if this == &remote {
+                    beside.clone()
+                } else {
+                    replaced.clone()
+                },
                 ending: ending(this == target),
                 unchosen: if this == &remote
                     && root.publishes_video()

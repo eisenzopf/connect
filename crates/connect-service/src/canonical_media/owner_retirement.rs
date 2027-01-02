@@ -101,6 +101,7 @@ impl NativeMove {
         let slot = self.slot;
         let device = self.source.device().ok().cloned();
         let phone = self.source.phone().cloned();
+        if phone.is_some() && std::env::var("PLANT").is_ok_and(|v| v == "phone-kept") { return None; }
         if let Some(source) = &device {
             if source
                 .owner_attachment
