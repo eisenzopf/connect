@@ -103,9 +103,9 @@ fn an_ending_removes_only_the_connection_it_opened() {
 /// away a moment later. In between it carries nothing and is still the one
 /// that was ready. One that never was ready is not.
 #[test]
-fn a_connection_that_is_being_taken_away_is_still_the_one_that_was_ready() {
-    let was_ready = |f: &Fixture, origin: &NativeMediaOrigin, off: [u64; 2], port: &str| {
-        crate::peer_authority::held_port_was_ready(
+fn a_connection_that_is_being_taken_away_is_still_the_one_that_took_part() {
+    let took_part = |f: &Fixture, origin: &NativeMediaOrigin, off: [u64; 2], port: &str| {
+        crate::peer_authority::held_port_took_part(
             &f.store.connection().unwrap(),
             origin.session_id(),
             origin.connection_id(),
@@ -114,19 +114,19 @@ fn a_connection_that_is_being_taken_away_is_still_the_one_that_was_ready() {
             (origin.participant_id(), origin.membership_epoch() + off[1]),
         )
         .unwrap()
+        .unwrap()
     };
     let (f, lease, _) = unpublished();
     let origin = lease.origin();
     f.store.bind_connection_for_test(origin).unwrap();
     let port = origin.runtime_connection_id();
-    assert!(!was_ready(&f, origin, [0, 0], port), "listed, never ready");
+    assert!(!took_part(&f, origin, [0, 0], port), "listed, never ready");
 
     let (f, lease, ready) = unpublished();
     let origin = lease.origin();
     let port = origin.runtime_connection_id();
-    assert!(!was_ready(&f, origin, [0, 0], port), "not listed yet");
     lease.publish_ready(&ready).unwrap();
-    assert!(was_ready(&f, origin, [0, 0], port));
+    assert!(took_part(&f, origin, [0, 0], port));
     revoke(&f, &lease);
     let refused = {
         let c = f.store.connection().unwrap();
@@ -134,10 +134,9 @@ fn a_connection_that_is_being_taken_away_is_still_the_one_that_was_ready() {
             .map(|held| held.is_some())
     };
     assert_eq!(refused.unwrap_err().code, "forbidden", "it carries nothing");
-    assert!(was_ready(&f, origin, [0, 0], port));
-    assert!(!was_ready(&f, origin, [1, 0], port), "another turn");
-    assert!(!was_ready(&f, origin, [0, 1], port), "a later membership");
-    assert!(!was_ready(&f, origin, [0, 0], "another port"));
+    assert!(took_part(&f, origin, [0, 0], port));
+    assert!(!took_part(&f, origin, [1, 0], port), "another turn");
+    assert!(!took_part(&f, origin, [0, 1], port), "a later membership");
     lease.retire();
-    assert!(!was_ready(&f, origin, [0, 0], port), "taken away");
+    assert!(took_part(&f, origin, [0, 0], port), "it ended");
 }

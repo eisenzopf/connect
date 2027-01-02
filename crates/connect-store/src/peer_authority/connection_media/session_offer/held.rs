@@ -343,10 +343,31 @@ pub(crate) fn held_port_live(
     }))
 }
 
-/// Whether the owner still lists the exact port that a plan captured, though
-/// its member, login or device may have lost it already. Such a port is ending
-/// and carries nothing. One that was never ready does not count.
-pub(crate) fn held_port_was_ready(
+/// Whether a switch that already happened may name this captured port: it is
+/// live, it is ending, or it ended. `None` means that the Store issued it.
+///
+/// Somebody who is being removed loses the port first, and it ends a moment
+/// later. In this order of asking, no moment in between is missed. Nobody gets
+/// a right from the answer.
+pub(crate) fn held_port_took_part(
+    c: &Connection,
+    session: &str,
+    id: &str,
+    runtime_connection: &str,
+    generation: u64,
+    member: (&str, u64),
+) -> Result<Option<bool>> {
+    if held_port_was_ready(c, session, id, runtime_connection, generation, member)?
+        || held_port_ended(c, session, id, runtime_connection)?
+    {
+        return Ok(Some(true));
+    }
+    held_port_live(c, session, id, runtime_connection, generation, member)
+}
+
+/// Whether the owner still lists this exact port, though its member, login or
+/// device may have lost it already. One that never was ready does not count.
+fn held_port_was_ready(
     c: &Connection,
     session: &str,
     id: &str,
@@ -366,7 +387,8 @@ pub(crate) fn held_port_was_ready(
                 && now.generation() == generation
                 && now.participant_id() == participant
                 && now.membership_epoch() == epoch
-                && now.session_active().is_some_and(|port| port.was_ready())
+                // Set with the first readiness, for every audience.
+                && now.session_active().is_some_and(|port| port.revision().is_ok())
         }))
 }
 

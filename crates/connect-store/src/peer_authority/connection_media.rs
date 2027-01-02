@@ -63,7 +63,7 @@ pub(super) use runtime_successor::SignedSuccessor;
 pub(in crate::peer_authority) use session_offer::session_owned;
 pub(crate) use session_offer::{
     appearance, connection_participant, held_by, held_connection, held_port_ended, held_port_live,
-    held_port_was_ready, hidden_preparation,
+    held_port_took_part, hidden_preparation,
 };
 use session_offer::{
     attach_audience_keys, attach_private_key, attach_private_keys, held_occupant, held_slot,

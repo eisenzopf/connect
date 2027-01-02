@@ -50,39 +50,19 @@ pub(in crate::transitions) fn confirms_handoff_leg(
         return Ok(false);
     }
     // The Session owner holds an ordinary public leg, which was never prepared.
-    // Somebody who is being removed loses it first, and it ends a moment later.
-    // In this order of asking, no moment in between is missed.
-    let member = (leg.participant_id, leg.membership_epoch);
-    if crate::peer_authority::held_port_was_ready(
+    if let Some(took_part) = crate::peer_authority::held_port_took_part(
         c,
         &request.session_id,
         leg.connection_id,
         leg.runtime_connection_id,
         leg.generation,
-        member,
-    )? || crate::peer_authority::held_port_ended(
-        c,
-        &request.session_id,
-        leg.connection_id,
-        leg.runtime_connection_id,
+        (leg.participant_id, leg.membership_epoch),
     )? {
-        let same = basis
+        let member = basis
             .members
             .get(leg.participant_id)
             .is_none_or(|(_, epoch)| *epoch == leg.membership_epoch);
-        return Ok(owner.current() && same);
-    }
-    if crate::peer_authority::held_port_live(
-        c,
-        &request.session_id,
-        leg.connection_id,
-        leg.runtime_connection_id,
-        leg.generation,
-        member,
-    )?
-    .is_some()
-    {
-        return Ok(false);
+        return Ok(owner.current() && member && took_part);
     }
     let Some(prepared) = crate::connection_control::preparation::get(c, leg.connection_id)? else {
         return Ok(false);

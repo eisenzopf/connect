@@ -815,3 +815,31 @@ async fn a_moved_agent_has_the_caller_again_after_the_server_ended_the_talk() {
         assert!(carried.unwrap().is_none());
     }
 }
+
+/// A device that took over inside the private talk reports no public streams.
+/// A handoff that was switched with it counts it all the same: while it is
+/// live, and while its person is being removed.
+#[tokio::test]
+async fn a_moved_device_of_the_private_talk_took_part_in_a_later_switch() {
+    let (m, parent) = private_scene();
+    let (m, target) = complete(m, &parent).await;
+    let took_part = |later: u64| {
+        crate::peer_authority::held_port_took_part(
+            &m.f.store.connection().unwrap(),
+            target.session_id(),
+            target.connection_id(),
+            target.runtime_connection_id(),
+            target.generation() + later,
+            (target.participant_id(), target.membership_epoch()),
+        )
+        .unwrap()
+    };
+    assert_private(&m, &target);
+    assert_eq!(took_part(0), Some(true), "live");
+    assert_eq!(took_part(1), Some(false), "another turn");
+    m.f.revoke_key(&m.credential);
+    let read = m.f.store.try_native_media_read(&target, None);
+    assert!(read.is_err(), "it carries nothing");
+    assert_eq!(took_part(0), Some(true), "it is ending");
+    assert_eq!(took_part(1), Some(false), "another turn");
+}
