@@ -105,8 +105,10 @@ async def list_page(client, query, options):
                 "type": "conversation.list", "payload": {key: value for key, value in query.items() if value is not None}}
 
     def decode(value):
-        page = _batch(value, captured)[-1].value["payload"]
-        if (not isinstance(page, Mapping) or set(page) != {"conversations", "next_cursor"} or type(page["conversations"]) is not tuple
+        ack = _batch(value, captured)[-1].value["payload"]
+        details = ack.get("details") if isinstance(ack, Mapping) else None
+        page = details.get("page") if isinstance(details, Mapping) else None
+        if (not isinstance(page, Mapping) or ack.get("next_cursor") != page.get("next_cursor") or set(page) != {"conversations", "next_cursor"} or type(page["conversations"]) is not tuple
                 or len(page["conversations"]) > 100 or any(not isinstance(item, Mapping) for item in page["conversations"])
                 or page["next_cursor"] is not None and (type(page["next_cursor"]) is not str or len(page["next_cursor"]) > 2048)):
             raise ValueError()
