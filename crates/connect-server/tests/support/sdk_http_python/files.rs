@@ -773,6 +773,39 @@ async fn raw_bytes(s: &mut Stage, cid: &str) {
         "{refusal:?}"
     );
     assert_eq!(refusal.operation["id"], "py-whole-over");
+    // The same for an append inside an operation: the package has no bound of
+    // its own below a MiB, so 70 KiB goes through the helper to the server,
+    // and the server's answer for a body over its limit comes back.
+    let data = STANDARD.encode(&whole[..70 * 1024]);
+    let raw = s
+        .raw_operation(
+            "member",
+            json!({"op":"artifact_append","request_id":"py-append-over-http","conversation_id":cid,"artifact_id":file,"offset":0,"data":data}),
+        )
+        .await;
+    assert_eq!(raw, 413, "the server's own answer to an operation over its body limit");
+    let refusal = s
+        .call(
+            "member",
+            "Conversation.files.append",
+            json!({"conversation_id":cid,"operation_id":"py-append-over","file_id":file,"offset":0,"data":data}),
+        )
+        .await
+        .expect_err("an append over the server's body limit");
+    assert_eq!(
+        (refusal.kind.as_str(), refusal.certainty.as_str(), refusal.problem.clone()),
+        ("validation", "refused", Some((413, "validation".to_owned(), "request_too_large".to_owned()))),
+        "{refusal:?}"
+    );
+    assert_eq!(refusal.operation["id"], "py-append-over");
+    // One byte over the server's chunk bound, below its body limit: sent, and
+    // refused by the server on both paths.
+    let (arguments, operation) = (
+        json!({"conversation_id":cid,"operation_id":"py-append-33k","file_id":file,"offset":0,"data":STANDARD.encode(&whole[..32 * 1024 + 1])}),
+        json!({"op":"artifact_append","request_id":"py-append-33k","conversation_id":cid,"artifact_id":file,"offset":0,"data":STANDARD.encode(&whole[..32 * 1024 + 1])}),
+    );
+    s.refused_as_http("member", "Conversation.files.append", arguments, operation, "invalid-request")
+        .await;
     s.reads_as_http(
         "member",
         "Conversation.files.inspect",
@@ -830,7 +863,43 @@ async fn python_sdk_file_chunk_of_one_mib_goes_both_ways() {
         .await
         .unwrap();
     assert_eq!(second["received"], whole.len());
+    // An append inside an operation carries more than 64 KiB on this server:
+    // 100 KiB in one call, through the helper.
+    let second_file = s
+        .call(
+            "member",
+            "Conversation.files.begin",
+            json!({"conversation_id":cid,"operation_id":"py-mib-begin-2","input":{"name":"hundred-kib.bin",
+                "media_type":"application/octet-stream","size":100 * 1024,
+                "sha256":hex::encode(Sha256::digest(&mib[..100 * 1024])),"to":"all"}}),
+        )
+        .await
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let appended = s
+        .call(
+            "member",
+            "Conversation.files.append",
+            json!({"conversation_id":cid,"operation_id":"py-mib-append","file_id":second_file,"offset":0,"data":STANDARD.encode(&mib[..100 * 1024])}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(appended["received"], 100 * 1024);
+    s.call(
+        "member",
+        "Conversation.files.finish",
+        json!({"conversation_id":cid,"operation_id":"py-mib-finish-2","file_id":second_file}),
+    )
+    .await
+    .unwrap();
     // One byte more than a MiB is refused by the package: nothing is sent.
+    s.not_sent(
+        "Conversation.files.append",
+        json!({"conversation_id":cid,"operation_id":"py-mib-append-over","file_id":file,"offset":0,"data":STANDARD.encode(&[mib.as_slice(), &[1]].concat())}),
+    )
+    .await;
     let mut over = mib.clone();
     over.push(1);
     s.not_sent(
@@ -896,6 +965,7 @@ async fn python_sdk_file_chunk_of_one_mib_goes_both_ways() {
         "Conversation.files.upload",
         "Conversation.files.issue_upload_link",
         "Conversation.files.upload_by_link",
+        "Conversation.files.append",
         "Conversation.files.finish",
         "Conversation.files.download",
         "Conversation.files.issue_download_link",

@@ -22,9 +22,9 @@ if TYPE_CHECKING:
 _U32 = 2**32
 _U64 = 2**64
 _I64 = 2**63
-# The bound of one base64 chunk inside an operation body, as the server has it.
-APPEND_BYTES = 32 * 1024
-# The bound of one chunk on the byte routes.
+# The largest chunk a server can be configured to take, on the byte routes
+# and inside an operation body alike. The package has no smaller bound of its
+# own: a server with a smaller one says so itself.
 CHUNK_BYTES = 1024 * 1024
 # The server bounds the whole path of a file link at 8,192 bytes.
 LINK_BYTES = 8192
@@ -171,7 +171,7 @@ class Files:
         request_id, request = _write(options)
         return await _operate(self._client, {"op": "artifact_append", "request_id": request_id, "conversation_id": self._cid,
                                              "artifact_id": _name(file_id, True), "offset": _whole(offset, True),
-                                             "data": _chunk(data, APPEND_BYTES)}, request, True)
+                                             "data": _chunk(data, CHUNK_BYTES)}, request, True)
 
     async def finish(self, file_id: str, options: MutationOptions) -> Json:
         request_id, request = _write(options)
@@ -207,7 +207,7 @@ class Files:
         request_id, request = _write(options)
         return await _operate(self._client, {"op": "artifact_link_append", "request_id": request_id, "conversation_id": self._cid,
                                              "artifact_id": _name(file_id, True), "link": _text(link, True, LINK_BYTES),
-                                             "offset": _whole(offset, True), "data": _chunk(data, APPEND_BYTES)}, request, True)
+                                             "offset": _whole(offset, True), "data": _chunk(data, CHUNK_BYTES)}, request, True)
 
     async def delete(self, file_id: str, options: MutationOptions) -> Json:
         request_id, request = _write(options)

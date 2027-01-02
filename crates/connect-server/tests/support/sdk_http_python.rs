@@ -324,6 +324,18 @@ impl Stage {
             )),
         }
     }
+    /// The status the server gives an operation over HTTP, whatever its body.
+    pub(super) async fn raw_operation(&self, who: &str, operation: Value) -> u16 {
+        self.http
+            .post(format!("{}/v1/operations", self.base))
+            .bearer_auth(self.credential(who))
+            .json(&operation)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    }
     /// A byte route over HTTP, without any SDK: the status, the body, and for
     /// a download the server's offset and end marks.
     pub(super) async fn http_bytes(
