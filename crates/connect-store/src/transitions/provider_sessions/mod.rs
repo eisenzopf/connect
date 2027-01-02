@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Weak;
 mod ingress;
 pub(crate) mod journal;
+pub use journal::ProviderRoleChange;
 mod lifecycle;
 pub use ingress::{
     ProviderIncomingVoiceResolution, ProviderIncomingVoiceResolutionCapture,
@@ -409,6 +410,19 @@ impl Store {
         policy: ProviderSessionVoicePolicy,
     ) -> Result<ProviderSessionVoiceOrigin> {
         request.normalize()?;
+        // Their roles stay from here until the call is saved.
+        let _roles = {
+            let c = self.connection()?;
+            let actor = actor_from_connection(&c, credential)?;
+            let own =
+                crate::audience::member(&c, &actor.identity_id, &request.conversation_id, true)?;
+            drop(c);
+            self.provider_calls(
+                [own.participant_id, target.to_owned()]
+                    .map(|person| (request.session_id.clone(), person))
+                    .into(),
+            )?
+        };
         let _guard = self.stable_authority(
             &AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
             || {
