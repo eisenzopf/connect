@@ -4717,6 +4717,12 @@
       "path": "patches/rvoip/connect-sip-early-reinvite-answer-completes.patch",
       "sha256": "912c2eb964649a3101dcfd46916a90dc755a14cdf530ccd23e7df7484e67dece",
       "source": "The 200 to our own re-INVITE completes the change also when it is handled before the send has returned. The call's lane notes the pending offer and its transaction only after the send; an answer handled earlier found none, was ACKed and dropped as a repeat, and a hold, resume or codec change never ended. Its handler now reads the call again behind that lane while a re-INVITE of the call is tracked."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-signal-waits-for-a-busy-lock.patch",
+      "sha256": "409efe8287bc086e30ab26c4c46725f0dc3e4782699e0b771c5345262010a259",
+      "source": "While a call moves to a phone, the phone's answer and its keys are shown to Core, which reads its media locks without waiting and answers busy when the sound path holds one for an instant. The SIP adapter took that answer for a refusal and ended the phone's route. The signal now waits, in its order with later signals of that phone, for the release of the lock that refused it. No timer: the end of the route or of the preparation ends the wait. Any other refusal ends the route as before."
     }
   ]
 }
