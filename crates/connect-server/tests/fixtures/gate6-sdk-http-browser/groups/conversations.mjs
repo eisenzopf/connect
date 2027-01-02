@@ -28,6 +28,11 @@ export async function run(t) {
   assert.equal(typeof first.next_cursor, 'string');
   const second = await owner.conversations.list({...query, limit: 1, cursor: first.next_cursor}, opts);
   assert.ok(second.conversations[0].id !== first.conversations[0].id, 'the cursor answers the next page');
+  // The command travels on the signed connection, so it needs no application
+  // part in the configuration.
+  t.step('Client.conversations.list without an application part');
+  assert.deepEqual(t.plain(await t.bare.conversations.list(query, opts)).conversations.map(c => c.id).sort(),
+    (await t.command('owner', {type: 'conversation.list', payload: query})).envelopes.at(-1).payload.details.page.conversations.map(c => c.id).sort(), 'without an application part');
   // Without the right on the signed connection the command is refused, as it
   // is over plain HTTP for a sign-in without it.
   t.step('Client.conversations.list without the right');
