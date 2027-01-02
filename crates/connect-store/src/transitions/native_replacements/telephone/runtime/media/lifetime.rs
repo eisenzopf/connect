@@ -29,9 +29,9 @@ pub(crate) enum ProjectionPurpose {
 pub(crate) struct TelephoneProjection {
     pub(crate) actor: Actor,
     pub(crate) member: connect_protocol::membership::MemberView,
-    session: connect_protocol::session_control::SessionView,
+    pub(crate) session: connect_protocol::session_control::SessionView,
     conversation_revision: u64,
-    pub(super) role: String,
+    pub(crate) role: String,
     grant: crate::runtime_membership::RoleGrant,
     accepted: serde_json::Value,
     pub(crate) expires: i64,

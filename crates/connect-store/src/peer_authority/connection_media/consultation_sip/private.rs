@@ -72,7 +72,10 @@ pub(in super::super) fn private_facts(
     if phones.is_empty() {
         return Ok((vec![], i64::MAX));
     }
-    if phones.len() != 1 || private.len() != 2 {
+    if phones.len() != 1
+        || private.len() != 2
+        || matches!(phones[0], SipAudienceOrigin::Installed(_))
+    {
         return Err(Error::new(
             "unsupported-media-profile",
             "Private SIP selection requires one native/SIP pair",

@@ -118,7 +118,7 @@ pub struct Phone {
     clock: Instant,
     pub media: UdpSocket,
     media_target: Arc<Mutex<Option<SocketAddr>>>,
-    networks: &'static [&'static str],
+    pub networks: &'static [&'static str],
     task: tokio::task::JoinHandle<()>,
 }
 impl Drop for Phone {
@@ -696,6 +696,10 @@ impl Phone {
     }
     /// Send one audible 20 ms PCMU frame to the server.
     pub async fn speak(&self) {
+        self.say(&marked_frame()).await;
+    }
+    /// Send one 20 ms PCMU frame with these samples.
+    pub async fn say(&self, samples: &[u8]) {
         let Some(target) = *self.media_target.lock().unwrap() else {
             return;
         };
@@ -706,7 +710,7 @@ impl Phone {
             &((self.clock.elapsed().as_micros() * 8 / 1000) as u32).to_be_bytes(),
         );
         packet.extend_from_slice(&0x7068_6f6eu32.to_be_bytes());
-        packet.extend_from_slice(&marked_frame());
+        packet.extend_from_slice(samples);
         let _ = self.media.send_to(&packet, target).await;
     }
     /// Where the server takes this phone's sound, once a call has an answer.
@@ -844,6 +848,17 @@ pub fn provision_phone(
     identity: &str,
     account: Scope,
 ) -> (String, connect_store::IssuedCredential) {
+    let names = ("behaviour-telephone", ROUTE_REFERENCE, PHONE_NUMBER);
+    provision_named_phone(host, names, identity, account)
+}
+
+/// As above, when a test needs a second telephone.
+pub fn provision_named_phone(
+    host: &Host,
+    (name, route, number): (&str, &str, &str),
+    identity: &str,
+    account: Scope,
+) -> (String, connect_store::IssuedCredential) {
     let store = host.server().store.clone();
     let admin = store.authenticate(&host.admin).unwrap();
     let ProvisioningOutcome::Identity {
@@ -853,8 +868,8 @@ pub fn provision_phone(
         .execute_provisioning(
             &admin.credential_id,
             ProvisioningCommand::Identity {
-                operation_id: "behaviour-telephone-route-owner".into(),
-                alias: "behaviour-telephone-route-owner".into(),
+                operation_id: format!("{name}-route-owner"),
+                alias: format!("{name}-route-owner"),
                 kind: IdentityKind::System,
                 display_name: None,
             },
@@ -870,17 +885,17 @@ pub fn provision_phone(
         .execute_provisioning(
             &route_key.id,
             ProvisioningCommand::Endpoint {
-                operation_id: "behaviour-telephone-endpoint".into(),
+                operation_id: format!("{name}-endpoint"),
                 identity_id: identity.into(),
                 device: DeviceSpec {
-                    id: "behaviour-phone".into(),
+                    id: format!("{name}-phone"),
                     kind: "telephone".into(),
                     platform: "behaviour-test".into(),
                 },
                 transport: EndpointTransport::Telephone,
-                address: PHONE_NUMBER.into(),
+                address: number.into(),
                 capabilities: vec!["audio".into()],
-                secret_ref: Some(ROUTE_REFERENCE.into()),
+                secret_ref: Some(route.into()),
             },
         )
         .unwrap()
@@ -891,7 +906,7 @@ pub fn provision_phone(
         .execute_provisioning(
             &route_key.id,
             ProvisioningCommand::VerifyEndpoint {
-                operation_id: "behaviour-telephone-verified".into(),
+                operation_id: format!("{name}-verified"),
                 endpoint_id: endpoint_id.clone(),
                 expected_revision: 0,
                 evidence_ref: "behaviour-test".into(),

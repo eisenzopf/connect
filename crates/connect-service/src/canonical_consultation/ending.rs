@@ -312,10 +312,7 @@ impl Runtime {
         let present = |id: &str| planned.contains(id);
         let mut sources = self.media.scene_origins(session.as_str()).map_err(denied)?;
         sources.retain(|source| present(source.runtime_connection_id()));
-        let mut phones = self
-            .media
-            .scene_sip_origins(session.as_str())
-            .map_err(denied)?;
+        let mut phones = self.scene_phones(session.as_str())?;
         phones.retain(|source| present(source.runtime_connection_id()));
         if sources.len() + phones.len() != planned.len() {
             return Err(Error::new(

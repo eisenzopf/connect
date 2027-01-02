@@ -34,6 +34,9 @@ impl ConsultationOwner for Session {
     ) -> crate::Result<Option<Arc<InstalledTelephoneOrigin>>> {
         Ok(self.0.lock().unwrap().clone())
     }
+    fn moved_telephones(&self, _: &str) -> crate::Result<Vec<Arc<InstalledTelephoneOrigin>>> {
+        Ok(self.0.lock().unwrap().clone().into_iter().collect())
+    }
 }
 
 struct Waiting {
@@ -141,4 +144,25 @@ fn a_moved_phone_that_lost_a_right_cannot_wait() {
         let after = w.finds(&request, MOVED);
         assert_eq!(after.err().expect(name).code, "forbidden", "{name}");
     }
+}
+
+/// The sound plan must name every line of the call. The Session says which
+/// there are, and the Store refuses a line that is not of this call.
+#[test]
+fn every_line_of_the_call_is_on_its_roster() {
+    let w = Waiting::new();
+    let f = w.p.facts();
+    let c = w.p.f.store.connection().unwrap();
+    let roster = waiting_telephone::roster(&c, &f.conversation_id, &f.session_id).unwrap();
+    assert_eq!(roster, [f.runtime_connection_id].into());
+    for (conversation, session) in [
+        (f.conversation_id.as_str(), "another-session"),
+        ("another-conversation", f.session_id.as_str()),
+    ] {
+        let other = waiting_telephone::roster(&c, conversation, session);
+        assert_eq!(other.unwrap_err().code, "forbidden");
+    }
+    w.session.has(None);
+    let gone = waiting_telephone::roster(&c, &f.conversation_id, &f.session_id).unwrap();
+    assert!(gone.is_empty());
 }

@@ -15,6 +15,10 @@ private_key = "private-key.der"
 # credential_id = "configured-route-credential-id"
 # conversation_id = "configured-conversation-id"
 # assistant_identity_id = "configured-assistant-identity-id"
+# Without session_id the assistant accepts each call itself. Besides its voice
+# route it needs a connector route that names its own credential, or an
+# assistant host. Once one assistant is hosted, each one here needs its own
+# host. With a voice route alone every call gets 403.
 # Optional: join this already accepted audio session. When both WebRTC and SIP
 # routes name the same session, Connect pairs their live connections.
 # session_id = "configured-accepted-session-id"
@@ -40,6 +44,8 @@ private_key = "private-key.der"
 # credential_id = "configured-route-credential-id"
 # conversation_id = "configured-conversation-id"
 # assistant_identity_id = "configured-assistant-identity-id"
+# Without session_id the same rule holds as in [webrtc.route]: the assistant
+# needs a credential of its own, or every call gets 403.
 # Optional: join this already accepted audio session. Omit it to create a new
 # inbound session for each admitted SIP call.
 # session_id = "configured-accepted-session-id"

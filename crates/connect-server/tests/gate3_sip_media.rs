@@ -6,7 +6,7 @@ mod outbound_sip;
 use outbound_sip::OutboundHarness;
 
 use connect_client::ClientConfig;
-use connect_protocol::{Operation, Outcome};
+use connect_protocol::{Operation, Outcome, SipLeg};
 use connect_server::{
     cli::init,
     config::{InboundMediaRoute, ServerConfig, SipMediaConfig},
@@ -22,10 +22,66 @@ fn free_udp_address() -> std::net::SocketAddr {
     socket.local_addr().unwrap()
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn inbound_sip_uses_configured_authority_and_bridges_vapi_audio() {
-    let _ = tracing_subscriber::fmt::try_init();
-    let mut fake = FakeVapi::start().await;
+/// Calls a phone from the running Session. The wire no longer accepts this
+/// older command; the server itself still carries it out.
+fn dial(harness: &OutboundHarness, request: &str, destination: String) -> SipLeg {
+    match harness.execute(Operation::SipDial {
+        request_id: request.into(),
+        conversation_id: harness.conversation_id.clone(),
+        session_id: harness.session_id.clone(),
+        destination,
+    }) {
+        Outcome::SipLeg(leg) => leg,
+        other => panic!("expected a phone call, got {other:?}"),
+    }
+}
+
+fn end(harness: &OutboundHarness, request: &str, leg: &str) {
+    harness.execute(Operation::SipEnd {
+        request_id: request.into(),
+        conversation_id: harness.conversation_id.clone(),
+        sip_leg_id: leg.into(),
+    });
+}
+
+/// Reads the conversation's context. While a Session change is being published
+/// the server asks for the same read again, so this does that.
+async fn context_of(
+    server: &RunningServer,
+    credential: &str,
+    conversation: &str,
+) -> connect_protocol::ContextView {
+    loop {
+        match server.store.execute(
+            credential,
+            &Operation::ContextView {
+                conversation_id: conversation.into(),
+                limit: 100,
+            },
+        ) {
+            Ok(Outcome::ContextView(value)) => return value,
+            Err(error) if error.code == "authority-busy" => {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            other => panic!("expected context, got {other:?}"),
+        }
+    }
+}
+
+/// A server that takes phone calls for one assistant.
+struct Inbound {
+    _temporary: tempfile::TempDir,
+    fake: FakeVapi,
+    server: RunningServer,
+    sip_address: std::net::SocketAddr,
+    credential_id: String,
+    conversation: connect_protocol::Conversation,
+}
+
+/// With `assistant_login` the assistant has a credential of its own besides
+/// the voice route.
+async fn inbound(assistant_login: bool) -> Inbound {
+    let fake = FakeVapi::start().await;
     let temporary = tempfile::tempdir().unwrap();
     let directory = temporary.path().join("state");
     init::initialize(&directory, true, "127.0.0.1:0".parse().unwrap()).unwrap();
@@ -87,6 +143,33 @@ async fn inbound_sip_uses_configured_authority_and_bridges_vapi_audio() {
             },
         )
         .unwrap();
+    if assistant_login {
+        // The assistant answers the call, so it needs a credential of its own. A
+        // voice route names none; the connector route of the same assistant does.
+        let assistant = store
+            .issue(
+                &agent.identity_id,
+                Scope::communications(vec![app.identity_id.clone()]),
+                expiry,
+            )
+            .unwrap();
+        store
+            .configure_route(
+                &operator.id,
+                &connect_store::Route {
+                    id: "sip-vapi-assistant".into(),
+                    identity_id: agent.identity_id.clone(),
+                    credential_id: assistant.id,
+                    conversation_id: conversation.id.clone(),
+                    connector: "vapi".into(),
+                    target: "12345678-1234-1234-1234-123456789012".into(),
+                    source: None,
+                    enabled: true,
+                    incoming_to: connect_protocol::messages::MessageAudience::all(),
+                },
+            )
+            .unwrap();
+    }
     let sip_address = free_udp_address();
     config.sip = Some(SipMediaConfig {
         // The test phone calls from this machine, an internal address.
@@ -108,6 +191,81 @@ async fn inbound_sip_uses_configured_authority_and_bridges_vapi_audio() {
     let server = RunningServer::start_with_vapi_media(config, None, fake.adapter.clone())
         .await
         .unwrap();
+    Inbound {
+        _temporary: temporary,
+        fake,
+        server,
+        sip_address,
+        credential_id: app_key.id,
+        conversation,
+    }
+}
+
+/// A voice route says which assistant speaks, not that it accepts. Without a
+/// credential of its own the assistant cannot accept, so the caller is turned
+/// away before anything is made.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_voice_route_alone_refuses_the_call_and_starts_nothing() {
+    let Inbound {
+        _temporary,
+        mut fake,
+        server,
+        sip_address,
+        credential_id,
+        conversation,
+    } = inbound(false).await;
+    let mut caller = StreamPeer::with_config(SipConfig::local("caller", free_udp_address().port()))
+        .await
+        .unwrap();
+    let call_id = caller
+        .invite(format!("sip:connect@{sip_address}"))
+        .send()
+        .await
+        .unwrap();
+    let Err(refusal) =
+        tokio::time::timeout(Duration::from_secs(10), caller.wait_for_answered(&call_id))
+            .await
+            .unwrap()
+    else {
+        panic!("a call was answered for an assistant that cannot accept it");
+    };
+    let rvoip_sip::SessionError::Other(reason) = refusal else {
+        panic!("expected the server's refusal, got {refusal}");
+    };
+    assert!(reason.starts_with("Call failed with 403"), "{reason}");
+    fake.assert_no_message("create-call").await;
+    assert_eq!(server.store.runtime_session_count_for_test().unwrap(), 0);
+    let context = context_of(&server, &credential_id, &conversation.id).await;
+    assert!(
+        !context
+            .items
+            .iter()
+            .any(|item| item.kind.starts_with("session")),
+        "the refused call left a trace in the conversation"
+    );
+    caller.shutdown().await.unwrap();
+    server.shutdown().await.unwrap();
+}
+
+/// The context tells each step of a Session as `session_control` with the
+/// Session as it was then.
+fn says_ended(item: &connect_protocol::ContextItem) -> bool {
+    item.kind == "session_control"
+        && serde_json::from_str::<serde_json::Value>(&item.body)
+            .is_ok_and(|session| session["state"] == "ended")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn inbound_sip_uses_configured_authority_and_bridges_vapi_audio() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let Inbound {
+        _temporary,
+        mut fake,
+        server,
+        sip_address,
+        credential_id,
+        conversation,
+    } = inbound(true).await;
     assert_eq!(server.sip_address, Some(sip_address));
     let caller_address = free_udp_address();
     let mut caller = StreamPeer::with_config(SipConfig::local("caller", caller_address.port()))
@@ -124,6 +282,7 @@ async fn inbound_sip_uses_configured_authority_and_bridges_vapi_audio() {
         .unwrap();
     let context = fake.next("add-message").await.to_string();
     assert!(context.contains("amber-four"));
+    assert_eq!(server.store.runtime_session_count_for_test().unwrap(), 1);
 
     let (sender, mut receiver) = call.audio().await.unwrap().split();
     for sequence in 0..4 {
@@ -143,20 +302,7 @@ async fn inbound_sip_uses_configured_authority_and_bridges_vapi_audio() {
 
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let context = match server
-                .store
-                .execute(
-                    &app_key.id,
-                    &Operation::ContextView {
-                        conversation_id: conversation.id.clone(),
-                        limit: 100,
-                    },
-                )
-                .unwrap()
-            {
-                Outcome::ContextView(value) => value,
-                other => panic!("expected context, got {other:?}"),
-            };
+            let context = context_of(&server, &credential_id, &conversation.id).await;
             if context
                 .items
                 .iter()
@@ -176,21 +322,8 @@ async fn inbound_sip_uses_configured_authority_and_bridges_vapi_audio() {
     let _ = call.hangup().await;
     let context = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let value = match server
-                .store
-                .execute(
-                    &app_key.id,
-                    &Operation::ContextView {
-                        conversation_id: conversation.id.clone(),
-                        limit: 100,
-                    },
-                )
-                .unwrap()
-            {
-                Outcome::ContextView(value) => value,
-                other => panic!("expected context, got {other:?}"),
-            };
-            if value.items.iter().any(|item| item.kind == "session_ended") {
+            let value = context_of(&server, &credential_id, &conversation.id).await;
+            if value.items.iter().any(says_ended) {
                 break value;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -219,16 +352,11 @@ async fn sdk_originates_sip_inside_the_durable_session_and_bridges_vapi_audio() 
     let mut peer = StreamPeer::with_config(SipConfig::local("peer", peer_address.port()))
         .await
         .unwrap();
-    let leg = harness
-        .client
-        .sip_dial(
-            "outbound-sip-dial",
-            &harness.conversation_id,
-            &harness.session_id,
-            &format!("sip:peer@{peer_address}"),
-        )
-        .await
-        .unwrap();
+    let leg = dial(
+        &harness,
+        "outbound-sip-dial",
+        format!("sip:peer@{peer_address}"),
+    );
     assert_eq!(leg.state, "pending");
     let incoming = tokio::time::timeout(Duration::from_secs(10), peer.wait_for_incoming())
         .await
@@ -269,11 +397,7 @@ async fn sdk_originates_sip_inside_the_durable_session_and_bridges_vapi_audio() 
     .await
     .unwrap();
     assert!(active.connection_id.is_some());
-    harness
-        .client
-        .sip_end("outbound-sip-end", &harness.conversation_id, &leg.id)
-        .await
-        .unwrap();
+    end(&harness, "outbound-sip-end", &leg.id);
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let current = harness
@@ -303,16 +427,11 @@ async fn sdk_sip_busy_cancel_and_no_answer_have_stable_terminal_states() {
     let mut busy_peer = StreamPeer::with_config(SipConfig::local("busy-peer", busy_address.port()))
         .await
         .unwrap();
-    let busy = harness
-        .client
-        .sip_dial(
-            "outbound-sip-busy",
-            &harness.conversation_id,
-            &harness.session_id,
-            &format!("sip:peer@{busy_address}"),
-        )
-        .await
-        .unwrap();
+    let busy = dial(
+        &harness,
+        "outbound-sip-busy",
+        format!("sip:peer@{busy_address}"),
+    );
     tokio::time::timeout(Duration::from_secs(5), busy_peer.wait_for_incoming())
         .await
         .unwrap()
@@ -342,29 +461,20 @@ async fn sdk_sip_busy_cancel_and_no_answer_have_stable_terminal_states() {
         StreamPeer::with_config(SipConfig::local("cancel-peer", cancel_address.port()))
             .await
             .unwrap();
-    let cancelled = harness
-        .client
-        .sip_dial(
-            "outbound-sip-cancel-before-answer",
-            &harness.conversation_id,
-            &harness.session_id,
-            &format!("sip:peer@{cancel_address}"),
-        )
-        .await
-        .unwrap();
+    let cancelled = dial(
+        &harness,
+        "outbound-sip-cancel-before-answer",
+        format!("sip:peer@{cancel_address}"),
+    );
     let unanswered = tokio::time::timeout(Duration::from_secs(5), cancel_peer.wait_for_incoming())
         .await
         .unwrap()
         .unwrap();
-    harness
-        .client
-        .sip_end(
-            "outbound-sip-cancel-before-answer-end",
-            &harness.conversation_id,
-            &cancelled.id,
-        )
-        .await
-        .unwrap();
+    end(
+        &harness,
+        "outbound-sip-cancel-before-answer-end",
+        &cancelled.id,
+    );
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let current = harness
@@ -390,16 +500,11 @@ async fn sdk_sip_busy_cancel_and_no_answer_have_stable_terminal_states() {
         StreamPeer::with_config(SipConfig::local("no-answer-peer", no_answer_address.port()))
             .await
             .unwrap();
-    let no_answer = harness
-        .client
-        .sip_dial(
-            "outbound-sip-no-answer",
-            &harness.conversation_id,
-            &harness.session_id,
-            &format!("sip:peer@{no_answer_address}"),
-        )
-        .await
-        .unwrap();
+    let no_answer = dial(
+        &harness,
+        "outbound-sip-no-answer",
+        format!("sip:peer@{no_answer_address}"),
+    );
     let _unanswered =
         tokio::time::timeout(Duration::from_secs(5), no_answer_peer.wait_for_incoming())
             .await

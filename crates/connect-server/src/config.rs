@@ -73,7 +73,12 @@ pub struct InboundMediaRoute {
     pub credential_id: String,
     /// Existing durable conversation that owns every created Session.
     pub conversation_id: String,
-    /// Existing assistant identity with one enabled voice route.
+    /// Existing assistant identity with one enabled voice route. Without
+    /// `session_id` it must also be able to accept the call itself: through a
+    /// connector route that names its credential, or as an assistant that this
+    /// server hosts. A voice route names no credential, so alone it refuses
+    /// every call. Once the server hosts any assistant, each assistant that
+    /// takes incoming calls needs a host of its own.
     pub assistant_identity_id: String,
     /// Optional accepted Session to join instead of creating a new routed
     /// assistant Session. This is used for explicit cross-transport pairing.

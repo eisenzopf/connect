@@ -75,6 +75,29 @@ impl Line {
             .filter(|_| self.published_present())
     }
 
+    /// Core put this line in another audience or back. Its receipt must name
+    /// this exact controller, and only the planned step.
+    pub(in crate::canonical_media) fn observe_audience(
+        &self,
+        commit: &rvoip_core::staged_streams::audience::AudioAudienceCommit,
+        previous: u64,
+    ) -> rvoip_core::staged_streams::ControlResult<()> {
+        use rvoip_core::staged_streams::StreamControlError::Authority;
+        let controller = self
+            .controller
+            .get()
+            .and_then(BackRef::upgrade)
+            .ok_or(Authority)?;
+        let (before, after) = commit.revisions_for(&controller)?;
+        if before != previous
+            || before.checked_add(1) != Some(after)
+            || controller.revision() != after
+        {
+            return Err(Authority);
+        }
+        Ok(())
+    }
+
     pub(crate) fn covers(
         &self,
         slot: SlotRef,
@@ -204,6 +227,14 @@ impl Line {
                 generation: target.generation,
                 identity_id: identity.into(),
                 route_credential_id: route_credential.into(),
+                codec: self.codec.name.clone(),
+                // Without a controller there is no stream that could change.
+                // No audience plan names revision 0.
+                receiver_revision: self
+                    .controller
+                    .get()
+                    .and_then(BackRef::upgrade)
+                    .map_or(0, |controller| controller.revision()),
             },
             self.membership.clone(),
             self.credential.clone(),
@@ -285,7 +316,7 @@ impl Line {
         self.endpoint.secret_ref.as_deref()
     }
     /// Cancelled when this line ended, whatever the reason. It never returns.
-    pub(in crate::canonical_media) fn ended(&self) -> CancellationToken {
+    pub(crate) fn ended(&self) -> CancellationToken {
         self.stop.clone()
     }
     pub(crate) fn retire(&self) {

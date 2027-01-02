@@ -66,11 +66,7 @@ impl Session {
                     let a = &self.view.session;
                     let b = &new.view.session;
                     let grace = a == b && self.reconnect_deadline != new.reconnect_deadline;
-                    let cut = a.state == "active"
-                        && b.state == a.state
-                        && a.topology_revision.checked_add(1) == Some(b.topology_revision)
-                        && a.revision.checked_add(1) == Some(b.revision);
-                    (grace || cut)
+                    (grace || self.cut(new))
                         && self.counterpart == new.counterpart
                         && self.same_audience(new)
                         && new.status_reads.set(grant.clone()).is_ok()
@@ -81,16 +77,18 @@ impl Session {
         }
         // A final connection.end waits for its own journaled departure.
         // Arming reconnect grace republishes the same roster before the
-        // reply. Preserve only that connection's termination permission
-        // across a deadline-only refresh. A role or membership change,
-        // explicit withdrawal or new Session revision still fences it.
+        // reply, and somebody else's device move may come between as well.
+        // Preserve only that connection's termination permission, across a
+        // deadline-only refresh or that one cut. A role or membership change,
+        // explicit withdrawal or other Session revision still fences it.
         if let Some(grant) = self.connection_ends.get() {
             let preserved = grant.current()
                 && next.is_some_and(|new| {
-                    self.reconnect_deadline != new.reconnect_deadline
+                    let grace = self.reconnect_deadline != new.reconnect_deadline
                         && self.view.session == new.view.session
+                        && self.same_access(new);
+                    (grace || self.moved(new))
                         && self.counterpart == new.counterpart
-                        && self.same_access(new)
                         && new.connection_ends.set(grant.clone()).is_ok()
                 });
             if !preserved {
@@ -101,17 +99,38 @@ impl Session {
             return;
         };
         // A start or a later join republishes the roster without changing
-        // what anyone may do. A change of member, role or topology does.
+        // what anyone may do, and so does the one cut that gives somebody's
+        // place to their new device. The cut raises the stream revision, so
+        // the engine still refuses what was asked for the streams before it.
+        // A change of member or role, or any other topology, withdraws it.
         if grant.current()
             && next.is_some_and(|new| {
                 self.reconnect_deadline == new.reconnect_deadline
-                    && self.same_access(new)
+                    && (self.same_access(new)
+                        || self.moved(new) && self.counterpart == new.counterpart)
                     && new.controls.set(grant.clone()).is_ok()
             })
         {
             return;
         }
         retired.invalidate(grant);
+    }
+
+    /// The next published cut of a running call, and nothing beside it.
+    fn cut(&self, next: &Session) -> bool {
+        let a = &self.view.session;
+        let b = &next.view.session;
+        a.state == "active"
+            && b.state == a.state
+            && a.topology_revision.checked_add(1) == Some(b.topology_revision)
+            && a.revision.checked_add(1) == Some(b.revision)
+    }
+
+    /// That cut changed nobody's place in the call but the mover's device.
+    fn moved(&self, next: &Session) -> bool {
+        self.reconnect_deadline == next.reconnect_deadline
+            && self.cut(next)
+            && self.same_audience(next)
     }
 
     // Verify the authoritative reread before continuing the grant. Only

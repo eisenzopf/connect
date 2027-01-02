@@ -126,25 +126,39 @@ the primary as supported.
 | Phone | On hold | One of the private pair |
 | --- | --- | --- |
 | Call began on it | Accepted. | Accepted. `place` in `private_consultation/session.rs` finds a device or this kind of phone, for admission of the answer and for the private leg alike. |
-| Call moved to it | The consultation is admitted and waits. It is **not switched**: it ends `native-consultation-not-applied` when the consulted person's device is ready. | Refused `forbidden`. |
+| Call moved to it | Accepted. It waits through the private talk and gets the call back. | Refused. |
 
 **How the Store finds a moved phone that waits.** Nothing is passed beside the
 call and nothing is stored. `transitions/waiting_telephone.rs` asks the live
-Session through `ConsultationOwner::moved_telephone`, at admission and again when
-the consulted person answers. The service answers from the published line
-(`canonical_consultation/live.rs`), and answers `authority-busy` while two lines
-carry the name, which passes. The Store then checks by itself that the line belongs to this Session and
-conversation, that it is the party that waits, and that its route account,
-endpoint, device and member are current. No other command asks for it there.
+Session through `ConsultationOwner`, at admission, when the consulted person
+answers, and again under the Store read that authorizes the switch and the return.
+The service answers from the published line (`canonical_consultation/live.rs`), and
+answers `authority-busy` while two lines carry the name, which passes. The Store
+then checks by itself that the line belongs to this Session and conversation, that
+it is the party that waits, and that its route account, endpoint, device and member
+are current.
 
-**Who is told, and when.** A person on their own device is asked and learns the
-outcome when that device is ready, on every server. A consultant whom the server
-itself would call or start (a configured phone, a hosted assistant) is not
-reached: the consultation ends at once.
+**How it is held.** The plan and the switch take the line as one more telephone of
+the scene (`SipAudienceLeg::Installed`), with the receiver revision and the codec
+that Core reports for it. Core's own publication keeps the private pair and the
+telephone apart, as it does for everybody outside the pair. The line's two lock-free
+audio routes stay as they are and are valid again after the return.
 
-**Not built: holding a moved phone.** The private switch, the hold treatment and
-the return for such a phone are the rest of this section. They are owed before
-the carrier release.
+**What is recorded.** The consultation's record names the telephone as
+`installed-sip` with its Session, call and generation. The Session owns its stream
+revision, so none is written to the journal. After a restart no line is live, and
+the record alone never brings a telephone back.
+
+**Handing the call on.** The call of a moved phone cannot be handed to the consulted
+person. The request is refused `forbidden` at admission, because the Store looks for
+a moved phone only for a consultation, and the private talk goes on.
+
+**When the server itself would call or start the consultant.** It does neither, while
+the call has a moved phone. This is a limit of today: a consultant on a telephone that
+the server calls, and an assistant that the server hosts, cannot be consulted then.
+`require_answerable` in `canonical_consultation/live.rs` ends the consultation
+`native-consultation-not-applied` before anything rings or starts, and the call goes on.
+A talk with both kinds of telephone, or with a hosted assistant, is not proven.
 
 ### Dependency on the phone audio fix
 
@@ -299,8 +313,8 @@ reconciled and never repeated. The phone is not called again.
    pairs for "initial and committed SIP" calls. A completed move to a phone is
    a committed SIP call.
 3. A moved phone on hold, with its contract sentence, in a commit that can be
-   reverted alone. The owner has not yet confirmed this. Proposed sentence for
-   `contracts/private-consultation.md`: "A telephone that a completed move put
+   reverted alone. Built. The sentence in
+   `contracts/private-consultation.md` follows this proposal: "A telephone that a completed move put
    on the call may be the retained party. It hears the hold treatment and none
    of the private audio, and the same telephone resumes when the consultation
    ends."

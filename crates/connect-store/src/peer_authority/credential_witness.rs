@@ -267,7 +267,7 @@ impl Sources {
             } => {
                 self.add("credential", &endpoint_credential_id);
             }
-            SipSnapshot::EstablishedSip { .. } => {}
+            SipSnapshot::EstablishedSip { .. } | SipSnapshot::InstalledSip { .. } => {}
         }
         let field = |key: &str| {
             selected[key]

@@ -111,6 +111,8 @@ impl Completion {
     async fn attempt(&mut self) -> Option<PublishedMove> {
         let root = self.root.clone();
         let root = &root;
+        #[cfg(feature = "test-support")]
+        root.listens_on_for_test();
         let prepared = match root.prepare_cut(&self.plan).await {
             Ok(prepared) => prepared,
             Err(Unprepared::Behind(person)) => {
@@ -454,6 +456,28 @@ impl NativeMove {
             }) {
                 tracing::warn!(code = %error.code, "Native replacement worker refused");
             }
+        }
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl NativeMove {
+    /// Freeze the receive drain that a browser's ready would have frozen.
+    fn listens_on_for_test(&self) {
+        use rvoip_core::staged_streams::receive_drain::ReceiveDrainLimit;
+        let (Ok(runtime), Some(prepared)) = (self.current(), self.prepared.get()) else {
+            return;
+        };
+        let Some(duration) = runtime.update_probe.listens_on.get().copied() else {
+            return;
+        };
+        if prepared.receive_drain().is_none() {
+            let not_after = tokio::time::Instant::now() + duration;
+            let limit = ReceiveDrainLimit {
+                duration,
+                not_after,
+            };
+            let _ = prepared.freeze_receive_drain(limit);
         }
     }
 }

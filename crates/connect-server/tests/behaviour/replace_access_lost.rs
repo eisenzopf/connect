@@ -417,24 +417,84 @@ async fn a_voice_switched_off_before_the_move_never_reaches_the_new_device() {
     close(host, vec![new.client, call.old.client, call.remote.client]).await;
 }
 
-/// The person on this device switches one of their own streams off or on.
+/// The person on this device switches one of their own streams off or on,
+/// and the server confirms that it did.
 async fn voice(party: &mut Party, cid: String, stream: &str, action: &str) {
     let (_, revision) = own_connection(party, &cid).await;
+    let operation = format!("{stream}-{action}");
+    let answer = ask_voice(party, &cid, &operation, stream, action, revision).await;
+    assert_eq!(answer, Voice::done(), "{stream} {action}");
+}
+
+/// What the server made of a voice change. An `ack` only says that the
+/// answer is complete, so the state of the operation is what counts.
+#[derive(Debug, PartialEq, Eq)]
+struct Voice {
+    state: String,
+    code: Option<String>,
+}
+
+impl Voice {
+    fn done() -> Self {
+        Self {
+            state: "completed".into(),
+            code: None,
+        }
+    }
+}
+
+async fn ask_voice(
+    party: &mut Party,
+    cid: &str,
+    operation: &str,
+    stream: &str,
+    action: &str,
+    revision: Option<u64>,
+) -> Voice {
     let scope = CommandScope {
-        conversation_id: Some(cid),
+        conversation_id: Some(cid.into()),
         session_id: Some(SESSION.into()),
         connection_id: Some(party.connection.clone()),
-        operation_id: Some(format!("{stream}-{action}")),
+        operation_id: Some(operation.into()),
         expected_revision: revision,
     };
     let payload = json!({"action":action,"streams":[stream]});
-    party
+    let answer = party
         .client
         .request_value("connection.update", payload, scope)
-        .await
-        .unwrap()
-        .ack()
-        .unwrap();
+        .await;
+    // A device that has lost the call can lose its connection with it.
+    let answer = match answer {
+        Ok(answer) => answer,
+        Err(error) => {
+            eprintln!("CONTRACT-OBSERVATION {operation} has no answer: {error:?}");
+            return Voice {
+                state: "no answer".into(),
+                code: None,
+            };
+        }
+    };
+    let told = answer
+        .frames
+        .iter()
+        .find_map(|frame| match frame.payload() {
+            rvoip_uctp::v2::payloads::Payload::OperationUpdated(done) => Some(Voice {
+                state: state_of(done),
+                code: (done.problem.as_ref())
+                    .and_then(|p| p["code"].as_str())
+                    .map(Into::into),
+            }),
+            _ => None,
+        });
+    match (answer.ack(), told) {
+        (Ok(_), Some(told)) => told,
+        // Turned away at the door: nothing was accepted or recorded.
+        (Err(connect_client::ClientError::Application(error)), None) => Voice {
+            state: "not accepted".into(),
+            code: Some(error.code),
+        },
+        (ack, told) => panic!("{operation}: {:?} {told:?}", ack.err()),
+    }
 }
 
 // ---------------------------------------------------------------------------

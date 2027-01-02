@@ -82,6 +82,13 @@ pub trait ConsultationOwner: Send + Sync {
     ) -> Result<Option<Arc<crate::InstalledTelephoneOrigin>>> {
         Ok(None)
     }
+    /// Every such telephone of this Session, as `moved_telephone` gives one.
+    fn moved_telephones(
+        &self,
+        _session: &str,
+    ) -> Result<Vec<Arc<crate::InstalledTelephoneOrigin>>> {
+        Ok(Vec::new())
+    }
     /// A cancel was recorded for a consultation that may have asked the
     /// media engine already, so the record keeps waiting for that answer.
     /// Whoever still waits to ask can stop waiting.

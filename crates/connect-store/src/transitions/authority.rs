@@ -1218,6 +1218,32 @@ fn return_admission(
                     Some(store.runtime_epoch().into()),
                 )
             }
+            None if slot["source_kind"] == "installed-sip" => {
+                // No row names this line. The live Session says whether it is
+                // still on the call, and the checks below read its rights.
+                let state = if Store::recorded_sip_live(c, slot, store.runtime_epoch())? {
+                    "active"
+                } else {
+                    "retired"
+                };
+                let field = |key: &str| {
+                    slot[key]
+                        .as_str()
+                        .map(str::to_owned)
+                        .ok_or_else(Error::storage)
+                };
+                (
+                    field("participant_id")?,
+                    field("identity_id")?,
+                    slot["membership_epoch"]
+                        .as_u64()
+                        .ok_or_else(Error::storage)?,
+                    field("endpoint_id")?,
+                    generation,
+                    state.to_owned(),
+                    Some(store.runtime_epoch().into()),
+                )
+            }
             None => adapter_slot(c, &r.session_id, id)?,
         };
         if slot["participant_id"] != pid

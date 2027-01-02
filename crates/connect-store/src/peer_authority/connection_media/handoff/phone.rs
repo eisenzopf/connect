@@ -49,6 +49,7 @@ pub(super) fn kept<'a>(
     }
     match phones {
         [] => Ok(None),
+        [SipAudienceOrigin::Installed(_)] => Err(super::super::moved_telephone_stays()),
         [phone] if phone.connection_id() == context.retained_connection_id => Ok(Some(phone)),
         _ => Err(unsupported(
             "telephone-audience-unsupported",

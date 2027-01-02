@@ -64,7 +64,7 @@ pub(super) async fn exercise(
             "sip-initial", "initial-sip", 1, "consult-retained-initial-sip", "return-retained-initial-sip", None,
         ),
         RetainedCall::Established(moved) => (
-            moved.result.as_ref().unwrap()["connection_id"].as_str().unwrap().to_owned(), "sip-established", "established-sip", 2,
+            moved.result.as_ref().unwrap()["connection_id"].as_str().unwrap().to_owned(), "sip-established", "installed-sip", 2,
             "consult-retained-established-sip", "return-retained-established-sip", Some(moved.record_id.as_str()),
         ),
     };

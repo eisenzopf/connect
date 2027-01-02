@@ -1,0 +1,238 @@
+diff --git a/crates/sip/rvoip-sip/src/adapter/end_during_invite_tests.rs b/crates/sip/rvoip-sip/src/adapter/end_during_invite_tests.rs
+new file mode 100644
+index 0000000..7e8ca7c
+--- /dev/null
++++ b/crates/sip/rvoip-sip/src/adapter/end_during_invite_tests.rs
+@@ -0,0 +1,116 @@
++//! A route that ends while the dispatch of its INVITE is still under way.
++use super::*;
++use crate::originate::SipOriginateContext;
++use rvoip_sip_core::{parse_message, Message, Method, Request, StatusCode};
++use rvoip_sip_dialog::transaction::{
++    egress::{ClientRequestWriteAuthority, ClientRequestWriteFuture, ClientRequestWriteScope},
++    utils::response_builders::create_response,
++};
++use tokio::{net::UdpSocket, sync::Semaphore};
++
++/// The INVITE has left, but its dispatch does not return before `returned`.
++struct SlowReturn(Arc<Semaphore>);
++
++#[async_trait::async_trait]
++impl ClientRequestWriteAuthority for SlowReturn {
++    async fn write(
++        &self,
++        _: &ClientRequestWriteScope<'_>,
++        io: ClientRequestWriteFuture<'_>,
++    ) -> rvoip_sip_transport::Result<rvoip_sip_transport::TransportRoute> {
++        let route = io.await;
++        self.0.acquire().await.unwrap().forget();
++        route
++    }
++}
++
++struct Phone(UdpSocket);
++
++impl Phone {
++    async fn next(&self) -> (Request, std::net::SocketAddr) {
++        let mut packet = [0u8; 16_384];
++        let received = self.0.recv_from(&mut packet);
++        let (bytes, from) = tokio::time::timeout(Duration::from_secs(5), received)
++            .await
++            .expect("the phone hears from us")
++            .unwrap();
++        let Message::Request(request) = parse_message(&packet[..bytes]).unwrap() else {
++            panic!("the phone gets requests only")
++        };
++        (request, from)
++    }
++
++    async fn answer(&self, request: &Request, status: StatusCode, to: std::net::SocketAddr) {
++        let mut response = create_response(request, status);
++        for header in &mut response.headers {
++            if let TypedHeader::To(address) = header {
++                address.set_tag("ringing-phone");
++            }
++        }
++        let packet = Message::Response(response).to_bytes();
++        self.0.send_to(&packet, to).await.unwrap();
++    }
++}
++
++/// The cleanup starts in its own task at the moment of the end. It can be
++/// first, before the cancelled activation has named the call of its INVITE.
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn a_phone_is_called_off_when_its_route_ends_during_the_invite() {
++    let phone = Phone(UdpSocket::bind("127.0.0.1:0").await.unwrap());
++    let coordinator = UnifiedCoordinator::new(ApiConfig::local("end-during-invite", 0))
++        .await
++        .unwrap();
++    let adapter = SipAdapter::new(Arc::clone(&coordinator)).await.unwrap();
++    let returned = Arc::new(Semaphore::new(0));
++    let context = SipOriginateContext::new()
++        .with_request_write_authority(Arc::new(SlowReturn(returned.clone())));
++    let request = OriginateRequest::new(
++        CoreSessionId::new(),
++        ParticipantId::new(),
++        format!("sip:target@{}", phone.0.local_addr().unwrap()),
++        Direction::Outbound,
++        CapabilityDescriptor::default(),
++    )
++    .with_transport(Transport::Sip)
++    .with_context(context);
++    let prepared = ConnectionAdapter::originate(adapter.as_ref(), request)
++        .await
++        .unwrap();
++    let connection = prepared.connection.id;
++    let route = Arc::clone(adapter.outbound_routes.get(&connection).unwrap().value());
++    let named = Arc::new(Semaphore::new(0));
++    route.cancelled_send.set(named.clone()).ok().unwrap();
++    let activation = tokio::spawn({
++        let (adapter, connection) = (adapter.clone(), connection.clone());
++        async move { ConnectionAdapter::activate_outbound(adapter.as_ref(), connection).await }
++    });
++    let (invite, uac) = phone.next().await;
++    assert_eq!(invite.method(), Method::Invite);
++
++    let end = tokio::spawn({
++        let adapter = adapter.clone();
++        async move { ConnectionAdapter::end(adapter.as_ref(), connection, EndReason::Normal).await }
++    });
++    tokio::time::sleep(Duration::from_millis(200)).await;
++    named.add_permits(1);
++    returned.add_permits(8);
++    phone.answer(&invite, StatusCode::Ringing, uac).await;
++
++    let cancel = loop {
++        let (request, _) = phone.next().await;
++        if request.method() == Method::Cancel {
++            break request;
++        }
++        assert_eq!(request.method(), Method::Invite, "only repeats before it");
++    };
++    phone.answer(&cancel, StatusCode::Ok, uac).await;
++    phone
++        .answer(&invite, StatusCode::RequestTerminated, uac)
++        .await;
++    tokio::time::timeout(Duration::from_secs(5), end)
++        .await
++        .expect("our end finishes")
++        .unwrap()
++        .expect("the phone confirmed it");
++    assert!(activation.await.unwrap().is_err());
++}
+diff --git a/crates/sip/rvoip-sip/src/adapter.rs b/crates/sip/rvoip-sip/src/adapter.rs
+index d88b457..0be909f 100644
+--- a/crates/sip/rvoip-sip/src/adapter.rs
++++ b/crates/sip/rvoip-sip/src/adapter.rs
+@@ -48,6 +48,8 @@ use std::time::{Duration, Instant};
+ use tokio::sync::{mpsc, watch, Mutex as AsyncMutex};
+ use tracing::{debug, warn};
+ 
++#[cfg(test)]
++mod end_during_invite_tests;
+ mod initial_participant;
+ mod invite_writes;
+ pub use initial_participant::{
+@@ -336,6 +338,12 @@ struct SipOutboundRoute {
+     activation: watch::Sender<Option<SipActivationCompletion>>,
+     cleanup: watch::Sender<Option<bool>>,
+     cancel: watch::Sender<bool>,
++    /// The activation is inside its INVITE dispatch, and may not have named
++    /// the admitted call yet. See [`OutboundSend`].
++    sending: watch::Sender<bool>,
++    /// Holds a cancelled activation back before it names the admitted call.
++    #[cfg(test)]
++    cancelled_send: OnceLock<Arc<tokio::sync::Semaphore>>,
+     // Monotonic actual route cancellation. Watch remains the wire/task hint;
+     // final resource fences must never wait for its read/write lock.
+     final_cancelled: AtomicBool,
+@@ -346,6 +354,18 @@ struct SipOutboundRoute {
+     initial_managed: AtomicBool,
+ }
+ 
++/// Kept by the activation from before its INVITE dispatch until it has named
++/// the admitted call, or given the dispatch up. The cleanup of a cancelled
++/// route starts at the same moment in another task: it waits for this, as an
++/// INVITE without its call could never be called off.
++struct OutboundSend(Arc<SipOutboundRoute>);
++
++impl Drop for OutboundSend {
++    fn drop(&mut self) {
++        self.0.sending.send_replace(false);
++    }
++}
++
+ impl SipOutboundRoute {
+     fn new(
+         connection_id: ConnectionId,
+@@ -387,6 +407,9 @@ impl SipOutboundRoute {
+             activation,
+             cleanup,
+             cancel,
++            sending: watch::channel(false).0,
++            #[cfg(test)]
++            cancelled_send: OnceLock::new(),
+             final_cancelled: AtomicBool::new(false),
+             replacement: OnceLock::new(),
+             initial_participant: OnceLock::new(),
+@@ -457,7 +480,7 @@ impl SipOutboundRoute {
+         }
+     }
+ 
+-    fn begin_wire_send(&self) -> Result<(), SipActivationFailure> {
++    fn begin_wire_send(self: &Arc<Self>) -> Result<OutboundSend, SipActivationFailure> {
+         let mut state = self
+             .state
+             .lock()
+@@ -472,7 +495,13 @@ impl SipOutboundRoute {
+             return Err(SipActivationFailure::RouteEnded);
+         }
+         state.wire = SipOutboundWireState::Possible;
+-        Ok(())
++        self.sending.send_replace(true);
++        Ok(OutboundSend(Arc::clone(self)))
++    }
++
++    /// Resolve once no INVITE dispatch of this route can still admit a call.
++    async fn send_settled(&self) {
++        let _ = self.sending.subscribe().wait_for(|sending| !sending).await;
+     }
+ 
+     fn mark_nothing_sent(&self) {
+@@ -3952,13 +3981,17 @@ async fn activate_outbound_route(
+ 
+     // `Possible` begins immediately before the first poll of `send`: cleanup
+     // must assume a packet escaped if this future is subsequently cancelled.
+-    route.begin_wire_send()?;
++    let sending = route.begin_wire_send()?;
+     let mut cancel = route.cancel.subscribe();
+     let send = builder.send();
+     tokio::pin!(send);
+     let returned_session = tokio::select! {
+         biased;
+         _ = wait_for_route_cancel(&mut cancel) => {
++            #[cfg(test)]
++            if let Some(gate) = route.cancelled_send.get() {
++                let _ = gate.acquire().await;
++            }
+             if let Some(adapter) = weak_adapter.upgrade() {
+                 adapter.promote_outbound_route_if_admitted(&route);
+             }
+@@ -4000,6 +4033,7 @@ async fn activate_outbound_route(
+         return Err(SipActivationFailure::RouteEnded);
+     }
+     drop(adapter);
++    drop(sending);
+ 
+     let external_reference =
+         ExternalConnectionReference::new("sip.call-id", Arc::clone(&route.sip_call_id))
+@@ -4154,6 +4188,9 @@ async fn run_outbound_cleanup(
+     source: &'static str,
+     retained_tasks: Arc<RetainedTasks>,
+ ) {
++    // The cancellation that began this cleanup also ends the activation's
++    // INVITE dispatch. Only then is it known which call, if any, it admitted.
++    let _ = tokio::time::timeout(SIP_RETAINED_TASK_TIMEOUT, route.send_settled()).await;
+     let (wire, remote_terminal) = route.cleanup_snapshot();
+     let lifecycle_handle = route.lifecycle_handle();
+     let mut wire_teardown_success = wire == SipOutboundWireState::NotStarted || remote_terminal;
