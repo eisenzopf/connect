@@ -359,6 +359,7 @@ class _SdkHelper:
         try:
             raw_action = job.action["type"] == "raw_request" or (
                 job.action["type"] == "application_bytes" or job.action["type"] == "application"
+                and type(job.action.get("operation")) is dict
                 and job.action["operation"].get("op") in ("artifact_append", "artifact_link_append")
             ) and not (self._http or self._administrative)
             _, line = _encode({"profile": self._profile, "id": job.id,
