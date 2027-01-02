@@ -43,7 +43,7 @@ NOT_RUN_WORDS = "not known whether the product still does this"
 # would also match "route owner".
 OWNER_SIGNED = re.compile(r'(?:^|; *)owner \d{4}-\d{2}-\d{2} [^;\s][^;]*')
 # Programs the confirming run must run whatever else is decided: one "crate--program" per line. A line that
-# takes one of them out, a line that excuses one of their tests, a missing result file for one, or a missing
+# takes one of them out, a line that excuses one of their tests (but for a retired one, see COVERED), a missing result file for one, or a missing
 # list fails the check: these programs ran under plain cargo before, where any red test failed the run.
 MUST_RUN = "scripts/fixtures/confirming-run-programs.txt"
 
@@ -111,6 +111,54 @@ def run_notes(repo):
         elif not any(entry.lstrip("- ").startswith(cols[2]) for entry in page.splitlines()):
             failures.append(f"RUN NOTE WITHOUT ITS ENTRY\t{cols[0]}\t{FOLLOW_UPS} has no entry that starts \"{cols[2]}\"")
     return lines, failures
+
+
+# One test of such a program may still be set aside as retired, by a not-run-since-migration line whose
+# reason starts with the tests of today that prove what it guarded: "covered by crate--program::test; why",
+# with one "covered by" for each. Each must stand in the list of tests required by name under its full
+# name, and pass in this run under that name; a name that only fits by its end does not count.
+COVERED = re.compile(r'covered by ([a-z0-9-]+)--([A-Za-z0-9_]+)::([A-Za-z0-9_:]+)')
+
+
+def covering_problem(repo, results, exceptions, reason):
+    """None when the line's reason names its covering tests and each is required by name and passed."""
+    covers = []
+    for part in (part.strip() for part in reason.split(";")):
+        found = COVERED.fullmatch(part)
+        if not found:
+            break
+        covers.append(found.groups())
+    if not covers:
+        return 'it names no covering test ("covered by crate--program::test; why")'
+    if reason.count("covered by ") != len(covers):
+        return "a covering test is named in a form or a place the check does not read"
+    wanted = {row[:3] for row in required_by_name(repo) or ()}
+    for cover in covers:
+        crate, program, test = cover
+        name = f"its covering test {crate}--{program}::{test}"
+        if cover not in wanted:
+            return f"{name} is not in {REQUIRED_BY_NAME}"
+        if cover in exceptions or (crate, program, "*") in exceptions:
+            return f"{name} is excused by an exception line itself"
+        tests = results.get((crate, program))
+        if tests is None:
+            return f"{name} has no result file"
+        if test not in tests:
+            return f"{name} is not in the binary's listing under that exact name"
+        if tests[test] != "pass":
+            return f"{name} " + ("is red" if tests[test] == "fail" else "is ignored, so it did not run")
+    return None
+
+
+def only_retired_failed(crate, program, listed, states, code, exceptions):
+    """The red tests of one run when the run may still count: each has a not-run-since-migration line, libtest
+    ended with its own exit for failed tests (101), and its file holds every listed test. Else none, and the
+    run is red. Whether the lines are valid is the final check's to say (covering_problem)."""
+    red = [test for test in listed if states.get(test, "fail") == "fail"]
+    if code != 101 or any(test not in states for test in listed):
+        return []
+    lines = [exceptions.get((crate, program, test), ("",))[0] for test in red]
+    return red if set(lines) == {"not-run-since-migration"} else []
 
 
 def must_run(repo):
@@ -521,7 +569,8 @@ def read_exceptions(path):
       confirming run. It needs the owner's and both validators' signatures, `tracked at` is the page
       NOT_RUN_PAGE, and the page must hold the program's name and, for one test, the test's name. Its
       line reads "NOT RUN", never passed. A test with such a line that passes fails the run: it is
-      evidence again and the line goes.
+      evidence again and the line goes. For a program of MUST_RUN only one test can have such a line, and
+      only when its reason names covering tests that are required by name and pass (covering_problem).
     no-fault-fails-it: one test, never *, that no planted fault could make fail. It runs and may pass,
       and is printed as not evidence. Same signatures and page."""
     out = {}
@@ -768,8 +817,15 @@ def judge(repo, results, exceptions, exact=None, problems=(), final=False, log_r
     for crate, program in must_run(repo) or ():
         for key in sorted(exceptions):
             if key[:2] == (crate, program) and key[2] != "*" and exceptions[key][0] in ("known-red", "not-run-since-migration", "no-fault-fails-it"):
+                why = ""
+                if exceptions[key][0] == "not-run-since-migration":
+                    why = covering_problem(repo, results, exceptions, exceptions[key][1])
+                    if why is None:
+                        lines.append(f"RETIRED TEST\t{crate}\t{program}\t{key[2]}\t{exceptions[key][1]}")
+                        continue
+                    why = ": " + why
                 lines.append(f"MUST RUN\t{crate}\t{program}\t{key[2]}\t{MUST_RUN} names the program; a {exceptions[key][0]} line "
-                             "may not excuse a test of it")
+                             f"may not excuse a test of it{why}")
                 failures.append(lines[-1])
         whole = exceptions.get((crate, program, "*"))
         if whole and whole[0] in ("not-evidence", "not-run-since-migration"):
