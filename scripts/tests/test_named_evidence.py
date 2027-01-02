@@ -572,8 +572,8 @@ class NamedEvidence(unittest.TestCase):
         self.assertEqual(len(cargo), 1)  # only what the last step does not run
         # What the list named until 2026-12-29 must still run, and the runner runs each as its command did.
         must = named_evidence.must_run(str(SCRIPTS.parent))
-        self.assertEqual(len(must), 90)  # 87 then, and three since 2027-01-01
-        self.assertEqual(len(set(must)), 90)
+        self.assertEqual(len(must), 95)  # 87 then, and eight since 2027-01-01
+        self.assertEqual(len(set(must)), 95)
         listed = set(named_evidence.programs(str(SCRIPTS.parent)))
         for crate, program in must:
             self.assertIn((crate, program), listed)

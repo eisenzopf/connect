@@ -15,6 +15,11 @@ cargo test --locked --offline --no-fail-fast -p connect-media --lib -- --test-th
 # Their debug builds ignore these measurements. Keep both Cargo output and libtest logs together.
 # Whoever compares the frozen head's run files before the run compares that file too. Every test in them must pass: the last step accepts no known failure.
 
+# The connector host as a contributor builds it: its own package, in release, from its own lock file, offline
+# (about an hour and a half). The check fails if the program holds any function that exists only for tests.
+python3 scripts/check-connector-host-lock.py
+python3 scripts/check-connector-host-release.py
+
 # The checkers' own unit tests, the SDK folder and the video scripts (ruled 2026-12-28; none is left out in silence).
 python3 -m unittest discover -s scripts/tests -p 'test_*.py'
 node --test scripts/tests/*.test.mjs scripts/video/*.test.mjs
@@ -42,6 +47,10 @@ python3 scripts/run-gate6-sdk-tests.py sdk/tests/*.test.mjs
 # --delete-programs: the guest's disk does not hold every test program. Each goes after its green run, when its
 # records were read back; a red one stays while there is room. gate6_canonical_runtime runs in the three parts
 # of scripts/fixtures/confirming-run-parts.tsv, one after another.
+# connect-server--connector_host starts the built host program. For that test the server crate builds the
+# host's one source file as its example, with the same features as the tests; that build is never the shipped
+# program. The runner builds test programs only, so the example is built here, before it.
+cargo build --locked --offline -p connect-server --features test-support,fault-injection --example connector_host
 # G6-100 is a label the incoming-call check copies into its report; it decides nothing. The check has no
 # Gate 6 row of its own yet; when it has one, this line changes by a patch.
 python3 scripts/run-named-evidence.py --place guest --delete-programs --out .local/gate-6/named-evidence --before-final 'python3 scripts/check-gate6-incoming-calls.py --carried-by G6-100 --refusal-only'
