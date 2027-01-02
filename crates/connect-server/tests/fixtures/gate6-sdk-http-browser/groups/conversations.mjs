@@ -14,7 +14,7 @@ export async function run(t) {
     refused: false,
     wrong: async client => {
       await assert.rejects(async () => client.conversations.list({limit: 1}, opts), t.notSent);
-      await assert.rejects(async () => client.conversations.list({...query, limit: 0}, opts), t.notSent);
+      await assert.rejects(async () => client.conversations.list({...query, limit: -1}, opts), t.notSent);
       await assert.rejects(async () => client.conversations.list({...query, cursor: 'not a cursor'}, opts), t.notSent);
       await assert.rejects(async () => client.conversations.list({...query, page: 1}, opts), t.notSent);
     },
