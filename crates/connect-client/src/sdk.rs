@@ -53,6 +53,7 @@ mod invitations;
 mod journal_recovery;
 mod lifetime;
 mod media;
+mod memberships;
 pub(crate) mod movements;
 pub(crate) mod native_codec_negotiation;
 pub(crate) mod native_negotiation;
@@ -108,6 +109,7 @@ pub use ids::*;
 pub use inbox::{InboxPage, ReadInbox};
 pub use invitations::{IncomingInvitation, InvitationStream};
 pub use media::MediaStats;
+pub use memberships::{InviteMember, MembershipInvitations, ShareHistory};
 pub use movements::{
     ConversationRolesNotApplied, HandoffCleanup, HandoffInput, HandoffResult, HandoffRole,
     HandoffRoleChange, HandoffRoleScope, MoveActivationState, MoveBindingObservation, MoveInput,
