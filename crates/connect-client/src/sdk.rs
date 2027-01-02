@@ -61,6 +61,7 @@ mod operation;
 mod operation_hints;
 mod participants;
 mod raw;
+mod receipt_preferences;
 mod receipts;
 mod reconciliations;
 mod selections;
@@ -121,6 +122,7 @@ pub use operation::{
 };
 pub use participants::Participant;
 pub use raw::{RawCanonical, ValidatedEnvelope};
+pub use receipt_preferences::SetReceiptPreferences;
 pub use receipts::{DeliveryObservation, DeliveryState};
 pub use reconciliations::{NativeReconciliation, NativeReconciliationPhase};
 pub use selections::{StreamSelectionReceipt, StreamSelector};
