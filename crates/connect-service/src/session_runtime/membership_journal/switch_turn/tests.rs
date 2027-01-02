@@ -388,3 +388,104 @@ async fn a_leave_whose_save_fails_does_not_bring_the_person_back_also_after_a_re
         .unwrap();
     assert_eq!(state(&again, "pid1"), PresenceState::Left);
 }
+
+/// The switch has the turn and has passed its checks. A removal starts before
+/// the switch is entered, and finds none. The one who stays is shown a roster
+/// when the switch begins, not when it is recorded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_that_begins_just_before_a_removal_shows_the_others_a_roster_before_its_record() {
+    use crate::{session_runtime::durable_open::TestStore, Service};
+    use connect_protocol::membership::{MembershipAction, MembershipRequest};
+    use std::time::Duration;
+    let tmp = tempfile::tempdir().unwrap();
+    let world = TestStore::create(&tmp.path().join("removal.sqlite"));
+    let service = Service::new(world.store.clone());
+    service.install_canonical_runtime().unwrap();
+    service.activate_session_journal().await.unwrap();
+    let cid = &world.conversation;
+    let people = world.store.runtime_session_directory(cid).unwrap();
+    let guest = people
+        .members
+        .iter()
+        .find(|row| row.member.identity_id != world.owner)
+        .unwrap();
+    let guest = guest.member.participant_id.clone();
+    let invite = Request {
+        operation_id: "invite".into(),
+        conversation_id: cid.clone(),
+        session_id: "call".into(),
+        by_participant: None,
+        expected_revision: None,
+        action: Action::Invite {
+            participants: vec![guest.clone()],
+            medium: "voice".into(),
+            intent: "conference".into(),
+            capabilities: serde_json::json!({"audio":["opus"]}),
+        },
+    };
+    service
+        .runtime_session_command(world.key.clone(), invite, None, None, || true)
+        .await
+        .unwrap();
+    let server = service.canonical_runtime.get().unwrap();
+    let w = server.membership_writer().unwrap();
+    let d = w.delivery.directory("call").unwrap();
+    let id = SessionId::new("call").unwrap();
+    let k = w.lookup_address(&d, &id).unwrap().unwrap();
+    let turn = w.views.session_turn(&d, k, "call").unwrap().unwrap();
+    let turn = turn.lock_owned().await;
+    let shown = || world.store.session_view(&world.key, cid, "call").is_ok();
+    assert!(shown());
+
+    let request = MembershipRequest {
+        operation_id: "remove".into(),
+        conversation_id: cid.clone(),
+        expected_revision: people.revision,
+        change: MembershipAction::Remove {
+            participant_id: guest,
+            reason: None,
+        },
+    };
+    let removal = connect_protocol::Operation::Membership { request };
+    let removal = tokio::spawn({
+        let (service, key) = (service.clone(), world.key.clone());
+        async move { service.execute(key, removal).await }
+    });
+    let reads = |wanted: bool, what: &'static str| async move {
+        let arrived = async {
+            while shown() != wanted {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let limit = tokio::time::timeout(Duration::from_secs(5), arrived).await;
+        assert!(limit.is_ok(), "{what}");
+    };
+    reads(false, "the removal retires the roster").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!shown(), "no switch has begun yet");
+
+    let base = w.views.session("call").unwrap().topology_revision;
+    let begun = Held {
+        session: "call".into(),
+        base,
+        recorded: Default::default(),
+        turn,
+    };
+    w.host.turns.lock().unwrap().insert("move".into(), begun);
+    w.host.switched.notify_waiters();
+    reads(true, "the others wait for the record of the switch").await;
+    assert_eq!(
+        w.views.session("call").unwrap().topology_revision,
+        base,
+        "nothing is recorded yet"
+    );
+    // The switch ends, and the removal is recorded.
+    drop(w.host.turns.lock().unwrap().remove("move"));
+    let limit = Duration::from_secs(5);
+    tokio::time::timeout(limit, removal)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    service.drain_canonical_runtime().await.unwrap();
+}
