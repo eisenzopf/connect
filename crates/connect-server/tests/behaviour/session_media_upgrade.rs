@@ -362,6 +362,100 @@ async fn an_invited_person_adds_a_screen_to_the_running_call_and_shares_it() {
     server.shutdown().await.unwrap();
 }
 
+/// The invitation offered no screen. Nobody adds one to the running call: not
+/// the invited person, whatever their own answer named, and not who started
+/// the call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nobody_adds_a_screen_that_the_invitation_did_not_offer() {
+    let offer = json!({"audio":["g.711-mu"],"video":["vp8"]});
+    let answers = vec![Some(everything())];
+    let media = &["audio", "screen"];
+    let mut r = room_with_answers(guest_scope(), vec![], offer, answers, media).await;
+    let call = establish_call(&mut r).await;
+    let_it_run(&r, &call, &[]).await;
+    let before = call_now(&r).await;
+    assert_eq!(before.0, json!(["audio"]));
+    let request = add(&r, "guest-adds-unoffered", before.1, "screen");
+    refused(
+        r.guest.session_command(request).await,
+        "unsupported-command",
+        "a screen that was not offered, by the invited person",
+    );
+    let request = add(&r, "host-adds-unoffered", before.1, "screen");
+    refused(
+        r.host.session_command(request).await,
+        "unsupported-command",
+        "a screen that was not offered, by who started the call",
+    );
+    assert_eq!(call_now(&r).await, before);
+    close(r).await;
+}
+
+/// The invitation offered a screen and one invited person's answer named
+/// sound and camera only. That person adds no screen. Who started the call
+/// adds one for those who accepted it, and the person who did not is refused a
+/// Connection for it and is sent no picture.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn who_did_not_accept_a_screen_adds_none_and_is_shown_none() {
+    const FRAME: &[u8] = include_bytes!("../fixtures/gate6-vp8-black-640x360.vp8");
+    let sound = Some(json!({"audio":["g.711-mu"],"video":["vp8"]}));
+    let answers = vec![Some(everything()), sound];
+    let (extras, media) = (vec![guest_scope()], &["audio", "screen"]);
+    let mut r = room_with_answers(guest_scope(), extras, everything(), answers, media).await;
+    let call = establish_call(&mut r).await;
+    let cid = r.cid.clone();
+    let (client, config, _) = &mut r.extras[0];
+    let pending = offer_connection(client, &cid, "other-conn", "other-offer", "other-voice").await;
+    let done = OperationState::Completed;
+    wait_signed_operation(&r.f, config, &cid, "other-offer", done).await;
+    subscribe(client, &cid, "other-conn", "other-hears", "host-voice").await;
+    let_it_run(&r, &call, &[(0, pending.handle())]).await;
+    let before = call_now(&r).await;
+    assert_eq!(before.0, json!(["audio"]));
+
+    let request = add(&r, "by-who-did-not-accept", before.1, "screen");
+    refused(
+        r.extras[0].0.session_command(request).await,
+        "unsupported-command",
+        "a screen they did not accept",
+    );
+    assert_eq!(call_now(&r).await, before);
+    let request = add(&r, "by-the-starter", before.1, "screen");
+    let added = r.host.session_command(request).await.unwrap();
+    let Outcome::SessionControl(added) = added else {
+        panic!("{added:?}")
+    };
+    assert_eq!(added.session.media, ["audio", "screen"]);
+
+    share_screen(&mut r).await;
+    let mut can = capabilities();
+    can["video_codecs"] = json!([{"name":"vp8","params":{"sample_rate":90000,"channels":0}}]);
+    let scope = offer_scope(&cid, "other-screen", "offer-other-screen");
+    let streams =
+        json!([{"id":"watch","kind":"screen","direction":"recvonly","codec_preferences":["vp8"]}]);
+    let offer = json!({"substrate":"quic","capabilities":can,"streams_offered":streams});
+    let other = &mut r.extras[0].0;
+    other
+        .send_value("connection.offer", offer, scope)
+        .await
+        .unwrap();
+    let answer = next_control(other).await;
+    assert_eq!(answer.kind(), "error", "{answer:?}");
+    assert_eq!(answer.original()["payload"]["code"], 403, "{answer:?}");
+    // Nothing of the picture that the host saw reached this person's device.
+    let quiet = tokio::time::timeout(Duration::from_millis(500), async {
+        loop {
+            let bytes = other.receive_native_media_datagram().await.unwrap();
+            if let Ok(packet) = observe_rtp_datagram(&bytes) {
+                let raw = packet.rtp.packet().serialize().unwrap();
+                assert!(!raw.ends_with(FRAME), "a screen picture was sent");
+            }
+        }
+    });
+    assert!(quiet.await.is_err());
+    close(r).await;
+}
+
 /// Who is not in the call any more adds nothing to it, and being back in the
 /// conversation does not bring the old acceptance back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
