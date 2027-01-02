@@ -12,8 +12,8 @@ fn listener_config(credential_id: String) -> CanonicalTelephoneConfig {
             .unwrap()
             .local_addr()
             .unwrap(),
-        media_port_start: 20100,
-        media_port_end: 20163,
+        media_port_start: media_ports(1).0,
+        media_port_end: media_ports(1).1,
         outbound: None,
         initial: vec![],
         unanswered_check: Vec::new(),
