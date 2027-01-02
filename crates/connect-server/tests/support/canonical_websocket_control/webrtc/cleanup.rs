@@ -82,7 +82,7 @@ async fn scenario(stop_while_held: bool) {
     .await
     .expect("the end of a browser waits for the conversation");
     assert_eq!(ended.state, OperationState::Failed);
-    nothing_stored(&ended);
+    one_attempt(&ended);
     f.server.shutdown().await.unwrap();
     drop(held);
 }
