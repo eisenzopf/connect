@@ -41,6 +41,7 @@ mod data;
 mod decisions;
 mod error;
 mod events;
+mod files;
 pub mod helper;
 mod ids;
 mod invitations;
@@ -93,6 +94,7 @@ pub use error::{CanonicalProblem, Certainty, Error, ErrorKind, Result};
 pub use events::{
     AudienceMember, Cursor, EventSnapshot, EventSource, EventStream, JournalEvent, SnapshotFact,
 };
+pub use files::BeginFile;
 pub use ids::*;
 pub use invitations::{IncomingInvitation, InvitationStream};
 pub use media::MediaStats;
