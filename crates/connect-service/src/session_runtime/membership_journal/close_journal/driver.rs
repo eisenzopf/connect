@@ -347,6 +347,12 @@ impl Writer {
         let mut sessions = self.directory_sessions(dir)?;
         sessions.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         for (session, key) in sessions {
+            if self.never_saved(&SessionKey {
+                tenant: dir.tenant.clone(),
+                session: session.clone(),
+            })? {
+                continue;
+            }
             let view = self
                 .views
                 .session(session.as_str())
@@ -493,19 +499,54 @@ impl Writer {
         }))
     }
 
+    /// One append of the close, answered by what the journal holds. A failed
+    /// save alone does not say whether the fact was written, and a close left
+    /// undecided could not be finished before the next start.
     pub(super) async fn append_close(
         &self,
         fact: Fact,
+        original: &str,
         guard: Guard,
     ) -> connect_durable::Result<i64> {
-        self.journal
+        let proposed = fact.clone();
+        let failed = match self
+            .journal
             .write_retained(move |tx| {
                 let ids = tx.append_session_facts(&[fact])?;
                 tx.guard_session_commit(move || guard())?;
                 ids.first().copied().ok_or(Storage::Storage)
             })
             .await
+        {
+            Ok(done) => return Ok(done.value),
+            Err(error) => error,
+        };
+        if !matches!(failed, Storage::Storage) {
+            return Err(failed);
+        }
+        let original = original.to_owned();
+        self.journal
+            .read(move |r| {
+                let (tenant, actor) = (proposed.tenant_k, proposed.actor_k);
+                // Also refused while the writer is fenced after a commit of
+                // unknown outcome. Only the next start can decide that one.
+                let absent = r.session_mutation_absent(tenant, actor, &original)?;
+                let saved = match proposed.phase {
+                    _ if absent => None,
+                    Phase::Final { .. } => r.session_result(tenant, actor, &original)?,
+                    _ => r.session_original(tenant, actor, &original)?,
+                };
+                match saved {
+                    Some(entry) if entry.fact.phase == proposed.phase => Ok(entry.seq),
+                    _ => Err(Storage::Busy),
+                }
+            })
+            .await
             .map(|done| done.value)
+            .map_err(|error| match error {
+                Storage::Busy => error,
+                _ => failed,
+            })
     }
 
     /// The dispatching owner retains this future through completion. Losing
@@ -554,8 +595,107 @@ impl Writer {
         let generation = command.directory.generation.load(MemoryOrder::Acquire);
         let guard = command.guard(self.clock);
         let freshly_admitted = cut.is_some();
-        let (receipts, cut) = self.close_cut(&command, cut).await?;
-        let reserved = self.reserve_close(&command, &guard, receipts)?;
+        let (cut, hushed) = self.hush_close(&command, &guard, cut).await?;
+        let closed = self
+            .close_admitted(&command, guard, cut, freshly_admitted, generation)
+            .await;
+        if closed.is_err() {
+            self.hang_up(hushed).await;
+        }
+        closed
+    }
+
+    /// A Session whose switch waits to be recorded still owns its revision.
+    /// Its people are silenced now, and only the close itself waits: without
+    /// any Conversation receipt or Store authority, which that record needs.
+    async fn hush_close(
+        &self,
+        command: &Command,
+        guard: &Guard,
+        cut: Option<Arc<connect_store::AuthorityGuardSet>>,
+    ) -> Result<
+        (
+            Option<Arc<connect_store::AuthorityGuardSet>>,
+            Vec<(SessionId, switch_turn::Following)>,
+        ),
+        Refusal,
+    > {
+        let dir = &command.directory;
+        let mut hushed = Vec::new();
+        let mut turns = Vec::new();
+        if dir.closed
+            || command
+                .options
+                .expected_revision
+                .is_some_and(|r| r != dir.revision())
+            || dir
+                .owner
+                .lock()
+                .map_err(|_| Refusal::Unavailable)?
+                .is_fenced()
+        {
+            return Ok((cut, hushed));
+        }
+        for (session, key) in self.directory_sessions(dir)? {
+            if self.host.switching(session.as_str())?.is_none() {
+                continue;
+            }
+            if !guard() {
+                return Err(Refusal::Forbidden);
+            }
+            if let Some(hush) = self.hush(dir, &command.actor, session.as_str(), None, None)? {
+                turns.extend(self.views.session_turn(dir, key, session.as_str())?);
+                hushed.push((session, hush));
+            }
+        }
+        if turns.is_empty() {
+            return Ok((cut, hushed));
+        }
+        drop(cut);
+        let expires = self
+            .clock
+            .checked_add(std::time::Duration::from_millis(command.deadline))
+            .ok_or(Refusal::Deadline)?;
+        for turn in turns {
+            if let Err(refusal) = await_receipts(self.host.stop(), expires, turn.lock_owned()).await
+            {
+                self.hang_up(hushed).await;
+                return Err(refusal);
+            }
+        }
+        Ok((None, hushed))
+    }
+
+    /// The close failed after it had silenced these calls. End them, so that
+    /// nobody stays in a call without sound.
+    async fn hang_up(&self, hushed: Vec<(SessionId, switch_turn::Following)>) {
+        let Some(runtime) = self
+            .host
+            .server
+            .get()
+            .and_then(crate::back_reference::BackRef::upgrade)
+        else {
+            return;
+        };
+        for (session, _hush) in hushed {
+            let sid = rvoip_core::ids::SessionId::from_string(session.as_str().to_owned());
+            let _ = runtime
+                .core
+                .end_session(sid, rvoip_core::adapter::EndReason::Normal)
+                .await;
+        }
+    }
+
+    async fn close_admitted(
+        &self,
+        command: &Command,
+        guard: Guard,
+        cut: Option<Arc<connect_store::AuthorityGuardSet>>,
+        freshly_admitted: bool,
+        generation: u64,
+    ) -> Result<Next, Refusal> {
+        let (receipts, cut) = self.close_cut(command, cut).await?;
+        let reserved = self.reserve_close(command, &guard, receipts)?;
         drop(cut);
         let Work {
             empty,
@@ -567,13 +707,16 @@ impl Writer {
             Ok(work) => work,
             Err(Next::Pending) => {
                 return self
-                    .finish_recovered(&command, guard, freshly_admitted)
+                    .finish_recovered(command, guard, freshly_admitted)
                     .await
             }
             Err(current) => return Ok(current),
         };
         let admission = !requests.is_empty();
-        let sequence = match self.append_close(first.clone(), guard.clone()).await {
+        let sequence = match self
+            .append_close(first.clone(), &command.operation, guard.clone())
+            .await
+        {
             Ok(sequence) => {
                 if let Some(staged) = empty {
                     staged.proposal.install()?;
@@ -614,7 +757,7 @@ impl Writer {
             };
             return self
                 .finish_children(
-                    &command,
+                    command,
                     guard,
                     Children {
                         reservation,
@@ -632,7 +775,7 @@ impl Writer {
                 )
                 .await;
         }
-        self.publish_terminal(&command, &ticket, sequence, first.occurred_ms)
+        self.publish_terminal(command, &ticket, sequence, first.occurred_ms)
     }
 
     pub(super) async fn finish_children(
@@ -742,6 +885,9 @@ impl Writer {
                     deadline: command.deadline,
                     initial: false,
                     original_request: None,
+                    follows: None,
+                    silences: None,
+                    intervals: None,
                     gateway_digest: None,
                     pending: None,
                     codec: None,
@@ -777,7 +923,7 @@ impl Writer {
                                 })
                                 .ok_or(Refusal::WrongScope)?;
                             record.finalize = Some(installed::Resume::Child(Box::new(work)));
-                        } else if error == Refusal::Forbidden
+                        } else if matches!(error, Refusal::Forbidden | Refusal::Unavailable)
                             && self.runtime.read(slot, |s| s.fenced_for_end()) == Ok(false)
                             && !i64::try_from(child.generation).is_ok_and(|key| {
                                 self.end_unresolved(command.directory.tenant_k, key)
@@ -785,9 +931,10 @@ impl Writer {
                             && work.same_cut(&command.directory)
                         {
                             // A definite refusal at the child's own precommit check
-                            // (the caller's pin lost after the loop's check): the
-                            // owner never ended this Session and no end attempt is
-                            // open, so nothing was issued. Retain the exact unissued
+                            // (the caller's pin lost after the loop's check), or an
+                            // end whose own first save failed: the owner never
+                            // ended this Session and no end attempt is open, so
+                            // nothing was issued. Retain the exact unissued
                             // tail for a fresh Store-authorized retry, as the
                             // `!guard()` path does; release evidence is owed only
                             // for issued work (independent review, ALIGN-004).

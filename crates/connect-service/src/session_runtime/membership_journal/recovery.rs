@@ -333,6 +333,12 @@ impl Writer {
                                 {
                                     return Err(Refusal::WrongScope);
                                 }
+                                if after != 0 {
+                                    let slot = scratch
+                                        .resolve(&recovered_key)
+                                        .map_err(|_| Refusal::Unavailable)?;
+                                    scratch.replay_past_quiet_grace(slot, tick(turn.clock))?;
+                                }
                                 // Historical scope is confined to this private
                                 // decision. All future admissions authenticate anew.
                                 let codec = match body.codec {
@@ -345,6 +351,9 @@ impl Writer {
                                     codec: codec.map(Arc::new),
                                     closing: None,
                                     original_request: body.original_request.clone(),
+                                    follows: None,
+                                    silences: None,
+                                    intervals: None,
                                     gateway_digest: body.gateway_digest.clone(),
                                     record_retention: body.record_retention.clone(),
                                     actor: Actor {

@@ -139,7 +139,7 @@ async fn scenario(revoke: bool) {
     .await
     .expect("actual primary RTP and fresh control complete the original offer");
     let record = status(&f);
-    nothing_stored(&record);
+    one_attempt(&record);
     assert_eq!(
         record.connection_id.as_deref(),
         Some("wss-webrtc-connection")

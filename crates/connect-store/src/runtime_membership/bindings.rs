@@ -324,6 +324,15 @@ impl Index {
             .map(|live| (live.generation.clone(), false)))
     }
 
+    pub(crate) fn is_open(&self, sid: &str) -> Result<bool> {
+        let index = self.0.get().ok_or_else(Error::forbidden)?;
+        let entries = index.directory.read().map_err(|_| Error::storage())?;
+        Ok(entries
+            .sessions
+            .get(sid)
+            .is_some_and(|live| live.view.is_open() && !terminal(&live.view.session.state)))
+    }
+
     pub(crate) fn terminal_bindings(&self, ids: &[String]) -> Result<Vec<String>> {
         let index = self.0.get().ok_or_else(Error::forbidden)?;
         let entries = index.directory.read().map_err(|_| Error::storage())?;

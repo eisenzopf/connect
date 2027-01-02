@@ -400,9 +400,22 @@ impl Session {
         self.abandon(original, Event::MoveReserveRefused)
     }
 
-    /// The adapter definitely refused to prepare the successor.
+    /// The adapter definitely refused to prepare the successor. The worker
+    /// that prepares stops at the deadline of the move, which its timer
+    /// reports too, and either may be first. From that tick on both mean that
+    /// time ran out.
     pub fn prepare_refused(&mut self, original: &OriginalId) -> Vec<Effect> {
-        self.abandon(original, Event::MovePreparationRefused)
+        let late = self.moves.get(original).is_some_and(|m| {
+            m.flow.phase() == &MovePhase::Preparing && self.now >= m.request.deadline
+        });
+        self.abandon(
+            original,
+            if late {
+                Event::MovePreparationExpired
+            } else {
+                Event::MovePreparationRefused
+            },
+        )
     }
 
     /// The call changed under a move still being prepared, so what was

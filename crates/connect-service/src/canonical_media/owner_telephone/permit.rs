@@ -49,7 +49,8 @@ impl Permit {
             issued && belongs
                 && candidate.generation == self.generation
                 && candidate.participant.as_str() == pair.source.origin.participant_id()
-                && (!initial_invite || pair.phone_moves_alone_in(s).is_ok())
+                && (!initial_invite
+                    || (pair.phone_moves_alone_in(s).is_ok() && !pair.kept_listens(s)))
         });
         if self.stop.is_cancelled() || issued != Ok(true) {
             return Err(Error::forbidden());

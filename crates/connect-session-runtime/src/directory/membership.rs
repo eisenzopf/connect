@@ -195,7 +195,9 @@ impl Runtime {
         retained: Option<&MembershipOriginal>,
     ) -> Result<MembershipStage, Refusal> {
         self.membership_turn(slot, now, |owner, session| {
-            if session.closing_epochs.is_some() {
+            // Core already made a confirmed handoff. Someone who is being
+            // removed meanwhile stays fenced and their removal follows it.
+            if session.closing_epochs.is_some() && !request.confirms_handoff() {
                 return Err(Refusal::Unavailable);
             }
             owner.stage(slot, session, request, retained)
@@ -281,6 +283,21 @@ impl Runtime {
         })
     }
 
+    /// An admitted end or leave must wait for the record of a change that Core
+    /// already made. Its sound stops now: everybody's for an end (`None`), one
+    /// person's for a leave. A record that fails never gives it back.
+    pub fn hush_membership(
+        &self,
+        slot: SlotRef,
+        now: u64,
+        actor: &crate::membership::Actor,
+        target: Option<&crate::ParticipantId>,
+    ) -> Result<Vec<Effect>, Refusal> {
+        self.membership_turn(slot, now, |owner, session| {
+            owner.hush(session, actor, target)
+        })
+    }
+
     /// Apply a previously committed withdrawal during recovery, or a
     /// confirmed grant closure for which no journal receipt is outstanding.
     pub fn revoke_membership(
@@ -289,13 +306,34 @@ impl Runtime {
         now: u64,
         revocation: &Revocation,
     ) -> Result<Decision, Refusal> {
+        self.replay_withdrawal(slot, now, revocation, true)
+    }
+
+    /// The same as the journal holds it. `may_end` is false for one that was
+    /// recorded without the end of the Session.
+    pub fn replay_withdrawal(
+        &self,
+        slot: SlotRef,
+        now: u64,
+        revocation: &Revocation,
+        may_end: bool,
+    ) -> Result<Decision, Refusal> {
         self.membership_turn(slot, now, |owner, session| {
             if session.closing_epochs.is_some() {
                 return Err(Refusal::Unavailable);
             }
-            let mut decision = owner.revoke(session, revocation)?;
+            let mut decision = owner.revoke(session, revocation, may_end)?;
             decision.effects.extend(session.consultations_changed());
             Ok(decision)
+        })
+    }
+
+    /// Only for the replay of a journal: the next recorded command was
+    /// decided while the deadline of a call without sound did not hold it.
+    pub fn replay_past_quiet_grace(&self, slot: SlotRef, now: u64) -> Result<(), Refusal> {
+        self.membership_turn(slot, now, |owner, _| {
+            owner.forget_quiet_grace();
+            Ok(())
         })
     }
 
@@ -318,7 +356,7 @@ impl Runtime {
             {
                 return Err(Refusal::Unavailable);
             }
-            let decision = owner.revoke(session, revocation)?;
+            let decision = owner.revoke(session, revocation, true)?;
             let stamp = WithdrawalStamp {
                 slot,
                 participant: revocation.participant.clone(),

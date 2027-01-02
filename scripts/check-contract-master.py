@@ -1592,6 +1592,61 @@ def verify_http_references(self_test):
         print('Rejected incomplete HTTP problem codes, categories and stale generated inputs.')
 
 
+UNRESOLVED=('Conflict','Partial','Open')
+ACCEPTED=ROOT/'docs/releases/v0.1.1-owner-accepted.json'
+RELEASE_PAGE=ROOT/'docs/releases/v0.1.1.md'
+
+
+def row_digest(row):
+    """What the owner was shown of a row: its kind, title, status and assessment."""
+    return hashlib.sha256(json.dumps([row[k] for k in ('kind','title','status','note')],ensure_ascii=False).encode()).hexdigest()
+
+
+def product_version():
+    return re.search(r'(?m)^version = "([^"]+)"$',(ROOT/'Cargo.toml').read_text())[1]
+
+
+def owner_accepted(rows,record=None,page=None,version=None,numbers=None):
+    """Rows that the owner accepted by name as limits of this version.
+
+    Acceptance repairs nothing. The row keeps its status on every page. Only the
+    strict verdict leaves it out, and only while all of this holds: the record is
+    for the version being checked; the row is still unresolved and reads exactly
+    as it did when the owner accepted it (status and digest); its number belongs
+    to it; the record names what he said, when and where; and the release page
+    tells the reader the limit in the recorded sentence, with that number.
+    A changed row counts again until the owner is asked again. Nobody but the
+    owner accepts, and every new entry is read by the reviewer.
+    """
+    if record is None:
+        if not ACCEPTED.is_file():
+            return {}
+        record=read(ACCEPTED)
+    page=' '.join((RELEASE_PAGE.read_text() if page is None else page).split())
+    version=product_version() if version is None else version
+    numbers=read(ROOT/'docs/developer/connect-validation-ids.json') if numbers is None else numbers
+    require(set(record)=={'owner','version','rows'} and record['owner'].strip(),'Wrong owner acceptance record')
+    require(record['version']=='0.1.1'==version,'Owner acceptances end with v0.1.1. This is '+version)
+    found={}
+    for item in record['rows']:
+        require(set(item)=={'row','item','status','row_sha256','date','where','said','limit'}
+                and all(isinstance(v,str) and v.strip() for v in item.values()),'Incomplete owner acceptance')
+        key=item['row']
+        require(key not in found,'Accepted twice: '+key)
+        family=item['item'].split('-')[0]
+        require(key in numbers.get(family,()) and item['item']==f'{family}-{numbers[family].index(key)+1:03}',
+                f'{item["item"]} is not the number of {key}')
+        require(key in rows and rows[key]['status'] in UNRESOLVED,'Accepted row is not unresolved: '+key)
+        require(re.fullmatch(r'\d{4}-\d\d-\d\d',item['date']),'Acceptance needs its date: '+key)
+        now=row_digest(rows[key])
+        require(rows[key]['status']==item['status'] and now==item['row_sha256'],
+                f'Row changed since the owner accepted it, ask again: {key} (now {rows[key]["status"]}, {now})')
+        limit=' '.join(item['limit'].split())
+        require(item['item'] in limit and limit in page,'Release page does not tell the accepted limit of '+key)
+        found[key]=item
+    return found
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--write',action='store_true',help='Render reviewed inputs, including their source fingerprints')
@@ -1635,7 +1690,11 @@ def main():
         print(f'G6-070 verified {tests} installed SDK results against this commit.')
     if args.strict:
         # The frozen API describes promises. Its historical implementation flags must stay false.
-        unresolved=Counter(x['kind'] for x in rows.values() if x['status'] in ('Conflict','Partial','Open'))
+        limits=owner_accepted(rows)
+        unresolved=Counter(x['kind'] for k,x in rows.items() if x['status'] in UNRESOLVED and k not in limits)
+        if limits:
+            print(f'{len(limits)} unresolved rows stay unresolved and are accepted by the owner as limits of this '
+                  'version: '+', '.join(sorted(limits))+'.')
         if unresolved or review['validation']['unbound'] or not args.sdk_results:
             sdk = 'SDK evidence verified.' if args.sdk_results else 'Missing --sdk-results from G6-070.'
             raise SystemExit(f'Not qualified. Review unresolved links {dict(unresolved)}. '

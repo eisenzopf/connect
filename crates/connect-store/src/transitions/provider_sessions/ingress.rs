@@ -288,6 +288,15 @@ fn current(
         .map(drop)
         .ok_or_else(Error::forbidden)
 }
+impl ProviderVoiceScan {
+    /// The Session of this incoming call, with each of its two people.
+    fn people(&self, receipt: &InboundVoiceReceipt) -> [(String, String); 2] {
+        let session = request(self, &receipt.call.provider_id).session_id;
+        [&self.binding.caller, &self.binding.target]
+            .map(|member| (session.clone(), member.participant_id.clone()))
+    }
+}
+
 fn request(scan: &ProviderVoiceScan, provider: &str) -> session_control::Request {
     let key = hex::encode(Sha256::digest(format!(
         "{}\0{}\0{}\0{}\0{}",
@@ -574,6 +583,18 @@ impl Store {
             self.installation_id()?
         } else {
             String::new()
+        };
+        // The invitation comes first and opens the Session. Only then can
+        // somebody in it have a role, and only then is the call saved.
+        let _roles = if issue {
+            None
+        } else {
+            self.provider_calls(
+                receipts
+                    .iter()
+                    .flat_map(|receipt| scan.people(receipt))
+                    .collect(),
+            )?
         };
         let held = self.stable_authority(
             &AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),

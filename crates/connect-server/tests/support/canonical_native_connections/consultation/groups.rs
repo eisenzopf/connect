@@ -653,6 +653,7 @@ struct NativeProbeSequence {
     receiver: usize,
     /// Its place in the talk, counted by the sender from zero.
     number: usize,
+    arrived: tokio::time::Instant,
     handle: u16,
     sequence: u32,
     decoded_samples: usize,
@@ -827,6 +828,7 @@ async fn observe_audio(
                     original_sequences.push(NativeProbeSequence {
                         receiver: i,
                         number: frame_number(&packet.rtp.payload),
+                        arrived: tokio::time::Instant::now(),
                         handle: packet.stream_local_id,
                         sequence: packet.seq,
                         decoded_samples: pcm.len(),

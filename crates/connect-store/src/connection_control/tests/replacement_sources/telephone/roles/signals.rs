@@ -17,13 +17,26 @@ struct Phone {
 }
 impl Phone {
     fn new() -> Self {
-        let (mut f, _, _, _, sources) = fixture_with_sources();
-        f.install_signal_writer();
-        let (endpoint, route) = destination(&f);
+        let (f, _, _, _, sources) = fixture_with_sources();
         // Tones need their own permission on the other member's device.
         let mut allowed = f.store.revalidate(&f.keys[1]).unwrap().scope.operations;
         allowed.extend(["dtmf.send".into(), "dtmf.receive".into()]);
         f.set_operations(&f.keys[1], &allowed);
+        Self::on(f, sources, None)
+    }
+    /// The phone's line under `account`, or under one that may do everything.
+    fn on(
+        mut f: Fixture,
+        sources: Vec<Arc<crate::NativeMediaOrigin>>,
+        account: Option<Scope>,
+    ) -> Self {
+        f.install_signal_writer();
+        let (endpoint, mut route) = destination(&f);
+        if let Some(account) = account {
+            let owner = f.store.revalidate(&route).unwrap().identity_id;
+            let until = crate::now() + 600;
+            route = f.store.issue(&owner, account, until).unwrap().id;
+        }
         let scope = Arc::new(acquire(&f, &sources, &endpoint));
         Self {
             member: 0,
@@ -238,6 +251,106 @@ fn exchange(
             false
         }
     })
+}
+
+/// Each key needs two rights, the sender's to send and the receiver's to
+/// receive. Every pair of accounts is tried. No right about sound is given to
+/// the phone's account or left to the device, and none is asked for.
+#[test]
+fn each_direction_of_a_moved_phones_keys_needs_both_named_rights_and_none_for_sound() {
+    const RIGHTS: [&[&str]; 4] = [
+        &[],
+        &["dtmf.send"],
+        &["dtmf.receive"],
+        &["dtmf.send", "dtmf.receive"],
+    ];
+    let scope = |names: &[&str]| Scope {
+        operations: names.iter().map(|name| name.to_string()).collect(),
+        recipients: vec!["*".into()],
+    };
+    for account in RIGHTS {
+        let mut names = vec!["sip_dial"];
+        names.extend(account);
+        let (f, _, _, _, sources) = fixture_with_sources();
+        let p = Phone::on(f, sources, Some(scope(&names)));
+        let phone = p.install(p.facts()).unwrap();
+        for device in RIGHTS {
+            let mut names = vec!["conversation.get", "subscribe"];
+            names.extend(device);
+            p.f.set_operations(&p.f.keys[1], &scope(&names).operations);
+            let may = |who: &[&str], right: &str| who.contains(&right);
+            assert_eq!(
+                exchange(&p, &phone, &p.sources[1]),
+                [
+                    may(device, "dtmf.send") && may(account, "dtmf.receive"),
+                    may(account, "dtmf.send") && may(device, "dtmf.receive"),
+                ],
+                "phone {account:?}, device {device:?}"
+            );
+        }
+    }
+}
+
+/// Whoever may not reach the other person sends them no key and gets none,
+/// whichever of the two it is. A line whose account may not reach the other
+/// person can't wait for them either. A device that may not reach the mover
+/// is stopped one step earlier: its sound is refused, so it has no
+/// connection that could carry a key.
+#[test]
+fn a_moved_phone_and_a_device_that_may_not_reach_each_other_exchange_no_keys() {
+    let fixture = |device_reaches: bool| {
+        let mut f = Fixture::new();
+        let member = |who: usize| f.store.revalidate(&f.keys[who]).unwrap();
+        let (mover, other) = (member(0), member(1));
+        let mut device = other.scope.clone();
+        device
+            .operations
+            .extend(["dtmf.send".into(), "dtmf.receive".into()]);
+        // A device needs to reach everybody in the call to have sound there.
+        device.recipients = (0..f.keys.len())
+            .map(|who| member(who).identity_id)
+            .filter(|who| device_reaches || *who != mover.identity_id)
+            .collect();
+        let until = crate::now() + 600;
+        f.keys[1] = f.store.issue(&other.identity_id, device, until).unwrap().id;
+        (f, mover.identity_id, other.identity_id)
+    };
+    let source =
+        |f: &Fixture, who| crate::connection_control::tests::consultation_reads::ready(f, who);
+    for phone_reaches in [true, false] {
+        let (f, mover, other) = fixture(true);
+        let sources = vec![source(&f, 0), source(&f, 1)];
+        f.engage_session();
+        let mut account = Scope::operator();
+        account.recipients = vec![mover];
+        if phone_reaches {
+            account.recipients.push(other.clone());
+        }
+        let p = Phone::on(f, sources, Some(account));
+        let phone = p.install(p.facts()).unwrap();
+        let name = format!("phone reaches: {phone_reaches}");
+        assert_eq!(
+            exchange(&p, &phone, &p.sources[1]),
+            [phone_reaches; 2],
+            "{name}"
+        );
+        let directory = p.f.store.endpoint_directory().unwrap();
+        let tenant = &directory.verified(&p.endpoint).unwrap().tenant;
+        let waits = phone.waits_for(&p.f.store, tenant, &other);
+        assert_eq!(waits.is_ok(), phone_reaches, "{name}");
+    }
+
+    let (f, ..) = fixture(false);
+    let _mover = source(&f, 0);
+    let refused = f
+        .store
+        .admit_native_offer_preflight_refusal_authority(
+            &f.native_request_for(1, 600, "device-out-of-reach"),
+            &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
+        )
+        .err()
+        .expect("a device out of reach of the mover was given sound");
+    assert_eq!(refused.code, "forbidden");
 }
 
 /// Two people talk in private while a third waits on a phone. Every digit is

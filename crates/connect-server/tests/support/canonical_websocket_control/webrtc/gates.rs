@@ -21,7 +21,7 @@ async fn changed(
     );
     command(ws, request.clone()).await;
     let result = completed(f, &f.client, operation).await;
-    nothing_stored(&result);
+    one_attempt(&result);
     let body = result.result.as_ref().unwrap();
     assert_eq!(body["stream_revision"], revision + 1);
     assert_eq!(body["resources_changed"], false);

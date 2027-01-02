@@ -474,6 +474,38 @@ fn physical_publication_advances_topology_once_without_rewriting_the_original() 
     }
 }
 
+/// The worker that prepares and the timer of the move wait for the same
+/// deadline, and either may be first. Both ends say that time ran out.
+#[test]
+fn a_preparation_refused_at_its_deadline_says_expired_whichever_comes_first() {
+    use connect_session_runtime::TimerKind;
+    for (now, rule, state) in [
+        (
+            99,
+            "ORCH-REPLACE/preparation-refused",
+            ReceiptState::Refused("preparation"),
+        ),
+        (
+            100,
+            "ORCH-REPLACE/preparation-expired",
+            ReceiptState::Expired,
+        ),
+    ] {
+        let (mut s, request) = fixture();
+        let id = request.original.clone();
+        s.admit(request).unwrap();
+        s.reserved(&id);
+        // Any turn brings the clock; this one concerns no move.
+        let other = OriginalId::new("another").unwrap();
+        assert!(s.expire(&other, TimerKind::Preparation, now).is_empty());
+        assert_eq!(s.prepare_refused(&id).len(), 3);
+        assert_eq!(s.move_transition(&id), Some(rule));
+        assert_eq!(s.receipt(&id).unwrap().state, state);
+        assert!(s.expire(&id, TimerKind::Preparation, now).is_empty());
+        assert_eq!(s.receipt(&id).unwrap().state, state);
+    }
+}
+
 /// A preparation ended because the call changed under it takes the chart
 /// turn of a refused preparation and emits exactly its effects. Only the
 /// receipt differs: it says `conflict`.

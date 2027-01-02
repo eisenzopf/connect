@@ -89,6 +89,7 @@ fn topology(v: TopologyChange) -> Value {
 }
 pub(super) fn handoff_json(v: HandoffResult) -> Value {
     let mut result = topology(v.topology);
+    result["conversationRolesNotApplied"] = json!(v.conversation_roles_not_applied);
     result["roleChange"] = v.role_change.map(|v|json!({"participantRevision":v.participant_revision,"roleScope":v.role_scope,
         "outgoing":v.outgoing,"sourceParticipant":v.source_participant,"targetParticipant":v.target_participant,"cleanup":v.cleanup})).unwrap_or(Value::Null);
     result
