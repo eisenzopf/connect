@@ -202,6 +202,53 @@ async fn a_running_call_whose_list_is_lost_once_gets_it_at_the_next_try() {
     host.finish().await;
 }
 
+/// The list is lost at the very change that removes one of the two people.
+/// The removal is saved. Neither hears the other any more, and the removed
+/// person can read nothing. The conversation stays closed to everybody until
+/// the next start, which goes by what was saved: the others are back, and
+/// the removed person is not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_list_lost_at_a_removal_does_not_bring_the_removed_person_back() {
+    let mut host = Host::start("EdDSA").await;
+    let mut call = establish_call(&host).await;
+    let cid = call.cid.clone();
+    let mut owner = open(&host, &host.owner.identity_id, &MANAGE).await;
+    let mut peer = open(&host, &host.peer.identity_id, &[]).await;
+    assert!(peer.conversation_snapshot(&cid, page()).await.is_ok());
+    assert!(hears(&mut call.old, &mut call.remote).await);
+    assert!(hears(&mut call.remote, &mut call.old).await);
+
+    let store = host.server().store.clone();
+    store.lose_next_runtime_roster_for_test();
+    change(&mut owner, &cid, "out", &host.peer.identity_id).await;
+    for _ in 0..2 {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!hears(&mut call.old, &mut call.remote).await);
+        assert!(!hears(&mut call.remote, &mut call.old).await);
+        let read = peer.conversation_snapshot(&cid, page()).await;
+        println!("removed person: {:?}", read.unwrap_err());
+        let read = owner.conversation_snapshot(&cid, page()).await;
+        let refused = format!("{:?}", read.unwrap_err());
+        assert!(refused.contains("authority-busy"), "{refused}");
+    }
+    // This can be armed again only after the first loss really happened.
+    store.lose_next_runtime_roster_for_test();
+    drop((call, owner, peer, store));
+
+    host.restart().await;
+    let mut owner = open(&host, &host.owner.identity_id, &MANAGE).await;
+    let mut peer = open(&host, &host.peer.identity_id, &[]).await;
+    assert!(owner.conversation_snapshot(&cid, page()).await.is_ok());
+    let read = peer.conversation_snapshot(&cid, page()).await;
+    let refused = format!("{:?}", read.unwrap_err());
+    assert!(refused.contains("forbidden"), "{refused}");
+    host.finish().await;
+}
+
+fn page() -> rvoip_uctp::v2::payloads::ConversationGet {
+    serde_json::from_value(serde_json::json!({"limit":100})).unwrap()
+}
+
 /// A call that is being saved while the members change is there afterwards and
 /// can be answered, or it was refused and the same call can be made again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
