@@ -64,9 +64,12 @@ def prepare(output, build_python=Path(sys.executable)):
     shutil.copyfile(ROOT/'sdk/tests/python_consultation_server_consumer.py',consultation)
     custody=project/'custody-consume.py'
     shutil.copyfile(ROOT/'sdk/tests/python_custody_server_consumer.py',custody)
+    application=project/'application-consume.py'
+    shutil.copyfile(ROOT/'sdk/tests/python_application_server_consumer.py',application)
     view=project/'view-consume.py'
     shutil.copyfile(ROOT/'sdk/tests/python_view_server_consumer.py',view)
-    result={'view_consumer':str(view.relative_to(ROOT)),'view_consumer_sha256':digest(view),
+    result={'application_consumer':str(application.relative_to(ROOT)),'application_consumer_sha256':digest(application),
+        'view_consumer':str(view.relative_to(ROOT)),'view_consumer_sha256':digest(view),
         'custody_consumer':str(custody.relative_to(ROOT)),'custody_consumer_sha256':digest(custody),
         'codec_utility_sha256':digest(codec),'profile':'python-native-package/1','python':str(python.relative_to(ROOT)),
         'consumer':str(consumer.relative_to(ROOT)),'consumer_sha256':digest(consumer),
