@@ -106,6 +106,8 @@ export function candidateDecoderHold({track, remaining, checkpoint, target, oper
                                     check(r.source_generation === 1 && r.target_generation === 2 &&
                                         r.audio.stream_id === 'mixed-target-audio' && r.audio.decoded_samples >= 960 &&
                                         r.video.stream_id === 'mixed-target-video' && r.video.decoded_frames > 0 &&
+                                        Number.isSafeInteger(r.video.painted_frames) && r.video.painted_frames > 0 &&
+                                        r.video.painted_frames <= r.video.decoded_frames &&
                                         (r.video.decoded_keyframes === null || r.video.decoded_keyframes > 0) &&
                                         r.video.decoder_startup === 'fresh-peer-first-decoded-frame', 'private Ready lacks original two-track decoding');
                                     while (!forwarded) { remaining(); await wait(); }

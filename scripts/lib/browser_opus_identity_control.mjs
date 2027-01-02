@@ -1,6 +1,6 @@
 import {BrowserOpusCodec,OPUS_CONFIG} from '../../sdk/typescript/dist/browser_codecs.js';
 import {pcmIdentity} from './browser_matrix_pcm.mjs';
-import {matrixAudioProfile} from './browser_matrix_sources.mjs';
+import {matrixAudioPeak,matrixAudioProfile} from './browser_matrix_sources.mjs';
 const frequencies=[440,660,880,1100],check=(yes,message)=>{if(!yes)throw Error(message);};
 
 /** Diagnostic component only: actual SDK Opus encode/decode and unchanged
@@ -9,11 +9,11 @@ const frequencies=[440,660,880,1100],check=(yes,message)=>{if(!yes)throw Error(m
 export async function browserOpusIdentityControl({deadlineMs}) {
     check(Number.isFinite(deadlineMs)&&deadlineMs>performance.now(),'Original bounded control deadline required');
     const result={profile:'connect/original-sdk-opus-identity-control/1',config:OPUS_CONFIG,
-        source:matrixAudioProfile,source_profile_scope:'Current pinned .05/.2 peaks only; no historical14x source profile attribution',scenarios:[],complete:false,
+        source:matrixAudioProfile,source_profile_scope:'Current .05/.2 peaks with the 5 ms level change of the programme; no attribution to earlier sources with a hard step',scenarios:[],complete:false,
         scope:'Known single-tone PCM through original SDK BrowserOpusCodec and original pcmIdentity. No actual cell attribution, threshold change or codec concealment claim.'};
     const failure=[];
     // Exactly 32 bounded scenarios, 96 original input frames each. Phase and
-    // abrupt pulse edges are known before encode. No competing source exists.
+    // pulse edges are known before encode. No competing source exists.
     for(const source of [0,1,2,3])for(const phase of [0,.25,.5,.75])for(const omit of [null,48]) {
         const row={source,phase,omitted_original_packet:omit,inputs:0,encoded:0,decoded:0,
             codec_closed:false,unreported:0,samples:[],ambiguous:0,silent_or_weak:0,
@@ -55,9 +55,9 @@ export async function browserOpusIdentityControl({deadlineMs}) {
                 check(performance.now()<deadlineMs,'Original control deadline exhausted');
                 // Warmup then a 100ms high pulse crossing a 20ms block at an
                 // original sample offset. All samples remain SAME known tone.
-                const offset=Math.round(phase*960),rise=40*960+offset,fall=rise+4800;
+                const offset=Math.round(phase*960),rise=40*960+offset;
                 const samples=Float32Array.from({length:960},(_,i)=>{
-                    const n=index*960+i,peak=n>=rise&&n<fall?matrixAudioProfile.highPeak:matrixAudioProfile.lowPeak;
+                    const n=index*960+i,peak=matrixAudioPeak((n-rise)/48000);
                     return peak*Math.sin(2*Math.PI*(frequencies[source]*n/48000+phase));
                 });
                 if(!pcmIdentity(samples,source).identified)row.raw_input_unidentified++;

@@ -1,0 +1,242 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams.rs
+@@ -259,6 +259,17 @@
+ /// physical resources. Queues may retain this token; a later grant cannot reset it.
+ pub trait PacketEpoch: Send + Sync {
+     fn current(&self) -> bool;
++
++    /// Only the issuer of the exact pending public B epoch can identify a
++    /// transfer of that same epoch. True parks this original before admission,
++    /// never authorizes delivery or revives a revoked epoch. The final check
++    /// always requires current() with every delivery guard held.
++    fn queued_public_video_pending(
++        &self,
++        _scope: &direct_subscriptions::PostCutPublicVideoScope,
++    ) -> bool {
++        false
++    }
+ }
+ 
+ /// Owned, Send authority lease. Retain the policy's generation/authorization
+@@ -1778,6 +1789,41 @@
+             .fold(self.admitted_at + Duration::from_millis(200), Instant::min))
+     }
+ 
++    fn require_initial_epochs(&self, deadline: &mut tokio::time::Instant) -> ControlResult<()> {
++        // Only the exact single-source public B queue owns this deferral.
++        // All other media, including private preview A, keep their first
++        // refusal. A pending destination never excuses a stale source.
++        let (Some(scope), [epoch], [source]) = (
++            self.post_cut_public_video_scope(),
++            self.authorization_epochs.as_slice(),
++            self.sources.as_slice(),
++        ) else {
++            return self.require_authorization_epochs();
++        };
++        if epoch.current() {
++            return source.custody.require_current();
++        }
++        if self.frame.kind != StreamKind::Video
++            || self.data.is_some()
++            || self.local.is_some()
++            || self.original_delivery_invalidated()
++            || !self.direct.as_ref().is_some_and(|d| d.delivery_ticket().is_current())
++            || !source.custody.current()
++            || !epoch.queued_public_video_pending(scope)
++        {
++            return Err(StreamControlError::Authority);
++        }
++        *deadline = (*deadline).min(tokio::time::Instant::from_std(self.original_realtime_deadline()?));
++        if let Some(cutoff) = scope.deadline() {
++            *deadline = (*deadline).min(cutoff);
++        }
++        Err(if tokio::time::Instant::now() < *deadline {
++            StreamControlError::NotReady
++        } else {
++            StreamControlError::Deadline
++        })
++    }
++
+     fn require_authorization_epochs(&self) -> ControlResult<()> {
+         let epochs_current = self.authorization_epochs.iter().all(|epoch| epoch.current());
+         // Preserve original short-circuit order; no snapshot is reread to
+@@ -2374,20 +2420,52 @@
+         };
+         self.admit_queued_media_with_deadline(&mut deadline)
+     }
++    // A warm cutoff may disappear on exact public adoption. Read it once:
++    // a missing original owner on an unpublished route still fails closed.
++    fn queued_video_preparation<'a>(
++        &'a self,
++        deadline: &mut tokio::time::Instant,
++    ) -> ControlResult<Option<&'a direct_subscriptions::PostCutPublicVideoScope>> {
++        let Some(warm) = self.post_cut_public_video_scope() else {
++            return Ok(None);
++        };
++        let pending = match warm.deadline() {
++            Some(cutoff) => {
++                *deadline = (*deadline).min(cutoff);
++                Some(warm)
++            }
++            None if warm.is_published() => None,
++            None => return Err(StreamControlError::Cancelled),
++        };
++        warm.require_original_frame(self.original_video_frame())?;
++        Ok(pending)
++    }
++
++    // Called only after acquiring this exact route's delivery guard. The cut
++    // quiesces that ticket, so the phase cannot change through IO. If it
++    // changed while acquiring the guards, drop them all and let the owner
++    // re-admit the same original under the earlier deadline. Never attach a
++    // retired preparation's cancellation to public IO.
++    fn guarded_warm_cancellation(
++        warm: &direct_subscriptions::PostCutPublicVideoScope,
++    ) -> ControlResult<CancellationToken> {
++        if warm.is_published() {
++            return Err(StreamControlError::NotReady);
++        }
++        warm.cancellation()
++    }
++
+     fn admit_queued_media_with_deadline(
+         &self,
+         deadline: &mut tokio::time::Instant,
+     ) -> ControlResult<QueuedMediaAdmission> {
+-        self.require_authorization_epochs()?;
++        self.require_initial_epochs(deadline)?;
+         if let Some(weak)=self.direct.as_ref().and_then(|direct|direct.bridge.as_ref()) {
+             let bridge=weak.upgrade().ok_or(StreamControlError::Cancelled)?;
+             *deadline=(*deadline).min(bridge.deadline());
+             bridge.require_original_frame(self.original_video_frame())?;
+         }
+-        if let Some(warm)=self.post_cut_public_video_scope() {
+-            if !warm.is_published(){*deadline=(*deadline).min(warm.deadline().ok_or(StreamControlError::Cancelled)?);}
+-            warm.require_original_frame(self.original_video_frame())?;
+-        }
++        let pending_video = self.queued_video_preparation(deadline)?;
+         if self.frame.kind != StreamKind::Data
+             && self.admitted_at.elapsed() > Duration::from_millis(200)
+         {
+@@ -2423,7 +2501,6 @@
+         if let Some(direct) = &self.direct {
+             tokens.push(direct.cancel.clone());
+             if let Some(bridge)=&direct.bridge {tokens.push(bridge.upgrade().ok_or(StreamControlError::Cancelled)?.cancellation());}
+-            if let Some(warm)=direct.post_cut.as_ref().filter(|warm|!warm.is_published()) {tokens.push(warm.cancellation()?);}
+         }
+         if let Some(subscription) = &self.subscription {
+             subscription.require_target(&target)?;
+@@ -2590,6 +2667,9 @@
+             leases.push(lease);
+             admissions.push(admission);
+             *deadline = (*deadline).min(bound);
++        }
++        if let Some(warm) = pending_video {
++            tokens.push(Self::guarded_warm_cancellation(warm)?);
+         }
+         if tokens.iter().any(CancellationToken::is_cancelled) {
+             return Err(StreamControlError::Cancelled);
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/managed_cut_controls.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/managed_cut_controls.rs
+@@ -107,6 +107,101 @@
+ }
+ 
+ #[tokio::test]
++async fn queued_public_b_crossing_adoption_retries_without_the_retired_preparation_token() {
++    struct Epoch(std::sync::atomic::AtomicBool);
++    impl crate::staged_streams::PacketEpoch for Epoch {
++        fn current(&self) -> bool { self.0.load(Ordering::Acquire) }
++    }
++
++    struct Transfer(std::sync::Weak<PostCutPublicVideoScope>);
++    impl crate::staged_streams::PacketEpoch for Transfer {
++        fn current(&self) -> bool {
++            self.0.upgrade().is_some_and(|scope| scope.is_published() && scope.is_current())
++        }
++        fn queued_public_video_pending(&self, scope: &PostCutPublicVideoScope) -> bool {
++            std::ptr::eq(self.0.as_ptr(), scope)
++        }
++    }
++
++    let mut room = ManagedRoom::with_video(true).await;
++    let work = catch_original(async {
++        let (ready, _, source, owner, _) = managed_cut_ready(&mut room).await;
++        let target = ready.grant.intent.replacement.clone();
++        let backend = room.nodes[&target].backend.clone();
++        backend.mode.store(20, Ordering::Release);
++        assert!(matches!(owner.start().await, Ok(PublicVideoWarmInvocation::Complete)));
++        let port = backend.ports.lock().unwrap()[&b_id()].clone();
++        let mut output = port.take_egress().unwrap();
++        let family = room.nodes[&target].video_exposures[&b_id()].clone();
++        let prepared = cold(&room, &ready).await;
++        assert_eq!(warm_io(&room, &source, &mut output, &family, 63000).await, 1);
++        let (packet, frame) = video_packet(&room.nodes[&source], 66000, None);
++        let frame = frame.unwrap();
++        publish_packet(&room.nodes[&source], packet, Some(frame.clone())).await;
++        let mut queued = outgoing(&mut output).await;
++        let exact = owner.only_scope().unwrap();
++        assert!(queued.authorization_epochs.is_empty());
++        queued.authorization_epochs.push(Arc::new(Transfer(Arc::downgrade(exact))));
++        assert!(matches!(queued.admit_queued_media(), Err(StreamControlError::NotReady)));
++        let mut until = tokio::time::Instant::from_std(queued.original_realtime_deadline().unwrap());
++        let pending = queued.queued_video_preparation(&mut until).unwrap().unwrap();
++        assert!(std::ptr::eq(pending, owner.scopes()[0]));
++        assert!(until <= pending.deadline().unwrap());
++        let previous_token = pending.cancellation().unwrap();
++        assert!(!previous_token.is_cancelled());
++
++        // Pause between the two real observations without holding a reader.
++        let (packet, point) = video_packet(&room.nodes[&source], 69000, None);
++        publish_packet(&room.nodes[&source], packet, point).await;
++        let mut revoked = outgoing(&mut output).await;
++        let exact = owner.scope_with_original_owner_for_test().unwrap();
++        assert!(revoked.authorization_epochs.is_empty());
++        revoked.authorization_epochs.push(Arc::new(Transfer(Arc::downgrade(&exact))));
++        let mut expired = tokio::time::Instant::now();
++        assert!(matches!(revoked.admit_queued_media_with_deadline(&mut expired),
++            Err(StreamControlError::Deadline)));
++        assert!(matches!(revoked.admit_queued_media(), Err(StreamControlError::NotReady)));
++        assert!(matches!(revoked.require_authorization_epochs(), Err(StreamControlError::Authority)));
++        // Even a positive pending hint cannot cover a second, revoked epoch.
++        revoked.authorization_epochs.push(Arc::new(Epoch(std::sync::atomic::AtomicBool::new(false))));
++        assert!(matches!(revoked.admit_queued_media(), Err(StreamControlError::Authority)));
++        revoked.authorization_epochs.remove(0);
++        let actual = room.world.owner(&target).unwrap();
++        let ManagedCutPublished::Replacement {post, ..} = publish(&room, &ready, prepared).await
++            else { panic!("wrong final purpose") };
++        room.orch.finish_managed_cut_publication(post).await.unwrap();
++        room.world.resources.lock().unwrap().insert(target, Resource {
++            owner: actual, proof: None, pending: None, probe_operation: None,
++        });
++        drop(owner);
++        room.world.warm_allowed.store(false, Ordering::Release);
++        assert!(pending.is_published());
++        assert!(queued.require_authorization_epochs().is_ok());
++        assert!(previous_token.is_cancelled());
++        assert!(matches!(QueuedMedia::guarded_warm_cancellation(pending),
++            Err(StreamControlError::NotReady)));
++        let before = until;
++        assert!(queued.queued_video_preparation(&mut until).unwrap().is_none());
++        assert_eq!(before, until);
++        let queued = queued.prepare_delivery(until.into_std()).await.unwrap();
++        assert!(Arc::ptr_eq(queued.original_video_frame().unwrap(), &frame));
++        assert!(queued.original_realtime_deadline().unwrap() <= until.into_std());
++        let calls = AtomicUsize::new(0);
++        queued.deliver_video_with_repair(|_, _| async {
++            family.record_potential(frame.frame_realm());
++            calls.fetch_add(1, Ordering::AcqRel);
++            Ok(())
++        }).await.unwrap();
++        assert!(matches!(revoked.prepare_delivery(until.into_std()).await,
++            Err(StreamControlError::Authority)));
++        assert_eq!(calls.load(Ordering::Acquire), 1);
++    }).await;
++    let clean = room.close_originals().await.into_iter().all(|value| value);
++    if let Err(error) = work { resume_unwind(error) }
++    assert!(clean);
++}
++
++#[tokio::test]
+ async fn managed_public_b_final_panic_preserves_original_post_custody_before_and_after_first_effect() {
+     for phase in [0,1,2] {
+         let mut room=ManagedRoom::with_video(true).await;

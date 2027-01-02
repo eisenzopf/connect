@@ -56,6 +56,10 @@ pub(crate) fn leaf(message: &str) -> &'static str {
             "read-sources-changed"
         }
         "Control writer is busy" => "control-group-returned",
+        "Session roster is changing"
+        | "Session membership is changing"
+        | "Session membership is being published" => "roster-changing",
+        "A completed offer is not listed yet; retry the same read" => "offer-unlisted",
         _ => "unclassified-private-message",
     }
 }

@@ -80,6 +80,10 @@ impl Policy {
         }
         Ok(())
     }
+    fn left_with_signals(&self, id: &ConnectionId) -> bool {
+        self.entry(id)
+            .is_ok_and(|entry| entry.origin.signals_only())
+    }
     fn enrollment_endpoint(&self, id: &ConnectionId) -> ControlResult<Endpoint> {
         if let Some(leg) = self.initial_target(id)? {
             return Ok(Endpoint::Initial(leg));
@@ -179,9 +183,20 @@ impl Policy {
                 }
                 Ok(())
             }
-            (Native(target, phase), None) => target
-                .register_snapshot_route_for(&self.store, None, phase.as_ref(), None)
-                .map_err(packet_authority_error),
+            (Native(target, phase), None) => {
+                target
+                    .register_snapshot_route_for(&self.store, None, phase.as_ref(), None)
+                    .map_err(packet_authority_error)?;
+                if target.moved_with_voice_alone() {
+                    let publishers = core
+                        .try_selected_rtp_publishers(session, target_id)
+                        .map_err(super::established_native::core_rtp_metadata_error)?;
+                    target
+                        .renew_opened_cameras(&self.store, &publishers)
+                        .map_err(packet_authority_error)?;
+                }
+                Ok(())
+            }
             (Native(target, phase), Some(Native(source, source_phase))) => {
                 target
                     .register_snapshot_route_for(
@@ -191,6 +206,26 @@ impl Policy {
                         source_phase.as_ref(),
                     )
                     .map_err(packet_authority_error)?;
+                if target.moved_with_voice_alone() || source.moved_with_voice_alone() {
+                    // The pictures between such a device and another one use
+                    // installed routes. A change of a role ended the old ones.
+                    let source_id =
+                        ConnectionId::from_string(source.origin.runtime_connection_id());
+                    let pictures = core
+                        .try_selected_rtp_pair(session, target_id, &source_id)
+                        .map_err(super::established_native::core_rtp_metadata_error)?
+                        .into_iter()
+                        .filter(|edge| {
+                            edge.source.binding.negotiated.requested.medium == Medium::Video
+                        })
+                        .map(|edge| (source.clone(), None, edge));
+                    if let Some(mut staged) = target
+                        .stage_selected_rtp(&self.store, None, &[], pictures)
+                        .map_err(packet_authority_error)?
+                    {
+                        rvoip_core::staged_streams::StagedRtpAuthority::commit(&mut staged);
+                    }
+                }
                 // Audio of a moved device never has an installed port here,
                 // so Core's own selection says who hears whom.
                 if let Some(project) = projection.filter(|_| owner::after_move(&source, &target)) {
@@ -307,6 +342,16 @@ impl Runtime {
         routes.insert((id.clone(), None));
         let mut incomplete = None;
         for (target, source) in routes {
+            // Core still lists the streams of a person whose credential was
+            // narrowed to signals. No route of theirs can be installed, which
+            // is settled and must not hold back the routes of the others.
+            if self.media.left_with_signals(&target)
+                || source
+                    .as_ref()
+                    .is_some_and(|id| self.media.left_with_signals(id))
+            {
+                continue;
+            }
             if let Err(error) = self.media.enroll_selected(
                 &self.core,
                 session,

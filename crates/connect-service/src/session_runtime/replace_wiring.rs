@@ -45,17 +45,21 @@ impl FreshAuthority for StoreFreshAuthority {
     }
 }
 
-/// Budgets from the installation limits; receipts consumed from the durable
-/// writer's in-memory counters (no read). The journal still lives in
-/// connect-store (boundary entry 6), so its consumed count is the Store's
-/// and is enforced there until the journal moves.
+/// Receipts use the durable writer's resident counters. The installation
+/// ledger accounts for cross-service journal use. It can refuse early,
+/// while the ordered writer always checks and owns the actual hold.
 struct ServiceBudgets {
     durable: Arc<durable::Durable>,
     journal: u64,
     receipts: u64,
+    room: Box<dyn Fn() -> Option<u64> + Send + Sync>,
 }
 
 impl CapacityBudgets for ServiceBudgets {
+    fn journal_room(&self) -> Option<u64> {
+        (self.room)()
+    }
+
     fn budgets(&self, _tenant: &TenantId) -> (Budget, Budget) {
         let counters = self.durable.counters();
         (
@@ -213,6 +217,7 @@ pub(crate) fn start_owner(
     let budgets = Arc::new(ServiceBudgets {
         durable: durable.clone(),
         journal: limits.journal_events,
+        room: store.device_journal_room(),
         receipts: limits.operation_receipts,
     });
     let runtime = tokio::runtime::Handle::current();

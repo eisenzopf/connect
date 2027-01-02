@@ -1,8 +1,34 @@
 //! Ordinary native transport negotiation, activation and readiness.
 use super::*;
 use crate::canonical_webrtc::recovery;
+use rvoip_uctp::v2::native_negotiation::NativeOfferError;
+
+/// The right to reply ends with the offer. A device that never confirms is
+/// given up this much earlier, so that it can still be told why.
+const TO_SAY_WHY: std::time::Duration = std::time::Duration::from_secs(1);
 
 impl Runtime {
+    /// A lock that another step holds is waited for, as in every other step
+    /// of an offer. Anything else ends the offer with its own reason.
+    async fn offered_owner(
+        &self,
+        a: &AuthorizedEnvelope,
+        deadline: Instant,
+        lease: &Attempt,
+        mut owner: impl FnMut() -> rvoip_core::staged_streams::ControlResult<MediaOwner>,
+    ) -> Result<MediaOwner> {
+        recovery::retry(
+            &[&self.stop, &a.invocation_cancellation()],
+            deadline,
+            reason::expired(),
+            || {
+                let owner = owner().map_err(|error| lease.tell(error.into(), reason::of, deadline));
+                std::future::ready((owner, connect_store::NativeRecoveryWait::default()))
+            },
+        )
+        .await
+    }
+
     pub(super) async fn native_start(
         self: &Arc<Self>,
         a: Arc<AuthorizedEnvelope>,
@@ -54,6 +80,7 @@ impl Runtime {
         });
         let lease = &custody.lease;
         let deadline = transport::deadline(lease.expires_at(), Instant::now(), chrono::Utc::now())?;
+        let failed = |error: NativeOfferError| lease.tell(error, reason::of, deadline);
         *stage = "origin";
         let origin = self
             .native_preflight(&a, deadline, || {
@@ -85,7 +112,7 @@ impl Runtime {
         let entry = self
             .media
             .register(origin, a.principal().clone(), &base, &read)
-            .map_err(denied)?;
+            .map_err(|error| failed(error.into()))?;
         // Capture at registration. A delayed failure cannot look up a
         // different incarnation after the public ID has been reused.
         custody.retirement = Some(entry.physical_retirement.clone());
@@ -101,9 +128,11 @@ impl Runtime {
         }
         let sid = SessionId::from_string(entry.origin.session_id().to_owned());
         let id = ConnectionId::from_string(entry.origin.runtime_connection_id().to_owned());
-        let owner = entry
-            .owner(read.target(), a.principal(), false)
-            .map_err(denied)?;
+        let owner = self
+            .offered_owner(&a, deadline, lease, || {
+                entry.owner(read.target(), a.principal(), false)
+            })
+            .await?;
         let view = Preparing {
             authority: PeerNativeAuthority {
                 actor: owner.member.clone(),
@@ -113,6 +142,7 @@ impl Runtime {
             _read: read.clone(),
         };
 
+        let target = TargetPreparation::start(self, &entry, lease, &prepared, &read, &physical)?;
         *stage = "prepare-engine";
         self.core
             .prepare_peer_native_connection(
@@ -126,9 +156,8 @@ impl Runtime {
                 &view,
                 physical.binding.clone(),
             )
-            .map_err(denied)?
-            .retain(a.principal(), &view)
-            .map_err(denied)?;
+            .and_then(|engine| engine.retain(a.principal(), &view))
+            .map_err(|error| lease.tell(error, reason::of_engine, deadline))?;
         let invocation = Arc::new(Invocation {
             policy: self.media.clone(),
             connection: entry.clone(),
@@ -172,14 +201,14 @@ impl Runtime {
                 32,
                 invocation.as_ref(),
             )
-            .map_err(denied)?;
+            .map_err(failed)?;
         *stage = "native-activation";
-        let activation = native.native_media_activation(&id, &a).map_err(denied)?;
+        let activation = native.native_media_activation(&id, &a).map_err(failed)?;
         entry
             .set_activation(Arc::new(crate::canonical_replacement::Activation::Native(
                 activation.clone(),
             )))
-            .map_err(denied)?;
+            .map_err(|error| failed(error.into()))?;
         *stage = "stage-resources";
         let quarantined = controller
             .stage_initial_selected_with_held(
@@ -192,7 +221,7 @@ impl Runtime {
                 invocation.clone(),
             )
             .await
-            .map_err(denied)?;
+            .map_err(|error| failed(error.into()))?;
         drop(invocation);
         drop(view);
         drop(read);
@@ -224,12 +253,24 @@ impl Runtime {
         } else {
             original.into_resource_preparation(participant, streams, deadline)
         };
-        let a = Arc::new(preparation.map_err(denied)?);
+        let a = Arc::new(preparation.map_err(|error| failed(error.into()))?);
         *stage = "prepare-resources";
-        let prepared = native
-            .prepare_quarantined_native_offer(&id, a.clone(), quarantined, None)
-            .await
-            .map_err(denied)?;
+        let exchange = native.prepare_quarantined_native_offer(&id, a.clone(), quarantined, None);
+        #[cfg(feature = "test-support")]
+        let exchange = offer_fault::after_answer(self, lease.operation_id(), &a, exchange);
+        tokio::pin!(exchange);
+        let prepared = tokio::select! {
+            biased;
+            prepared = &mut exchange => prepared,
+            _ = tokio::time::sleep_until(deadline - TO_SAY_WHY) => {
+                // End and join the original exchange; never detach it. What it
+                // still brings was made under a right that has just ended.
+                invocation_stop.cancel();
+                let _ = exchange.await;
+                Err(NativeOfferError::Deadline)
+            }
+        }
+        .map_err(failed)?;
         if let Some(provisional) = provisional {
             provisional.activate()?;
         }
@@ -252,11 +293,11 @@ impl Runtime {
             || physical.lifetime.is_cancelled()
             || a.invocation_cancellation().is_cancelled()
         {
-            return Err(Error::forbidden());
+            return Err(lease.tell("stopped before activation", |_| reason::closed(), deadline));
         }
         let current_plan =
             crate::canonical_media::offer_plan(current.target(), &base, a.principal())
-                .map_err(denied)?
+                .map_err(|error| failed(error.into()))?
                 .1;
         if current_plan.selected() != entry.plan.selected()
             || current_plan.rejected() != entry.plan.rejected()
@@ -298,12 +339,25 @@ impl Runtime {
             lease.operation_id(),
         );
         *stage = "activate-resources";
+        if target.is_some() != handoff_preparation {
+            return Err(Error::forbidden());
+        }
         let outcome = if isolated {
             prepared.activate_muted(invocation.clone()).await
         } else {
             prepared.activate(invocation.clone()).await
         }
-        .map_err(denied)?;
+        .map_err(failed)?;
+        if let Some(target) = target {
+            target.finish(
+                self,
+                lease,
+                &current,
+                &physical,
+                &outcome.bindings,
+                &controller,
+            )?;
+        }
         if let Some(offer) = &custody.transport {
             *stage = "session-answer";
             offer.answered(self, &outcome.bindings)?;
@@ -360,7 +414,7 @@ impl Runtime {
                 Err(rvoip_core::orchestrator::participant_control::ParticipantControlError::Transition(rvoip_core::participant_transitions::ParticipantTransitionError::Conflict))=>continue,
                 Err(error)=>{
                     tracing::debug!(?error,isolated,"Native participant admission refused");
-                    return Err(denied(error));
+                    return Err(lease.tell(error, reason::of_admission, deadline));
                 },
             }
         }
@@ -373,10 +427,11 @@ impl Runtime {
             return Err(Error::forbidden());
         }
         *stage = "observed-owner";
-        let owner = entry
-            .owner(current.target(), a.principal(), false)
-            .map_err(denied)?;
-        let owner = activation.current(owner).map_err(denied)?;
+        let owner = self
+            .offered_owner(&a, deadline, lease, || {
+                activation.current(entry.owner(current.target(), a.principal(), false)?)
+            })
+            .await?;
         let evidence = Ready {
             native: activation,
             controller: controller.clone(),

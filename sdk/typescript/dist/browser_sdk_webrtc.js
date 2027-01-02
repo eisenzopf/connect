@@ -3,6 +3,7 @@ import { boundedCanvasVideoCapture, boundedElementVideoCapture, captureVideoCanv
 import { observeWebRtcDecodedReadiness, } from "./browser_webrtc_readiness.js";
 import { replacementRoot, } from "./browser_replacement.js";
 import { BrowserDeadline } from "./browser_deadline.js";
+import { ownsVideoTrack } from "./browser_video_paint.js";
 import { BrowserTasks } from "./browser_tasks.js";
 import { WebRtcReceiveRoles } from "./browser_webrtc_receive_roles.js";
 import { BrowserWebRtcPublicVideoLifecycle } from "./browser_webrtc_public_video_lifecycle.js";
@@ -1069,8 +1070,10 @@ export class BrowserRtcConnection {
                 const track = this.remote.get(id);
                 if (!track || track.readyState !== "live")
                     throw unsupported();
-                canvas.width = 640;
-                canvas.height = 360;
+                if (!reservedVideo || canvas.width !== 640 || canvas.height !== 360) {
+                    canvas.width = 640;
+                    canvas.height = 360;
+                }
                 const out = canvas.getContext("2d");
                 if (!out)
                     throw unsupported();
@@ -1124,10 +1127,16 @@ export class BrowserRtcConnection {
                 if (requirePresentationFloor &&
                     (!Number.isFinite(presentationBoundary) || presentationBoundary < 0))
                     throw new ConnectError("media", "Original video presentation boundary unavailable");
-                if (videoSelection)
-                    input.onReplacementVideo?.(videoSelection);
                 let presented = adopted?.presentedFloor;
                 let firstPainted = false;
+                const originalStream = output.publicLoan ? element.srcObject : undefined;
+                const checkSelection = () => {
+                    budget.remaining();
+                    if (!originalStream || !ownsVideoTrack(element, originalStream, track) ||
+                        canvas.width !== 640 || canvas.height !== 360 || out.isContextLost?.() ||
+                        !(element.readyState >= 2 && element.videoWidth > 0 && element.videoHeight > 0))
+                        throw new ConnectError("media", "Public video paint unavailable");
+                };
                 const paint = (_now, metadata) => {
                     if (stopped)
                         return;
@@ -1169,16 +1178,32 @@ export class BrowserRtcConnection {
                     // painting. A slow canvas consumer must not delay registration.
                     output.callback = element.requestVideoFrameCallback(paint);
                     if (!paused && element.readyState >= 2) {
-                        if (output.publicLoan && !output.publicLoan.eligible(metadata))
-                            return;
                         try {
+                            if (output.publicLoan && !output.publicLoan.eligible(metadata))
+                                return;
+                            if (!firstPainted && videoSelection)
+                                checkSelection();
                             out.drawImage(element, 0, 0, 640, 360);
+                            if (stopped)
+                                return;
+                            if (!firstPainted && videoSelection) {
+                                // No selection or presented receipt for a failed,
+                                // revoked or late draw. The same loan owns both.
+                                checkSelection();
+                                if (!output.publicLoan?.eligible(metadata))
+                                    throw closed();
+                                firstPainted = true;
+                                input.onReplacementVideo?.(videoSelection);
+                                if (stopped)
+                                    return;
+                                checkSelection();
+                            }
+                            output.publicLoan?.presented(metadata.presentedFrames, metadata.rtpTimestamp);
                         }
-                        catch {
-                            close(new ConnectError("media", "Video rendering failed"));
+                        catch (error) {
+                            close(error instanceof ConnectError ? error : new ConnectError("media", "Video rendering failed"));
                             return;
                         }
-                        output.publicLoan?.presented(metadata.presentedFrames, metadata.rtpTimestamp);
                         count++;
                         firstPainted = true;
                         if (replacement)

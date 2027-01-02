@@ -593,7 +593,7 @@ impl LiveDecoder {
         .await
         .expect("original live VP8 output exceeded original frame age");
         let word = |at| u32::from_le_bytes(response[at..at + 4].try_into().unwrap());
-        assert_eq!(&response[..4], b"V8D1");
+        assert_eq!(&response[..4], b"V8P1");
         assert_eq!(
             (word(4), word(8), word(12)),
             (self.ordinal, 1, u32::from(frame.keyframe))
@@ -2700,7 +2700,7 @@ async fn representative_with_algorithm(
                 }).await.expect("original target observation still fresh immediately before Ready");
                 let observed=target_progress[first+sid].lock().unwrap().clone();
                 let ready=targets[first+sid].preparation.as_ref().unwrap().with_decoded(observed.audio_samples,
-                    Some(NativeDecodedVideoReadiness{decoded_frames:observed.frames,decoded_keyframes:observed.keys})).unwrap();
+                    Some(NativeDecodedVideoReadiness{decoded_frames:observed.frames,painted_frames:observed.frames,decoded_keyframes:observed.keys})).unwrap();
                 submit(&mut targets[first+sid].client,&ready,&mut controllers[sid],&commands[sid],&roots[sid],move_cutoff).await;
             }
             let mut committed_revisions=[0u64;2];

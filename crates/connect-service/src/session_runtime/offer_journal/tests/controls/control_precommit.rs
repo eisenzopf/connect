@@ -57,6 +57,7 @@ async fn dispatched(
             authority: Some(OperationAuthority::Offer(actor.clone())),
         },
         parent: None,
+        current_end: false,
         subjects: vec!["idn".into()],
         audience: None,
         ready: None,
@@ -346,4 +347,54 @@ async fn mismatched_or_incomplete_codec_results_cannot_select_an_answer_at_the_r
     assert_eq!(row.state, durable::OperationState::Succeeded);
     assert_eq!(row.outcome.unwrap(), serde_json::to_vec(&actual).unwrap());
     assert_eq!(journal.0.load(Ordering::Relaxed), units + 1);
+}
+
+/// A gate change that the engine turned down ends as failed, and only on the
+/// word about exactly that change. Without one it stays undecided.
+#[tokio::test]
+async fn an_issued_gate_change_fails_only_on_the_engines_own_word() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(
+        durable::Durable::open(
+            &dir.path().join("gates.sqlite"),
+            durable_open::test_config(1),
+        )
+        .unwrap(),
+    );
+    db.write(|tx| {
+        let tenant = tx.provision_tenant("tnt")?;
+        tx.provision_principal(tenant, "idn")
+    })
+    .await
+    .unwrap();
+    let journal = Arc::new(Journal::default());
+    for (operation, conflict, code) in [
+        ("overtaken", true, durable::FailureCode::Conflict),
+        ("refused", false, durable::FailureCode::Refused),
+    ] {
+        let (open, _a) = dispatched(&db, &journal, operation, None).await;
+        assert!(open.gates_refused(journal.clone(), conflict).is_err());
+        bind_turn(&open, ControlIntent::Mute);
+        for generic in [
+            finish::Answer::Failed(durable::FailureCode::Conflict),
+            finish::Answer::Failed(durable::FailureCode::Refused),
+            finish::Answer::Cancelled,
+        ] {
+            assert!(matches!(
+                open.finish(&db, journal.clone(), generic).await,
+                Err(durable::Error::Forbidden(_))
+            ));
+        }
+        let mut told = open.gates_refused(journal.clone(), conflict).unwrap();
+        let row = told.wait().await.unwrap().value;
+        assert_eq!(
+            row.status().unwrap(),
+            durable::Status::Failed(code),
+            "{operation}"
+        );
+        assert!(open.gates_refused(journal.clone(), conflict).is_err());
+    }
+    let (quality, _a) = dispatched(&db, &journal, "quality", None).await;
+    bind_turn(&quality, ControlIntent::Quality);
+    assert!(quality.gates_refused(journal.clone(), true).is_err());
 }

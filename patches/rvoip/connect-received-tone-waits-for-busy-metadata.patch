@@ -1,0 +1,538 @@
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing/received.rs b/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing/received.rs
+index 0b5591b..58fbc33 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing/received.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing/received.rs
+@@ -57,11 +57,7 @@ struct Stamp {
+     revision: u64,
+ }
+ impl Stamp {
+-    fn current(&self) -> bool {
+-        self.try_current().is_ok()
+-    }
+-    // Once accepted, temporary metadata contention is not retirement. Input
+-    // admission still uses strict current() before sealing its original audience.
++    // Temporary metadata contention is not retirement.
+     fn try_current(&self) -> std::result::Result<(), DtmfWriteError> {
+         let core = self.core.upgrade().ok_or(DtmfWriteError::Refused)?;
+         let _registry = core
+@@ -205,16 +201,104 @@ struct ManagedSource {
+ }
+ struct Registered {
+     stamp: Stamp,
+-    sender: mpsc::Sender<ReceivedDtmfObservation>,
++    sender: mpsc::Sender<Queued>,
+     cancel: CancellationToken,
+     created: StdInstant,
+     drops: AtomicU64,
++    registry_drops: Arc<AtomicU64>,
+     managed: Option<ManagedSource>,
+ }
++impl Registered {
++    fn dropped(&self) {
++        self.registry_drops.fetch_add(1, Ordering::Relaxed);
++        self.drops.fetch_add(1, Ordering::Relaxed);
++    }
++    /// Bind one input to the registration, physical source and audience it
++    /// was received under. `NotReady` is a refusal by metadata that is busy
++    /// now; every other refusal is final.
++    fn seal(
++        self: &Arc<Self>,
++        input: &DtmfReceivedInput,
++    ) -> std::result::Result<ReceivedDtmfObservation, DtmfWriteError> {
++        if self.cancel.is_cancelled() || input.instant < self.created {
++            return Err(DtmfWriteError::Refused);
++        }
++        self.stamp.try_current()?;
++        if !input.fence.current() {
++            match input.fence.poll(&mut || Poll::Ready(Ok(()))) {
++                Poll::Ready(result) => result?,
++                Poll::Pending => return Err(DtmfWriteError::Refused),
++            }
++        }
++        let disclosure = self
++            .managed
++            .as_ref()
++            .map(|managed| {
++                let (core, controller) = self
++                    .stamp
++                    .core
++                    .upgrade()
++                    .zip(managed.controller.upgrade())
++                    .ok_or(DtmfWriteError::Refused)?;
++                managed_disclosure(
++                    &core,
++                    &self.stamp.endpoint,
++                    &controller,
++                    &managed.principal,
++                    input.instant,
++                )
++            })
++            .transpose()?;
++        Ok(ReceivedDtmfObservation {
++            source: self.stamp.endpoint.clone(),
++            input: input.clone(),
++            registration: Arc::downgrade(self),
++            disclosure,
++        })
++    }
++}
++/// The audience at `received`. Any audience or membership change since then
++/// moved the boundary past it, so a later call refuses instead of disclosing
++/// to somebody who was not there.
++fn managed_disclosure(
++    core: &Orchestrator,
++    endpoint: &DtmfEndpoint,
++    controller: &Arc<crate::staged_streams::StreamController>,
++    principal: &crate::AuthenticatedPrincipal,
++    received: StdInstant,
++) -> std::result::Result<
++    crate::orchestrator::participant_control::ReceivedDtmfDisclosure,
++    DtmfWriteError,
++> {
++    use crate::orchestrator::participant_control::ParticipantControlError::Media;
++    use crate::staged_streams::StreamControlError::{MetadataBusy, NotReady};
++    core.capture_received_dtmf_disclosure(
++        &endpoint.session,
++        &endpoint.connection,
++        controller,
++        principal,
++        received,
++    )
++    .map_err(|error| match error {
++        Media(NotReady | MetadataBusy) => DtmfWriteError::NotReady,
++        _ => DtmfWriteError::Refused,
++    })
++}
++/// How long after its reception a tone may still be waiting for busy metadata.
++const OWED_TONE: std::time::Duration = std::time::Duration::from_secs(2);
++enum Queued {
++    Sealed(ReceivedDtmfObservation),
++    /// Received while a named lock was held. Only a managed source has this:
++    /// its audience boundary proves that a later seal still discloses to the
++    /// original audience. The tone keeps its place among the others.
++    Owed(DtmfReceivedInput),
++}
+ /// One source subscription owns its registration, not permission or a task.
+ pub struct DtmfSourceSubscription {
+     registered: Arc<Registered>,
+-    receiver: mpsc::Receiver<ReceivedDtmfObservation>,
++    receiver: mpsc::Receiver<Queued>,
++    /// The tone whose turn it is. It outlives a cancelled `recv`.
++    owed: Option<DtmfReceivedInput>,
+ }
+ impl Drop for DtmfSourceSubscription {
+     fn drop(&mut self) {
+@@ -222,8 +306,42 @@ impl Drop for DtmfSourceSubscription {
+     }
+ }
+ impl DtmfSourceSubscription {
++    /// The next received tone, in the order of reception. Cancel safe. A tone
++    /// received while its metadata was busy waits here for the exact release,
++    /// within `OWED_TONE` of its reception.
+     pub async fn recv(&mut self) -> Option<ReceivedDtmfObservation> {
+-        tokio::select! {biased;_=self.registered.cancel.cancelled()=>None,event=self.receiver.recv()=>event}
++        use crate::staged_streams::metadata_release::recording;
++        loop {
++            if self.owed.is_none() {
++                let next = tokio::select! { biased;
++                    _ = self.registered.cancel.cancelled() => return None,
++                    next = self.receiver.recv() => next?,
++                };
++                match next {
++                    Queued::Sealed(observation) => return Some(observation),
++                    Queued::Owed(input) => self.owed = Some(input),
++                }
++            }
++            let input = self.owed.as_ref()?;
++            let until = tokio::time::Instant::from_std(input.instant + OWED_TONE);
++            let (sealed, refused) = recording(|| self.registered.seal(input));
++            match sealed {
++                Ok(observation) => {
++                    self.owed = None;
++                    return Some(observation);
++                }
++                Err(DtmfWriteError::NotReady) if !refused.is_empty() => {
++                    tokio::select! { biased;
++                        _ = self.registered.cancel.cancelled() => return None,
++                        _ = tokio::time::sleep_until(until) => {}
++                        _ = refused.released() => continue,
++                    }
++                }
++                Err(_) => {}
++            }
++            self.owed = None;
++            self.registered.dropped();
++        }
+     }
+     pub fn dropped(&self) -> u64 {
+         self.registered.drops.load(Ordering::Acquire)
+@@ -342,14 +460,14 @@ impl ReceivedDtmfObservation {
+ pub struct DtmfSourceRegistry {
+     transport: Transport,
+     entries: Mutex<HashMap<ConnectionId, Weak<Registered>>>,
+-    drops: AtomicU64,
++    drops: Arc<AtomicU64>,
+ }
+ impl DtmfSourceRegistry {
+     pub fn new(transport: Transport) -> Self {
+         Self {
+             transport,
+             entries: Mutex::new(HashMap::new()),
+-            drops: AtomicU64::new(0),
++            drops: Default::default(),
+         }
+     }
+     pub fn subscribe(
+@@ -361,8 +479,10 @@ impl DtmfSourceRegistry {
+         self.subscribe_inner(core, adapter, connection, None)
+     }
+     /// Register exact managed SIP source metadata; accepted observations seal
+-    /// original privacy before queueing. Busy/stale input is counted as dropped,
+-    /// never recaptured under a later audience. No host permission is retained.
++    /// original privacy. Input that meets busy metadata keeps its place in the
++    /// queue until that exact lock is released; it is never sealed under a
++    /// later audience. Stale input is counted as dropped. No host permission is
++    /// retained.
+     pub fn subscribe_managed(
+         &self,
+         core: &Arc<Orchestrator>,
+@@ -407,19 +527,13 @@ impl DtmfSourceRegistry {
+         }
+         if let Some(source) = &managed {
+             let controller = source.controller.upgrade().ok_or(DtmfWriteError::Refused)?;
+-            core.capture_received_dtmf_disclosure(
+-                &endpoint.session,
+-                &connection,
++            managed_disclosure(
++                core,
++                &endpoint,
+                 &controller,
+                 &source.principal,
+                 StdInstant::now(),
+-            )
+-            .map_err(|error| match error {
+-                crate::orchestrator::participant_control::ParticipantControlError::Media(
+-                    crate::staged_streams::StreamControlError::NotReady,
+-                ) => DtmfWriteError::NotReady,
+-                _ => DtmfWriteError::Refused,
+-            })?;
++            )?;
+         }
+         let epoch = core.sessions_by_connection.token(&connection)?;
+         let revision = epoch.load(Ordering::Acquire);
+@@ -440,6 +554,7 @@ impl DtmfSourceRegistry {
+             cancel: CancellationToken::new(),
+             created: StdInstant::now(),
+             drops: AtomicU64::new(0),
++            registry_drops: self.drops.clone(),
+             managed,
+         });
+         let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+@@ -456,6 +571,7 @@ impl DtmfSourceRegistry {
+         Ok(DtmfSourceSubscription {
+             registered,
+             receiver,
++            owed: None,
+         })
+     }
+     pub fn publish(&self, connection: &ConnectionId, input: DtmfReceivedInput) -> bool {
+@@ -475,54 +591,29 @@ impl DtmfSourceRegistry {
+             DtmfSourceKind::WebRtcRfc4733 => self.transport == Transport::WebRtc,
+             _ => false,
+         };
+-        if !matches
+-            || registered.cancel.is_cancelled()
+-            || input.instant < registered.created
+-            || !registered.stamp.current()
+-            || !input.fence.current()
+-        {
+-            self.drops.fetch_add(1, Ordering::Relaxed);
+-            registered.drops.fetch_add(1, Ordering::Relaxed);
++        if !matches {
++            registered.dropped();
+             return false;
+         }
+-        let disclosure = if let Some(managed) = &registered.managed {
+-            let captured = registered
+-                .stamp
+-                .core
+-                .upgrade()
+-                .zip(managed.controller.upgrade())
+-                .and_then(|(core, controller)| {
+-                    core.capture_received_dtmf_disclosure(
+-                        &registered.stamp.endpoint.session,
+-                        connection,
+-                        &controller,
+-                        &managed.principal,
+-                        input.instant,
+-                    )
+-                    .ok()
+-                });
+-            let Some(disclosure) = captured else {
+-                self.drops.fetch_add(1, Ordering::Relaxed);
+-                registered.drops.fetch_add(1, Ordering::Relaxed);
++        let (sealed, refused) =
++            crate::staged_streams::metadata_release::recording(|| registered.seal(&input));
++        let queued = match sealed {
++            Ok(observation) => Queued::Sealed(observation),
++            Err(DtmfWriteError::NotReady)
++                if registered.managed.is_some() && !refused.is_empty() =>
++            {
++                Queued::Owed(input)
++            }
++            Err(_) => {
++                registered.dropped();
+                 return false;
+-            };
+-            Some(disclosure)
+-        } else {
+-            None
+-        };
+-        let observation = ReceivedDtmfObservation {
+-            source: registered.stamp.endpoint.clone(),
+-            input,
+-            registration: Arc::downgrade(&registered),
+-            disclosure,
++            }
+         };
+-        if registered.sender.try_send(observation).is_err() {
+-            self.drops.fetch_add(1, Ordering::Relaxed);
+-            registered.drops.fetch_add(1, Ordering::Relaxed);
+-            false
+-        } else {
+-            true
++        let sent = registered.sender.try_send(queued).is_ok();
++        if !sent {
++            registered.dropped();
+         }
++        sent
+     }
+     pub fn dropped(&self) -> u64 {
+         self.drops.load(Ordering::Acquire)
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/received_tone.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/received_tone.rs
+new file mode 100644
+index 0000000..dfb7c58
+--- /dev/null
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/received_tone.rs
+@@ -0,0 +1,175 @@
++//! A phone's key tone meets call metadata that is busy for a moment. The
++//! phone already has its answer, so the tone waits for that exact release.
++//! It never waits its way into an audience it was not received under.
++#![allow(clippy::await_holding_lock)]
++use super::*;
++use crate::dtmf::*;
++use std::task::Poll;
++
++struct Line(Arc<tokio::sync::Mutex<()>>);
++impl DtmfSourceFence for Line {
++    fn current(&self) -> bool {
++        matches!(self.poll(&mut || Poll::Ready(Ok(()))), Poll::Ready(Ok(())))
++    }
++    fn poll(&self, io: &mut dyn FnMut() -> DtmfIoPoll) -> DtmfIoPoll {
++        let Ok(_line) = self.0.try_lock() else {
++            metadata_release::refused_turn(&self.0);
++            return Poll::Ready(Err(DtmfWriteError::NotReady));
++        };
++        io()
++    }
++}
++struct Phone {
++    room: ManagedRoom,
++    id: ConnectionId,
++    line: Arc<tokio::sync::Mutex<()>>,
++    registry: DtmfSourceRegistry,
++    tones: DtmfSourceSubscription,
++}
++impl Phone {
++    async fn new() -> Self {
++        let mut room = ManagedRoom::new().await;
++        let caller = domain(&room.conversation, &room.session, "phone", "alice");
++        let id = room.initial(caller.clone()).await;
++        let agent = domain(&room.conversation, &room.session, "agent", "bob");
++        room.initial(agent).await;
++        let registry = DtmfSourceRegistry::new(Transport::Sip);
++        let tones = registry
++            .subscribe_managed(
++                &room.orch,
++                room.route.clone(),
++                id.clone(),
++                &room.nodes[&id].controller,
++                caller.principal.clone(),
++            )
++            .unwrap();
++        Self {
++            room,
++            id,
++            line: Default::default(),
++            registry,
++            tones,
++        }
++    }
++    fn press(&self, digit: &str) -> bool {
++        let tone = DtmfReceivedInput::info(
++            format!("press-{digit}"),
++            digit.into(),
++            200,
++            std::time::SystemTime::now(),
++            std::time::Instant::now(),
++            Arc::new(Line(self.line.clone())),
++        )
++        .unwrap();
++        self.registry.publish(&self.id, tone)
++    }
++    async fn waits(&mut self) -> bool {
++        tokio::time::timeout(Duration::from_millis(30), self.tones.recv())
++            .await
++            .is_err()
++    }
++    async fn next(&mut self) -> String {
++        let tone = tokio::time::timeout(Duration::from_secs(5), self.tones.recv())
++            .await
++            .expect("the tone was lost")
++            .unwrap();
++        assert!(tone.disclosure().is_some());
++        tone.input().digits().into()
++    }
++}
++
++#[tokio::test]
++async fn a_tone_received_while_call_metadata_is_busy_waits_for_the_release_and_keeps_its_place() {
++    let mut phone = Phone::new().await;
++    let controller = phone.room.nodes[&phone.id].controller.clone();
++    let session = phone.room.orch.session(&phone.room.session).unwrap();
++    for busy in ["controller", "session", "line"] {
++        let held: Box<dyn std::any::Any> = match busy {
++            "controller" => {
++                let held = controller.state.lock().unwrap();
++                assert!(phone.press("1"), "{busy}: refused while busy");
++                assert!(phone.waits().await, "{busy}: sealed while busy");
++                drop(held);
++                Box::new(())
++            }
++            "session" => {
++                let held = session.write().unwrap();
++                assert!(phone.press("1"), "{busy}: refused while busy");
++                // The wait itself is cancelled here. The tone is not.
++                assert!(phone.waits().await, "{busy}: sealed while busy");
++                drop(held);
++                Box::new(())
++            }
++            _ => {
++                let held = phone.line.clone().try_lock_owned().unwrap();
++                assert!(phone.press("1"), "{busy}: refused while busy");
++                assert!(phone.waits().await, "{busy}: sealed while busy");
++                Box::new(held)
++            }
++        };
++        // A tone behind the waiting one does not overtake it.
++        assert!(phone.press("2"));
++        drop(held);
++        assert_eq!(phone.next().await, "1", "{busy}");
++        assert_eq!(phone.next().await, "2", "{busy}");
++    }
++    assert_eq!((phone.tones.dropped(), phone.registry.dropped()), (0, 0));
++    assert!(phone.waits().await, "a tone was delivered twice");
++    phone.room.close_originals().await;
++}
++
++#[tokio::test]
++async fn a_waiting_tone_is_dropped_when_somebody_joined_before_the_release() {
++    let mut phone = Phone::new().await;
++    let line = phone.line.clone().try_lock_owned().unwrap();
++    assert!(phone.press("1"));
++    assert!(phone.waits().await);
++    let late = domain(
++        &phone.room.conversation,
++        &phone.room.session,
++        "late",
++        "carol",
++    );
++    phone.room.initial(late).await;
++    drop(line);
++    assert!(phone.waits().await, "a later member could learn this tone");
++    assert_eq!((phone.tones.dropped(), phone.registry.dropped()), (1, 1));
++    assert!(phone.press("2"));
++    assert_eq!(phone.next().await, "2");
++    phone.room.close_originals().await;
++}
++
++#[tokio::test]
++async fn a_waiting_tone_ends_at_its_bound_or_with_its_subscription() {
++    let mut phone = Phone::new().await;
++    let line = phone.line.clone().try_lock_owned().unwrap();
++    assert!(phone.press("1"));
++    let started = std::time::Instant::now();
++    assert!(
++        tokio::time::timeout(Duration::from_millis(2500), phone.tones.recv())
++            .await
++            .is_err()
++    );
++    assert_eq!(phone.tones.dropped(), 1, "{:?}", started.elapsed());
++    assert!(phone.press("2"));
++    assert!(phone.waits().await);
++    let successor = phone
++        .registry
++        .subscribe_managed(
++            &phone.room.orch,
++            phone.room.route.clone(),
++            phone.id.clone(),
++            &phone.room.nodes[&phone.id].controller,
++            phone.room.nodes[&phone.id]
++                .controller
++                .credential_snapshot()
++                .principal
++                .as_ref()
++                .clone(),
++        )
++        .unwrap();
++    drop(line);
++    assert!(phone.tones.recv().await.is_none());
++    assert_eq!(successor.dropped(), 0);
++    phone.room.close_originals().await;
++}
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum.rs
+index df272b1..aa15bb7 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum.rs
+@@ -1809,3 +1809,6 @@ mod replacement_duplex_barrier_controls;
+ 
+ #[path="managed_adoption_quantum/managed_model_cut_controls.rs"]
+ mod managed_model_cut_controls;
++
++#[path = "managed_adoption_quantum/received_tone.rs"]
++mod received_tone;
+diff --git a/crates/sip/rvoip-sip/src/adapter.rs b/crates/sip/rvoip-sip/src/adapter.rs
+index f36dd66..4bf97b2 100644
+--- a/crates/sip/rvoip-sip/src/adapter.rs
++++ b/crates/sip/rvoip-sip/src/adapter.rs
+@@ -1421,7 +1421,8 @@ pub struct SipAdapter {
+     /// translator task to map outgoing api::Event → AdapterEvent.
+     by_session: Arc<DashMap<SessionId, SipSessionBinding>>,
+     /// Serializes paired forward/reverse mapping changes and exact removal.
+-    mapping_lock: StdMutex<()>,
++    /// Work that finds it held can wait for exactly its release.
++    mapping_lock: rvoip_core::staged_streams::metadata_release::ReleaseMutex<()>,
+     /// Route-lifetime transfer history. Every access is serialized by
+     /// `mapping_lock` so reservation and exact epoch validation are atomic.
+     transfer_attempts: DashMap<ConnectionId, SipTransferAttemptState>,
+@@ -1618,7 +1619,7 @@ impl SipAdapter {
+             audio_queue_capacity,
+             by_connection: Arc::new(DashMap::new()),
+             by_session: Arc::new(DashMap::new()),
+-            mapping_lock: StdMutex::new(()),
++            mapping_lock: rvoip_core::staged_streams::metadata_release::ReleaseMutex::new(()),
+             transfer_attempts: DashMap::new(),
+             active_connection_budget: AtomicUsize::new(DEFAULT_SIP_ACTIVE_CONNECTION_BUDGET),
+             outbound_routes: DashMap::new(),
+diff --git a/crates/sip/rvoip-sip/src/adapter_dtmf_source.rs b/crates/sip/rvoip-sip/src/adapter_dtmf_source.rs
+index b15d56c..008af2c 100644
+--- a/crates/sip/rvoip-sip/src/adapter_dtmf_source.rs
++++ b/crates/sip/rvoip-sip/src/adapter_dtmf_source.rs
+@@ -33,6 +33,7 @@ impl DtmfSourceFence for Fence {
+             return refuse();
+         };
+         let Ok(_lane) = lane.try_lock() else {
++            rvoip_core::staged_streams::metadata_release::refused_turn(&lane);
+             return Poll::Ready(Err(DtmfWriteError::NotReady));
+         };
+         let Ok(operation) = store.authority().try_operation_exact(

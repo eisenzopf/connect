@@ -875,7 +875,11 @@ fn physical_facts(
         if !origin.credential_matches() {
             return Err(Error::forbidden());
         }
-        return active.facts();
+        return if require_media {
+            active.facts()
+        } else {
+            active.presence_facts()
+        };
     }
     super::credential_refresh::require_epoch(store, c, origin)?;
     let attempt_expiry = origin.attempt.current(c, store)?;

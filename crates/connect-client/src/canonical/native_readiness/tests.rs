@@ -174,6 +174,7 @@ fn exact_frozen_ready_replays_after_uncertain_capture_but_changed_observation_re
     shared.confirmed().unwrap();
     let prepared = shared.preparation().unwrap();
     let video = NativeDecodedVideoReadiness {
+        painted_frames: 1,
         decoded_frames: 1,
         decoded_keyframes: 1,
     };
@@ -181,6 +182,13 @@ fn exact_frozen_ready_replays_after_uncertain_capture_but_changed_observation_re
     shared.admit(&ready).unwrap();
     // A lost post-capture reply does not change this original client intent.
     shared.admit(&ready.clone()).unwrap();
+    assert_eq!(
+        ready.payload["replacement_preparation"]["readiness"]["video"]["painted_frames"],
+        1
+    );
+    let mut unpainted = ready.clone();
+    unpainted.payload["replacement_preparation"]["readiness"]["video"]["painted_frames"] = json!(0);
+    assert!(shared.admit(&unpainted).is_err());
     assert!(shared
         .admit(&prepared.with_decoded(3840, Some(video)).unwrap())
         .is_err());
@@ -206,15 +214,28 @@ fn missing_real_decode_or_current_physical_end_cannot_sign_ready() {
     shared.confirmed().unwrap();
     let prepared = shared.preparation().unwrap();
     let v = NativeDecodedVideoReadiness {
+        painted_frames: 1,
         decoded_frames: 1,
         decoded_keyframes: 1,
     };
+    for painted_frames in [0, 2, u64::MAX] {
+        assert!(prepared
+            .with_decoded(
+                2880,
+                Some(NativeDecodedVideoReadiness {
+                    painted_frames,
+                    ..v
+                })
+            )
+            .is_err());
+    }
     assert!(prepared.with_decoded(0, Some(v)).is_err());
     assert!(prepared.with_decoded(2880, None).is_err());
     assert!(prepared
         .with_decoded(
             2880,
             Some(NativeDecodedVideoReadiness {
+                painted_frames: 1,
                 decoded_frames: 1,
                 decoded_keyframes: 0
             })
@@ -240,6 +261,7 @@ fn another_original_media_request_cannot_reuse_opaque_readiness() {
         .with_decoded(
             2880,
             Some(NativeDecodedVideoReadiness {
+                painted_frames: 1,
                 decoded_frames: 1,
                 decoded_keyframes: 1,
             }),
@@ -354,6 +376,7 @@ fn ready_reply_rejects_crossed_or_delayed_receipts_and_allows_exact_replay() {
         .with_decoded(
             960,
             Some(NativeDecodedVideoReadiness {
+                painted_frames: 1,
                 decoded_frames: 3,
                 decoded_keyframes: 1,
             }),
@@ -400,6 +423,7 @@ fn ready_reply_allows_same_revision_forward_readiness_and_rejects_rewriting_stat
         .with_decoded(
             960,
             Some(NativeDecodedVideoReadiness {
+                painted_frames: 1,
                 decoded_frames: 3,
                 decoded_keyframes: 1,
             }),

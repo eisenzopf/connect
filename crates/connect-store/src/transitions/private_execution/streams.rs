@@ -90,10 +90,16 @@ impl<'a> Observation<'a> {
             if binding.get("source_kind").is_some()
                 && !matches!(
                     binding["source_kind"].as_str(),
-                    Some("initial-sip" | "private-initial-sip" | "established-sip")
+                    Some(
+                        "initial-sip" | "private-initial-sip" | "established-sip" | "installed-sip"
+                    )
                 )
             {
                 return Err(Error::storage());
+            }
+            // The live Session owns the line and its stream. No row follows it.
+            if binding["source_kind"] == "installed-sip" {
+                continue;
             }
             if let Some(change) = media::capture(
                 c,

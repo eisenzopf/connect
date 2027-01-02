@@ -50,10 +50,18 @@ response is resolved from the durable state; a completed intent never runs the
 transform again. Redaction/deletion cannot be undone by replaying an old capture
 snapshot because that snapshot was released when storage committed.
 
-The canonical server owns a supervised `session-records` worker. It runs one
-bounded batch per second, discovers pending work after restart, and stops before
-installation retirement. One failed intent does not prevent the other items in
-its batch from progressing. Unconfirmed storage is visible as degraded local
+The trusted local finalizer and retention worker return aggregate
+`RecordIntentBatch` counts. `refusal_codes` counts each failed item once using
+a fixed vocabulary. Unrecognized codes count as `other`. The batch carries no
+item order, identifiers, error messages or record data. `only_authority_busy()`
+identifies a nonempty set of refusals caused entirely by contention. A caller
+can capture a Store release scope before attempting the batch and wait for a
+release before retrying. Discovery errors remain errors of the whole call.
+
+The canonical server owns a supervised `session-records` worker. It discovers
+pending work after restart and wakes for work signals, releases, commits and
+actual deadlines. It stops before installation retirement. One failed intent
+does not prevent the other items in its batch from progressing. Unconfirmed storage is visible as degraded local
 worker readiness with a safe reason code; neither cancellation nor an error
 claims the write had no effect. Worker readiness describes the worker, not
 completion of every record. Standalone hosts can explicitly own the same Service

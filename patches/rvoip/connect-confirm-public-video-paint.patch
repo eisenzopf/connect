@@ -1,0 +1,1228 @@
+--- a/crates/uctp/rvoip-uctp/src/v2/envelope.schema.json
++++ b/crates/uctp/rvoip-uctp/src/v2/envelope.schema.json
+@@ -3499,6 +3499,9 @@
+         "binding": {
+           "$ref": "#/$defs/WebRtcPublicVideoBinding"
+         },
++        "painted_frames": {
++          "$ref": "#/$defs/WebRtcPublicVideoPositiveCount"
++        },
+         "decoded_frames": {
+           "$ref": "#/$defs/WebRtcPublicVideoPositiveCount"
+         },
+@@ -3521,12 +3524,13 @@
+         "source_cut_id",
+         "nonce",
+         "binding",
++        "painted_frames",
+         "decoded_frames",
+         "decoded_keyframes",
+         "decoder_startup"
+       ],
+       "additionalProperties": false,
+-      "description": "Actual original B-only observation. Required nullable decoded_keyframes: a missing browser native keyframe counter may be null, a present counter must be positive and at most decoded_frames. Cross-field/keyframe semantics and actual native decoder ownership require runtime validation."
++      "description": "Actual original B-only observation. A successful private staging paint is mandatory before the switch. The painted count cannot exceed decoded_frames. Required nullable decoded_keyframes: a missing browser native keyframe counter may be null, a present counter must be positive and at most decoded_frames. Cross-field/keyframe semantics and actual native decoder ownership require runtime validation."
+     },
+     "WebRtcPublicVideoReadyMarker": {
+       "type": "object",
+@@ -3857,6 +3861,11 @@
+           "maxLength": 128,
+           "pattern": "^[A-Za-z0-9._~-]+$"
+         },
++        "painted_frames": {
++          "type": "integer",
++          "minimum": 1,
++          "maximum": 9007199254740991
++        },
+         "decoded_frames": {
+           "type": "integer",
+           "minimum": 1,
+@@ -3880,12 +3889,13 @@
+       },
+       "required": [
+         "stream_id",
++        "painted_frames",
+         "decoded_frames",
+         "decoded_keyframes",
+         "decoder_startup"
+       ],
+       "additionalProperties": false,
+-      "description": "Native requires an actual positive decoded-keyframe count no greater than decoded_frames. A browser that omits its keyframe counter may report null only after a fresh decoder outputs an actual frame."
++      "description": "Video requires a successful paint to the exact private staging surface before the switch. The painted count cannot exceed decoded_frames. Native requires an actual positive decoded-keyframe count no greater than decoded_frames. A browser that omits its keyframe counter may report null only after a fresh decoder outputs an actual frame."
+     },
+     "ReplacementReadinessObservation": {
+       "type": "object",
+--- a/crates/uctp/rvoip-uctp/src/v2/golden-vectors.json
++++ b/crates/uctp/rvoip-uctp/src/v2/golden-vectors.json
+@@ -7934,6 +7934,7 @@
+                 "clock_rate_hz": 90000,
+                 "codec": "vp8"
+               },
++              "painted_frames": 1,
+               "decoded_frames": 1,
+               "decoded_keyframes": null,
+               "decoder_startup": "fresh-receiver-first-decoded-frame"
+@@ -7944,9 +7945,793 @@
+       }
+     },
+     {
++      "id": "private-ready-painted-original-video",
++      "scope": "schema-only",
++      "valid": true,
++      "envelope": {
++        "v": 2,
++        "type": "connection.offer",
++        "id": "env_vector_22",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "conn_example",
++        "payload": {
++          "substrate": "websocket+webrtc",
++          "capabilities": {},
++          "streams_offered": [
++            {
++              "id": "audio",
++              "kind": "audio",
++              "direction": "sendrecv",
++              "codec_preferences": [
++                "pcmu"
++              ]
++            },
++            {
++              "id": "camera-a",
++              "kind": "video",
++              "direction": "sendrecv",
++              "codec_preferences": [
++                "vp8"
++              ]
++            },
++            {
++              "id": "public-b",
++              "kind": "video",
++              "direction": "recvonly",
++              "codec_preferences": [
++                "vp8"
++              ]
++            }
++          ],
++          "webrtc_video_receive_reservation": {
++            "profile": "connect/webrtc-public-video-reservation/1",
++            "phase": "intent",
++            "reservation_id": "original-reservation",
++            "nonce": "intent-original",
++            "preview_stream_id": "camera-a",
++            "preview_role": "receive",
++            "public_stream_id": "public-b"
++          },
++          "replacement_preparation": {
++            "profile": "connect-replacement-ready-v1",
++            "operation_record_id": "record-original",
++            "readiness": {
++              "nonce": "private-ready",
++              "source_generation": 1,
++              "target_generation": 2,
++              "stream_revision": 2,
++              "audio": {
++                "stream_id": "audio",
++                "decoded_samples": 2880
++              },
++              "video": {
++                "stream_id": "camera-a",
++                "decoded_frames": 1,
++                "painted_frames": 1,
++                "decoded_keyframes": 1,
++                "decoder_startup": "fresh-peer-first-decoded-frame"
++              }
++            }
++          }
++        },
++        "operation_id": "op_vector_22"
++      }
++    },
++    {
++      "id": "private-ready-refuses-missing-paint",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "connection.offer",
++        "id": "env_vector_22",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "conn_example",
++        "payload": {
++          "substrate": "websocket+webrtc",
++          "capabilities": {},
++          "streams_offered": [
++            {
++              "id": "audio",
++              "kind": "audio",
++              "direction": "sendrecv",
++              "codec_preferences": [
++                "pcmu"
++              ]
++            },
++            {
++              "id": "camera-a",
++              "kind": "video",
++              "direction": "sendrecv",
++              "codec_preferences": [
++                "vp8"
++              ]
++            },
++            {
++              "id": "public-b",
++              "kind": "video",
++              "direction": "recvonly",
++              "codec_preferences": [
++                "vp8"
++              ]
++            }
++          ],
++          "webrtc_video_receive_reservation": {
++            "profile": "connect/webrtc-public-video-reservation/1",
++            "phase": "intent",
++            "reservation_id": "original-reservation",
++            "nonce": "intent-original",
++            "preview_stream_id": "camera-a",
++            "preview_role": "receive",
++            "public_stream_id": "public-b"
++          },
++          "replacement_preparation": {
++            "profile": "connect-replacement-ready-v1",
++            "operation_record_id": "record-original",
++            "readiness": {
++              "nonce": "private-ready",
++              "source_generation": 1,
++              "target_generation": 2,
++              "stream_revision": 2,
++              "audio": {
++                "stream_id": "audio",
++                "decoded_samples": 2880
++              },
++              "video": {
++                "stream_id": "camera-a",
++                "decoded_frames": 1,
++                "decoded_keyframes": 1,
++                "decoder_startup": "fresh-peer-first-decoded-frame"
++              }
++            }
++          }
++        },
++        "operation_id": "op_vector_22"
++      }
++    },
++    {
++      "id": "private-ready-refuses-zero-paint",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "connection.offer",
++        "id": "env_vector_22",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "conn_example",
++        "payload": {
++          "substrate": "websocket+webrtc",
++          "capabilities": {},
++          "streams_offered": [
++            {
++              "id": "audio",
++              "kind": "audio",
++              "direction": "sendrecv",
++              "codec_preferences": [
++                "pcmu"
++              ]
++            },
++            {
++              "id": "camera-a",
++              "kind": "video",
++              "direction": "sendrecv",
++              "codec_preferences": [
++                "vp8"
++              ]
++            },
++            {
++              "id": "public-b",
++              "kind": "video",
++              "direction": "recvonly",
++              "codec_preferences": [
++                "vp8"
++              ]
++            }
++          ],
++          "webrtc_video_receive_reservation": {
++            "profile": "connect/webrtc-public-video-reservation/1",
++            "phase": "intent",
++            "reservation_id": "original-reservation",
++            "nonce": "intent-original",
++            "preview_stream_id": "camera-a",
++            "preview_role": "receive",
++            "public_stream_id": "public-b"
++          },
++          "replacement_preparation": {
++            "profile": "connect-replacement-ready-v1",
++            "operation_record_id": "record-original",
++            "readiness": {
++              "nonce": "private-ready",
++              "source_generation": 1,
++              "target_generation": 2,
++              "stream_revision": 2,
++              "audio": {
++                "stream_id": "audio",
++                "decoded_samples": 2880
++              },
++              "video": {
++                "stream_id": "camera-a",
++                "decoded_frames": 1,
++                "painted_frames": 0,
++                "decoded_keyframes": 1,
++                "decoder_startup": "fresh-peer-first-decoded-frame"
++              }
++            }
++          }
++        },
++        "operation_id": "op_vector_22"
++      }
++    },
++    {
++      "id": "private-ready-refuses-unsafe-paint",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "connection.offer",
++        "id": "env_vector_22",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "conn_example",
++        "payload": {
++          "substrate": "websocket+webrtc",
++          "capabilities": {},
++          "streams_offered": [
++            {
++              "id": "audio",
++              "kind": "audio",
++              "direction": "sendrecv",
++              "codec_preferences": [
++                "pcmu"
++              ]
++            },
++            {
++              "id": "camera-a",
++              "kind": "video",
++              "direction": "sendrecv",
++              "codec_preferences": [
++                "vp8"
++              ]
++            },
++            {
++              "id": "public-b",
++              "kind": "video",
++              "direction": "recvonly",
++              "codec_preferences": [
++                "vp8"
++              ]
++            }
++          ],
++          "webrtc_video_receive_reservation": {
++            "profile": "connect/webrtc-public-video-reservation/1",
++            "phase": "intent",
++            "reservation_id": "original-reservation",
++            "nonce": "intent-original",
++            "preview_stream_id": "camera-a",
++            "preview_role": "receive",
++            "public_stream_id": "public-b"
++          },
++          "replacement_preparation": {
++            "profile": "connect-replacement-ready-v1",
++            "operation_record_id": "record-original",
++            "readiness": {
++              "nonce": "private-ready",
++              "source_generation": 1,
++              "target_generation": 2,
++              "stream_revision": 2,
++              "audio": {
++                "stream_id": "audio",
++                "decoded_samples": 2880
++              },
++              "video": {
++                "stream_id": "camera-a",
++                "decoded_frames": 1,
++                "painted_frames": 9007199254740992,
++                "decoded_keyframes": 1,
++                "decoder_startup": "fresh-peer-first-decoded-frame"
++              }
++            }
++          }
++        },
++        "operation_id": "op_vector_22"
++      }
++    },
++    {
+       "id": "receipt-track-on-public-b-ready",
+       "scope": "schema-only",
+       "valid": true,
++      "envelope": {
++        "v": 2,
++        "type": "connection.offer",
++        "id": "env_vector_22",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "conn_example",
++        "payload": {
++          "substrate": "websocket+webrtc",
++          "capabilities": {},
++          "streams_offered": [
++            {
++              "id": "audio",
++              "kind": "audio",
++              "direction": "sendrecv",
++              "codec_preferences": [
++                "pcmu"
++              ]
++            },
++            {
++              "id": "camera-a",
++              "kind": "video",
++              "direction": "sendrecv",
++              "codec_preferences": [
++                "vp8"
++              ]
++            },
++            {
++              "id": "public-b",
++              "kind": "video",
++              "direction": "recvonly",
++              "codec_preferences": [
++                "vp8"
++              ]
++            }
++          ],
++          "webrtc_video_receive_reservation": {
++            "profile": "connect/webrtc-public-video-reservation/1",
++            "phase": "intent",
++            "reservation_id": "original-reservation",
++            "nonce": "intent-original",
++            "preview_stream_id": "camera-a",
++            "preview_role": "receive",
++            "public_stream_id": "public-b"
++          },
++          "replacement_preparation": {
++            "profile": "connect-replacement-public-video-ready-v1",
++            "operation_record_id": "record-original",
++            "public_video_readiness": {
++              "reservation_id": "original-reservation",
++              "source_cut_id": "cut-original",
++              "nonce": "public-original",
++              "binding": {
++                "stream_id": "public-b",
++                "preview_stream_id": "camera-a",
++                "mid": "2",
++                "stream_generation": 3,
++                "physical_writer_incarnation": "writer-original",
++                "connection_generation": 7,
++                "primary_ssrc": 0,
++                "payload_type": 96,
++                "clock_rate_hz": 90000,
++                "codec": "vp8"
++              },
++              "painted_frames": 1,
++              "decoded_frames": 1,
++              "decoded_keyframes": null,
++              "decoder_startup": "fresh-receiver-first-decoded-frame"
++            }
++          },
++          "handoff_receipt_track": {
++            "stream_id": "v",
++            "stream_revision": 4,
++            "stream_generation": 12,
++            "physical_receiver_incarnation": "sink1",
++            "codec_binding_id": "vp81",
++            "medium": "video"
++          }
++        },
++        "operation_id": "op_vector_22"
++      }
++    },
++    {
++      "id": "receipt-track-missing-physical_receiver_incarnation",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "connection.offer",
++        "id": "env_vector_22",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "conn_example",
++        "payload": {
++          "substrate": "websocket+webrtc",
++          "capabilities": {},
++          "streams_offered": [
++            {
++              "id": "audio",
++              "kind": "audio",
++              "direction": "sendrecv",
++              "codec_preferences": [
++                "pcmu"
++              ]
++            },
++            {
++              "id": "camera-a",
++              "kind": "video",
++              "direction": "sendrecv",
++              "codec_preferences": [
++                "vp8"
++              ]
++            },
++            {
++              "id": "public-b",
++              "kind": "video",
++              "direction": "recvonly",
++              "codec_preferences": [
++                "vp8"
++              ]
++            }
++          ],
++          "webrtc_video_receive_reservation": {
++            "profile": "connect/webrtc-public-video-reservation/1",
++            "phase": "intent",
++            "reservation_id": "original-reservation",
++            "nonce": "intent-original",
++            "preview_stream_id": "camera-a",
++            "preview_role": "receive",
++            "public_stream_id": "public-b"
++          },
++          "replacement_preparation": {
++            "profile": "connect-replacement-public-video-ready-v1",
++            "operation_record_id": "record-original",
++            "public_video_readiness": {
++              "reservation_id": "original-reservation",
++              "source_cut_id": "cut-original",
++              "nonce": "public-original",
++              "binding": {
++                "stream_id": "public-b",
++                "preview_stream_id": "camera-a",
++                "mid": "2",
++                "stream_generation": 3,
++                "physical_writer_incarnation": "writer-original",
++                "connection_generation": 7,
++                "primary_ssrc": 0,
++                "payload_type": 96,
++                "clock_rate_hz": 90000,
++                "codec": "vp8"
++              },
++              "painted_frames": 1,
++              "decoded_frames": 1,
++              "decoded_keyframes": null,
++              "decoder_startup": "fresh-receiver-first-decoded-frame"
++            }
++          },
++          "handoff_receipt_track": {
++            "stream_id": "v",
++            "stream_revision": 4,
++            "stream_generation": 12,
++            "codec_binding_id": "vp81",
++            "medium": "video"
++          }
++        },
++        "operation_id": "op_vector_22"
++      }
++    },
++    {
++      "id": "receipt-track-missing-codec_binding_id",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "connection.offer",
++        "id": "env_vector_22",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "conn_example",
++        "payload": {
++          "substrate": "websocket+webrtc",
++          "capabilities": {},
++          "streams_offered": [
++            {
++              "id": "audio",
++              "kind": "audio",
++              "direction": "sendrecv",
++              "codec_preferences": [
++                "pcmu"
++              ]
++            },
++            {
++              "id": "camera-a",
++              "kind": "video",
++              "direction": "sendrecv",
++              "codec_preferences": [
++                "vp8"
++              ]
++            },
++            {
++              "id": "public-b",
++              "kind": "video",
++              "direction": "recvonly",
++              "codec_preferences": [
++                "vp8"
++              ]
++            }
++          ],
++          "webrtc_video_receive_reservation": {
++            "profile": "connect/webrtc-public-video-reservation/1",
++            "phase": "intent",
++            "reservation_id": "original-reservation",
++            "nonce": "intent-original",
++            "preview_stream_id": "camera-a",
++            "preview_role": "receive",
++            "public_stream_id": "public-b"
++          },
++          "replacement_preparation": {
++            "profile": "connect-replacement-public-video-ready-v1",
++            "operation_record_id": "record-original",
++            "public_video_readiness": {
++              "reservation_id": "original-reservation",
++              "source_cut_id": "cut-original",
++              "nonce": "public-original",
++              "binding": {
++                "stream_id": "public-b",
++                "preview_stream_id": "camera-a",
++                "mid": "2",
++                "stream_generation": 3,
++                "physical_writer_incarnation": "writer-original",
++                "connection_generation": 7,
++                "primary_ssrc": 0,
++                "payload_type": 96,
++                "clock_rate_hz": 90000,
++                "codec": "vp8"
++              },
++              "painted_frames": 1,
++              "decoded_frames": 1,
++              "decoded_keyframes": null,
++              "decoder_startup": "fresh-receiver-first-decoded-frame"
++            }
++          },
++          "handoff_receipt_track": {
++            "stream_id": "v",
++            "stream_revision": 4,
++            "stream_generation": 12,
++            "physical_receiver_incarnation": "sink1",
++            "medium": "video"
++          }
++        },
++        "operation_id": "op_vector_22"
++      }
++    },
++    {
++      "id": "receipt-track-missing-stream_revision",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "connection.offer",
++        "id": "env_vector_22",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "conn_example",
++        "payload": {
++          "substrate": "websocket+webrtc",
++          "capabilities": {},
++          "streams_offered": [
++            {
++              "id": "audio",
++              "kind": "audio",
++              "direction": "sendrecv",
++              "codec_preferences": [
++                "pcmu"
++              ]
++            },
++            {
++              "id": "camera-a",
++              "kind": "video",
++              "direction": "sendrecv",
++              "codec_preferences": [
++                "vp8"
++              ]
++            },
++            {
++              "id": "public-b",
++              "kind": "video",
++              "direction": "recvonly",
++              "codec_preferences": [
++                "vp8"
++              ]
++            }
++          ],
++          "webrtc_video_receive_reservation": {
++            "profile": "connect/webrtc-public-video-reservation/1",
++            "phase": "intent",
++            "reservation_id": "original-reservation",
++            "nonce": "intent-original",
++            "preview_stream_id": "camera-a",
++            "preview_role": "receive",
++            "public_stream_id": "public-b"
++          },
++          "replacement_preparation": {
++            "profile": "connect-replacement-public-video-ready-v1",
++            "operation_record_id": "record-original",
++            "public_video_readiness": {
++              "reservation_id": "original-reservation",
++              "source_cut_id": "cut-original",
++              "nonce": "public-original",
++              "binding": {
++                "stream_id": "public-b",
++                "preview_stream_id": "camera-a",
++                "mid": "2",
++                "stream_generation": 3,
++                "physical_writer_incarnation": "writer-original",
++                "connection_generation": 7,
++                "primary_ssrc": 0,
++                "payload_type": 96,
++                "clock_rate_hz": 90000,
++                "codec": "vp8"
++              },
++              "painted_frames": 1,
++              "decoded_frames": 1,
++              "decoded_keyframes": null,
++              "decoder_startup": "fresh-receiver-first-decoded-frame"
++            }
++          },
++          "handoff_receipt_track": {
++            "stream_id": "v",
++            "stream_generation": 12,
++            "physical_receiver_incarnation": "sink1",
++            "codec_binding_id": "vp81",
++            "medium": "video"
++          }
++        },
++        "operation_id": "op_vector_22"
++      }
++    },
++    {
++      "id": "receipt-track-without-ready",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "connection.offer",
++        "id": "env_vector_22",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "conn_example",
++        "payload": {
++          "substrate": "websocket+webrtc",
++          "capabilities": {},
++          "streams_offered": [
++            {
++              "id": "audio",
++              "kind": "audio",
++              "direction": "sendrecv",
++              "codec_preferences": [
++                "pcmu"
++              ]
++            },
++            {
++              "id": "camera-a",
++              "kind": "video",
++              "direction": "sendrecv",
++              "codec_preferences": [
++                "vp8"
++              ]
++            },
++            {
++              "id": "public-b",
++              "kind": "video",
++              "direction": "recvonly",
++              "codec_preferences": [
++                "vp8"
++              ]
++            }
++          ],
++          "webrtc_video_receive_reservation": {
++            "profile": "connect/webrtc-public-video-reservation/1",
++            "phase": "intent",
++            "reservation_id": "original-reservation",
++            "nonce": "intent-original",
++            "preview_stream_id": "camera-a",
++            "preview_role": "receive",
++            "public_stream_id": "public-b"
++          },
++          "handoff_receipt_track": {
++            "stream_id": "v",
++            "stream_revision": 4,
++            "stream_generation": 12,
++            "physical_receiver_incarnation": "sink1",
++            "codec_binding_id": "vp81",
++            "medium": "video"
++          }
++        },
++        "operation_id": "op_vector_22"
++      }
++    },
++    {
++      "id": "public-video-ready-refuses-missing-keycounter",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "connection.offer",
++        "id": "env_vector_22",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "conn_example",
++        "payload": {
++          "substrate": "websocket+webrtc",
++          "capabilities": {},
++          "streams_offered": [
++            {
++              "id": "audio",
++              "kind": "audio",
++              "direction": "sendrecv",
++              "codec_preferences": [
++                "pcmu"
++              ]
++            },
++            {
++              "id": "camera-a",
++              "kind": "video",
++              "direction": "sendrecv",
++              "codec_preferences": [
++                "vp8"
++              ]
++            },
++            {
++              "id": "public-b",
++              "kind": "video",
++              "direction": "recvonly",
++              "codec_preferences": [
++                "vp8"
++              ]
++            }
++          ],
++          "webrtc_video_receive_reservation": {
++            "profile": "connect/webrtc-public-video-reservation/1",
++            "phase": "intent",
++            "reservation_id": "original-reservation",
++            "nonce": "intent-original",
++            "preview_stream_id": "camera-a",
++            "preview_role": "receive",
++            "public_stream_id": "public-b"
++          },
++          "replacement_preparation": {
++            "profile": "connect-replacement-public-video-ready-v1",
++            "operation_record_id": "record-original",
++            "public_video_readiness": {
++              "reservation_id": "original-reservation",
++              "source_cut_id": "cut-original",
++              "nonce": "public-original",
++              "binding": {
++                "stream_id": "public-b",
++                "preview_stream_id": "camera-a",
++                "mid": "2",
++                "stream_generation": 3,
++                "physical_writer_incarnation": "writer-original",
++                "connection_generation": 7,
++                "primary_ssrc": 0,
++                "payload_type": 96,
++                "clock_rate_hz": 90000,
++                "codec": "vp8"
++              },
++              "painted_frames": 1,
++              "decoded_frames": 1,
++              "decoder_startup": "fresh-receiver-first-decoded-frame"
++            }
++          }
++        },
++        "operation_id": "op_vector_22"
++      }
++    },
++    {
++      "id": "public-video-ready-refuses-missing-paint",
++      "scope": "schema-only",
++      "valid": false,
+       "envelope": {
+         "v": 2,
+         "type": "connection.offer",
+@@ -8016,21 +8801,13 @@
+               "decoded_keyframes": null,
+               "decoder_startup": "fresh-receiver-first-decoded-frame"
+             }
+-          },
+-          "handoff_receipt_track": {
+-            "stream_id": "v",
+-            "stream_revision": 4,
+-            "stream_generation": 12,
+-            "physical_receiver_incarnation": "sink1",
+-            "codec_binding_id": "vp81",
+-            "medium": "video"
+           }
+         },
+         "operation_id": "op_vector_22"
+       }
+     },
+     {
+-      "id": "receipt-track-missing-physical_receiver_incarnation",
++      "id": "public-video-ready-refuses-zero-paint",
+       "scope": "schema-only",
+       "valid": false,
+       "envelope": {
+@@ -8098,24 +8875,18 @@
+                 "clock_rate_hz": 90000,
+                 "codec": "vp8"
+               },
++              "painted_frames": 0,
+               "decoded_frames": 1,
+               "decoded_keyframes": null,
+               "decoder_startup": "fresh-receiver-first-decoded-frame"
+             }
+-          },
+-          "handoff_receipt_track": {
+-            "stream_id": "v",
+-            "stream_revision": 4,
+-            "stream_generation": 12,
+-            "codec_binding_id": "vp81",
+-            "medium": "video"
+           }
+         },
+         "operation_id": "op_vector_22"
+       }
+     },
+     {
+-      "id": "receipt-track-missing-codec_binding_id",
++      "id": "public-video-ready-refuses-unsafe-paint",
+       "scope": "schema-only",
+       "valid": false,
+       "envelope": {
+@@ -8183,24 +8954,18 @@
+                 "clock_rate_hz": 90000,
+                 "codec": "vp8"
+               },
++              "painted_frames": 9007199254740992,
+               "decoded_frames": 1,
+               "decoded_keyframes": null,
+               "decoder_startup": "fresh-receiver-first-decoded-frame"
+             }
+-          },
+-          "handoff_receipt_track": {
+-            "stream_id": "v",
+-            "stream_revision": 4,
+-            "stream_generation": 12,
+-            "physical_receiver_incarnation": "sink1",
+-            "medium": "video"
+           }
+         },
+         "operation_id": "op_vector_22"
+       }
+     },
+     {
+-      "id": "receipt-track-missing-stream_revision",
++      "id": "public-video-ready-refuses-zero-frames",
+       "scope": "schema-only",
+       "valid": false,
+       "envelope": {
+@@ -8268,86 +9033,18 @@
+                 "clock_rate_hz": 90000,
+                 "codec": "vp8"
+               },
+-              "decoded_frames": 1,
++              "painted_frames": 1,
++              "decoded_frames": 0,
+               "decoded_keyframes": null,
+               "decoder_startup": "fresh-receiver-first-decoded-frame"
+             }
+-          },
+-          "handoff_receipt_track": {
+-            "stream_id": "v",
+-            "stream_generation": 12,
+-            "physical_receiver_incarnation": "sink1",
+-            "codec_binding_id": "vp81",
+-            "medium": "video"
+           }
+         },
+         "operation_id": "op_vector_22"
+       }
+     },
+     {
+-      "id": "receipt-track-without-ready",
+-      "scope": "schema-only",
+-      "valid": false,
+-      "envelope": {
+-        "v": 2,
+-        "type": "connection.offer",
+-        "id": "env_vector_22",
+-        "ts": "2026-10-15T12:00:00Z",
+-        "cid": "conv_example",
+-        "sid": "sess_example",
+-        "connid": "conn_example",
+-        "payload": {
+-          "substrate": "websocket+webrtc",
+-          "capabilities": {},
+-          "streams_offered": [
+-            {
+-              "id": "audio",
+-              "kind": "audio",
+-              "direction": "sendrecv",
+-              "codec_preferences": [
+-                "pcmu"
+-              ]
+-            },
+-            {
+-              "id": "camera-a",
+-              "kind": "video",
+-              "direction": "sendrecv",
+-              "codec_preferences": [
+-                "vp8"
+-              ]
+-            },
+-            {
+-              "id": "public-b",
+-              "kind": "video",
+-              "direction": "recvonly",
+-              "codec_preferences": [
+-                "vp8"
+-              ]
+-            }
+-          ],
+-          "webrtc_video_receive_reservation": {
+-            "profile": "connect/webrtc-public-video-reservation/1",
+-            "phase": "intent",
+-            "reservation_id": "original-reservation",
+-            "nonce": "intent-original",
+-            "preview_stream_id": "camera-a",
+-            "preview_role": "receive",
+-            "public_stream_id": "public-b"
+-          },
+-          "handoff_receipt_track": {
+-            "stream_id": "v",
+-            "stream_revision": 4,
+-            "stream_generation": 12,
+-            "physical_receiver_incarnation": "sink1",
+-            "codec_binding_id": "vp81",
+-            "medium": "video"
+-          }
+-        },
+-        "operation_id": "op_vector_22"
+-      }
+-    },
+-    {
+-      "id": "public-video-ready-refuses-missing-keycounter",
++      "id": "public-video-ready-refuses-audio",
+       "scope": "schema-only",
+       "valid": false,
+       "envelope": {
+@@ -8415,161 +9112,7 @@
+                 "clock_rate_hz": 90000,
+                 "codec": "vp8"
+               },
+-              "decoded_frames": 1,
+-              "decoder_startup": "fresh-receiver-first-decoded-frame"
+-            }
+-          }
+-        },
+-        "operation_id": "op_vector_22"
+-      }
+-    },
+-    {
+-      "id": "public-video-ready-refuses-zero-frames",
+-      "scope": "schema-only",
+-      "valid": false,
+-      "envelope": {
+-        "v": 2,
+-        "type": "connection.offer",
+-        "id": "env_vector_22",
+-        "ts": "2026-10-15T12:00:00Z",
+-        "cid": "conv_example",
+-        "sid": "sess_example",
+-        "connid": "conn_example",
+-        "payload": {
+-          "substrate": "websocket+webrtc",
+-          "capabilities": {},
+-          "streams_offered": [
+-            {
+-              "id": "audio",
+-              "kind": "audio",
+-              "direction": "sendrecv",
+-              "codec_preferences": [
+-                "pcmu"
+-              ]
+-            },
+-            {
+-              "id": "camera-a",
+-              "kind": "video",
+-              "direction": "sendrecv",
+-              "codec_preferences": [
+-                "vp8"
+-              ]
+-            },
+-            {
+-              "id": "public-b",
+-              "kind": "video",
+-              "direction": "recvonly",
+-              "codec_preferences": [
+-                "vp8"
+-              ]
+-            }
+-          ],
+-          "webrtc_video_receive_reservation": {
+-            "profile": "connect/webrtc-public-video-reservation/1",
+-            "phase": "intent",
+-            "reservation_id": "original-reservation",
+-            "nonce": "intent-original",
+-            "preview_stream_id": "camera-a",
+-            "preview_role": "receive",
+-            "public_stream_id": "public-b"
+-          },
+-          "replacement_preparation": {
+-            "profile": "connect-replacement-public-video-ready-v1",
+-            "operation_record_id": "record-original",
+-            "public_video_readiness": {
+-              "reservation_id": "original-reservation",
+-              "source_cut_id": "cut-original",
+-              "nonce": "public-original",
+-              "binding": {
+-                "stream_id": "public-b",
+-                "preview_stream_id": "camera-a",
+-                "mid": "2",
+-                "stream_generation": 3,
+-                "physical_writer_incarnation": "writer-original",
+-                "connection_generation": 7,
+-                "primary_ssrc": 0,
+-                "payload_type": 96,
+-                "clock_rate_hz": 90000,
+-                "codec": "vp8"
+-              },
+-              "decoded_frames": 0,
+-              "decoded_keyframes": null,
+-              "decoder_startup": "fresh-receiver-first-decoded-frame"
+-            }
+-          }
+-        },
+-        "operation_id": "op_vector_22"
+-      }
+-    },
+-    {
+-      "id": "public-video-ready-refuses-audio",
+-      "scope": "schema-only",
+-      "valid": false,
+-      "envelope": {
+-        "v": 2,
+-        "type": "connection.offer",
+-        "id": "env_vector_22",
+-        "ts": "2026-10-15T12:00:00Z",
+-        "cid": "conv_example",
+-        "sid": "sess_example",
+-        "connid": "conn_example",
+-        "payload": {
+-          "substrate": "websocket+webrtc",
+-          "capabilities": {},
+-          "streams_offered": [
+-            {
+-              "id": "audio",
+-              "kind": "audio",
+-              "direction": "sendrecv",
+-              "codec_preferences": [
+-                "pcmu"
+-              ]
+-            },
+-            {
+-              "id": "camera-a",
+-              "kind": "video",
+-              "direction": "sendrecv",
+-              "codec_preferences": [
+-                "vp8"
+-              ]
+-            },
+-            {
+-              "id": "public-b",
+-              "kind": "video",
+-              "direction": "recvonly",
+-              "codec_preferences": [
+-                "vp8"
+-              ]
+-            }
+-          ],
+-          "webrtc_video_receive_reservation": {
+-            "profile": "connect/webrtc-public-video-reservation/1",
+-            "phase": "intent",
+-            "reservation_id": "original-reservation",
+-            "nonce": "intent-original",
+-            "preview_stream_id": "camera-a",
+-            "preview_role": "receive",
+-            "public_stream_id": "public-b"
+-          },
+-          "replacement_preparation": {
+-            "profile": "connect-replacement-public-video-ready-v1",
+-            "operation_record_id": "record-original",
+-            "public_video_readiness": {
+-              "reservation_id": "original-reservation",
+-              "source_cut_id": "cut-original",
+-              "nonce": "public-original",
+-              "binding": {
+-                "stream_id": "public-b",
+-                "preview_stream_id": "camera-a",
+-                "mid": "2",
+-                "stream_generation": 3,
+-                "physical_writer_incarnation": "writer-original",
+-                "connection_generation": 7,
+-                "primary_ssrc": 0,
+-                "payload_type": 96,
+-                "clock_rate_hz": 90000,
+-                "codec": "vp8"
+-              },
++              "painted_frames": 1,
+               "decoded_frames": 1,
+               "decoded_keyframes": null,
+               "decoder_startup": "fresh-receiver-first-decoded-frame",
+@@ -8652,6 +9195,7 @@
+                 "codec": "vp8",
+                 "source_exclusion_enforced": true
+               },
++              "painted_frames": 1,
+               "decoded_frames": 1,
+               "decoded_keyframes": null,
+               "decoder_startup": "fresh-receiver-first-decoded-frame"
+@@ -8730,6 +9274,7 @@
+                 "clock_rate_hz": 90000,
+                 "codec": "vp8"
+               },
++              "painted_frames": 1,
+               "decoded_frames": 1,
+               "decoded_keyframes": null,
+               "decoder_startup": "fresh-receiver-first-decoded-frame"
+@@ -8800,6 +9345,7 @@
+                 "clock_rate_hz": 90000,
+                 "codec": "vp8"
+               },
++              "painted_frames": 1,
+               "decoded_frames": 1,
+               "decoded_keyframes": null,
+               "decoder_startup": "fresh-receiver-first-decoded-frame"
+@@ -8878,6 +9424,7 @@
+                 "clock_rate_hz": 90000,
+                 "codec": "vp8"
+               },
++              "painted_frames": 1,
+               "decoded_frames": 1,
+               "decoded_keyframes": null,
+               "decoder_startup": "fresh-receiver-first-decoded-frame"
+@@ -8956,6 +9503,7 @@
+                 "clock_rate_hz": 90000,
+                 "codec": "vp8"
+               },
++              "painted_frames": 1,
+               "decoded_frames": 1,
+               "decoded_keyframes": null,
+               "decoder_startup": "fresh-receiver-first-decoded-frame"

@@ -110,7 +110,10 @@ impl NativeMove {
     /// The native pair and a captured, unchanged duplex SIP publisher are
     /// the only eligible endpoints. A held controller is not a port.
     pub(super) fn native_media_member(&self, id: &ConnectionId) -> bool {
-        id == &self.candidate || self.incumbent(id).is_ok() || self.phone(id).is_some()
+        id == &self.candidate
+            || self.incumbent(id).is_ok()
+            || self.source.names_phone(id)
+            || self.phone(id).is_some()
     }
 
     /// Somebody whose own current subscription [`Self::hears`] may confirm.
@@ -122,7 +125,10 @@ impl NativeMove {
 
     /// The moved device or the person it is talking to.
     pub(super) fn incumbent(&self, id: &ConnectionId) -> ControlResult<&Arc<Connection>> {
-        std::iter::once(&self.source)
+        self.source
+            .device()
+            .ok()
+            .into_iter()
             .chain(self.retained.device().ok())
             .find(|c| c.origin.runtime_connection_id() == id.as_str())
             .ok_or(StreamControlError::Authority)
@@ -209,9 +215,9 @@ impl NativeMove {
                 .ok_or(StreamControlError::Authority);
             }
         }
-        let pair = [from, to]
-            .into_iter()
-            .all(|id| id == &self.candidate || self.incumbent(id).is_ok());
+        let pair = [from, to].into_iter().all(|id| {
+            id == &self.candidate || self.incumbent(id).is_ok() || self.source.names_phone(id)
+        });
         let from = Attachment::new(from.as_str()).map_err(denied)?;
         let to = Attachment::new(to.as_str()).map_err(denied)?;
         let track = TrackId::new(kind(medium)).map_err(denied)?;
@@ -222,6 +228,17 @@ impl NativeMove {
             .get()
             .ok_or(StreamControlError::Authority)?
             .read(self.slot, |s| {
+                // Someone who only listens has no stream to hear. A saved choice
+                // of them stays as it is or goes along with the move, if whoever
+                // made it may still receive, and admits nothing until the
+                // listener's role speaks. Whoever chose the person and not one
+                // device still names the old one until the switch.
+                let silent = || {
+                    self.private.is_none()
+                        && medium == Medium::Audio
+                        && (s.permits_silence(&from, &to)
+                            || s.permits_replacement_silence(&self.original, &from, &to))
+                };
                 if pair {
                     let selected = self.edges.current(s, &from, &to, &track);
                     let permitted =
@@ -232,15 +249,6 @@ impl NativeMove {
                             phase = ?s.phase(&self.original),
                             "Private replacement direction refused");
                     }
-                    // Someone who only listens has no stream to hear. The
-                    // retained person's saved choice of them goes along with
-                    // the move, if they may still receive, and admits nothing
-                    // until the listener's role speaks.
-                    let silent = || {
-                        self.private.is_none()
-                            && medium == Medium::Audio
-                            && s.permits_replacement_silence(&self.original, &from, &to)
-                    };
                     (selected && permitted) || silent()
                 } else if from == new || to == new {
                     // The new device takes over what the replaced one had with
@@ -255,9 +263,11 @@ impl NativeMove {
                     others.chose(&from, &to, &track)
                         || (others.holds(s, &was(&from), &was(&to), &track)
                             && s.permits_replacement_receive(&self.original, &from, &to, &track))
+                        || silent()
                 } else {
                     s.directed_witness(&from, &to, &track)
                         .is_some_and(|edge| edge.current())
+                        || silent()
                 }
             })
             .map_err(denied)?;

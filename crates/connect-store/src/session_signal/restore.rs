@@ -3,7 +3,16 @@
 use super::*;
 use connect_durable::worker::WriteSlot;
 
+// A mounted gateway may exercise the existing reservation API again with
+// the same live reader and the same deadline, before any physical write.
+#[cfg(feature = "test-support")]
+type GatewayProbe = Box<
+    dyn FnOnce(&Store, &Arc<crate::NativeDtmfGatewayRead>, &str, Arc<SignalReservation>) + Send,
+>;
+
 pub(super) struct Recovery {
+    #[cfg(feature = "test-support")]
+    gateway_probe: Mutex<Option<(String, GatewayProbe)>>,
     #[cfg(feature = "test-support")]
     pub(super) held: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
     pub(super) progress: Arc<connect_durable::worker::WriteProgress>,
@@ -87,10 +96,65 @@ impl Store {
             .set(Recovery {
                 #[cfg(feature = "test-support")]
                 held: Default::default(),
+                #[cfg(feature = "test-support")]
+                gateway_probe: Default::default(),
                 progress: writer.write_progress(),
                 arm: Box::new(arm),
                 space: Box::new(space),
             })
             .is_ok())
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl Store {
+    pub fn before_gateway_reservation_for_test(
+        &self,
+        operation: &str,
+        probe: impl FnOnce(&Store, &Arc<crate::NativeDtmfGatewayRead>, &str, Arc<SignalReservation>)
+            + Send
+            + 'static,
+    ) -> Result<()> {
+        let index = self.signals()?;
+        let recovery = index.recovery.get().ok_or_else(Error::storage)?;
+        let mut pending = recovery
+            .gateway_probe
+            .lock()
+            .map_err(|_| Error::storage())?;
+        if pending.is_some() {
+            return Err(conflict());
+        }
+        *pending = Some((operation.into(), Box::new(probe)));
+        Ok(())
+    }
+
+    pub(crate) fn probe_gateway_reservation_for_test(
+        &self,
+        operation: &str,
+        read: &Arc<crate::NativeDtmfGatewayRead>,
+        frame: &str,
+        reservation: &Arc<SignalReservation>,
+    ) -> Result<()> {
+        let index = self.signals()?;
+        let Some(recovery) = index.recovery.get() else {
+            return Ok(());
+        };
+        // Consume before entering the callback. The probe uses this exact
+        // path and cannot recursively intercept a retry or a sibling.
+        let probe = {
+            let mut pending = recovery
+                .gateway_probe
+                .lock()
+                .map_err(|_| Error::storage())?;
+            if pending.as_ref().is_some_and(|(id, _)| id == operation) {
+                pending.take()
+            } else {
+                None
+            }
+        };
+        if let Some((_, probe)) = probe {
+            probe(self, read, frame, reservation.clone());
+        }
+        Ok(())
     }
 }

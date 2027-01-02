@@ -219,7 +219,7 @@ fn command_scopes(
     } else {
         Vec::new()
     };
-    projected_scopes(store, c, actor, intent, resources, data_recipients)
+    projected_scopes(store, c, actor, intent, &source, resources, data_recipients)
 }
 
 pub(super) fn retained_scopes(
@@ -317,6 +317,7 @@ pub(super) fn projected_scopes(
     c: &Connection,
     actor: &crate::Actor,
     intent: &Intent,
+    source: &NativeStreamProjection,
     resources: Vec<String>,
     data_recipients: Vec<String>,
 ) -> Result<Vec<AuthorityScope>> {
@@ -350,6 +351,12 @@ pub(super) fn projected_scopes(
         &actor.identity_id,
         AuthorityMode::Read,
     )?);
+    if intent.command == connect_protocol::native_streams::Command::Data {
+        source
+            .connection
+            .session_lifetime
+            .extend_data_scopes(&mut scopes)?;
+    }
     for recipient in resources.into_iter().chain(data_recipients) {
         scopes.push(AuthorityScope::identity(&recipient, AuthorityMode::Read)?);
     }

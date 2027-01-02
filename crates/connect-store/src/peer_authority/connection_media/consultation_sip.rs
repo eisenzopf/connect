@@ -65,12 +65,39 @@ pub(crate) enum SipSnapshot {
         route_owner_id: String,
         physical_expires_at: i64,
     },
+    /// A line that the running Session moved a call to. It is on no row, so
+    /// after a restart nothing is found under it.
+    InstalledSip {
+        record_id: String,
+        session_id: String,
+        connection_id: String,
+        runtime_connection_id: String,
+        sip_call_id: String,
+        generation: u64,
+        participant_id: String,
+        membership_epoch: u64,
+        identity_id: String,
+        endpoint_id: String,
+        endpoint_revision: u64,
+        device_id: String,
+        route_credential_id: String,
+        route_owner_id: String,
+        physical_expires_at: i64,
+    },
+}
+/// The line of a completed move is bound to the person it moved beside. It can
+/// wait for them, but nobody else can take them over yet.
+pub(crate) fn moved_telephone_stays() -> Error {
+    Error::new(
+        "telephone-audience-unsupported",
+        "A call that moved to a phone can't be handed to somebody else yet",
+    )
 }
 /// Whether a recorded slot describes a phone call and not a device.
 pub(crate) fn is_phone(slot: &serde_json::Value) -> bool {
     matches!(
         slot["source_kind"].as_str(),
-        Some("initial-sip" | "private-initial-sip" | "established-sip")
+        Some("initial-sip" | "private-initial-sip" | "established-sip" | "installed-sip")
     )
 }
 impl SipSnapshot {
@@ -78,8 +105,33 @@ impl SipSnapshot {
         match self {
             Self::InitialSip { connection_id, .. }
             | Self::PrivateInitialSip { connection_id, .. }
-            | Self::EstablishedSip { connection_id, .. } => connection_id,
+            | Self::EstablishedSip { connection_id, .. }
+            | Self::InstalledSip { connection_id, .. } => connection_id,
         }
+    }
+    /// The same call on the same line, as the live Session has it now. `None`
+    /// for every other kind of phone.
+    fn installed_live(&self, c: &Connection) -> Result<Option<bool>> {
+        let Self::InstalledSip {
+            record_id,
+            session_id,
+            connection_id,
+            runtime_connection_id,
+            sip_call_id,
+            generation,
+            ..
+        } = self
+        else {
+            return Ok(None);
+        };
+        let line = crate::transitions::waiting_telephone::on_call(c, session_id, connection_id)?;
+        Ok(Some(line.is_some_and(|line| {
+            let f = line.facts();
+            f.record_id == *record_id
+                && f.runtime_connection_id == *runtime_connection_id
+                && f.sip_call_id == *sip_call_id
+                && f.generation == *generation
+        })))
     }
 }
 impl Store {
@@ -91,6 +143,9 @@ impl Store {
     ) -> Result<bool> {
         let snapshot: SipSnapshot =
             serde_json::from_value(binding.clone()).map_err(|_| Error::storage())?;
+        if matches!(snapshot, SipSnapshot::InstalledSip { .. }) {
+            return Ok(false);
+        }
         if !matches!(snapshot, SipSnapshot::EstablishedSip { .. }) {
             if let Some(call) = captured(c, binding, None, None)? {
                 return Ok(call != Captured::Mismatch);
@@ -123,7 +178,7 @@ impl Store {
                 params![text("record_id")?, consultation_record_id, text("connection_id")?, text("runtime_connection_id")?, text("sip_call_id")?, text("endpoint_id")?, binding["endpoint_revision"].as_u64().ok_or_else(Error::storage)?, text("participant_id")?, binding["membership_epoch"].as_u64().ok_or_else(Error::storage)?, text("endpoint_credential_id")?, text("identity_id")?, text("device_id")?, text("route_credential_id")?, text("route_owner_id")?],
                 |r|r.get(0),
             ).map_err(|_| Error::storage()),
-            SipSnapshot::EstablishedSip { .. } => Ok(false),
+            SipSnapshot::EstablishedSip { .. } | SipSnapshot::InstalledSip { .. } => Ok(false),
         }
     }
     /// Historical absence only, bound to the captured physical call and original
@@ -135,6 +190,10 @@ impl Store {
     ) -> Result<bool> {
         let snapshot: SipSnapshot =
             serde_json::from_value(binding.clone()).map_err(|_| Error::storage())?;
+        if let Some(live) = snapshot.installed_live(c)? {
+            // The Session keeps a completed move's line until it has ended.
+            return Ok(!live);
+        }
         if !matches!(snapshot, SipSnapshot::EstablishedSip { .. }) {
             if let Some(call) = captured(c, binding, Some(runtime), None)? {
                 return Ok(call == Captured::Retired);
@@ -162,6 +221,7 @@ impl Store {
                 }
                 c.query_row("SELECT EXISTS(SELECT 1 FROM telephone_connection_lifetimes l JOIN telephone_replacement_commits t ON t.operation_record_id=l.operation_record_id AND t.runtime_epoch=l.runtime_epoch JOIN native_replacements n ON n.operation_record_id=l.operation_record_id JOIN private_execution_operations o ON o.record_id=l.operation_record_id AND o.state='completed' JOIN current_native_effects e ON e.id=t.effect_id AND e.state='confirmed' WHERE l.operation_record_id=?1 AND l.connection_id=?2 AND l.runtime_epoch=?3 AND l.generation=?4 AND l.retired=1 AND n.candidate_runtime_id=?5 AND json_extract(t.descriptor_json,'$.media.call_id')=?6)",params![text("record_id")?,text("connection_id")?,runtime,generation,text("runtime_connection_id")?,text("sip_call_id")?],|r|r.get(0)).map_err(|_|Error::storage())
             }
+            SipSnapshot::InstalledSip { .. } => Err(Error::storage()),
         }
     }
     /// Resolve only a previously observed metadata origin in this runtime,
@@ -193,7 +253,11 @@ impl Store {
         let snapshot: SipSnapshot =
             serde_json::from_value(binding.clone()).map_err(|_| Error::storage())?;
         crate::authority_facts::used_process_state();
-        let origin = if matches!(snapshot, SipSnapshot::PrivateInitialSip { .. }) {
+        let origin = if matches!(snapshot, SipSnapshot::InstalledSip { .. }) {
+            crate::transitions::waiting_telephone::on_call(c, session, snapshot.connection_id())?
+                .map(SipAudienceOrigin::Installed)
+                .ok_or_else(Error::forbidden)?
+        } else if matches!(snapshot, SipSnapshot::PrivateInitialSip { .. }) {
             let cached = self
                 .private_initial_telephone_origins
                 .lock()
@@ -296,7 +360,7 @@ impl Store {
         actual: &BTreeSet<String>,
         leaving: bool,
     ) -> Result<()> {
-        let expected = match crate::transitions::private_execution::sip::installed_roster(
+        let mut expected = match crate::transitions::private_execution::sip::installed_roster(
             c,
             conversation,
             session,
@@ -305,6 +369,11 @@ impl Store {
             Some(ports) => ports,
             None => historical_roster(c, conversation, session, self.runtime_epoch())?,
         };
+        expected.extend(crate::transitions::waiting_telephone::roster(
+            c,
+            conversation,
+            session,
+        )?);
         if *actual != expected && !(leaving && actual.is_subset(&expected)) {
             return Err(Error::new(
                 "authority-unavailable",
@@ -511,6 +580,23 @@ pub(super) fn receiver_revision(c: &Connection, source: &SipAudienceOrigin) -> R
             crate::transitions::private_execution::sip::receiver_revision(c, phone)?
         }
         SipAudienceOrigin::Established(_) => None,
+        // No row describes the line. Its Session knows the revision.
+        SipAudienceOrigin::Installed(line) => {
+            let named = line.facts();
+            let now = crate::transitions::waiting_telephone::on_call(
+                c,
+                &named.session_id,
+                &named.connection_id,
+            )?
+            .ok_or_else(Error::forbidden)?;
+            let now = now.facts();
+            if now.runtime_connection_id != named.runtime_connection_id
+                || now.generation != named.generation
+            {
+                return Err(Error::forbidden());
+            }
+            Some(now.receiver_revision)
+        }
     };
     if let Some(revision) = recorded {
         return Ok(revision);

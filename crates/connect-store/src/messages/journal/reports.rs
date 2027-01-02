@@ -10,20 +10,59 @@ pub(super) struct External {
     pub(super) sender: Address,
     reporter: Address,
 }
-impl External {
-    pub(super) fn load(c: &Connection, cid: &str, id: &str, current: &MemberView) -> Result<Self> {
-        let source = Self::source(
-            c,
-            cid,
-            id,
-            &current.participant_id,
-            current.membership_epoch,
-        )?;
-        if !source.reporter.matches(current) {
+/// Only an unmounted store may use the standalone SQL receipt path.
+pub(crate) fn receipt_sender(
+    c: &Connection,
+    cid: &str,
+    id: &str,
+    current: &MemberView,
+) -> Result<Option<String>> {
+    let Some(index) = index(c) else {
+        return Ok(None);
+    };
+    let state = index.0.read().map_err(storage)?;
+    let (sender, _) = state.receipt_source(cid, id, current)?;
+    Ok(Some(sender.identity))
+}
+
+impl State {
+    pub(super) fn receipt_source(
+        &self,
+        cid: &str,
+        id: &str,
+        current: &MemberView,
+    ) -> Result<(Address, Option<External>)> {
+        if !current.active || current.conversation_id != cid {
             return Err(Error::forbidden());
         }
-        Ok(source)
+        if let Some((_, source)) = self.messages.get(id) {
+            if source.cid()? != cid || !source.recipients.iter().any(|a| a.matches(current)) {
+                return Err(Error::forbidden());
+            }
+            return Ok((source.actor.clone(), None));
+        }
+        let external = External::load(self, id, current)?;
+        Ok((external.sender.clone(), Some(external)))
     }
+}
+
+impl External {
+    fn load(state: &State, id: &str, current: &MemberView) -> Result<Self> {
+        let cid = &current.conversation_id;
+        let item = state
+            .historical
+            .get(id)
+            .filter(|item| &item.value.conversation_id == cid)
+            .ok_or_else(Error::forbidden)?;
+        let (sender, reporter) = item.receipt_pair(current)?;
+        Ok(Self {
+            cid: cid.clone(),
+            message: id.into(),
+            sender,
+            reporter,
+        })
+    }
+
     // The sender and reporter are anchored to immutable message audiences.
     // Current room members may be in a later epoch during recovery.
     pub(super) fn verify(&self, c: &Connection) -> Result<()> {

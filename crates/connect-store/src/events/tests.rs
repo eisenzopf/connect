@@ -2630,6 +2630,8 @@ fn suspended_topology_refuses_snapshot_and_events_after_one_admission() {
         .unwrap();
     let owner = f.store.require_runtime_owner().unwrap();
     let sessions = &owner.memberships;
+    let captured = sessions.event_read().unwrap();
+    assert_eq!(sessions.snapshot_sessions(&f.cid).unwrap().len(), 1);
     let mut pending = Default::default();
     sessions
         .suspend(
@@ -2638,8 +2640,21 @@ fn suspended_topology_refuses_snapshot_and_events_after_one_admission() {
         )
         .unwrap();
     assert_eq!(pending.len(), 1);
+    assert_sources_changed(&captured.verify().unwrap_err());
+    drop(captured);
     let refusal = sessions.snapshot_sessions(&f.cid).err().unwrap();
     assert_eq!(refusal.code, "authority-busy");
+    // No generation was captured. A standing suspension alone is not a
+    // change across a page and does not authorize an immediate new plan.
+    // A reader waits until the writer has settled and the owner published.
+    assert_eq!(
+        crate::ReadRefusal::of(&refusal),
+        Some(crate::ReadRefusal::RosterChanging)
+    );
+    use std::future::Future;
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    let mut settles = std::pin::pin!(f.store.rosters_settle(&f.cid));
+    assert!(settles.as_mut().poll(&mut cx).is_pending());
 
     // Keep the same ticket suspended. Count real actor lookups, independent
     // of wall-clock speed, and require the original refusal, not a timeout.
@@ -2673,15 +2688,25 @@ fn suspended_topology_refuses_snapshot_and_events_after_one_admission() {
     assert!(f.store.events.snapshots.lock().unwrap().is_empty());
 
     // After settlement and publication, a new request can see the roster.
+    assert!(settles.as_mut().poll(&mut cx).is_pending());
     sessions.settle(&f.store.connection().unwrap(), pending, true);
     f.store
         .publish_runtime_roster(event_roster(&f, "blocked"))
         .unwrap();
+    assert_eq!(settles.as_mut().poll(&mut cx), std::task::Poll::Ready(true));
     assert!(f
         .snapshot(1, 100)
         .items
         .iter()
         .any(|item| matches!(item, SnapshotItem::Session(s) if s.id == "blocked")));
+}
+
+fn assert_sources_changed(error: &connect_protocol::Error) {
+    assert_eq!(error.code, "authority-busy");
+    assert_eq!(
+        crate::ReadRefusal::of(error),
+        Some(crate::ReadRefusal::SourcesChanged)
+    );
 }
 
 #[test]
@@ -2705,7 +2730,7 @@ fn event_read_tracks_the_actual_session_even_if_it_is_withdrawn_and_republished(
     f.store
         .publish_runtime_roster(event_roster(&f, "watched"))
         .unwrap();
-    assert_eq!(read.verify().unwrap_err().code, "authority-busy");
+    assert_sources_changed(&read.verify().unwrap_err());
     drop(read);
     let read = sessions.event_read().unwrap();
     assert!(sessions
@@ -2715,7 +2740,7 @@ fn event_read_tracks_the_actual_session_even_if_it_is_withdrawn_and_republished(
     f.store
         .publish_runtime_roster(event_roster(&f, "missing"))
         .unwrap();
-    assert_eq!(read.verify().unwrap_err().code, "authority-busy");
+    assert_sources_changed(&read.verify().unwrap_err());
 }
 
 #[test]
@@ -2739,8 +2764,9 @@ fn event_snapshot_rejects_an_opening_after_capture_and_releases_its_read() {
         },
     )
     .unwrap_err();
-    assert_eq!(err.code, "authority-busy");
+    assert_sources_changed(&err);
     assert_eq!(snapshot_capture_count() - before, 1);
+    assert!(f.store.events.snapshots.lock().unwrap().is_empty());
     drop(held);
     let page = f
         .store
@@ -2752,6 +2778,52 @@ fn event_snapshot_rejects_an_opening_after_capture_and_releases_its_read() {
         .items
         .iter()
         .any(|item| matches!(item, SnapshotItem::Session(s) if s.id == "appeared")));
+}
+
+#[test]
+fn snapshot_replans_after_same_size_roster_republication_before_validation() {
+    let f = std::sync::Arc::new(Fixture::new());
+    f.store
+        .publish_runtime_roster(event_roster(&f, "watched"))
+        .unwrap();
+    let mut newer = event_roster(&f, "watched");
+    newer.session.revision += 1;
+    let revision = newer.session.revision;
+    let publisher = f.clone();
+    let before = snapshot_capture_count();
+    // The Session and its participants stay in place. Only the generation
+    // consulted by the frozen page has changed at final verification.
+    let error = snapshot_test_probe::with_checkpoint(
+        move || publisher.store.publish_runtime_roster(newer).unwrap(),
+        || {
+            f.store.conversation_snapshot(
+                &f.keys[1],
+                &f.cid,
+                SnapshotQuery {
+                    page: None,
+                    limit: Some(1),
+                },
+            )
+        },
+    )
+    .unwrap_err();
+    assert_sources_changed(&error);
+    assert_eq!(snapshot_capture_count() - before, 1);
+    assert!(f.store.events.snapshots.lock().unwrap().is_empty());
+
+    // The caller asks again under fresh authority. No item or cursor from
+    // the rejected page may substitute for this generation.
+    let fresh = f.snapshot(1, 100);
+    assert_eq!(snapshot_capture_count() - before, 2);
+    let revisions: Vec<_> = fresh
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            SnapshotItem::Session(s) if s.id == "watched" => Some(s.revision),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(revisions, vec![revision]);
 }
 
 #[test]
@@ -2781,7 +2853,7 @@ fn standalone_snapshot_refuses_a_session_withdrawn_after_the_final_actor_read() 
         },
     )
     .unwrap_err();
-    assert_eq!(error.code, "authority-busy");
+    assert_sources_changed(&error);
     assert_eq!(snapshot_capture_count() - before, 1);
     assert!(f.store.events.snapshots.lock().unwrap().is_empty());
     let current = f.snapshot(1, 100);

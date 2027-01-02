@@ -690,6 +690,39 @@ async fn production_native_codec_captured_commit_recovers_after_recording_failur
 ) {
     codec_change(true).await;
 }
+async fn codec_status(
+    f: &Fixture,
+    cid: &str,
+    operation: &str,
+) -> Result<rvoip_uctp::v2::payloads::OperationUpdated, connect_client::ClientError> {
+    let mut http = CanonicalHttpClient::open(canonical_http_config(f))
+        .await
+        .unwrap();
+    http.operation_get(
+        operation,
+        CommandScope {
+            conversation_id: Some(cid.into()),
+            session_id: Some("native-session".into()),
+            connection_id: Some("codec-target".into()),
+            ..Default::default()
+        },
+    )
+    .await
+}
+pub(super) async fn topology_revision(f: &Fixture, cid: &str) -> u64 {
+    let mut http = CanonicalHttpClient::open(canonical_http_config(f))
+        .await
+        .unwrap();
+    let page = http
+        .conversation_snapshot(cid, serde_json::from_value(json!({})).unwrap())
+        .await
+        .unwrap();
+    page.items
+        .iter()
+        .find(|item| item["kind"] == "session" && item["data"]["id"] == "native-session")
+        .and_then(|item| item["data"]["topology_revision"].as_u64())
+        .unwrap()
+}
 async fn codec_change(recording_failure: bool) {
     let Running {
         f,
@@ -722,13 +755,21 @@ async fn codec_change(recording_failure: bool) {
     assert_audio_reaches_other_participant(&mut clients, sh, &[th], 30200).await;
     let c = rusqlite::Connection::open(&f.config.database).unwrap();
     if recording_failure {
-        c.execute_batch("CREATE TRIGGER controlled_codec_record_failure BEFORE INSERT ON journal WHEN json_extract(NEW.data_json,'$.operation_id')='codec-to-pcma' AND json_extract(NEW.data_json,'$.state')='completed' BEGIN SELECT RAISE(ABORT,'controlled codec recording failure'); END;").unwrap();
+        refuse_fact(
+            &c,
+            "controlled_codec_record_failure",
+            "codec-to-pcma",
+            "$.change.Device.Result",
+        );
     }
     answer(&mut clients[1], &callback, &scope, false).await;
+    // A result that could not be saved is still answered: the command is
+    // told as not finished.
     let result = completed(
         &mut clients[1],
         if recording_failure {
-            "preparing"
+            // The device has applied the change; only its saved result lacks.
+            "committing"
         } else {
             "completed"
         },
@@ -737,22 +778,15 @@ async fn codec_change(recording_failure: bool) {
     decoded_pcma(&mut clients, sh, changed, 30400).await;
     decoded_return(&mut clients, sh, changed, 30500).await;
     if recording_failure {
+        let pending = codec_status(&f, &cid, "codec-to-pcma").await.unwrap();
         assert_eq!(
-            c.query_row(
-                "SELECT state FROM operations WHERE operation_id='codec-to-pcma'",
-                [],
-                |r| r.get::<_, String>(0)
-            )
-            .unwrap(),
-            "preparing"
+            pending.state,
+            rvoip_uctp::v2::payloads::OperationState::Committing
         );
-        let revision = c
-            .query_row(
-                "SELECT topology_revision FROM sessions WHERE id='native-session'",
-                [],
-                |r| r.get::<_, u64>(0),
-            )
-            .unwrap();
+        assert!(pending.result.is_none());
+        assert_eq!(command_facts(&c, "codec-to-pcma").results, 0);
+        let revision = topology_revision(&f, &cid).await;
+        // The connection whose result is not saved yet still gets answers.
         tokio::time::timeout(
             Duration::from_secs(2),
             clients[1].session_command(Request {
@@ -798,16 +832,24 @@ async fn codec_change(recording_failure: bool) {
             )
             .await
             .unwrap();
+        assert_eq!(command_facts(&c, "codec-to-pcma").results, 0);
         c.execute_batch("DROP TRIGGER controlled_codec_record_failure")
             .unwrap();
-        wait_native_operation(&f, &f.client.credential, &cid, "codec-to-pcma").await;
-        assert!(c
-            .query_row(
-                "SELECT cancel_requested FROM operations WHERE operation_id='codec-to-pcma'",
-                [],
-                |r| r.get::<_, bool>(0)
+        // The waiting result is saved with the next successful save; no
+        // timer retries it. Any saved command will do.
+        canceller
+            .request(
+                super::payload("operation.cancel", json!({"operation_id":"codec-to-pcma"})),
+                CommandScope {
+                    conversation_id: Some(cid.clone()),
+                    operation_id: Some("cancel-captured-codec-again".into()),
+                    ..Default::default()
+                },
             )
-            .unwrap());
+            .await
+            .unwrap();
+        wait_native_operation(&f, &f.client.credential, &cid, "codec-to-pcma").await;
+        assert_eq!(command_facts(&c, "codec-to-pcma").results, 1);
     }
     clients[1]
         .send_value("connection.update", payload, scope)
@@ -822,7 +864,15 @@ async fn codec_change(recording_failure: bool) {
     assert_eq!(observed["codec_bindings"][0]["codec"]["name"], "pcma");
     assert_eq!(observed["codec_bindings"][0]["stream_local_id"], changed);
     decoded_pcma(&mut clients, sh, changed, 30600).await;
-    assert_eq!(c.query_row("SELECT COUNT(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id='codec-to-pcma'",[],|r|r.get::<_,u64>(0)).unwrap(),1);
+    // The replay added nothing.
+    assert_eq!(
+        command_facts(&c, "codec-to-pcma"),
+        CommandFacts {
+            accepted: 1,
+            issued: 1,
+            results: 1
+        }
+    );
     assert_eq!(
         f.server
             .service
@@ -854,11 +904,17 @@ async fn production_native_codec_refusals_and_foreign_physical_replay_preserve_a
     ] {
         clients[1].send_value("connection.update",json!({"action":"codec-renegotiate","streams":[stream],"codec_preferences":[codec]}),scope(&cid,operation,revision)).await.unwrap();
         completed(&mut clients[1], "failed").await;
-        assert_eq!(c.query_row("SELECT COUNT(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id=?1",[operation],|r|r.get::<_,u64>(0)).unwrap(),0);
+        // A refused command reaches no device.
+        assert_eq!(command_facts(&c, operation).issued, 0, "{operation}");
     }
     assert_audio_reaches_other_participant(&mut clients, sh, &[th], 31000).await;
     let payload = json!({"action":"codec-renegotiate","streams":["codec-monitor"],"codec_preferences":["pcma"]});
-    c.execute_batch("CREATE TRIGGER controlled_codec_begin_failure BEFORE INSERT ON journal WHEN json_extract(NEW.data_json,'$.operation_id')='pending-codec' AND json_extract(NEW.data_json,'$.state')='preparing' BEGIN SELECT RAISE(ABORT,'controlled codec attempt failure'); END;").unwrap();
+    refuse_fact(
+        &c,
+        "controlled_codec_begin_failure",
+        "pending-codec",
+        "$.change.Issue",
+    );
     clients[1]
         .send_value(
             "connection.update",
@@ -867,19 +923,36 @@ async fn production_native_codec_refusals_and_foreign_physical_replay_preserve_a
         )
         .await
         .unwrap();
-    assert_eq!(clients[1].receive_control().await.unwrap().kind(), "error");
+    // The issue to the device could not be saved: the command fails as a
+    // known failure before any device work.
+    let refused = completed(&mut clients[1], "failed").await;
+    assert_eq!(refused.original()["payload"]["problem"]["code"], "refused");
+    let failed = codec_status(&f, &cid, "pending-codec").await.unwrap();
     assert_eq!(
-        c.query_row(
-            "SELECT state FROM operations WHERE operation_id='pending-codec'",
-            [],
-            |r| r.get::<_, String>(0)
-        )
-        .unwrap(),
-        "accepted"
+        failed.state,
+        rvoip_uctp::v2::payloads::OperationState::Failed
     );
+    assert_eq!(
+        serde_json::to_value(&failed).unwrap()["problem"]["code"],
+        "refused"
+    );
+    // Nothing reached the device: no issue was saved, one known failure.
+    assert_eq!(
+        command_facts(&c, "pending-codec"),
+        CommandFacts {
+            accepted: 1,
+            issued: 0,
+            results: 1
+        }
+    );
+    // Somebody else, and the same person on another physical connection, may
+    // not command this connection.
     let mut foreign = CanonicalClient::open(f.client.clone()).await.unwrap();
-    for operation in ["pending-codec", "foreign-new-codec"] {
-        foreign
+    for (commander, operation) in [
+        (&mut clients[0], "somebody-elses-codec"),
+        (&mut foreign, "foreign-new-codec"),
+    ] {
+        commander
             .send_value(
                 "connection.update",
                 payload.clone(),
@@ -887,34 +960,85 @@ async fn production_native_codec_refusals_and_foreign_physical_replay_preserve_a
             )
             .await
             .unwrap();
-        assert_eq!(foreign.receive_control().await.unwrap().kind(), "error");
+        let answer = commander.receive_control().await.unwrap();
+        assert_eq!(
+            answer.kind(),
+            "error",
+            "{operation}: {:?}",
+            answer.original()
+        );
+        assert_eq!(
+            answer.original()["payload"]["reason"],
+            "forbidden",
+            "{operation}: {:?}",
+            answer.original()
+        );
+        assert!(codec_status(&f, &cid, operation).await.is_err());
+        assert_eq!(
+            command_facts(&c, operation),
+            CommandFacts {
+                accepted: 0,
+                issued: 0,
+                results: 0
+            }
+        );
     }
-    assert_eq!(
-        c.query_row(
-            "SELECT state FROM operations WHERE operation_id='pending-codec'",
-            [],
-            |r| r.get::<_, String>(0)
+    // The same person repeating the settled command after a reconnect reads
+    // the recorded result; nothing is done a second time.
+    foreign
+        .send_value(
+            "connection.update",
+            payload.clone(),
+            scope(&cid, "pending-codec", 2),
         )
-        .unwrap(),
-        "accepted"
+        .await
+        .unwrap();
+    let repeated = completed(&mut foreign, "failed").await;
+    assert_eq!(
+        repeated.original()["payload"]["problem"],
+        refused.original()["payload"]["problem"]
     );
     assert_eq!(
-        c.query_row(
-            "SELECT COUNT(*) FROM operations WHERE operation_id='foreign-new-codec'",
-            [],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
-        0
+        repeated.original()["payload"]["record_id"],
+        refused.original()["payload"]["record_id"]
     );
-    assert_eq!(c.query_row("SELECT COUNT(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id='pending-codec'",[],|r|r.get::<_,u64>(0)).unwrap(),0);
+    let failed = codec_status(&f, &cid, "pending-codec").await.unwrap();
+    assert_eq!(
+        failed.state,
+        rvoip_uctp::v2::payloads::OperationState::Failed
+    );
+    assert_eq!(
+        serde_json::to_value(&failed).unwrap()["problem"]["code"],
+        "refused"
+    );
+    // Nothing reached the device: no issue was saved, one known failure.
+    assert_eq!(
+        command_facts(&c, "pending-codec"),
+        CommandFacts {
+            accepted: 1,
+            issued: 0,
+            results: 1
+        }
+    );
     c.execute_batch("DROP TRIGGER controlled_codec_begin_failure")
         .unwrap();
+    // The same id replays the identical failure, also once storage works.
+    clients[1]
+        .send_value(
+            "connection.update",
+            payload.clone(),
+            scope(&cid, "pending-codec", 2),
+        )
+        .await
+        .unwrap();
+    let replay = completed(&mut clients[1], "failed").await;
+    assert_eq!(replay.original()["payload"], refused.original()["payload"]);
+    // A new id succeeds.
     clients[1]
         .send_value(
             "connection.update",
             payload,
-            scope(&cid, "pending-codec", 2),
+            scope(&cid, "retried-codec", 2),
         )
         .await
         .unwrap();
@@ -926,7 +1050,7 @@ async fn production_native_codec_refusals_and_foreign_physical_replay_preserve_a
     answer(
         &mut clients[1],
         &callback,
-        &scope(&cid, "pending-codec", 2),
+        &scope(&cid, "retried-codec", 2),
         false,
     )
     .await;
@@ -964,21 +1088,6 @@ async fn production_native_main_session_end_and_successor_cancel_follow_explicit
         .unwrap()
         .participant_id
         .clone();
-    let refused = clients[1]
-        .close_conversation(
-            "close-active-native-room",
-            &cid,
-            CloseOptions {
-                expected_revision: Some(room.revision),
-                ..Default::default()
-            },
-        )
-        .await;
-    assert!(
-        matches!(refused,Err(connect_client::ClientError::Application(ref e)) if e.code=="conflict"),
-        "{:?}",
-        refused
-    );
     assert_audio_reaches_other_participant(&mut clients, sh, &[th], 32000).await;
     let end = Request {
         operation_id: "end-main-native-session".into(),
@@ -1027,12 +1136,6 @@ async fn production_native_main_session_end_and_successor_cancel_follow_explicit
     };
     assert!(update.session.is_main);
     assert_eq!(update.session.state, "invited");
-    let refused = clients[1]
-        .close_conversation("close-invited-native-room", &cid, CloseOptions::default())
-        .await;
-    assert!(
-        matches!(refused,Err(connect_client::ClientError::Application(ref e)) if e.code=="conflict")
-    );
     clients[1]
         .session_command(Request {
             operation_id: "cancel-successor-session".into(),
@@ -1088,14 +1191,10 @@ async fn production_native_main_session_end_and_successor_cancel_follow_explicit
     .unwrap()
     .unwrap()
     .unwrap();
-    let state: String = rusqlite::Connection::open(&f.config.database)
+    let state = session_item(&mut clients[1], &cid, "rejected-successor").await["state"]
+        .as_str()
         .unwrap()
-        .query_row(
-            "SELECT state FROM sessions WHERE id='rejected-successor'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+        .to_owned();
     assert_eq!(
         state, "invited",
         "credential setup must not settle the pending invitation"
@@ -1177,5 +1276,166 @@ async fn production_native_admissions_keep_equal_owner_scoped_operation_ids_dist
     for client in clients {
         client.close();
     }
+    f.server.shutdown().await.unwrap();
+}
+
+/// The Session as a member reads it in the Conversation's snapshot.
+async fn session_item(client: &mut CanonicalClient, cid: &str, sid: &str) -> Value {
+    client
+        .conversation_snapshot(cid, serde_json::from_value(json!({})).unwrap())
+        .await
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|item| item["kind"] == "session" && item["data"]["id"] == sid)
+        .map(|item| item["data"].clone())
+        .unwrap()
+}
+
+// connect-uctp.md: an explicit `conversation.close` blocks new work and ends
+// owned Sessions.
+/// Sends 30 loud packets and counts the packets with sound that the other
+/// person receives. The mixer numbers its packets itself, so only the sound
+/// tells whether somebody is heard.
+async fn loud_packets_heard(
+    clients: &mut [CanonicalClient],
+    from: usize,
+    handle: u16,
+    first: u32,
+) -> usize {
+    use rvoip_uctp::substrate::{
+        pack_rtp_datagram, unpack_rtp_datagram, RtpDatagram, RtpMediaPayload,
+    };
+    let mut heard = 0;
+    for seq in first..first + 30 {
+        let packet = pack_rtp_datagram(&RtpDatagram {
+            flags: 0,
+            stream_local_id: handle,
+            seq,
+            rtp: RtpMediaPayload {
+                payload: [[0x80; 8], [0x00; 8]].concat().repeat(10).into(),
+                payload_type: 0,
+                sequence_number: seq as u16,
+                timestamp: seq * 160,
+                ssrc: 0x4736_0001,
+            },
+        })
+        .unwrap();
+        let _ = clients[from].send_native_media_datagram(&packet);
+        let arrival = tokio::time::timeout(
+            Duration::from_millis(20),
+            clients[1 - from].receive_native_media_datagram(),
+        )
+        .await;
+        if let Ok(Ok(bytes)) = arrival {
+            let packet = unpack_rtp_datagram(&bytes).unwrap();
+            let silent = |b: &u8| matches!(*b, 0xff | 0x7f);
+            heard += usize::from(!packet.rtp.payload.iter().all(silent));
+        }
+    }
+    heard
+}
+#[tokio::test]
+async fn production_native_conversation_close_ends_its_live_session_and_sound_and_blocks_new_work()
+{
+    use connect_client::conversations::CloseOptions;
+    let Running {
+        f,
+        mut clients,
+        cid,
+        sh,
+        th,
+    } = setup().await;
+    assert_audio_reaches_other_participant(&mut clients, sh, &[th], 32000).await;
+    // The same count that must be zero after the close is not zero before it.
+    for (from, handle) in [(0usize, sh), (1usize, th)] {
+        let heard = loud_packets_heard(&mut clients, from, handle, 36000).await;
+        assert!(heard > 5, "person {from} was heard in {heard} packets");
+    }
+    let closed = clients[1]
+        .close_conversation("close-live-native-room", &cid, CloseOptions::default())
+        .await
+        .unwrap();
+    assert!(closed.closed);
+    // Sound that was sent before the close may still be on its way.
+    for client in &mut clients {
+        let quiet = Duration::from_millis(100);
+        while let Ok(Ok(_)) =
+            tokio::time::timeout(quiet, client.receive_native_media_datagram()).await
+        {}
+    }
+    // No sound of either person reaches the other any more.
+    for (from, handle) in [(0usize, sh), (1usize, th)] {
+        let heard = loud_packets_heard(&mut clients, from, handle, 40000).await;
+        assert_eq!(heard, 0, "sound from person {from} arrived after the close");
+    }
+    let counts = f.server.service.canonical_runtime_snapshot().unwrap();
+    assert_eq!(counts.connections, 0);
+    assert_eq!(counts.live_sessions, 0);
+    // A member who connects afresh reads the ended Session with its reason.
+    let mut member = CanonicalClient::open(f.client.clone()).await.unwrap();
+    let session = session_item(&mut member, &cid, "native-session").await;
+    assert_eq!(session["state"], "ended");
+    assert_eq!(session["ended_reason"], "explicit closure");
+    // A member on a fresh connection cannot join the call that was closed.
+    let scope = CommandScope {
+        conversation_id: Some(cid.clone()),
+        session_id: Some("native-session".into()),
+        connection_id: Some("joins-after-the-close".into()),
+        operation_id: Some("join-after-close".into()),
+        expected_revision: Some(0),
+    };
+    let offer = json!({
+        "substrate": "quic",
+        "capabilities": {
+            "audio_codecs": [{"name": "pcmu", "params": {"sample_rate": 8000, "channels": 1}}],
+            "max_streams_per_connection": 8,
+            "identity_assurance_offered": "identified"
+        },
+        "streams_offered": [{"id": "voice", "kind": "audio", "direction": "sendrecv",
+            "codec_preferences": ["g.711-mu"]}]
+    });
+    let asked = member
+        .send(payload("connection.offer", offer), scope)
+        .await
+        .unwrap();
+    let answer = loop {
+        let frame = member.receive_control().await.unwrap();
+        if frame.original()["in_reply_to"] == asked.as_str() {
+            break frame;
+        }
+    };
+    let told = &answer.original()["payload"];
+    println!("joining after the close: {} {told}", answer.kind());
+    assert_ne!(answer.kind(), "connection.answer", "joined a closed call");
+    assert_eq!(answer.kind(), "error", "{told}");
+    assert_eq!(told["code"], 403, "{told}");
+    assert_eq!(told["reason"], "forbidden", "{told}");
+    let counts = f.server.service.canonical_runtime_snapshot().unwrap();
+    assert_eq!((counts.connections, counts.live_sessions), (0, 0));
+    // The closed Conversation takes no new call.
+    let mut http = CanonicalHttpClient::open(canonical_http_config(&f))
+        .await
+        .unwrap();
+    let refused = http
+        .session_command(Request {
+            operation_id: "invite-after-close".into(),
+            conversation_id: cid.clone(),
+            session_id: "after-close".into(),
+            by_participant: None,
+            expected_revision: None,
+            action: Action::Invite {
+                participants: vec![f.peer.identity_id.clone()],
+                medium: "voice".into(),
+                intent: "conference".into(),
+                capabilities: json!({"audio":["g.711-mu"]}),
+            },
+        })
+        .await;
+    assert!(
+        matches!(refused, Err(connect_client::ClientError::Application(ref e)) if e.code == "conversation-closed"),
+        "{refused:?}"
+    );
+    member.close();
     f.server.shutdown().await.unwrap();
 }

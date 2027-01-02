@@ -140,7 +140,7 @@ def main():
                 ('refresh', 'dtmf-refresh'), ('moved-output', 'moved-sip-dtmf'),
                 ('moved-received', 'moved-received-dtmf')]:
             validate(name, 'validate-gate6-' + script + '.py', observation(name))
-        for kind in ['initial-sip', 'established-sip']:
+        for kind in ['initial-sip', 'installed-sip']:
             validate('private-primary-' + kind, 'validate-gate6-private-sip-primary.py', observation('private-primary-' + kind), '--source-kind', kind)
             validate('retained-' + kind, 'validate-gate6-retained-sip.py', observation('retained-' + kind), '--source-kind', kind)
             label = 'received-private-initial' if kind == 'initial-sip' else 'received-private-established'

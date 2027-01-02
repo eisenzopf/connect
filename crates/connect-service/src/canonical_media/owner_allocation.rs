@@ -98,6 +98,14 @@ impl TargetEndpoints for NativeMove {
     }
 }
 
+/// The allocation's own signer says something else than it allocated with.
+pub(super) fn changed_offer() -> Error {
+    Error::new(
+        "conflict",
+        "Replacement target offer differs from its allocation",
+    )
+}
+
 impl NativeMove {
     pub(super) fn arrival(
         &self,
@@ -114,10 +122,7 @@ impl NativeMove {
         let marker = intent.offer["replacement_preparation"]["operation_record_id"]
             .as_str()
             .ok_or_else(Error::forbidden)?;
-        if self.allocated.get().is_some_and(|allocation| {
-            allocation.webrtc.is_some()
-                && !super::owner_video::same_offer(&allocation.intent, &intent)
-        }) || proof.replacement_record() != Some(marker)
+        if proof.replacement_record() != Some(marker)
             || self.endpoint.device != proof.key.device_id
             || !runtime
                 .replacer
@@ -126,6 +131,17 @@ impl NativeMove {
                 .is_some_and(|p| std::ptr::eq(self, Arc::as_ptr(&p)))
         {
             return Err(Error::forbidden());
+        }
+        // Compared last, so that only the signer of this allocation learns
+        // that its words changed. Everybody else is refused like a stranger.
+        if let Some(allocation) = self.allocated.get() {
+            if !super::owner_video::same_offer(&allocation.intent, &intent) {
+                return Err(if allocation.signer.matches(authority) {
+                    changed_offer()
+                } else {
+                    Error::forbidden()
+                });
+            }
         }
         Ok(TargetArrival {
             original: self.original.clone(),

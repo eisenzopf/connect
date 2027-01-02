@@ -37,6 +37,10 @@ mod browser_sdk;
 mod enrollment_browser;
 #[path = "support/enrollment_transport.rs"]
 mod enrollment_transport;
+#[path = "support/installed_sdks.rs"]
+mod installed_sdks;
+#[path = "support/journal_facts.rs"]
+mod journal_facts;
 
 struct Hosted {
     f: Fixture,
@@ -347,7 +351,32 @@ async fn enrolled_browser_http_requires_its_exact_origin_on_later_requests() {
         if let Some(origin) = origin {
             call = call.header("Origin", origin);
         }
-        assert_eq!(call.send().await.unwrap().status(), 403);
+        let refused = call.send().await.unwrap();
+        assert_eq!(refused.status(), 403);
+        assert_eq!(
+            refused.json::<Value>().await.unwrap()["profile"],
+            "connect/2"
+        );
+    }
+    // The operations path answers the same refusal in its own form, which
+    // its client can read.
+    for origin in [None, Some("https://other.fixture.invalid")] {
+        let mut call = h
+            .http
+            .post(h.url(HttpSurface::Application, "/v1/operations"))
+            .bearer_auth(&issued.credential.credential)
+            .header("Content-Type", "application/json")
+            .body("{}");
+        if let Some(origin) = origin {
+            call = call.header("Origin", origin);
+        }
+        let refused = call.send().await.unwrap();
+        assert_eq!(refused.status(), 403);
+        assert_eq!(
+            refused.json::<Value>().await.unwrap(),
+            json!({"profile":"connect-control/1","result":{"Err":{
+                "code":"forbidden","message":"Operation or resource is not permitted"}}})
+        );
     }
     assert_eq!(
         h.http
@@ -438,25 +467,9 @@ fn request(
         challenge_expires_at: chrono::Utc::now().timestamp() + 120,
     }
 }
+/// Credentials, devices, endpoints and signing keys that the journal holds.
 fn counts(h: &Hosted) -> (u64, u64, u64, u64) {
-    let c = rusqlite::Connection::open_with_flags(
-        h.f.server.store.path(),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
-    // What completed enrolments saved: one journal fact each, naming the
-    // credential, the device, the endpoint and the key it made.
-    c.query_row(
-        "SELECT COUNT(json_extract(b,'$.enrollment.decision.completed.credential')),
-                COUNT(json_extract(b,'$.enrollment.decision.completed.device')),
-                COUNT(CASE WHEN json_extract(b,'$.enrollment.decision.completed.credential') IS NOT NULL
-                           THEN json_extract(b,'$.enrollment.endpoint') END),
-                COUNT(json_extract(b,'$.enrollment.decision.completed.key'))
-         FROM (SELECT CAST(body AS TEXT) AS b FROM durable_journal_facts WHERE subject_kind=28)",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-    )
-    .unwrap()
+    journal_facts::Journal::read(h.f.server.store.path()).issued()
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn https_enrollment_admits_real_proofs_all_profiles_and_recovers_after_restart() {

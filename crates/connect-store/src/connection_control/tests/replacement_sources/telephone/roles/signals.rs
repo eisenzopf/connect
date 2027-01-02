@@ -17,13 +17,26 @@ struct Phone {
 }
 impl Phone {
     fn new() -> Self {
-        let (mut f, _, _, _, sources) = fixture_with_sources();
-        f.install_signal_writer();
-        let (endpoint, route) = destination(&f);
+        let (f, _, _, _, sources) = fixture_with_sources();
         // Tones need their own permission on the other member's device.
         let mut allowed = f.store.revalidate(&f.keys[1]).unwrap().scope.operations;
         allowed.extend(["dtmf.send".into(), "dtmf.receive".into()]);
         f.set_operations(&f.keys[1], &allowed);
+        Self::on(f, sources, None)
+    }
+    /// The phone's line under `account`, or under one that may do everything.
+    fn on(
+        mut f: Fixture,
+        sources: Vec<Arc<crate::NativeMediaOrigin>>,
+        account: Option<Scope>,
+    ) -> Self {
+        f.install_signal_writer();
+        let (endpoint, mut route) = destination(&f);
+        if let Some(account) = account {
+            let owner = f.store.revalidate(&route).unwrap().identity_id;
+            let until = crate::now() + 600;
+            route = f.store.issue(&owner, account, until).unwrap().id;
+        }
         let scope = Arc::new(acquire(&f, &sources, &endpoint));
         Self {
             member: 0,
@@ -53,6 +66,8 @@ impl Phone {
                 .unwrap()
                 .identity_id,
             route_credential_id: self.route.clone(),
+            codec: "PCMU".into(),
+            receiver_revision: 2,
         }
     }
     fn install(&self, facts: InstalledTelephone) -> Result<Arc<InstalledTelephoneOrigin>> {
@@ -92,6 +107,64 @@ fn a_moved_phone_exchanges_named_signals_with_the_other_member() {
     for direction in [ToTelephone, FromTelephone] {
         assert!(p.read(&origin, &p.sources[1], direction).unwrap());
     }
+}
+
+/// Controller admission sees the moved phone and its pair in the mounted
+/// runtime. This is an authority check only, not a claim of physical cutover.
+#[test]
+fn taking_back_a_moved_phone_requires_its_exact_pair_and_live_route() {
+    let p = Phone::new();
+    let store = &p.f.store;
+    let installed = p.install(p.facts()).unwrap();
+    let source = crate::MoveOrigin::Installed(installed.clone());
+    assert!(source.same(&source.clone()));
+    assert!(!source.same(&crate::MoveOrigin::Installed(p.install(p.facts()).unwrap())));
+    let id = endpoint(&p.f, vec!["audio".into()], "takeback");
+    let actor = store.revalidate(&key(&p.f)).unwrap();
+    let target = store.endpoint_directory().unwrap().verified(&id).unwrap();
+    let pair = RuntimeController {
+        source,
+        retained: p.sources[1].clone().into(),
+        tenant: target.tenant.clone(),
+        durable_keys: (1, 2),
+        initiator: actor.identity_id.clone(),
+        retained_owner: store.revalidate(&p.f.keys[1]).unwrap().identity_id,
+        candidate: None,
+        target,
+    };
+    let command = TransitionCommand {
+        operation_id: "move-from-phone".into(),
+        conversation_id: p.f.cid.clone(),
+        session_id: pair.source.session_id().into(),
+        connection_id: Some(pair.source.connection_id().into()),
+        expected_revision: view(&p.f).topology_revision,
+        intent: TransitionIntent::Replace {
+            endpoint_id: Some(id),
+            candidate_connid: None,
+            retained_connid: pair.retained.connection_id().into(),
+            video: None,
+        },
+        payload_extensions: Default::default(),
+    };
+    let mut wrong = pair.clone();
+    let mut facts = p.facts();
+    facts.membership_epoch += 1;
+    wrong.source = crate::MoveOrigin::Installed(p.install(facts).unwrap());
+    let mut stale = pair.clone();
+    let mut facts = p.facts();
+    facts.generation += 1;
+    stale.source = crate::MoveOrigin::Installed(p.install(facts).unwrap());
+    let check = |pair| store.runtime_controller_membership(&actor, &command, pair);
+    {
+        let _held = store.connection().unwrap();
+        assert!(check(&pair).unwrap().current());
+        refused(check(&wrong));
+        refused(check(&stale));
+    }
+    let admin = store.revalidate(&p.f.admin).unwrap();
+    store.revoke(&admin, &p.route).unwrap();
+    assert!(!installed.current());
+    refused(check(&pair));
 }
 
 /// The names in an origin select rows. They never lend one member's phone to
@@ -178,6 +251,106 @@ fn exchange(
             false
         }
     })
+}
+
+/// Each key needs two rights, the sender's to send and the receiver's to
+/// receive. Every pair of accounts is tried. No right about sound is given to
+/// the phone's account or left to the device, and none is asked for.
+#[test]
+fn each_direction_of_a_moved_phones_keys_needs_both_named_rights_and_none_for_sound() {
+    const RIGHTS: [&[&str]; 4] = [
+        &[],
+        &["dtmf.send"],
+        &["dtmf.receive"],
+        &["dtmf.send", "dtmf.receive"],
+    ];
+    let scope = |names: &[&str]| Scope {
+        operations: names.iter().map(|name| name.to_string()).collect(),
+        recipients: vec!["*".into()],
+    };
+    for account in RIGHTS {
+        let mut names = vec!["sip_dial"];
+        names.extend(account);
+        let (f, _, _, _, sources) = fixture_with_sources();
+        let p = Phone::on(f, sources, Some(scope(&names)));
+        let phone = p.install(p.facts()).unwrap();
+        for device in RIGHTS {
+            let mut names = vec!["conversation.get", "subscribe"];
+            names.extend(device);
+            p.f.set_operations(&p.f.keys[1], &scope(&names).operations);
+            let may = |who: &[&str], right: &str| who.contains(&right);
+            assert_eq!(
+                exchange(&p, &phone, &p.sources[1]),
+                [
+                    may(device, "dtmf.send") && may(account, "dtmf.receive"),
+                    may(account, "dtmf.send") && may(device, "dtmf.receive"),
+                ],
+                "phone {account:?}, device {device:?}"
+            );
+        }
+    }
+}
+
+/// Whoever may not reach the other person sends them no key and gets none,
+/// whichever of the two it is. A line whose account may not reach the other
+/// person can't wait for them either. A device that may not reach the mover
+/// is stopped one step earlier: its sound is refused, so it has no
+/// connection that could carry a key.
+#[test]
+fn a_moved_phone_and_a_device_that_may_not_reach_each_other_exchange_no_keys() {
+    let fixture = |device_reaches: bool| {
+        let mut f = Fixture::new();
+        let member = |who: usize| f.store.revalidate(&f.keys[who]).unwrap();
+        let (mover, other) = (member(0), member(1));
+        let mut device = other.scope.clone();
+        device
+            .operations
+            .extend(["dtmf.send".into(), "dtmf.receive".into()]);
+        // A device needs to reach everybody in the call to have sound there.
+        device.recipients = (0..f.keys.len())
+            .map(|who| member(who).identity_id)
+            .filter(|who| device_reaches || *who != mover.identity_id)
+            .collect();
+        let until = crate::now() + 600;
+        f.keys[1] = f.store.issue(&other.identity_id, device, until).unwrap().id;
+        (f, mover.identity_id, other.identity_id)
+    };
+    let source =
+        |f: &Fixture, who| crate::connection_control::tests::consultation_reads::ready(f, who);
+    for phone_reaches in [true, false] {
+        let (f, mover, other) = fixture(true);
+        let sources = vec![source(&f, 0), source(&f, 1)];
+        f.engage_session();
+        let mut account = Scope::operator();
+        account.recipients = vec![mover];
+        if phone_reaches {
+            account.recipients.push(other.clone());
+        }
+        let p = Phone::on(f, sources, Some(account));
+        let phone = p.install(p.facts()).unwrap();
+        let name = format!("phone reaches: {phone_reaches}");
+        assert_eq!(
+            exchange(&p, &phone, &p.sources[1]),
+            [phone_reaches; 2],
+            "{name}"
+        );
+        let directory = p.f.store.endpoint_directory().unwrap();
+        let tenant = &directory.verified(&p.endpoint).unwrap().tenant;
+        let waits = phone.consults_for(&p.f.store, tenant, &other);
+        assert_eq!(waits.is_ok(), phone_reaches, "{name}");
+    }
+
+    let (f, ..) = fixture(false);
+    let _mover = source(&f, 0);
+    let refused = f
+        .store
+        .admit_native_offer_preflight_refusal_authority(
+            &f.native_request_for(1, 600, "device-out-of-reach"),
+            &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
+        )
+        .err()
+        .expect("a device out of reach of the mover was given sound");
+    assert_eq!(refused.code, "forbidden");
 }
 
 /// Two people talk in private while a third waits on a phone. Every digit is
@@ -320,3 +493,5 @@ fn a_listener_after_a_handoff_gets_the_keys_of_a_moved_phone_and_sends_none() {
     assert_eq!(exchange(&p, &phone, &p.sources[gives]), [false, true]);
     assert_eq!(exchange(&p, &phone, &p.sources[takes]), [true, true]);
 }
+
+mod waiting;

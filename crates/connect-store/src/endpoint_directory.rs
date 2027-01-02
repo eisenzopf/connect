@@ -285,20 +285,19 @@ fn installed(
     if !e.verified() {
         return Ok(None);
     }
-    let active: bool = c
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM identities i JOIN identities r ON i.tenant_id=r.tenant_id
-        WHERE i.id=?1 AND i.tenant_id=?2 AND r.id=?3 AND i.revoked=0 AND (r.revoked=0 OR ?4))",
-            rusqlite::params![
-                e.device.identity,
-                e.device.tenant,
-                e.route_owner,
-                personal(&e.transport)
-            ],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
-    if !active {
+    // The installed endpoint and the identities it depends on come from
+    // the same activation. Losing that owner must never reopen bootstrap.
+    let owner = crate::authority_facts::active_owner(c)
+        .filter(|owner| owner.current())
+        .ok_or_else(Error::storage)?;
+    crate::authority_facts::used_process_state();
+    let identities = owner.identities.get().ok_or_else(Error::storage)?;
+    if !identities.endpoint_principals(
+        &e.device.tenant,
+        &e.device.identity,
+        &e.route_owner,
+        personal(&e.transport),
+    )? {
         return Ok(None);
     }
     Ok(Some(VerifiedEndpoint {

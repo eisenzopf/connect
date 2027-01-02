@@ -1,0 +1,261 @@
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release/publication_receipt.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release/publication_receipt.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release/publication_receipt.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release/publication_receipt.rs
+@@ -103,4 +103,28 @@
+     pub fn acknowledged_at(&self) -> Option<Instant> {
+         self.acknowledged.get().map(|ack| ack.2)
++    }
++    // Sample once after the final live check. Verification can finish at
++    // the cutoff even when the preceding authority check began in time.
++    fn record_verified(
++        &self,
++        notice: &str,
++        reply: &str,
++        deadline: Instant,
++    ) -> Result<(), DispatchError> {
++        let verified_at = Instant::now();
++        if verified_at >= deadline {
++            return Err(DispatchError::Authority);
++        }
++        // Only settle notification custody, never the cut or the drain.
++        if self
++            .acknowledged
++            .set((notice.to_owned(), reply.to_owned(), verified_at))
++            .is_ok()
++        {
++            if let Some(reader) = self.ack_reader.get() {
++                reader.notify_one();
++            }
++        }
++        Ok(())
+     }
+     pub fn snapshot(&self) -> Value {
+@@ -251,17 +275,6 @@
+             return Err(DispatchError::Authority);
+         }
+-        // The only effect of this signed response is to acknowledge notification custody.
+-        // Neither publication nor draining is reachable from this path.
+-        if self
+-            .custody
+-            .acknowledged
+-            .set((self.frame.id().to_owned(), reply.id().to_owned(), Instant::now()))
+-            .is_ok()
+-        {
+-            if let Some(reader) = self.custody.ack_reader.get() {
+-                reader.notify_one();
+-            }
+-        }
+-        Ok(())
++        self.custody
++            .record_verified(self.frame.id(), reply.id(), self.deadline())
+     }
+     /// A signed successor takeover for this exact publication. It is not a
+@@ -367,2 +380,142 @@
+     }
+ }
++
++#[cfg(test)]
++mod delivery_tests {
++    use super::*;
++    use bytes::Bytes;
++    use futures::Sink;
++    use rvoip_auth_core::{bearer::AuthenticationMethod, sig9421::ResolvedVerificationKey};
++    use rvoip_core::identity::IdentityAssurance;
++    use std::{
++        pin::Pin,
++        task::{Context, Poll},
++    };
++
++    // Exercise post-verification custody without signing a second envelope.
++    fn receipt() -> Arc<PublicationReceipt> {
++        let principal = AuthenticatedPrincipal {
++            subject: "receiver".into(),
++            tenant: Some("tenant".into()),
++            issuer: Some("fixture".into()),
++            scopes: vec![],
++            expires_at: None,
++            method: AuthenticationMethod::Bearer,
++            assurance: IdentityAssurance::Anonymous,
++        };
++        let key = PrincipalVerificationKey::from_current(
++            &principal,
++            "fixture".into(),
++            ResolvedVerificationKey {
++                public_key: vec![1; 32],
++                algorithm: "ed25519".into(),
++                not_before: None,
++                expires_at: None,
++                revoked: false,
++            },
++        )
++        .unwrap();
++        Arc::new(PublicationReceipt {
++            key,
++            principal,
++            tracks: "a".repeat(64),
++            identity: Default::default(),
++            acknowledged: Default::default(),
++            ack_reader: Default::default(),
++            attempts: AtomicUsize::new(0),
++            presented_tracks: Default::default(),
++            presented: Default::default(),
++            presented_signal: CancellationToken::new(),
++        })
++    }
++
++    #[tokio::test(start_paused = true)]
++    async fn verification_completion_uses_one_exclusive_deadline() {
++        let accepted = receipt();
++        let deadline = Instant::now() + std::time::Duration::from_millis(1);
++        let verified = Instant::now();
++        accepted
++            .record_verified("notice", "reply", deadline)
++            .unwrap();
++        assert_eq!(accepted.acknowledged_at(), Some(verified));
++        tokio::time::advance(deadline - verified).await;
++        let late = receipt();
++        assert_eq!(
++            late.record_verified("notice", "reply", deadline),
++            Err(DispatchError::Authority)
++        );
++        assert!(!late.acknowledged());
++    }
++
++    struct RacingWriter {
++        receipt: Arc<PublicationReceipt>,
++        deadline: Instant,
++        confirm_before_send: bool,
++        sends: usize,
++        flushed: bool,
++    }
++
++    impl Sink<Bytes> for RacingWriter {
++        type Error = DispatchError;
++        fn poll_ready(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
++            if self.confirm_before_send {
++                self.receipt
++                    .record_verified("prior", "reply", self.deadline)
++                    .unwrap();
++            }
++            Poll::Ready(Ok(()))
++        }
++        fn start_send(mut self: Pin<&mut Self>, _: Bytes) -> Result<(), Self::Error> {
++            self.sends += 1;
++            if !self.confirm_before_send {
++                self.receipt
++                    .record_verified("prior", "reply", self.deadline)
++                    .unwrap();
++            }
++            Ok(())
++        }
++        fn poll_flush(
++            mut self: Pin<&mut Self>,
++            _: &mut Context<'_>,
++        ) -> Poll<Result<(), Self::Error>> {
++            self.flushed = true;
++            Poll::Ready(Ok(()))
++        }
++        fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
++            Poll::Ready(Ok(()))
++        }
++    }
++
++    #[tokio::test]
++    async fn acknowledgment_suppresses_queued_ready_but_finishes_an_inflight_frame() {
++        for confirm_before_send in [true, false] {
++            let (origin, binding, release) =
++                crate::v2::auth_dispatch::receiver_video_release_fixture();
++            let ack = receipt();
++            assert!(origin.receipt.set(ack.clone()).is_ok());
++            let delivery = Arc::new(origin)
++                .delivery(&binding, release, AuthorityLease::holding(()))
++                .unwrap();
++            let (_, frame, pending, deadline) = delivery.into_parts();
++            let physical = CancellationToken::new();
++            let stop = CancellationToken::new();
++            let mut sink = Some(RacingWriter {
++                receipt: ack.clone(),
++                deadline,
++                confirm_before_send,
++                sends: 0,
++                flushed: false,
++            });
++            crate::v2::native_journal_delivery::write(
++                &mut sink, &frame, pending, &physical, None, &stop, deadline,
++            )
++            .await
++            .unwrap();
++            let writer = sink.unwrap();
++            assert!(ack.acknowledged());
++            assert_eq!(writer.sends, (!confirm_before_send) as usize);
++            assert_eq!(writer.flushed, !confirm_before_send);
++            assert!(!physical.is_cancelled());
++        }
++    }
++}
+diff --git a/crates/uctp/rvoip-uctp/src/v2/native_journal_delivery.rs b/crates/uctp/rvoip-uctp/src/v2/native_journal_delivery.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/native_journal_delivery.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/native_journal_delivery.rs
+@@ -28,9 +28,16 @@
+ }
+ impl Admission {
+-    fn current(&self) -> bool {
++    fn current(&self, submitted: bool) -> bool {
+         match self {
+             Self::Publication(attempt) => attempt.can_write(),
+             Self::Journal { origin, .. } => origin.current() && origin.ready(),
+-            Self::ReceiverVideo { origin, installed } => origin.current() && installed.current(),
++            Self::ReceiverVideo { origin, installed } => {
++                // An earlier attempt can be acknowledged while this retry is
++                // waiting for sink capacity. Once submitted, finish flushing
++                // under the original lease without treating an ACK as loss.
++                origin.current()
++                    && installed.current()
++                    && (submitted || !origin.receipt().is_some_and(|r| r.acknowledged()))
++            }
+         }
+     }
+@@ -87,6 +94,6 @@
+ ) -> Result<(), DispatchError> {
+     use std::{pin::Pin, task::Poll};
+-    let ready = || {
+-        pending.admission.current()
++    let ready = |submitted| {
++        pending.admission.current(submitted)
+             && !pending.cancel.is_cancelled()
+             && !physical.is_cancelled()
+@@ -98,5 +105,5 @@
+     let mut sink_failed = false;
+     let result = async {
+-        if !ready()
++        if !ready(false)
+             || frame.kind() != pending.admission.kind()
+             || frame.id() != pending.frame.id()
+@@ -118,5 +125,5 @@
+             .map_err(|_| DispatchError::Closed)??;
+         let bound = deadline.min(lease.deadline().unwrap_or(deadline));
+-        if !ready() || !lease.current() {
++        if !ready(false) || !lease.current() {
+             return Err(DispatchError::Authority);
+         }
+@@ -129,5 +136,5 @@
+         let result = {
+             let guarded = std::future::poll_fn(|cx| {
+-                if !ready() || !custody.lease.current() {
++                if !ready(submission_started) || !custody.lease.current() {
+                     return Poll::Ready(Err(DispatchError::Authority));
+                 }
+@@ -145,5 +152,5 @@
+                         Poll::Ready(Ok(())) => {}
+                     }
+-                    if !ready() || !custody.lease.current() {
++                    if !ready(false) || !custody.lease.current() {
+                         return Poll::Ready(Err(DispatchError::Authority));
+                     }
+@@ -154,5 +161,5 @@
+                     if let Admission::Publication(attempt) = &pending.admission { attempt.mark_sent(); }
+                 }
+-                if !ready() || !custody.lease.current() {
++                if !ready(true) || !custody.lease.current() {
+                     return Poll::Ready(Err(DispatchError::Authority));
+                 }

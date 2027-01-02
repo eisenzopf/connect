@@ -7,6 +7,12 @@ pub(in crate::canonical) enum Case {
     DropStart,
     Incomplete,
     Renew,
+    RenewBusy,
+    RenewRepeated,
+    RenewLost,
+    RenewRevoked,
+    BusyReads,
+    HeldFinite,
     Duplicate,
     ChangedDuplicate,
     WrongScope,
@@ -18,6 +24,18 @@ pub(in crate::canonical) enum Case {
     Bytes,
     Capacity,
     Close,
+}
+impl Case {
+    fn renew(self) -> bool {
+        matches!(
+            self,
+            Self::Renew
+                | Self::RenewBusy
+                | Self::RenewRepeated
+                | Self::RenewLost
+                | Self::RenewRevoked
+        )
+    }
 }
 fn options() -> RequestOptions {
     RequestOptions::new(Duration::from_secs(3)).unwrap()
@@ -57,7 +75,7 @@ async fn ack(
     cursor: &str,
     case: Case,
 ) {
-    write(writer,signer,request,"ack",json!({"details":{"cursor":cursor,"has_more":false,"resync_required":matches!(case,Case::Resync),"lease":"opaque-lease","expires_at":chrono::Utc::now().timestamp()+if matches!(case,Case::Renew){2}else{10},"live":true}})).await;
+    write(writer,signer,request,"ack",json!({"details":{"cursor":cursor,"has_more":false,"resync_required":matches!(case,Case::Resync),"lease":"opaque-lease","expires_at":chrono::Utc::now().timestamp()+if case.renew(){2}else{10},"live":true}})).await;
 }
 async fn event(
     writer: &mut quinn::SendStream,
@@ -115,6 +133,15 @@ pub(super) async fn emit(
     assert_eq!(request.original()["payload"]["after"], "base");
     assert_eq!(request.original()["payload"]["live"], true);
     assert_eq!(request.original()["payload"]["lease_seconds"], 10);
+    let busy = json!({"code":503,"category":"authorization","reason":"authority_unavailable"});
+    if matches!(case, Case::BusyReads) {
+        write(writer, signer, &request, "error", busy.clone()).await;
+        let fresh = read(reader).await.unwrap();
+        assert_ne!(fresh.id(), request.id());
+        assert_eq!(fresh.kind(), request.kind());
+        assert_eq!(fresh.original()["payload"], request.original()["payload"]);
+        request = fresh;
+    }
     if matches!(case, Case::Refused) {
         write(
             writer,
@@ -168,7 +195,7 @@ pub(super) async fn emit(
             writer,
             signer,
             &request,
-            if matches!(case, Case::Renew) {
+            if case.renew() {
                 "ack-through-hidden"
             } else {
                 "base"
@@ -185,6 +212,7 @@ pub(super) async fn emit(
     let mut source = request;
     let mut controls = 0;
     let mut subscriptions = 1;
+    let mut busy_read = None;
     while let Some(request) = read(reader).await {
         if request.kind() == "conversation.subscribe" {
             if request.original()["payload"]["live"] == false {
@@ -192,6 +220,20 @@ pub(super) async fn emit(
                 // this finite read does not replace or renew the live source.
                 assert_eq!(request.original()["payload"]["limit"], 1);
                 assert!(request.original()["payload"]["after"].is_string());
+                if matches!(case, Case::HeldFinite) {
+                    assert_eq!(controls, 1, "expired permission check reached the wire");
+                    assert_eq!(request.original()["payload"]["after"], "cursor-1");
+                }
+                if matches!(case, Case::BusyReads) {
+                    assert_eq!(request.original()["payload"]["after"], "cursor-1");
+                    if let Some(id) = &busy_read {
+                        assert_ne!(request.id(), id);
+                    } else {
+                        busy_read = Some(request.id().to_owned());
+                        write(writer, signer, &request, "error", busy.clone()).await;
+                        continue;
+                    }
+                }
                 write(
                     writer,
                     signer,
@@ -206,10 +248,32 @@ pub(super) async fn emit(
                 continue;
             }
             subscriptions += 1;
-            if matches!(case, Case::Renew) {
-                assert_eq!(subscriptions, 2);
+            if case.renew() {
                 assert_ne!(request.id(), source.id());
                 assert_eq!(request.original()["payload"]["after"], "ack-through-hidden");
+                if subscriptions == 2 && !matches!(case, Case::Renew) {
+                    write(writer, signer, &request, "error", busy.clone()).await;
+                    source = request;
+                    continue;
+                }
+                assert_eq!(
+                    subscriptions,
+                    if matches!(case, Case::Renew) { 2 } else { 3 }
+                );
+                if matches!(
+                    case,
+                    Case::RenewRepeated | Case::RenewRevoked | Case::RenewLost
+                ) {
+                    if !matches!(case, Case::RenewLost) {
+                        let problem = if matches!(case, Case::RenewRevoked) {
+                            json!({"code":403,"category":"auth","reason":"forbidden"})
+                        } else {
+                            busy.clone()
+                        };
+                        write(writer, signer, &request, "error", problem).await;
+                    }
+                    continue;
+                }
                 event(writer, signer, &source, 99, "late-retired", Case::Close).await;
                 event(writer, signer, &request, 2, "cursor-2", case).await;
                 ack(writer, signer, &request, "ack-2", case).await;
@@ -369,6 +433,109 @@ async fn live_renewal_uses_ack_watermark_keeps_returned_cursor_and_discards_reti
     events.close().await.unwrap();
     close(client, host).await;
 }
+#[tokio::test]
+async fn signed_busy_renewal_retries_once_from_ack_and_ignores_retired_frames() {
+    let (client, host, _) = client(Case::RenewBusy).await;
+    let mut events = stream(&client, Some("base".parse().unwrap()), options());
+    assert_eq!(events.next().await.unwrap().unwrap().event_id, "event-1");
+    assert_eq!(events.next().await.unwrap().unwrap().event_id, "event-2");
+    assert_eq!(events.cursor().unwrap().as_str(), "cursor-2");
+    events.close().await.unwrap();
+    close(client, host).await;
+}
+
+#[tokio::test]
+async fn busy_renewal_never_extends_lease_or_masks_denial_and_repeated_refusal() {
+    for (case, kind) in [
+        (Case::RenewLost, ErrorKind::ResyncRequired),
+        (Case::RenewRevoked, ErrorKind::Authentication),
+        (Case::RenewRepeated, ErrorKind::Application),
+    ] {
+        let (client, host, _) = client(case).await;
+        let mut events = stream(&client, Some("base".parse().unwrap()), options());
+        assert_eq!(events.next().await.unwrap().unwrap().event_id, "event-1");
+        let failure = events.next().await.unwrap_err();
+        assert_eq!(failure.kind, kind);
+        if matches!(case, Case::RenewRepeated) {
+            assert_eq!(failure.problem.unwrap().reason, "authority_unavailable");
+        }
+        assert_eq!(events.cursor().unwrap().as_str(), "cursor-1");
+        query(&client).await;
+        events.close().await.unwrap();
+        close(client, host).await;
+    }
+}
+
+#[tokio::test]
+async fn a_stalled_renewal_write_expires_with_the_old_lease_and_wakes_the_reader() {
+    use crate::canonical::tests::sdk_native::isolation::WritePause;
+    let (mut peer, host, _) = controlled(Fault::SdkEvents(Case::Renew)).await;
+    peer.deadline = Duration::from_secs(10);
+    let pause = Arc::new(WritePause::default());
+    peer.write_pause = Some(pause.clone());
+    let client = Client::from_authenticated_peer(peer, "tenant".parse().unwrap()).unwrap();
+    let mut events = stream(&client, Some("base".parse().unwrap()), options());
+    assert_eq!(events.next().await.unwrap().unwrap().event_id, "event-1");
+    pause.arm();
+    tokio::time::timeout(Duration::from_secs(3), pause.held())
+        .await
+        .unwrap();
+    // The write is held before its first byte with at most 500ms left in
+    // the lease. Neither the 3s next() timeout nor the 10s transport limit
+    // may be what wakes this reader.
+    let failure = tokio::time::timeout(Duration::from_secs(2), events.next())
+        .await
+        .expect("the failed write orphaned its inbox")
+        .unwrap_err();
+    assert_eq!(failure.kind, ErrorKind::ResyncRequired);
+    assert_eq!(events.cursor().unwrap().as_str(), "cursor-1");
+    query(&client).await;
+    events.close().await.unwrap();
+    close(client, host).await;
+}
+
+#[tokio::test]
+async fn a_stalled_finite_check_expires_before_submission_and_retains_the_fact() {
+    use crate::canonical::tests::sdk_native::isolation::WritePause;
+    let (mut peer, host, _) = controlled(Fault::SdkEvents(Case::HeldFinite)).await;
+    peer.deadline = Duration::from_secs(10);
+    let pause = Arc::new(WritePause::default());
+    peer.write_pause = Some(pause.clone());
+    let client = Client::from_authenticated_peer(peer, "tenant".parse().unwrap()).unwrap();
+    let wait = RequestOptions::new(Duration::from_secs(1)).unwrap();
+    let mut events = stream(&client, Some("base".parse().unwrap()), wait);
+    assert!(events.snapshot().await.unwrap().is_none());
+    pause.arm();
+    {
+        let next = events.next();
+        tokio::pin!(next);
+        tokio::select! {
+            biased;
+            _ = pause.held() => (),
+            result = &mut next => panic!("expected a held permission check: {result:?}"),
+        }
+        assert_eq!(next.await.unwrap_err().kind, ErrorKind::Deadline);
+    }
+    assert_eq!(events.cursor().unwrap().as_str(), "base");
+    // Without releasing the stalled writer, the control must be the very
+    // next frame. Only a fresh permission check may release the same fact.
+    query(&client).await;
+    assert_eq!(events.next().await.unwrap().unwrap().event_id, "event-1");
+    assert_eq!(events.cursor().unwrap().as_str(), "cursor-1");
+    events.close().await.unwrap();
+    close(client, host).await;
+}
+
+#[tokio::test]
+async fn busy_registration_and_finite_reauthorization_preserve_original_positions() {
+    let (client, host, _) = client(Case::BusyReads).await;
+    let mut events = stream(&client, Some("base".parse().unwrap()), options());
+    assert_eq!(events.next().await.unwrap().unwrap().event_id, "event-1");
+    assert_eq!(events.cursor().unwrap().as_str(), "cursor-1");
+    events.close().await.unwrap();
+    close(client, host).await;
+}
+
 #[tokio::test]
 async fn duplicate_journal_identity_ignores_new_opaque_cursor_but_refuses_changed_immutable_fact() {
     let (client, host, _) = client(Case::Duplicate).await;

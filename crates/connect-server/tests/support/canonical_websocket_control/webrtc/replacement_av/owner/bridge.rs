@@ -169,7 +169,7 @@ pub(super) async fn decode(
         &track,
         port.receiver().await.unwrap().unwrap().track()
     ));
-    private_marker::decode(
+    let painted = private_marker::decode(
         after,
         blue,
         "B-post-anchor-blue",
@@ -185,7 +185,7 @@ pub(super) async fn decode(
     marker["payload"]["replacement_preparation"] = json!({
         "profile":READY_PROFILE,"operation_record_id":record,
         "public_video_readiness":{"reservation_id":intent.reservation_id,"source_cut_id":cut,"nonce":nonce,
-            "binding":binding,"decoded_frames":1,"decoded_keyframes":1,"decoder_startup":DECODER_STARTUP}
+            "binding":binding,"decoded_frames":1,"painted_frames":painted,"decoded_keyframes":1,"decoder_startup":DECODER_STARTUP}
     });
     marker
 }

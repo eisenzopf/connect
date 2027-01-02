@@ -88,6 +88,9 @@ impl Invocation {
                 .ok_or(StreamControlError::NotReady)?
                 .current_replacement(new, &old, &start.pending);
         }
+        if self.root.source.names_phone(id) {
+            return self.root.source.active();
+        }
         if let Some(sip) = self.root.phone(id) {
             if matches!(self.phase, HeldPhase::Activate(_) | HeldPhase::Commit(_)) {
                 return sip.control_owner();
@@ -232,6 +235,8 @@ impl Invocation {
         let entry;
         let principal = if candidate {
             &active.start.principal
+        } else if self.root.source.names_phone(scope.connection) {
+            &self.root.source.principal
         } else if let Some(sip) = self.root.phone(scope.connection) {
             &sip.phone.principal
         } else {
@@ -374,6 +379,11 @@ impl MediaAuthorityLease for Held {
                 .ok_or(StreamControlError::Authority)?
                 .requested
                 .medium
+        } else if i.root.source.names_phone(&source.connection) {
+            if !i.root.source.phone_stream(source) {
+                return Err(StreamControlError::Authority);
+            }
+            Medium::Audio
         } else if let Some(sip) = i.root.phone(&source.connection) {
             if !sip.source(source) {
                 return Err(StreamControlError::Authority);
@@ -428,7 +438,11 @@ impl Held {
 
     fn participant(&self, source: &MediaParticipantSource) -> ControlResult<()> {
         let origin = self.invocation.owner(&source.connection)?;
-        if let Some(sip) = self.invocation.root.phone(&source.connection) {
+        if self.invocation.root.source.names_phone(&source.connection) {
+            if !self.invocation.root.source.phone_participant(source) {
+                return Err(StreamControlError::Authority);
+            }
+        } else if let Some(sip) = self.invocation.root.phone(&source.connection) {
             // SIP signs for this installed call on behalf of its exact party.
             if !sip.participant_source(source) {
                 return Err(StreamControlError::Authority);

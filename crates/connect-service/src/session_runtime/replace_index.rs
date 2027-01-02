@@ -264,6 +264,30 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
 }
 
 impl crate::session_runtime::replace_wiring::ServiceReplacer {
+    /// A physical predecessor may outlive an older result. Look only at
+    /// its own indexed moves, leaving the exact line and phase to the owner.
+    pub(crate) fn moves_from_installed_phone(
+        &self,
+        slot: SlotRef,
+        connection: &ConnectionId,
+    ) -> Vec<Arc<crate::canonical_media::owner_move::NativeMove>> {
+        let live = self.carriers.lock();
+        live.by_incumbent
+            .get(connection)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| live.get(id))
+            .filter(|entry| {
+                entry.slot == slot
+                    && !entry.closed
+                    && entry.finished.is_none()
+                    && entry.replayed.is_none()
+            })
+            .filter_map(|entry| entry.scope.native.clone())
+            .filter(|plan| plan.source.origin.installed().is_some())
+            .collect()
+    }
+
     /// Every native move that is prepared and has not ended.
     pub(crate) fn preparing_native_plans(
         &self,

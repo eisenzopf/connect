@@ -1,0 +1,48 @@
+diff --git a/crates/webrtc/rvoip-webrtc/src/peer/session.rs b/crates/webrtc/rvoip-webrtc/src/peer/session.rs
+--- a/crates/webrtc/rvoip-webrtc/src/peer/session.rs
++++ b/crates/webrtc/rvoip-webrtc/src/peer/session.rs
+@@ -67,4 +67,5 @@
+     gather_rx: Arc<AsyncMutex<mpsc::Receiver<()>>>,
+     local_terminal: tokio_util::sync::CancellationToken,
++    local_close_started: AtomicBool,
+     // Keep the original handler's bounded diagnostic channels attached.
+     // Waiters use the per-observer progress watch and terminal fence.
+@@ -165,4 +166,5 @@
+             gather_rx: Arc::new(AsyncMutex::new(receivers.gather_complete)),
+             local_terminal: tokio_util::sync::CancellationToken::new(),
++            local_close_started: AtomicBool::new(false),
+             _connected_rx: receivers.connected,
+             connected_flag,
+@@ -1446,5 +1448,12 @@
+     }
+ 
++    /// The driver observed a terminal peer before any local close intent.
++    pub(crate) fn observed_transport_loss(&self) -> bool {
++        self.failed_flag.load(Ordering::Acquire)
++            && !self.local_close_started.load(Ordering::Acquire)
++    }
++
+     pub async fn close(&self) -> Result<()> {
++        self.local_close_started.store(true, Ordering::Release);
+         self.video_exposure.retire();
+         self.source_clock.retire();
+@@ -1632,5 +1641,5 @@
+     /// adapter's production failure watcher and terminal delivery path.
+     #[cfg(feature = "test-hooks")]
+-    pub(crate) fn inject_failure_for_test(&self) {
++    pub fn inject_failure_for_test(&self) {
+         self.failed_flag.store(true, Ordering::Release);
+         self.connected_flag.store(false, Ordering::Release);
+diff --git a/crates/webrtc/rvoip-webrtc/src/canonical/signaling_control.rs b/crates/webrtc/rvoip-webrtc/src/canonical/signaling_control.rs
+--- a/crates/webrtc/rvoip-webrtc/src/canonical/signaling_control.rs
++++ b/crates/webrtc/rvoip-webrtc/src/canonical/signaling_control.rs
+@@ -42,4 +42,9 @@
+         self.observe(true).await
+     }
++    /// A cancelled owner or dropped notifier alone never proves remote loss.
++    pub fn confirmed_transport_loss(&self) -> bool {
++        self.peer.observed_transport_loss() && self.current()
++    }
++
+     pub async fn wait_failed(&self) {
+         self.observe(false).await;

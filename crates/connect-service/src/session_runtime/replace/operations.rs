@@ -140,7 +140,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         original: &OriginalId,
         accepted: &AcceptedRef,
         target: &ConnectionId,
-        generation: u64,
+        registration: Option<&crate::session_runtime::NativeAttachment>,
         stopped: Option<String>,
     ) -> bool {
         let sid = {
@@ -162,13 +162,17 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
             entry.record.session.clone()
         };
         let recorded = stopped.is_some()
-            && self.owner.publications.stopped_after_seal(
-                slot,
-                &sid,
-                &accepted.record_id,
-                target,
-                generation,
-            );
+            && registration
+                .and_then(|binding| binding.publication_generation(slot, original))
+                .is_some_and(|generation| {
+                    self.owner.publications.stopped_after_seal(
+                        slot,
+                        &sid,
+                        &accepted.record_id,
+                        target,
+                        generation,
+                    )
+                });
         let mut live = self.carriers.lock();
         let Some(entry) = live.get_mut(original).filter(|e| {
             e.accepted.as_ref() == Some(accepted)
@@ -225,6 +229,9 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         receipt: Option<&ReceiptState>,
         waiting: bool,
     ) -> OperationState {
+        if entry.cut_issued {
+            return OperationState::Committing;
+        }
         match receipt {
             None if entry.accepted.is_some()
                 && (waiting || entry.finishing || entry.owed.is_some()) =>
@@ -249,7 +256,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
     /// The writer cannot wait on a Session shard, a settlement ticket or
     /// the replacement index. A released slot or missing receipt no longer
     /// witnesses a live cancellation, even if an ordinary status read can
-    /// still explain the pending settlement.
+    /// still explain the pending settlement. `None` when a lock was in use.
     pub(super) fn still_observed(
         &self,
         slot: SlotRef,
@@ -258,14 +265,16 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         revision: u64,
         expected: OperationState,
         pending: bool,
-    ) -> bool {
+    ) -> Option<bool> {
         self.owner
             .runtime
             .try_check_receipt(slot, original, |receipt| {
-                let Ok(live) = self.carriers.live.try_lock() else {
-                    return false;
+                let live = match self.carriers.live.try_lock() {
+                    Ok(live) => live,
+                    Err(std::sync::TryLockError::WouldBlock) => return None,
+                    Err(std::sync::TryLockError::Poisoned(_)) => return Some(false),
                 };
-                live.get(original).is_some_and(|entry| {
+                Some(live.get(original).is_some_and(|entry| {
                     entry.slot == slot
                         && entry.accept_refused.is_none()
                         && entry.finished.is_none()
@@ -275,7 +284,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                         })
                         && entry.cancel_requested == pending
                         && Self::progress_state(entry, Some(receipt), false) == expected
-                })
+                }))
             })
     }
 
@@ -313,7 +322,13 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 {
                     return (true, Vec::new());
                 }
-                match session.cancel(original) {
+                match session.request_cancel(original) {
+                    // A deferred request must not hide the exact native
+                    // binding from revocation while the cut is outstanding.
+                    Ok(effects) if session.issued_cut(original).is_some() => {
+                        entry.cut_issued = true;
+                        (true, effects)
+                    }
                     Ok(effects) => {
                         entry.cancel_requested = true;
                         let _ = self.carriers.capacity().cancel_requested(original);

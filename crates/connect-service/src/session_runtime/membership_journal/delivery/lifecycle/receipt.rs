@@ -399,7 +399,9 @@ impl Writer {
                         // Reconciliation may already have advanced the counter
                         // before waiting for this receipt. Check the original
                         // provisioning pins without acquiring the room lock.
-                        && (!joining || authority.provisioning.as_ref().is_none_or(|p| p.current()))
+                        // Whoever lost their membership must not be named with
+                        // their old one, nor be among the recipients.
+                        && authority.provisioned()
                         && authority.withdrawing.load(MemoryOrder::Acquire) == 0
                         && !authority.propagation_failed.load(MemoryOrder::Acquire)
                         && rights.iter().all(|rights| rights.current())

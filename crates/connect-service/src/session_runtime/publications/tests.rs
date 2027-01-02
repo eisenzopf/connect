@@ -55,6 +55,29 @@ fn setup() -> (Arc<SessionRuntime>, SlotRef, Observation) {
 }
 
 #[tokio::test]
+async fn stopped_history_needs_the_exact_pending_native_publication_and_never_restores_access() {
+    let (owner, slot, cut) = setup();
+    let index = &owner.publications;
+    assert!(index.stage(slot, 12, "room", "exact", cut.clone()));
+    let retire = |record, target, generation| {
+        index.stopped_after_seal(slot, "session", record, target, generation)
+    };
+    let other = ConnectionId::new("other").unwrap();
+    assert!(!retire("foreign", &cut.runtime, cut.generation));
+    assert!(!retire("exact", &other, cut.generation));
+    assert!(!retire("exact", &cut.runtime, cut.generation + 1));
+    assert!(retire("exact", &cut.runtime, cut.generation));
+    assert!(!retire("exact", &cut.runtime, cut.generation));
+    assert!(index.live(&owner, 12, "room", "session").is_err());
+    index.committed("session", "exact");
+    let history = index.live(&owner, 12, "room", "session").unwrap().unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].target.state, "stopped");
+    assert!(history[0].current_identity.is_none());
+    owner.close(slot).unwrap();
+}
+
+#[tokio::test]
 async fn a_slow_finish_has_no_early_or_misattributed_snapshot_and_disposal_needs_its_own_ack() {
     let (owner, slot, cut) = setup();
     let index = &owner.publications;
@@ -154,7 +177,7 @@ async fn telephone_commit_needs_the_exact_record_and_cannot_revive_a_retired_rou
     index.committed("session", "other");
     index.committed("other", "sip-cut");
     assert!(snapshot().is_err());
-    index.committed("session", "sip-cut");
+    assert!(index.committed("session", "sip-cut").is_none());
     let views = snapshot().unwrap().unwrap();
     assert_eq!(views.len(), 1);
     assert_eq!(views[0].target.connection_id, cut.target.connection_id);
@@ -242,7 +265,7 @@ async fn every_settlement_of_a_staged_cut_wakes_a_waiting_reader() {
         index.committed("session", "first");
         still_waits().await;
         match ended {
-            "saved" => index.committed("session", "second"),
+            "saved" => assert!(index.committed("session", "second").is_none()),
             "failed" => index.discard("session", "second"),
             _ => {
                 owner.close(slot).unwrap();

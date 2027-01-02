@@ -37,7 +37,7 @@ function capture(tagged, selected, length) {
         private_decoded_readiness:{profile:"connect/native-private-decoded-readiness/1",connection_id:"candidate",
             operation_id:expected.operationId,record_id:"record",native_activation:activation,
             source_generation:1,target_generation:2,stream_revision:2,readiness_frozen:true,decoder_reset_on_root_completion:false,
-            frozen_private_observations:{audio_decoded_samples:2880,audio_ssrc:42,video_decoded_frames:1,video_decoded_keyframes:1,video_epoch},
+            frozen_private_observations:{audio_decoded_samples:2880,audio_ssrc:42,video_painted_frames:1,video_decoded_frames:1,video_decoded_keyframes:1,video_epoch},
             decoder_process:{joined:true,clean:true,forced:false,exit_code:0},video_decode_receipts:[]},
         negotiated_streams: streams,
         received: [{ elapsed_us: 1000, original_root_completed_observed: true,

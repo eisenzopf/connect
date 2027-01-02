@@ -17,7 +17,7 @@ CYCLE_POLICY = dict(profile="connect/matrix-idle-ownership/1", idle_seconds=10,
 GIB = 1024 * 1024 * 1024
 SERVER_SOURCE_INPUTS = {
     "crates/connect-server/src/main.rs": "2c85e382224ccc6e5d0977f828b4b6349317d48005189b76484172754bc7531c",
-    "Cargo.lock": "34f25e67b8476ae0258ddca8bb72a7d4961007159f327d00663370de49c34b58"}
+    "Cargo.lock": "8be672c7bc498bb55deea1ddd7e5a029c3ffce0a37ef9a70cb8acaccaf47cc12"}
 SERVER_RUNTIME_CONFIGURATION = dict(
     format="connect/matrix-server-runtime-capacity/1",
     runtime="tokio", version="1.53.2", builder="tokio::main-default-multi-thread",

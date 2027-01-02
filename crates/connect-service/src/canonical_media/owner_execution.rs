@@ -30,7 +30,9 @@ impl Drop for Completion {
         if self.again {
             return;
         }
-        self.root.watch.finish();
+        // A lost physical reply ends private preparation, but the exact
+        // target must stay subscribed until that cut has a definite owner.
+        self.root.watch.end_preparation();
         if self.answered {
             return;
         }
@@ -86,13 +88,16 @@ impl Completion {
         behind: Option<Arc<Connection>>,
     ) {
         let owner = self.owner.owner();
-        if !self.root.plan_again(owner, &self.plan) {
+        let Some(retry) = self.root.plan_again(owner, &self.plan) else {
             tracing::warn!(stage = "plan-again", "The Session no longer holds this cut");
             return;
-        }
+        };
         // The attempt is closed as not made. A selection reaches the Session
         // only while no cut is in flight.
         self.answered = true;
+        if !retry {
+            return;
+        }
         if let Some(person) = behind {
             if !self.root.catch_up(runtime, &person).await {
                 self.root.refuse_preparation(owner);
@@ -106,6 +111,8 @@ impl Completion {
     async fn attempt(&mut self) -> Option<PublishedMove> {
         let root = self.root.clone();
         let root = &root;
+        #[cfg(feature = "test-support")]
+        root.listens_on_for_test();
         let prepared = match root.prepare_cut(&self.plan).await {
             Ok(prepared) => prepared,
             Err(Unprepared::Behind(person)) => {
@@ -125,6 +132,21 @@ impl Completion {
             return None;
         };
         let runtime = prepared.runtime.clone();
+        // Reserve capacity before issuing an external attempt. No registry
+        // guard crosses an await or the physical cut.
+        let slot = if root.source.phone().is_some() {
+            match root
+                .when_available(&prepared.cancel, || {
+                    Ok(runtime.media.reserve_takeback(&root.candidate)?)
+                })
+                .await
+            {
+                Ok(slot) => Some(slot),
+                Err(_) => return None,
+            }
+        } else {
+            None
+        };
         let attempt = &self.plan.attempt.clone();
         // Core may close OLD inside commit. Protect only its Session
         // entry until we project the answer, never its physical route.
@@ -224,9 +246,14 @@ impl Completion {
         // custodian can still deny packets, close the driver and report its
         // physical join. Only removal of this Arc waits for projection.
         let target_guard = successor.entry.physical_retirement.before_projection();
-        let installed =
-            target_guard.is_some() && successor.install(&runtime, root, &published).is_ok();
-        if installed {
+        let installation = if target_guard.is_some() {
+            successor.install(&runtime, root, &published, slot)
+        } else {
+            drop(slot);
+            Err(connect_protocol::Error::forbidden())
+        };
+        let installed = installation.is_ok();
+        if let Ok(witness) = installation {
             #[cfg(feature = "test-support")]
             runtime
                 .media
@@ -274,6 +301,12 @@ impl Completion {
                             biased;
                             answer = confirmed => if !matches!(answer, Ok(false)) {
                                 if matches!(answer, Ok(true)) {
+                                    // This closed publication links the public operation to
+                                    // its physical sender. It never grants or delays media.
+                                    if let Some(bindings) = witness {
+                                        use crate::canonical_media::source_binding_witness::{emit, Phase};
+                                        emit(&successor.entry.origin, &bindings, &root.operation, Phase::ReplacementPublished);
+                                    }
                                     // Only the saved result proves the new
                                     // device's own rights. One that is already
                                     // gone has nothing left to announce.
@@ -291,11 +324,6 @@ impl Completion {
                         let stopped = successor
                             .stopped_after_loss(&runtime, root, &published, true, true)
                             .await;
-                        let generation = successor
-                            .entry
-                            .session_attachment()
-                            .map(|(_, g)| g)
-                            .unwrap_or(0);
                         let historical = stopped.then(|| {
                             physical["activation_state"] = "stopped".into();
                             physical["readiness"] = serde_json::Value::Null;
@@ -310,7 +338,7 @@ impl Completion {
                             &original,
                             &accepted,
                             &successor.id,
-                            generation,
+                            successor.entry.registered_attachment().map(Arc::as_ref),
                             historical,
                         ) {
                             runtime.retirement_failed.store(true, Ordering::Release);
@@ -428,6 +456,28 @@ impl NativeMove {
             }) {
                 tracing::warn!(code = %error.code, "Native replacement worker refused");
             }
+        }
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl NativeMove {
+    /// Freeze the receive drain that a browser's ready would have frozen.
+    fn listens_on_for_test(&self) {
+        use rvoip_core::staged_streams::receive_drain::ReceiveDrainLimit;
+        let (Ok(runtime), Some(prepared)) = (self.current(), self.prepared.get()) else {
+            return;
+        };
+        let Some(duration) = runtime.update_probe.listens_on.get().copied() else {
+            return;
+        };
+        if prepared.receive_drain().is_none() {
+            let not_after = tokio::time::Instant::now() + duration;
+            let limit = ReceiveDrainLimit {
+                duration,
+                not_after,
+            };
+            let _ = prepared.freeze_receive_drain(limit);
         }
     }
 }

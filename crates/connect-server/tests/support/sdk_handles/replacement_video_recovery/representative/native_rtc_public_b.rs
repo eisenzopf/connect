@@ -1184,6 +1184,8 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
             assert_eq!(proof["released"]["track"], track);
             assert!(proof["readiness"]["audio"]["decoded_samples"].as_u64().unwrap() >= 960);
             assert!(proof["readiness"]["video"]["decoded_frames"].as_u64().unwrap() > 0);
+            let private_video = &proof["readiness"]["video"];
+            assert!((1..=private_video["decoded_frames"].as_u64().unwrap()).contains(&private_video["painted_frames"].as_u64().unwrap()));
             assert_eq!(proof["readiness"]["target_generation"], generation);
             assert!(proof["ready_id"].is_string() && proof["challenge_id"].is_string());
         }

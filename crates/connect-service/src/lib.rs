@@ -92,9 +92,13 @@ mod session_runtime;
 #[cfg(feature = "test-support")]
 pub use canonical_media::registry_probe::RegistryProbe;
 #[cfg(feature = "test-support")]
-pub use canonical_media::switch_faults::{CutHold, SwitchFault, SwitchFaults};
+pub use canonical_media::switch_faults::{
+    Arriving, CutHold, GiveBackHold, Sealing, SwitchFault, SwitchFaults,
+};
 #[cfg(feature = "test-support")]
 pub use canonical_native_streams::selection_probe::SelectionReplyProbe;
+#[cfg(feature = "test-support")]
+pub use canonical_native_streams::update_probe::{UpdateProbe, UpdateStep};
 #[cfg(feature = "test-support")]
 pub use canonical_native_subscriptions::publisher_probe::PendingPublisherProbe;
 pub use connect_orchestration::compiler::MODEL_YAML;
@@ -616,6 +620,33 @@ impl Service {
         } else {
             Err(Error::forbidden())
         }
+    }
+
+    /// How many sound packets of one native connection have reached the server
+    /// so far, whether they were let in or refused. A packet is counted once,
+    /// after the time of its arrival was taken.
+    #[cfg(feature = "test-support")]
+    pub fn native_packets_arrived_for_test(
+        &self,
+        session_id: &str,
+        connection_id: &str,
+    ) -> Result<u64> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        let origins = runtime
+            .media
+            .scene_origins(session_id)
+            .map_err(|_| Error::forbidden())?;
+        let origin = origins
+            .iter()
+            .find(|origin| origin.connection_id() == connection_id)
+            .ok_or_else(Error::forbidden)?;
+        let id = rvoip_core::ids::ConnectionId::from_string(origin.runtime_connection_id());
+        let counted = runtime
+            .connection_native_adapter(&id)?
+            .media_counters(&id)
+            .ok_or_else(Error::forbidden)?
+            .snapshot();
+        Ok(counted.ingress_accepted + counted.ingress_rejected)
     }
 
     /// Be the other change that one connection in a call is in the middle of,
@@ -1362,6 +1393,48 @@ impl Service {
             .ok_or_else(Error::forbidden)?
             .media
             .with_native_binding_for_test(connection_id, hold)
+    }
+    /// Hold Core's own metadata of one live Session, as any change of it does.
+    #[cfg(feature = "test-support")]
+    pub fn with_core_session_held_for_test(
+        &self,
+        session: &str,
+        hold: impl FnOnce(),
+    ) -> Result<()> {
+        let session = self
+            .canonical_runtime
+            .get()
+            .and_then(|runtime| {
+                runtime
+                    .core
+                    .session(&rvoip_core::ids::SessionId::from_string(session))
+            })
+            .ok_or_else(Error::forbidden)?;
+        let _held = session.write().map_err(|_| Error::storage())?;
+        hold();
+        Ok(())
+    }
+    /// Keep a listener busy, as a tone does that it takes long to receive.
+    /// The place is given back when the answer is dropped.
+    #[cfg(feature = "test-support")]
+    pub fn busy_tone_listener_for_test(
+        &self,
+        session: &str,
+        connection: &str,
+    ) -> Result<impl Send> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        let listeners = runtime
+            .dtmf_listeners
+            .candidates(session)
+            .map_err(|_| Error::storage())?;
+        let listener = listeners
+            .iter()
+            .find(|l| l.registration.current() && l.entry.origin.connection_id() == connection)
+            .ok_or_else(Error::forbidden)?;
+        match listener.order.place() {
+            canonical_native_dtmf::order::Place::First(permit) => Ok(permit),
+            _ => Err(Error::forbidden()),
+        }
     }
     /// Call before closing any transport at server shutdown. Receivers that
     /// a finished device move still serves end here, as a shutdown.

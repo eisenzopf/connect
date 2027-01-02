@@ -19,7 +19,7 @@ pub(super) mod session_end;
 mod session_offers;
 mod video_epochs;
 use super::lifetime::Lifetime;
-use crate::canonical::{CanonicalClient, CommandScope, ReplyBatch};
+use crate::canonical::{exchange::ReadDeadline, CanonicalClient, CommandScope, ReplyBatch};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -49,6 +49,8 @@ struct NativeConnection {
 type NativeCache = std::collections::BTreeMap<ConnectionId, NativeConnection>;
 pub(super) struct Shared {
     pub(super) authority_expires: chrono::DateTime<chrono::Utc>,
+    /// The record origin pinned by the configuration; see `sdk/records.rs`.
+    pub(super) records: crate::canonical::records::RecordDownload,
     pub(super) invitations: Arc<super::invitations::Inbox>,
     pub(super) operations: Arc<super::operation_hints::Hints>,
     requests: mpsc::Sender<Command>,
@@ -173,6 +175,7 @@ impl Shared {
         let authority_expires = peer
             .sdk_authority_expires()
             .map_err(|e| Error::transport(e, None))?;
+        let records = peer.record_downloader();
         // Reserve the sole native reader BEFORE starting any new child owner.
         let io = peer
             .start_owned_native_io()
@@ -395,19 +398,31 @@ impl Shared {
                         let control=if command.kind=="session.end" || super::selections::is_command(&command.kind) || command.kind=="connection.update" && (connect_protocol::native_gates::is_gate(&command.payload) || command.payload["action"]=="quality" || command.payload["action"]=="codec-renegotiate") {
                             command.scope.expected_revision.map(|revision|(command.payload.clone(),revision))
                         } else {None};
+                        // A finite journal check has no live inbox, but cannot start
+                        // writing after its original request deadline either.
+                        let deadline = if command.events.is_some() {
+                            Some(ReadDeadline::Lease(command.expires))
+                        } else if command.kind == "conversation.subscribe" {
+                            Some(ReadDeadline::Submit(command.expires))
+                        } else {
+                            None
+                        };
                         // Only explicit close may interrupt a started write. Local caller
                         // cancellation leaves its correlation/limits/deadline owned here.
                         let mut sent=false;
                         let result=tokio::select! { biased;
                             _=stopping.cancelled()=>None,
-                            result=peer.begin_exchange(&command.kind,command.payload,command.scope,&mut sent)=>Some(result)
+                            result=peer.begin_exchange_until(&command.kind,command.payload,command.scope,&mut sent,deadline)=>Some(result)
                         };
                         let Some(result)=result else {
                             interrupted=Some((command.key,command.reply,sent));
                             break ErrorKind::Cancelled;
                         };
                         match result {
-                            Ok(exchange)=>{if let Some(inbox)=command.events {events.start(exchange,inbox,command.reply,command.slot);continue;}if let Some(key)=command.key.as_ref() {if let Err(error)=reconciliations::issued(&owned_native,key) {break error.kind;}}active.push(InFlight {observe_until:None,exchange,key:command.key,reply:Some(command.reply),native:command.native,control,_slot:command.slot})},
+                            Ok(None)=> {
+                                let _=command.reply.send(Err(Error::request(ErrorKind::Deadline,command.key.as_ref(),false)));
+                            }
+                            Ok(Some(exchange))=>{if let Some(inbox)=command.events {events.start(exchange,inbox,command.reply,command.slot);continue;}if let Some(key)=command.key.as_ref() {if let Err(error)=reconciliations::issued(&owned_native,key) {break error.kind;}}active.push(InFlight {observe_until:None,exchange,key:command.key,reply:Some(command.reply),native:command.native,control,_slot:command.slot})},
                             Err(error)=> {
                                 interrupted=Some((command.key,command.reply,sent));
                                 break Error::transport(error,None).kind;
@@ -498,6 +513,7 @@ impl Shared {
         });
         Ok(Arc::new(Self {
             authority_expires,
+            records,
             invitations,
             operations,
             requests,

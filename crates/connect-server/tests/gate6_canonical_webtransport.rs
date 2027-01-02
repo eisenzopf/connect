@@ -375,6 +375,31 @@ impl Http3Peer {
             .unwrap();
     }
 }
+/// However often the create was sent and through whichever transport, this
+/// person opened one conversation, and it is the one of that operation.
+fn created_once(f: &Fixture) {
+    let db = rusqlite::Connection::open_with_flags(
+        &f.config.database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let mut read = db
+        .prepare(
+            "SELECT json_extract(CAST(body AS TEXT), '$.opening.id') FROM durable_journal_facts
+             WHERE subject_kind=?1 AND json_extract(CAST(body AS TEXT), '$.opening.issuer')=?2",
+        )
+        .unwrap();
+    let opened: Vec<String> = read
+        .query_map(rusqlite::params![MEMBERSHIP, f.client.identity_id], |row| {
+            row.get(0)
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(opened, ["http3-create"]);
+}
+/// The journal's subject of a conversation and its members.
+const MEMBERSHIP: i64 = 26;
 async fn control(algorithm: &str) {
     let f = fixture(algorithm).await;
     let mut input =
@@ -398,21 +423,7 @@ async fn control(algorithm: &str) {
         cid
     );
     native.shutdown().await.unwrap();
-    let db = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
-    assert_eq!(
-        db.query_row(
-            "SELECT count(*) FROM operations WHERE operation_id='http3-create' AND owner_id=?1",
-            [&f.client.identity_id],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
-        1
-    );
-    drop(db);
+    created_once(&f);
     f.server.shutdown().await.unwrap();
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -468,6 +479,11 @@ mod canonical_webtransport_media;
 #[cfg(unix)]
 #[path = "support/canonical_webtransport_browser.rs"]
 mod canonical_webtransport_browser;
+#[path = "support/installed_sdks.rs"]
+mod installed_sdks;
+#[cfg(unix)]
+#[path = "support/journal_facts.rs"]
+mod journal_facts;
 
 #[path = "support/canonical_webtransport_discovery.rs"]
 mod canonical_webtransport_discovery;

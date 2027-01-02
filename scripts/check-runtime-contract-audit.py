@@ -262,7 +262,7 @@ def generate():
         'persist an outcome and append an event batch. Consultation and handoff combine a bounded movement append with other writes. '
         'The remaining Store journal also has a per-row validation trigger. The validation plan separates server observations from the isolated native movement writer. '+
         refs(['crates/connect-durable/src/operations.rs:546','crates/connect-durable/src/external_effects.rs:220',
-              'crates/connect-store/src/transitions/native_handoffs.rs:670','crates/connect-store/migrations/148_connection_event_revision.sql:6'])))
+              'crates/connect-store/src/transitions/native_handoffs.rs:671','crates/connect-store/migrations/148_connection_event_revision.sql:6'])))
     add(para('<b>Authority timing needs a race test.</b> One current-authority callback is evaluated after the provisional INSERTs. '
         'The membership shard lock and additional jobs in the same writer group can intervene before COMMIT. '
         'Route suspension and immediate withdrawal already protect important paths. Block the shard and revoke between the check and commit, then verify no stale publication. '+
@@ -309,7 +309,9 @@ def generate():
         rows.append(('wire-'+name,[f'<b>{escape(name)}</b>'+para((entry['id'] or 'Connect extension')+' · '+escape(entry['direction'])),
                    links(dict.fromkeys([entry['flow'],*[owners[k['id']] for k in entry['chart']]]))+
                    para(links([k['id'] for k in entry['chart']],'rule-'))+para('HTTP command' if entry['http'] else 'Outside HTTP command input'),
-                   sites('sdk','browser_sdk'),sites('server','service'),escape(entry['notes'])+
+                   sites('sdk','managed_sdk','browser_sdk'),sites('server','service'),escape(entry['notes'])+
+                   (para(escape(entry['profile']['verification'])) if entry.get('profile',{}).get('verification') else '')+
+                   (para('Separate application API · '+sites('related_application')) if entry.get('related_application') else '')+
                    ''.join(para('<strong>'+escape(g)+'</strong>') for g in entry['gaps'])]))
     add(table(['Type / direction','Transaction','Client','Server / service','Scope and gaps'],rows))
     add('</section>')

@@ -19,6 +19,7 @@ pub(super) async fn read(
     let mut page = None;
     let mut resyncs = 0;
     let mut unsettled = 0;
+    let mut retried_busy = false;
     let mut revision = None;
     let mut cursor = None;
     let mut state = None;
@@ -37,7 +38,8 @@ pub(super) async fn read(
         if let Some(page) = &page {
             query["page"] = serde_json::json!(page);
         }
-        let batch = match client
+        let batch = client
+            .shared
             .request(
                 "conversation.get",
                 query,
@@ -51,9 +53,15 @@ pub(super) async fn read(
                     signal: options.signal.clone(),
                 },
             )
-            .await
-        {
-            Ok(batch) => batch,
+            .await?;
+        // A refusal is the trigger. Retry this page once across the entire
+        // snapshot, under the same 256-request, time and cancellation bounds.
+        if !retried_busy && events::busy_read(&batch) {
+            retried_busy = true;
+            continue;
+        }
+        match check_batch(&batch, None) {
+            Ok(()) => (),
             // A signed eviction is the only event that invalidates an
             // in-progress read. A 503 has no continuation-specific wake.
             Err(error)

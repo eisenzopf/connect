@@ -159,7 +159,7 @@ impl Pair {
                 Err(denied())
             };
         };
-        let view = root.source.owner_view.get().ok_or_else(denied)?;
+        let view = root.source.view().ok_or_else(denied)?;
         let saved = root.edges.others().saved();
         edges
             .iter()
@@ -211,6 +211,7 @@ impl Pair {
                         .expires_at
                         .ok_or_else(denied)?
                         .min(entry.principal.expires_at.ok_or_else(denied)?),
+                    next: Default::default(),
                 });
                 if !epoch.selected() || !epoch.authorized() {
                     return Err(denied());
@@ -337,6 +338,13 @@ impl Pair {
             .moves_others()
             .then(|| ConnectionId::from_string(root.source.origin.runtime_connection_id()))
             .filter(|_| entry.is_some());
+        // Whom else the retained person hears is no matter of this switch, also
+        // when nobody comes along with the new device or phone. Their ordinary
+        // route goes on to decide about each of them.
+        let beside = replaced.clone().or_else(|| {
+            (private.is_none() && root.sip.is_none())
+                .then(|| ConnectionId::from_string(root.source.origin.runtime_connection_id()))
+        });
         let mut carried = Self::carry(
             root,
             attempt,
@@ -407,10 +415,29 @@ impl Pair {
         {
             return Err(denied());
         }
-        for (this, peer, principal, routes) in [
+        // The retained person may only listen. Then the new device hears nobody
+        // here, and the one selected direction is its own voice to them.
+        let silent = entry.is_some() && root.beside_silence();
+        if silent
+            && (observer
+                || unheard
+                || private.is_some()
+                || edges
+                    .iter()
+                    .any(|e| &e.source.connection != target || e.target.connection != remote))
+        {
+            return Err(denied());
+        }
+        let mut ends = [
             (target, &remote, principal, routes),
             (&remote, target, &retained.principal, &retained.routes),
-        ] {
+        ];
+        // Whoever receives comes first: their direction is the one that the
+        // other end shares. The programme of the new device is stored first.
+        if silent {
+            ends.reverse();
+        }
+        for (this, peer, principal, routes) in ends {
             let mut owner = owner_of(this)?;
             let other = owner_of(peer)?;
             let incoming: Vec<_> = edges
@@ -433,10 +460,10 @@ impl Pair {
                 })
                 .collect();
             // An Observer has no publication direction to capture, and an
-            // unheard device none towards this person. The
-            // retained endpoint uses the very same selected forward epoch
+            // unheard device none towards this person. Whoever hears nobody
+            // here uses the very same selected forward epoch
             // for sending and programme visibility. No receive port exists.
-            if (observer || unheard) && this == &remote {
+            if ((observer || unheard) && this == &remote) || (silent && this == target) {
                 let (_, receiver) = pair.programs.first().ok_or_else(denied)?;
                 if !incoming.is_empty()
                     || outgoing.is_empty()
@@ -453,7 +480,11 @@ impl Pair {
                     } else {
                         Vec::new()
                     },
-                    others: Vec::new(),
+                    others: if this == target {
+                        std::mem::take(&mut carried)
+                    } else {
+                        Vec::new()
+                    },
                     sip: None,
                     principal: principal.clone(),
                     owner,
@@ -499,6 +530,7 @@ impl Pair {
                     retained: Arc::downgrade(retained).into(),
                     successor: successor.clone(),
                     expires,
+                    next: Default::default(),
                 });
                 if !epoch.selected() || !epoch.authorized() {
                     return Err(denied());
@@ -515,6 +547,7 @@ impl Pair {
                 .any(|e| e.source.binding.negotiated.requested.medium == Medium::Audio)
                 || (!observer
                     && !unheard
+                    && !silent
                     && !outgoing
                         .iter()
                         .any(|p| p.binding.negotiated.requested.medium == Medium::Audio))
@@ -528,7 +561,7 @@ impl Pair {
                         || !other.receive_media.contains(&Medium::Video)))
                 || !owner.send_media.contains(&Medium::Audio)
                 || !other.receive_media.contains(&Medium::Audio)
-                || (!observer && !owner.receive_media.contains(&Medium::Audio))
+                || (!observer && !silent && !owner.receive_media.contains(&Medium::Audio))
             {
                 return Err(denied());
             }
@@ -543,7 +576,7 @@ impl Pair {
             owner.may_route_source = true;
             let sip = match (&root.sip, entry) {
                 (Some(phone), Some(candidate)) if this == target => Some(phone.stage(
-                    &root.source,
+                    root.source.device()?,
                     sip_installed::Successor::Device(candidate),
                     &owner,
                     edges,
@@ -552,7 +585,11 @@ impl Pair {
                 _ => None,
             };
             let program = Arc::new(Program {
-                replaced: replaced.clone(),
+                replaced: if this == &remote {
+                    beside.clone()
+                } else {
+                    replaced.clone()
+                },
                 ending: ending(this == target),
                 unchosen: if this == &remote
                     && root.publishes_video()
@@ -580,7 +617,10 @@ impl Pair {
             routes.prepare(program.clone())?;
             pair.programs.push((routes.clone(), program));
         }
-        let [(_, target), (_, remote)] = pair.programs.as_slice() else {
+        if silent {
+            pair.programs.reverse();
+        }
+        let [(_, target), (kept, remote)] = pair.programs.as_slice() else {
             return Err(denied());
         };
         if !observer && !unheard {
@@ -589,11 +629,59 @@ impl Pair {
                 .set(remote.epoch.clone())
                 .map_err(|_| denied())?;
         }
-        remote
-            .send
-            .set(target.epoch.clone())
-            .map_err(|_| denied())?;
+        // Somebody who may only listen sends nothing, so none of their sound is
+        // on its way to either device.
+        if !silent {
+            remote
+                .send
+                .set(target.epoch.clone())
+                .map_err(|_| denied())?;
+            #[cfg(feature = "test-support")]
+            if let Some(runtime) = root.runtime.upgrade() {
+                (runtime.media.switch_faults).waits_for_the_mixer(kept.sound_on_the_way());
+            }
+            kept.keep_sending(
+                root.source.origin.runtime_connection_id(),
+                &target.epoch.audio,
+            );
+        }
         Ok(pair)
+    }
+
+    /// Whether a packet that arrives right now is let in: from either person of
+    /// the switch, and from the new device to whoever came along. Asked in the
+    /// owner turn that seals the pair, before it has published its routes.
+    #[cfg(feature = "test-support")]
+    pub(in crate::canonical_media) fn arriving_packets(&self) -> Vec<switch_faults::Arriving> {
+        let sending = |(at, (routes, program)): (usize, &(Arc<Routes>, Arc<Program>))| {
+            let scope = MediaScope {
+                connection: program.owner.connection.connection(),
+                conversation: program.owner.member.conversation(),
+                session: program.owner.presence.session(),
+                principal: &program.principal,
+                purpose: MediaPurpose::Publish,
+            };
+            let pair = program
+                .outgoing
+                .iter()
+                .filter(|_| program.send.get().is_some());
+            let others = program.others.iter().map(|other| &other.edge.source);
+            pair.chain(others.filter(|port| &port.connection == scope.connection))
+                .map(|port| {
+                    let admitted = matches!(
+                        routes.admit(&scope, port.transport, &port.binding),
+                        Some(Ok(lease)) if lease.packet_epoch().is_some_and(|e| e.current())
+                    );
+                    switch_faults::Arriving {
+                        medium: port.binding.negotiated.requested.medium,
+                        // The programme of the new device is staged first.
+                        from_new_device: at == 0,
+                        admitted,
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        self.programs.iter().enumerate().flat_map(sending).collect()
     }
 
     /// Called in the same owner turn that installs the published edges.

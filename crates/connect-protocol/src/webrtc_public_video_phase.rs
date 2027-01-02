@@ -361,6 +361,9 @@ pub struct DecodedObservation {
     pub nonce: String,
     pub binding: Binding,
     pub decoded_frames: u64,
+    /// Frames from this receiver's challenged public cut actually painted
+    /// by the target before it signed readiness.
+    pub painted_frames: u64,
     #[serde(deserialize_with = "required_nullable_count")]
     pub decoded_keyframes: Option<u64>,
     pub decoder_startup: String,
@@ -378,6 +381,8 @@ impl ReadyMarker {
         if self.profile != READY_PROFILE
             || r.decoder_startup != DECODER_STARTUP
             || !positive(r.decoded_frames)
+            || !positive(r.painted_frames)
+            || r.painted_frames > r.decoded_frames
             || r.decoded_keyframes
                 .is_some_and(|keys| !positive(keys) || keys > r.decoded_frames)
         {
@@ -415,16 +420,11 @@ impl ReadyMarker {
             _ => return Err(invalid()),
         };
         let r = &self.public_video_readiness;
-        if self.profile != READY_PROFILE
-            || self.operation_record_id != context.operation_record_id
+        if self.operation_record_id != context.operation_record_id
             || &r.reservation_id != reservation
             || &r.source_cut_id != cut
             || r.nonce != challenge.nonce
             || &r.binding != binding
-            || r.decoder_startup != DECODER_STARTUP
-            || !positive(r.decoded_frames)
-            || r.decoded_keyframes
-                .is_some_and(|keys| !positive(keys) || keys > r.decoded_frames)
         {
             return Err(invalid());
         }
@@ -471,7 +471,7 @@ mod tests {
         v
     }
     fn ready() -> Value {
-        json!({"profile":READY_PROFILE,"operation_record_id":"record","public_video_readiness":{"reservation_id":"reservation","source_cut_id":"original-cut","nonce":"public-nonce","binding":binding(),"decoded_frames":1,"decoded_keyframes":null,"decoder_startup":DECODER_STARTUP}})
+        json!({"profile":READY_PROFILE,"operation_record_id":"record","public_video_readiness":{"reservation_id":"reservation","source_cut_id":"original-cut","nonce":"public-nonce","binding":binding(),"decoded_frames":1,"painted_frames":1,"decoded_keyframes":null,"decoder_startup":DECODER_STARTUP}})
     }
     #[test]
     fn phases_roundtrip_keep_zero_ssrc_and_separate_generation_namespaces() {
@@ -571,6 +571,9 @@ mod tests {
             ("nonce", json!("private-nonce")),
             ("reservation_id", json!("foreign")),
             ("decoded_frames", json!(0)),
+            ("painted_frames", json!(0)),
+            ("painted_frames", json!(2)),
+            ("painted_frames", json!(9_007_199_254_740_992u64)),
             ("decoded_keyframes", json!(0)),
             ("decoded_keyframes", json!(2)),
             ("decoder_startup", json!("preview")),

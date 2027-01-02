@@ -65,8 +65,8 @@ impl Runtime {
             .map(|offer| offer.released(self))
             .transpose()?
             .unwrap_or_default();
-        // An end command waits in its own worker, never here.
-        operation.released(self, fact.as_ref(), None).await?;
+        let command = explicit_end.as_ref().map(|claim| claim.waiting());
+        operation.released(self, fact.as_ref(), command).await?;
         if let Some(token) = retirement {
             token.committed();
         }

@@ -313,7 +313,7 @@ pub(crate) fn refusal(refused: ReplaceRefusal) -> Error {
         ReplaceRefusal::Stopped => Error::storage(),
         ReplaceRefusal::Capacity => Error::new(
             "capacity-exceeded",
-            "Durable operation receipt capacity exceeded",
+            "Journal or operation receipt capacity exceeded",
         ),
     }
 }

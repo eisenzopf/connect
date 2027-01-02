@@ -288,7 +288,12 @@ impl Session {
         let correlated = plan.attempt == *attempt && m.request.original == *original;
         let event = match outcome {
             CutOutcome::Uncertain => Event::MovePublishUnknown,
-            CutOutcome::Unpublished if self.ended || !m.deferred.is_empty() => {
+            CutOutcome::Unpublished
+                if self.ended
+                    || !m.deferred.is_empty()
+                    || (matches!(m.request.variant, MoveVariant::ReplaceAttachment { .. })
+                        && self.fenced.contains(m.request.variant.successor())) =>
+            {
                 Event::MoveCutUnpublishedWithdrawn
             }
             CutOutcome::Unpublished => Event::MoveCutUnpublished,
@@ -325,6 +330,12 @@ impl Session {
             }
             [] => {
                 m.plan = None;
+                if std::mem::take(&mut m.cancel_on_nonpublication) {
+                    // The unpublished row has restored preparation. Consume
+                    // the admitted event through the ordinary YAML row before
+                    // another owner turn can request a second physical cut.
+                    return self.cancel(original);
+                }
                 self.scheduled.push(DeadlineChange::Arm(
                     original.clone(),
                     m.request.deadline,

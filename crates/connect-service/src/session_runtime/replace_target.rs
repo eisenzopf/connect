@@ -322,7 +322,16 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         let preparation = Arc::new(Preparation {
             context,
             caller: session.clone(),
-            source: SourceMedia::Native(Box::new(source)),
+            source: if held
+                .scope
+                .native
+                .as_ref()
+                .is_some_and(|p| p.source.origin.installed().is_some())
+            {
+                SourceMedia::Installed(Box::new(source))
+            } else {
+                SourceMedia::Native(Box::new(source))
+            },
             source_session,
             accepted_capabilities: view.accepted_capabilities.clone(),
             retained,

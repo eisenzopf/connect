@@ -633,7 +633,8 @@ async fn a_killed_server_restarts_and_settles_its_offers() {
     r.f.server.shutdown().await.unwrap();
 }
 
-async fn session_revision(config: &CanonicalClientConfig, cid: &str) -> u64 {
+/// The Session's state and topology revision, as this member reads them.
+async fn session_state(config: &CanonicalClientConfig, cid: &str) -> (String, u64) {
     let client =
         connect_client::sdk::Client::connect(config.clone(), "tnt_default".parse().unwrap())
             .await
@@ -646,11 +647,12 @@ async fn session_revision(config: &CanonicalClientConfig, cid: &str) -> u64 {
         .await
         .unwrap();
     let _ = client.close(options).await;
-    session.topology_revision.get()
+    (session.state.clone(), session.topology_revision.get())
 }
 
-/// Three members talk, the host asks for a movement, and the server process
-/// is killed once it has answered. The successor must open the same state.
+/// Three members are in a started call, the host asks for a movement, and the
+/// server process is killed once it has answered, while the movement is under
+/// way. The successor must open the same state and settle the movement.
 async fn a_killed_server_restarts_after(movement: &str) {
     use connect_protocol::transitions::{
         HoldTreatment, OutgoingDisposition, RoleScope, TransitionCommand, TransitionIntent,
@@ -683,8 +685,9 @@ async fn a_killed_server_restarts_after(movement: &str) {
     for config in [&r.f.client, &r.guest_config, &third_config] {
         clients.push(CanonicalClient::open(config.clone()).await.unwrap());
     }
+    let mut handles = Vec::new();
     for (client, name) in clients.iter_mut().zip(["host", "guest", "third"]) {
-        offer_connection(
+        let offered = offer_connection(
             client,
             &r.cid,
             &format!("{name}-conn"),
@@ -692,6 +695,7 @@ async fn a_killed_server_restarts_after(movement: &str) {
             &format!("{name}-voice"),
         )
         .await;
+        handles.push(offered.handle());
     }
     for name in ["host", "guest", "third"] {
         // The answer returns before completion is recorded.
@@ -722,6 +726,47 @@ async fn a_killed_server_restarts_after(movement: &str) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
+    // A handoff needs a started call. The call starts when each of the three
+    // both sends and hears: host hears guest, guest hears third, third hears
+    // host.
+    let names = ["host", "guest", "third"];
+    for (n, client) in clients.iter_mut().enumerate() {
+        let (me, source) = (names[n], names[(n + 1) % 3]);
+        subscribe(
+            client,
+            &r.cid,
+            &format!("{me}-conn"),
+            &format!("{me}-hears-{source}"),
+            &format!("{source}-voice"),
+        )
+        .await;
+    }
+    for listener in 0..3 {
+        let source = (listener + 1) % 3;
+        let mut receiver = clients.remove(listener);
+        let sender = &clients[source - usize::from(source > listener)];
+        let sequence = 1_000 * (listener as u32 + 1);
+        let heard = baseline(sender, handles[source], &mut receiver, sequence).await;
+        assert!(
+            heard.packets > 20,
+            "{} hears {}: {heard:?}",
+            names[listener],
+            names[source]
+        );
+        clients.insert(listener, receiver);
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let revision = loop {
+        let (state, revision) = session_state(&r.f.client, &r.cid).await;
+        if state == "active" {
+            break revision;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the call never started: {state}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
     let host = r.participants[&r.f.client.identity_id].clone();
     let target = r.participants[&third_identity].clone();
     let command = TransitionCommand {
@@ -730,7 +775,7 @@ async fn a_killed_server_restarts_after(movement: &str) {
         conversation_id: r.cid.clone(),
         session_id: SESSION.into(),
         connection_id: Some("host-conn".into()),
-        expected_revision: session_revision(&r.f.client, &r.cid).await,
+        expected_revision: revision,
         intent: if movement == "session.consult" {
             TransitionIntent::Consult {
                 retained_connid: "guest-conn".into(),
@@ -751,7 +796,17 @@ async fn a_killed_server_restarts_after(movement: &str) {
     };
     let mut control = CanonicalHttpClient::open(http_settings).await.unwrap();
     let original = control.transition(command).await.unwrap();
-    println!("{movement} before the kill: {:?}", original.state);
+    assert!(
+        matches!(
+            original.state,
+            OperationState::Accepted
+                | OperationState::Preparing
+                | OperationState::Ready
+                | OperationState::Committing
+        ),
+        "{movement} must still be under way at the kill: {:?}",
+        original.state
+    );
     child.kill().await.unwrap();
     for client in clients {
         client.close();
@@ -1009,11 +1064,8 @@ async fn refused_offer_retried_after_permission_is_granted() {
 /// Interrupted (in-process work; recorded as Failed with code `interrupted`)
 /// or Unknown (work that left the process). Never a plain Failed or Completed.
 ///
-/// FINDING B2-F3 (f3caf222): the record is a plain `failed` with no problem
-/// code. Ignored so the suite stays green on the current code; un-ignore at
-/// the switch.
+/// Regression for B2-F3, which lost the interruption code at restart.
 #[tokio::test]
-#[ignore = "finding B2-F3: restart records a plain Failed for an unconfirmed offer on f3caf222"]
 async fn unconfirmed_offer_after_restart_is_interrupted_or_unknown() {
     let mut r = room(guest_scope(), vec![]).await;
     begin_offer(
@@ -1121,7 +1173,8 @@ async fn signed_idle_deadline_closes_only_the_due_conversation() {
 
 /// A selection that names a connection the Session does not hold, and one
 /// that reuses the operation name of the connection's own offer, are both
-/// refused. Neither leaves a journal fact or lets any sound through.
+/// refused. Only the offer's own caller, on that very connection, is told
+/// that the name is in use. None leaves a journal fact or lets sound through.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_selection_for_an_unknown_connection_or_under_a_reused_name_is_refused() {
     let mut r = room(guest_scope(), vec![]).await;
@@ -1155,9 +1208,18 @@ async fn a_selection_for_an_unknown_connection_or_under_a_reused_name_is_refused
     assert_eq!((before.0, before.1), (0, 0), "{before:?}");
     assert!(before.2 >= 1, "the offer's own fact is saved: {before:?}");
 
-    for (connection, operation) in [("no-such-conn", "unknown-select"), ("host-conn", "host-offer")] {
-        let request = r
-            .host
+    for (guest_asks, connection, operation) in [
+        (false, "no-such-conn", "unknown-select"),
+        (false, "no-such-conn", "host-offer"),
+        (true, "host-conn", "host-offer"),
+        (false, "host-conn", "host-offer"),
+    ] {
+        let caller = if guest_asks {
+            &mut r.guest
+        } else {
+            &mut r.host
+        };
+        let request = caller
             .send_value(
                 "stream.subscribe",
                 json!({"subscriptions":[{"strm_id":"guest-voice"}]}),
@@ -1171,7 +1233,7 @@ async fn a_selection_for_an_unknown_connection_or_under_a_reused_name_is_refused
             )
             .await
             .unwrap();
-        let reply = next_control(&mut r.host).await;
+        let reply = next_control(caller).await;
         assert_eq!(
             reply.kind(),
             "error",
@@ -1179,26 +1241,46 @@ async fn a_selection_for_an_unknown_connection_or_under_a_reused_name_is_refused
             reply.original()
         );
         assert_eq!(reply.original()["in_reply_to"], request);
-        if connection == "no-such-conn" {
-            let problem = &reply.original()["payload"];
-            assert_eq!(
-                (&problem["code"], &problem["category"], &problem["reason"]),
-                (&json!(403), &json!("auth"), &json!("forbidden")),
-                "{connection} {operation}: {problem}"
-            );
-        }
-        assert_eq!(selections(&r.f), before, "{connection} {operation} left a fact");
+        let problem = &reply.original()["payload"];
+        let told = if connection == "host-conn" && !guest_asks {
+            (409, "conflict", "operation_conflict")
+        } else {
+            (403, "auth", "forbidden")
+        };
+        assert_eq!(
+            (&problem["code"], &problem["category"], &problem["reason"]),
+            (&json!(told.0), &json!(told.1), &json!(told.2)),
+            "{connection} {operation}: {problem}"
+        );
+        assert_eq!(
+            selections(&r.f),
+            before,
+            "{connection} {operation} left a fact"
+        );
     }
 
     // No route was made: the host hears nothing of the guest.
     let heard = baseline(&r.guest, guest.handle(), &mut r.host, 1_000).await;
-    assert_eq!(heard.packets, 0, "a refused selection let sound through: {heard:?}");
+    assert_eq!(
+        heard.packets, 0,
+        "a refused selection let sound through: {heard:?}"
+    );
     let all = connections(&r.f, &r.f.client.credential, &r.cid).await;
-    assert!(!all.contains_key("no-such-conn"), "nothing allocated: {all:?}");
+    assert!(
+        !all.contains_key("no-such-conn"),
+        "nothing allocated: {all:?}"
+    );
     assert_eq!(all["host-conn"], "ready");
 
     // The same measure hears the guest once a proper selection is made.
-    subscribe(&mut r.host, &r.cid, "host-conn", "host-hears-guest", "guest-voice").await;
+    subscribe(
+        &mut r.host,
+        &r.cid,
+        "host-conn",
+        "host-hears-guest",
+        "guest-voice",
+    )
+    .await;
     let heard = baseline(&r.guest, guest.handle(), &mut r.host, 2_000).await;
     assert!(heard.packets > 20, "guest audio reaches host: {heard:?}");
     let after = selections(&r.f);

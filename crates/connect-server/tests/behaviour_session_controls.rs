@@ -56,6 +56,8 @@ fn quality_scope(cid: &str, operation: &str) -> CommandScope {
 mod activation;
 #[path = "behaviour/session_catalog.rs"]
 mod catalog;
+#[path = "behaviour/session_media_upgrade.rs"]
+mod media_upgrade;
 #[cfg(feature = "test-support")]
 #[path = "behaviour/session_muted_ingress.rs"]
 mod muted_ingress;

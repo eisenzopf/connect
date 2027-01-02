@@ -55,6 +55,31 @@ fn signed_get_wake_reacquires_original_scope_without_sql_and_rejects_revocation(
     let mut wrong = record.clone();
     wrong.session_id = Some("s-other".into());
     assert!(proof.operation_delivery(&wrong).is_err());
+    // A later admission of the same signed Get renews the wake. Another
+    // signer's admission, or one of another operation, does not.
+    let again = f
+        .store
+        .admit_runtime_session_status(&request, &f.identity, &record, &wait())
+        .unwrap();
+    let renewed = again.renewed_operation_delivery(&mark).unwrap();
+    assert!(renewed.current() && renewed.signed_get().key_id == request.key_id);
+    let mut other = record.clone();
+    other.operation_id = "another".into();
+    let mut elsewhere = request.clone();
+    elsewhere.command = PeerCommand::Operation(PeerOperationClaim {
+        action: OperationAction::Get {
+            operation_id: other.operation_id.clone(),
+        },
+        conversation_id: record.conversation_id.clone(),
+        session_id: record.session_id.clone(),
+        connection_id: None,
+    });
+    let foreign = f
+        .store
+        .admit_runtime_session_status(&elsewhere, &f.identity, &other, &wait())
+        .unwrap();
+    assert!(foreign.renewed_operation_delivery(&mark).is_err());
+    drop((again, renewed, foreign));
     drop(proof);
     assert!(!alive());
     // ALIGN-049. Both signed decisions may observe a settled original under
@@ -191,4 +216,82 @@ fn signed_get_wake_reacquires_original_scope_without_sql_and_rejects_revocation(
     assert!(mark
         .acquire(&f.store, &request, &f.identity, &wait())
         .is_err());
+}
+
+#[test]
+fn signed_message_reconciliation_refuses_unattributed_evidence_without_legacy_reads() {
+    use connect_protocol::transitions::ReconcileOutcome;
+    thread_local! {
+        static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    let f = Fixture::with_scope(300, Scope::operator());
+    f.store.load_runtime_memberships().unwrap();
+    let target = "mounted-message";
+    let send = f.admit(&f.request).unwrap();
+    f.send(&send, target).unwrap();
+    drop(send);
+
+    let execute = |action: OperationAction| {
+        let mut request = f.request.clone();
+        request.command = PeerCommand::Operation(PeerOperationClaim {
+            action: action.clone(),
+            conversation_id: Some(f.cid.clone()),
+            session_id: None,
+            connection_id: None,
+        });
+        let held = f.admit(&request).unwrap();
+        f.store
+            .execute_operation_action_with_peer(&f.user, action, &held)
+    };
+    let get = || {
+        execute(OperationAction::Get {
+            operation_id: target.into(),
+        })
+        .unwrap()
+    };
+    let original = get();
+    assert_eq!(original.state, OperationState::Completed);
+    let c = f.store.connection().unwrap();
+    assert!(crate::operations::application::get(&c, &original.record_id)
+        .unwrap()
+        .is_some());
+    drop(c);
+
+    READS.set(0);
+    f.store.connection().unwrap().trace(Some(|sql| {
+        if sql.to_ascii_lowercase().contains("operation_evidence") {
+            READS.set(READS.get() + 1);
+        }
+    }));
+    let own = "decide-message";
+    for (outcome, expected) in [
+        (ReconcileOutcome::Completed, "forbidden"),
+        (ReconcileOutcome::Failed, "conflict"),
+    ] {
+        let error = execute(OperationAction::Reconcile {
+            operation_id: own.into(),
+            target_operation_id: target.into(),
+            outcome,
+            evidence_id: "invented-evidence".into(),
+            release: None,
+        })
+        .unwrap_err();
+        assert_eq!(error.code, expected);
+    }
+    f.store.connection().unwrap().trace(None);
+    assert_eq!(READS.get(), 0);
+
+    // Refusal cannot reserve the decision ID or change the target.
+    let cancel = OperationAction::Cancel {
+        operation_id: own.into(),
+        target_operation_id: target.into(),
+        reason: None,
+    };
+    let decision = execute(cancel.clone()).unwrap();
+    assert_eq!(
+        decision.result.as_ref().unwrap()["disposition"],
+        "already_terminal"
+    );
+    assert_eq!(execute(cancel).unwrap(), decision);
+    assert_eq!(get(), original);
 }

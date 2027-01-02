@@ -62,16 +62,25 @@ pub(crate) async fn speaker(
     mark: &AtomicU8,
     epoch: Instant,
 ) {
+    counted_speaker(client, handle, mark, epoch, &Default::default()).await;
+}
+/// The same, and counts the packets that were handed to the connection.
+pub(crate) async fn counted_speaker(
+    client: &CanonicalClient,
+    handle: u16,
+    mark: &AtomicU8,
+    epoch: Instant,
+    sent: &std::sync::atomic::AtomicU64,
+) {
     let mut tick = tokio::time::interval_at(epoch, Duration::from_millis(20));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         let at = tick.tick().await;
         let sequence = (at.duration_since(epoch).as_millis() / 20) as u32 + 1;
-        let _ = client.send_native_media_datagram(&packet(
-            handle,
-            sequence,
-            mark.load(Ordering::Acquire),
-        ));
+        let packet = packet(handle, sequence, mark.load(Ordering::Acquire));
+        if client.send_native_media_datagram(&packet).is_ok() {
+            sent.fetch_add(1, Ordering::AcqRel);
+        }
     }
 }
 /// The longest silence in a window, counting silence up to its end.
@@ -362,7 +371,7 @@ impl Desk {
         let offered = self.offer(call, candidate, operation, connection).await;
         self.join(call, candidate, offered).await
     }
-    async fn request(&self, call: &Call, operation: &str) -> TransitionCommand {
+    pub(crate) async fn request(&self, call: &Call, operation: &str) -> TransitionCommand {
         TransitionCommand {
             operation_id: operation.into(),
             conversation_id: call.cid.clone(),
@@ -579,7 +588,17 @@ impl Desk {
         leg: &Leg,
         operation: &str,
     ) -> Result<(), String> {
-        let command = TransitionCommand {
+        let command = self.return_command(call, leg, operation).await;
+        let asked = self.controller.transition(command).await;
+        asked.map(drop).map_err(|error| format!("{error:?}"))
+    }
+    pub(crate) async fn return_command(
+        &self,
+        call: &Call,
+        leg: &Leg,
+        operation: &str,
+    ) -> TransitionCommand {
+        TransitionCommand {
             operation_id: operation.into(),
             expected_revision: replace_support::topology_revision(call).await,
             intent: TransitionIntent::ConsultReturn {
@@ -587,9 +606,7 @@ impl Desk {
                 retained_connid: REMOTE.into(),
             },
             ..leg.consult.clone()
-        };
-        let asked = self.controller.transition(command).await;
-        asked.map(drop).map_err(|error| format!("{error:?}"))
+        }
     }
     pub(crate) async fn hand_off(&mut self, call: &Call, leg: &Leg, operation: &str) {
         self.ask_hand_off(call, leg, operation).await;
@@ -605,7 +622,17 @@ impl Desk {
         leg: &Leg,
         operation: &str,
     ) -> Result<(), String> {
-        let command = TransitionCommand {
+        let command = self.handoff_command(call, leg, operation).await;
+        let asked = self.controller.transition(command).await;
+        asked.map(drop).map_err(|error| format!("{error:?}"))
+    }
+    pub(crate) async fn handoff_command(
+        &self,
+        call: &Call,
+        leg: &Leg,
+        operation: &str,
+    ) -> TransitionCommand {
+        TransitionCommand {
             operation_id: operation.into(),
             expected_revision: replace_support::topology_revision(call).await,
             intent: TransitionIntent::Handoff {
@@ -622,8 +649,6 @@ impl Desk {
                 ("consultation_record_id".into(), json!(leg.record)),
             ]),
             ..leg.consult.clone()
-        };
-        let asked = self.controller.transition(command).await;
-        asked.map(drop).map_err(|error| format!("{error:?}"))
+        }
     }
 }

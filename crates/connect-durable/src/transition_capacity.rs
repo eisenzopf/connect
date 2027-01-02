@@ -84,6 +84,11 @@ pub trait TransitionCapacity: Send + Sync {
             "Session end requires the membership journal",
         ))
     }
+    /// The current physical connection owes one acceptance and one finish
+    /// for its end. Count both even when ordinary admission has no room.
+    fn reserve_connection_end(&self, _op: OpKey, _accepted_revision: u64) -> Result<()> {
+        Err(Error::Invalid("no connection retirement budget"))
+    }
     fn reserve_offer(
         &self,
         db: &Connection,
@@ -159,6 +164,8 @@ impl TransitionJournal {
 pub(crate) struct Charges {
     budget: Option<Arc<dyn TransitionCapacity>>,
     reserved: Vec<OpKey>,
+    /// Only this operation's acceptance can use the lifecycle allowance.
+    pub(crate) ending_connection: Option<OpKey>,
     // A lifetime can fund exactly the next append in its retirement job.
     retiring: Option<(OpKey, usize)>,
     finished: usize,
@@ -184,7 +191,7 @@ impl Charges {
     }
 
     pub(crate) fn incomplete(&self) -> bool {
-        self.retiring.is_some_and(|(_, rows)| rows != 0)
+        self.ending_connection.is_some() || self.retiring.is_some_and(|(_, rows)| rows != 0)
     }
 
     pub(crate) fn committed(&mut self, journal: &TransitionJournal, finished: &[OperationRecord]) {
@@ -239,6 +246,22 @@ impl Tx<'_> {
         Ok(())
     }
 
+    pub(crate) fn reserve_connection_end(&mut self, op: OpKey, revision: u64) -> Result<()> {
+        let Some(budget) = self.transition.and_then(|j| j.capacity.as_ref()) else {
+            return Ok(());
+        };
+        if self.charges.ending_connection.is_some() {
+            return self.poison(Error::Conflict("missing end acceptance"));
+        }
+        if let Err(error) = budget.reserve_connection_end(op, revision) {
+            return self.poison(error);
+        }
+        self.charges.budget = Some(budget.clone());
+        self.charges.reserved.push(op);
+        self.charges.ending_connection = Some(op);
+        Ok(())
+    }
+
     pub(crate) fn reserve_terminal(
         &mut self,
         intent: AcceptIntent<'_>,
@@ -276,6 +299,24 @@ impl Tx<'_> {
             _ => return Ok(()),
         };
         if let Err(error) = result {
+            // This callback checked the installed counters synchronously.
+            // A negative budget decision is distinct from contention or a
+            // sibling rollback, both reported outside this call.
+            if matches!(error, Error::Busy)
+                && self.transition.is_some_and(|j| {
+                    match intent.command {
+                        Command::ConnectionReplace => j.movement,
+                        // reserve_offer checks the offer and its lifetime
+                        // under a distinct authority from stream controls.
+                        Command::ConnectionOffer => j.device,
+                        _ => {
+                            j.device && source.is_some_and(|s| s.control(intent.command).is_some())
+                        }
+                    }
+                })
+            {
+                return self.poison(Error::Capacity);
+            }
             return self.poison(error);
         }
         self.charges.budget = Some(budget.clone());

@@ -87,6 +87,12 @@ pub(super) async fn both_ways(peers: &mut [Peer], returned: usize, other: usize,
     probe(peers, returned, &[other], &format!("{name}-is-heard")).await;
 }
 
+/// One of the two may only listen: that person hears the other and is not heard.
+pub(super) async fn listens_only(peers: &mut [Peer], listener: usize, other: usize, name: &str) {
+    probe(peers, other, &[listener], &format!("{name}-hears")).await;
+    probe(peers, listener, &[], &format!("{name}-is-not-heard")).await;
+}
+
 /// Renew the sign-in on the same connection. `config` is the one it opened with.
 pub(super) async fn renews_sign_in(f: &Fixture, peer: &mut Peer, config: &CanonicalClientConfig) {
     let store = &f.server.store;
@@ -135,15 +141,30 @@ pub(super) async fn moves_on(
     controller: &mut CanonicalHttpClient,
     key: &str,
 ) -> usize {
+    let beside = ("codec-source", None);
+    moves_beside(f, cid, peers, (source, device), beside, controller, key)
+        .await
+        .0
+}
+
+/// A person moves with the voice alone, beside the named connection. The new
+/// device may bring a camera, which stays off. Returns the new device and the
+/// handle of its camera.
+pub(super) async fn moves_beside(
+    f: &Fixture,
+    cid: &str,
+    peers: &mut Vec<Peer>,
+    (source, device): (usize, usize),
+    (beside, camera): (&str, Option<&str>),
+    controller: &mut CanonicalHttpClient,
+    key: &str,
+) -> (usize, Option<u16>) {
     let mut scope = Scope::collaboration(vec!["*".into()]);
     scope.operations.push("stream.subscribe".into());
-    let target = party_with_scope(
-        f,
-        &f.client.identity_id,
-        device,
-        vec!["audio".into()],
-        scope,
-    );
+    let identity = peers[source].identity.clone();
+    let mut media = vec!["audio".into()];
+    media.extend(camera.map(|_| "video".into()));
+    let target = party_with_scope(f, &identity, device, media, scope);
     let command = TransitionCommand {
         operation_id: format!("move-returned-{device}"),
         conversation_id: cid.into(),
@@ -158,7 +179,7 @@ pub(super) async fn moves_on(
         intent: TransitionIntent::Replace {
             endpoint_id: Some(endpoint_of(f, &target.device_id)),
             candidate_connid: None,
-            retained_connid: "codec-source".into(),
+            retained_connid: beside.into(),
             video: None,
         },
         payload_extensions: Default::default(),
@@ -166,7 +187,17 @@ pub(super) async fn moves_on(
     let root = controller.transition(command.clone()).await.unwrap();
     let prepared = wait_prepared(f, key, &command.operation_id).await;
     let cutoff = decoded_readiness::original_cutoff(&prepared);
-    let offer = json!({"substrate":"quic","capabilities":capabilities(),"streams_offered":[{"id":format!("voice-moved-{device}"),"kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}],"replacement_preparation":{"profile":"connect-replacement-preparation-v1","operation_record_id":prepared.record_id}});
+    let voice = format!("voice-moved-{device}");
+    let mut offer = json!({"substrate":"quic","capabilities":capabilities(),"streams_offered":[{"id":voice,"kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}],"replacement_preparation":{"profile":"connect-replacement-preparation-v1","operation_record_id":prepared.record_id}});
+    if let Some(camera) = camera {
+        offer["capabilities"] = av_capabilities();
+        let camera =
+            json!({"id":camera,"kind":"video","direction":"sendrecv","codec_preferences":["vp8"]});
+        offer["streams_offered"]
+            .as_array_mut()
+            .unwrap()
+            .push(camera);
+    }
     let mut client = CanonicalClient::open(target).await.unwrap();
     client
         .allocate_native_replacement_target(
@@ -188,10 +219,10 @@ pub(super) async fn moves_on(
     peers.push(Peer {
         client,
         config: None,
-        identity: f.client.identity_id.clone(),
+        identity,
         participant: peers[source].participant.clone(),
         id: format!("replacement_{}", prepared.record_id),
-        handle: handle(&answer),
+        handle: av::stream_handle(&answer, &voice),
         clock: tokio::time::Instant::now(),
         sequence: 1,
         live: true,
@@ -215,5 +246,5 @@ pub(super) async fn moves_on(
     )
     .await;
     peers[source].live = false;
-    moved
+    (moved, camera.map(|id| av::stream_handle(&answer, id)))
 }

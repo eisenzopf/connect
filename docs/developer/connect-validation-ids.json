@@ -1422,7 +1422,10 @@
     "operation.cancel/31",
     "operation.cancel/32",
     "operation.cancel/33",
-    "operation.cancel/34"
+    "operation.cancel/34",
+    "conversation.snapshot/18",
+    "conversation.snapshot/19",
+    "conversation.snapshot/20"
   ],
   "ADP": [
     "Adapter/Node managed",
@@ -1999,7 +2002,9 @@
     "Rust/Conversation.close",
     "Rust/Conversation.history",
     "Rust/Conversation.report_read",
-    "Rust/Operation.release_lost_call"
+    "Rust/Operation.release_lost_call",
+    "Rust/Connection.prepared_consultation",
+    "Rust/Session.answer_consultation"
   ],
   "C152": [
     "Type/rust/Json",
@@ -3167,7 +3172,9 @@
     "CSEC-device-replacement-018",
     "CSEC-device-replacement-019",
     "CSEC-device-replacement-020",
-    "CSEC-device-replacement-021"
+    "CSEC-device-replacement-021",
+    "Section/device-replacement.md/1229",
+    "Citation/contracts/device-replacement.md:501"
   ],
   "C023": [
     "Fixture/fixtures/artifact_append"
@@ -7517,7 +7524,10 @@
     "Field/openapi-canonical-http/components/schemas/Problem/properties/category/enum/9",
     "Field/openapi-canonical-http/components/schemas/Problem/properties/category/enum/10",
     "Field/openapi-canonical-http/components/schemas/Problem/properties/category/enum/11",
-    "API/openapi-canonical-http/components/schemas/WireOperationRelease"
+    "API/openapi-canonical-http/components/schemas/WireOperationRelease",
+    "Field/openapi-canonical-http/components/schemas/ReplacementReadinessVideoObservation/properties/painted_frames",
+    "Citation/contracts/openapi-canonical-http.json:743",
+    "Citation/contracts/openapi-canonical-http.json:746"
   ],
   "C127": [
     "API/openapi-context/readContextOrDeliveries",
@@ -10252,7 +10262,8 @@
     "Section/private-consultation.md/103",
     "Section/private-consultation.md/180",
     "Section/private-consultation.md/216",
-    "Section/private-consultation.md/230"
+    "Section/private-consultation.md/230",
+    "Section/private-consultation.md/273"
   ],
   "C142": [
     "Item/schemas/enrollment-1.schema/$schema",
@@ -10464,7 +10475,8 @@
     "Field/replacement-decoder-readiness-1.schema/$defs/ChallengeMarker/properties/readiness",
     "Field/replacement-decoder-readiness-1.schema/$defs/ReadyMarker/properties/profile",
     "Field/replacement-decoder-readiness-1.schema/$defs/ReadyMarker/properties/operation_record_id",
-    "Field/replacement-decoder-readiness-1.schema/$defs/ReadyMarker/properties/readiness"
+    "Field/replacement-decoder-readiness-1.schema/$defs/ReadyMarker/properties/readiness",
+    "Field/replacement-decoder-readiness-1.schema/$defs/VideoObservation/properties/painted_frames"
   ],
   "C145": [
     "Item/schemas/uctp-envelope-2.schema/$schema",
@@ -10809,7 +10821,8 @@
     "Field/webrtc-public-video-1.schema/$defs/DecodedObservation/properties/decoded_keyframes/anyOf/1",
     "Field/webrtc-public-video-1.schema/$defs/ReadyMarker/properties/profile",
     "Field/webrtc-public-video-1.schema/$defs/ReadyMarker/properties/operation_record_id",
-    "Field/webrtc-public-video-1.schema/$defs/ReadyMarker/properties/public_video_readiness"
+    "Field/webrtc-public-video-1.schema/$defs/ReadyMarker/properties/public_video_readiness",
+    "Field/webrtc-public-video-1.schema/$defs/DecodedObservation/properties/painted_frames"
   ],
   "C147": [
     "Item/schemas/webrtc-public-video-bridge-1.schema/$schema",
@@ -11357,7 +11370,14 @@
     "Item/uctp-vectors/gate6-envelope/vectors/336",
     "Item/uctp-vectors/gate6-envelope/vectors/337",
     "Item/uctp-vectors/gate6-envelope/vectors/338",
-    "Item/uctp-vectors/gate6-envelope/vectors/339"
+    "Item/uctp-vectors/gate6-envelope/vectors/339",
+    "Item/uctp-vectors/gate6-envelope/vectors/340",
+    "Item/uctp-vectors/gate6-envelope/vectors/341",
+    "Item/uctp-vectors/gate6-envelope/vectors/342",
+    "Item/uctp-vectors/gate6-envelope/vectors/343",
+    "Item/uctp-vectors/gate6-envelope/vectors/344",
+    "Item/uctp-vectors/gate6-envelope/vectors/345",
+    "Item/uctp-vectors/gate6-envelope/vectors/346"
   ],
   "C164": [
     "Item/uctp-vectors/gate6-sdk-api/schema",
@@ -11427,7 +11447,9 @@
     "CSEC-webrtc-public-video-precut-bridge-000"
   ],
   "C168": [
-    "CSEC-webrtc-public-video-000"
+    "CSEC-webrtc-public-video-000",
+    "Citation/contracts/webrtc-public-video.md:41",
+    "Citation/contracts/webrtc-public-video.md:104"
   ],
   "SQL": [
     "SQL/agent_observation_contracts",
@@ -14016,7 +14038,102 @@
     "crates/connect-service/src/canonical_native_streams/engine.rs#Runtime::rtc_command_installed",
     "crates/connect-client/src/sdk/decisions.rs#Operation<T>::release_lost_call",
     "crates/connect-store/src/voice/journal/commands.rs#prepare",
-    "crates/connect-store/src/sip_legs/commands.rs#decide"
+    "crates/connect-store/src/sip_legs/commands.rs#decide",
+    "crates/connect-store/src/runtime_membership/bindings.rs#Index::claim_route",
+    "crates/connect-client/src/sdk/connections.rs#Connection::prepared_consultation",
+    "crates/connect-client/src/sdk/connections.rs#Session::answer_consultation",
+    "crates/connect-client/src/sdk/connections.rs#Session::submit_offer",
+    "crates/connect-client/src/event_operations.rs#ConnectClient::session_observations",
+    "crates/connect-service/src/lib.rs#Service::execute_with_expiry",
+    "crates/connect-service/src/lib.rs#Service::publish_session_observation",
+    "crates/connect-server/src/canonical_webrtc/signaling.rs#SignalingHost::new",
+    "crates/connect-server/src/canonical_webrtc.rs#worker",
+    "crates/connect-server/src/canonical_webrtc/replacement.rs#start",
+    "crates/connect-server/src/canonical_webrtc/replacement.rs#run",
+    "crates/connect-server/src/canonical_webrtc/tests.rs#signaling_host_refuses_unimplemented_trickle_and_unbounded_or_ambiguous_profiles",
+    "crates/connect-service/src/canonical_media/owner_telephone/line.rs#Line::receive_tones",
+    "crates/connect-service/src/session_runtime/publications/telephone.rs#SessionRuntime::committed_telephone",
+    "crates/connect-service/src/canonical_sip_signal.rs#Runtime::installed_signal_leg",
+    "crates/connect-service/src/canonical_sip_signal.rs#Installed::subscribe",
+    "crates/connect-service/src/canonical_received_dtmf.rs#Runtime::enqueue_received_dtmf",
+    "crates/connect-store/src/transitions/received_dtmf.rs#Store::prepare_received_dtmf_waiting",
+    "crates/connect-store/src/transitions/received_dtmf.rs#Store::try_start_received_dtmf_write_waiting",
+    "crates/connect-store/src/transitions/received_dtmf.rs#Store::try_record_received_dtmf_outcome_waiting",
+    "crates/connect-service/src/session_runtime/publications.rs#Publications::committed",
+    "crates/connect-service/src/session_runtime/replace/settlement.rs#ReplaceCarriers<S, M>::publish_finish",
+    "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs#Store::telephone_route_projection",
+    "crates/connect-store/src/membership/journal.rs#Index::require_open_room",
+    "crates/connect-store/src/identity/directory.rs#Directory::endpoint_principals",
+    "crates/connect-store/src/transitions/telephone_signals.rs#Store::require_sip_native_signal",
+    "crates/connect-client/src/canonical/exchange.rs#CanonicalClient::begin_exchange_until",
+    "crates/connect-client/src/canonical.rs#CanonicalClient::write_observed",
+    "crates/connect-client/src/sdk/worker/reconciliations.rs#Driver::tick",
+    "crates/connect-service/src/canonical_media/owner_revocation.rs#NativeMove::pending_cancelled_start",
+    "crates/connect-service/src/session_runtime/replace/observation.rs#Replacer<S, M>::prepare_cancel",
+    "crates/connect-service/src/session_runtime/replace/operations.rs#Replacer<S, M>::cancel_record",
+    "crates/connect-session-runtime/src/session/retirement.rs#Session::request_cancel",
+    "crates/connect-session-runtime/src/session/retirement.rs#Session::cancel",
+    "crates/connect-session-runtime/src/session/retirement.rs#Session::cleanup_move",
+    "crates/connect-service/src/session_runtime/replace/telephone/call.rs#Call::close",
+    "crates/connect-service/src/canonical_media/owner_telephone/dialog.rs#Dialog::dial_resolved",
+    "crates/connect-service/src/canonical_media/owner_telephone/invite.rs#Invite::write",
+    "crates/connect-service/src/canonical_media/owner_telephone/invite.rs#Wire::sending",
+    "crates/connect-service/src/canonical_media/owner_telephone/invite.rs#Invite::close",
+    "crates/connect-service/src/canonical_media/owner_telephone/invite.rs#Wire::close",
+    "crates/connect-service/src/canonical_media/owner_telephone/invite.rs#Wire::resolved",
+    "crates/connect-service/src/canonical_media/owner_source.rs#Runtime::move_origin",
+    "crates/connect-service/src/canonical_media/owner_source.rs#Runtime::published_source",
+    "crates/connect-service/src/canonical_media/owner_source.rs#Source::find",
+    "crates/connect-service/src/canonical_media/owner_source.rs#Source::check_phone",
+    "crates/connect-service/src/canonical_media/owner_source.rs#native_destination",
+    "crates/connect-service/src/canonical_media/owner_telephone/line.rs#Line::takeback_origin",
+    "crates/connect-store/src/peer_authority/runtime_replacement/controller.rs#RuntimeController::check",
+    "crates/connect-store/src/transitions/telephone_signals/installed.rs#InstalledTelephoneOrigin::move_authority",
+    "crates/connect-store/src/peer_authority/runtime_replacement/target.rs#RuntimeTarget::check",
+    "crates/connect-service/src/canonical_media/owner_revocation.rs#Loss::with_phone_authority",
+    "crates/connect-service/src/canonical_media/owner_telephone/line.rs#Line::takeback_authority_current",
+    "crates/connect-service/src/canonical_media/owner_telephone/line.rs#Line::end",
+    "crates/connect-service/src/canonical_media/owner_telephone/line.rs#Line::join_end",
+    "crates/connect-service/src/canonical_media/owner_telephone/line.rs#Line::confirmed_absent",
+    "crates/connect-store/src/peer_authority/connection_media/runtime_successor.rs#SignedSuccessor::matches_phone",
+    "crates/connect-store/src/peer_authority/connection_media/runtime_successor.rs#Store::runtime_successor_from_installed",
+    "crates/connect-service/src/canonical_media/owner_adoption.rs#Prepared::successor",
+    "crates/connect-service/src/canonical_media/owner_adoption.rs#Policy::reserve_takeback",
+    "crates/connect-service/src/canonical_media/owner_source.rs#Source::route_guard",
+    "crates/connect-service/src/canonical_media/owner_source.rs#with_route",
+    "crates/connect-service/src/canonical_media/owner_telephone/line.rs#Line::end_takeback",
+    "crates/connect-service/src/canonical_media/owner_telephone/line.rs#resolve_takeback_loss",
+    "crates/connect-service/src/session_runtime/replace_index.rs#crate::session_runtime::replace_wiring::ServiceReplacer::moves_from_installed_phone",
+    "crates/connect-service/src/read_wait.rs#ReadWait<'a>::again_beside",
+    "crates/connect-service/src/read_wait.rs#before_limit",
+    "crates/connect-store/src/events/continuation_slots.rs#Store::snapshot_slots_available",
+    "crates/connect-service/src/canonical_media/owner_telephone/line.rs#Line::installed_controller",
+    "crates/connect-service/src/canonical_media/owner_audio.rs#Host::controller",
+    "crates/connect-service/src/canonical_media/owner_audio.rs#Host::observe_audience",
+    "crates/connect-store/src/authority_facts.rs#refuse_retired_write",
+    "crates/connect-store/src/messages/journal/reports.rs#receipt_sender",
+    "crates/connect-store/src/messages/journal/reports.rs#State::receipt_source",
+    "crates/connect-store/src/messages/journal/prefix.rs#Imported::receipt_pair",
+    "crates/connect-store/src/transitions/native_handoffs.rs#Store::prepare_native_handoff",
+    "crates/connect-service/src/canonical_handoff.rs#take_unstarted_lease",
+    "crates/connect-store/src/transitions/native_handoffs/unstarted.rs#Store::refuse_unstarted_native_handoff",
+    "crates/connect-store/src/connection_control/tests/handoff_lifetimes.rs#returned_worker_releases_an_unlinked_onward_move_without_prepared_scopes",
+    "crates/connect-store/src/connection_control/tests/handoff_custody/unstarted.rs#returned_worker_cannot_overwrite_begin_or_an_uncertain_switch",
+    "crates/connect-service/src/canonical_media/owner_adoption.rs#Successor::describe_streams",
+    "crates/connect-service/src/canonical_media/source_binding_witness.rs#emit",
+    "crates/connect-service/src/canonical_media/owner_video/warm.rs#Start::bind_warm",
+    "crates/connect-service/src/canonical_media/owner_packets.rs#Start::private_lease",
+    "crates/connect-service/src/canonical_media/owner_video/warm.rs#QueuedReceiver::current",
+    "crates/connect-service/src/canonical_media/owner_video/warm.rs#QueuedReceiver::queued_public_video_pending",
+    "crates/connect-service/src/canonical_media/owner_program.rs#Routes::receiver_generation",
+    "crates/connect-service/src/canonical_media/owner_program.rs#Routes::original_receiver",
+    "crates/connect-service/src/canonical_media/owner_program.rs#Routes::video_binding",
+    "crates/connect-store/src/transitions/native_handoffs.rs#Store::begin_selected_native_handoff",
+    "crates/connect-store/src/installation_ownership/native_work.rs#super::ConnectionGuard<'_>::try_handoff_transaction",
+    "crates/connect-store/src/release_wait.rs#ReleaseScope::journal_busy",
+    "crates/connect-store/src/release_wait.rs#ReleaseScope::busy",
+    "crates/connect-durable/src/worker.rs#WriterActivity::has_released",
+    "crates/connect-store/src/installation_ownership/native_work.rs#handoff_begin_waits_for_its_exact_journal_turn_including_release_before_arm"
   ],
   "TS": [
     "sdk/typescript/src/node_sdk.ts#NodeClient.constructor.create",
@@ -14183,7 +14300,13 @@
     "sdk/typescript/src/browser_webrtc_replacement.ts#BrowserWebRtcReplacement.reservedStatus",
     "sdk/typescript/src/browser_webrtc_replacement.ts#BrowserWebRtcReplacement.checkPreparedTarget",
     "sdk/typescript/src/operations.ts#Operations.callRelease",
-    "sdk/typescript/src/operations.ts#Operations.sipRelease"
+    "sdk/typescript/src/operations.ts#Operations.sipRelease",
+    "sdk/typescript/src/node_connections.ts#SdkConnection.constructor",
+    "sdk/typescript/src/node_connections.ts#createConnections.answerConsultation",
+    "sdk/typescript/src/browser_sdk.ts#BrowserSession.answerConsultation",
+    "sdk/typescript/src/browser_webrtc_signaling.ts#CanonicalWebRtcSignaling.gather",
+    "sdk/typescript/src/browser_webrtc_restart.ts#BrowserIceRestart.prepare",
+    "sdk/typescript/src/browser_webrtc_restart.ts#BrowserIceRestart.gather.changed"
   ],
   "PY": [
     "sdk/python/connect_sdk/client.py#Conversations.create",
@@ -14283,7 +14406,8 @@
     "sdk/python/connect_sdk/client.py#Operation.wait_until_ready",
     "sdk/python/connect_sdk/_sdk_readers.py#_Reader._wait",
     "sdk/python/connect_sdk/operations.py#Operations.call_release",
-    "sdk/python/connect_sdk/operations.py#Operations.sip_release"
+    "sdk/python/connect_sdk/operations.py#Operations.sip_release",
+    "sdk/python/connect_sdk/sdk_connections.py#Connections.answer_consultation"
   ],
   "ADR": [
     "Decision/docs/decisions/018-orchestration-handoff-and-file-contracts.md"

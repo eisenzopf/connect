@@ -17,7 +17,7 @@ const offer=()=>({by_participant:'participant',substrate:'websocket+webrtc',
     replacement_preparation:{profile:'connect-replacement-public-video-ready-v1',operation_record_id:'record',
         public_video_readiness:{reservation_id:'reservation',source_cut_id:'original-cut',nonce:'public-nonce',
             binding:{stream_id:'public-b',preview_stream_id:'camera-a',mid:'2',stream_generation:1,physical_writer_incarnation:'original-writer',connection_generation:3,primary_ssrc:0,payload_type:96,clock_rate_hz:90000,codec:'vp8'},
-            decoded_frames:2,decoded_keyframes:null,decoder_startup:'fresh-receiver-first-decoded-frame'}}});
+            decoded_frames:2,painted_frames:1,decoded_keyframes:null,decoder_startup:'fresh-receiver-first-decoded-frame'}}});
 
 async function boundary(run,{algorithm='EdDSA',transport='websocket'}={}){
     await fixture(async f=>{
@@ -51,6 +51,7 @@ test('real signed BrowserClient original continuation admits exact public B read
         assert.equal(canonicalJson(sent[0].payload),canonicalJson(original));assert.equal(sent[0].operation_id,'move');assert.equal(sent[0].connid,'target');
         assert.equal(sent[0].expected_revision,0);assert.equal(sent[0].payload.replacement_preparation.public_video_readiness.binding.primary_ssrc,0);
         assert.equal(sent[0].payload.replacement_preparation.public_video_readiness.decoded_keyframes,null);
+        assert.equal(sent[0].payload.replacement_preparation.public_video_readiness.painted_frames,1);
         assert.equal(client.closed,false);
     },{algorithm});
 });
@@ -63,6 +64,10 @@ test('real BrowserClient public B continuation refuses malformed mixed foreign-r
             p=>{p.replacement_preparation.public_video_readiness.source_cut_id='';},
             p=>{p.replacement_preparation.public_video_readiness.nonce='reservation-nonce';},
             p=>{p.replacement_preparation.public_video_readiness.decoded_frames=0;},
+            p=>{delete p.replacement_preparation.public_video_readiness.painted_frames;},
+            ...[0,-1,3,1.5,'1',null,true,Number.MAX_SAFE_INTEGER+1].map(value=>
+                p=>{p.replacement_preparation.public_video_readiness.painted_frames=value;}),
+            p=>{p.replacement_preparation.public_video_readiness.decoded_frames=Number.MAX_SAFE_INTEGER+1;},
             p=>{delete p.replacement_preparation.public_video_readiness.decoded_keyframes;},
             p=>{p.replacement_preparation.public_video_readiness.decoded_keyframes=3;},
             p=>{p.replacement_preparation.public_video_readiness.decoded_keyframes=0;},
@@ -118,7 +123,7 @@ test('real signed BrowserClient bridge Ready carries exact original opt-in and f
 });
 test('real signed BrowserClient bridge boundary rejects absent opt-in mixed cut invented counters roles and alternate transport',async()=>{
     await boundary(async({client,f})=>{
-        for(const change of [p=>{delete p.webrtc_public_video_bridge_opt_in;},p=>{p.webrtc_public_video_bridge_opt_in.feed='private-preview';},p=>{p.replacement_preparation.public_video_readiness={};},p=>{p.replacement_preparation.bridge_readiness.source_cut_id='fake';},p=>{p.replacement_preparation.bridge_readiness.decoded_rtp_timestamp=-1;},p=>{p.replacement_preparation.bridge_readiness.decoded_rtp_timestamp=0x100000000;},p=>{p.replacement_preparation.bridge_readiness.decoded_frames=0;},p=>{p.replacement_preparation.bridge_readiness.binding.stream_id='camera-a';},p=>{p.replacement_preparation.bridge_readiness.decoder_startup='fresh-peer-first-decoded-frame';},p=>{p.streams_offered[2].direction='sendrecv';}]) {
+        for(const change of [p=>{delete p.webrtc_public_video_bridge_opt_in;},p=>{p.webrtc_public_video_bridge_opt_in.feed='private-preview';},p=>{p.replacement_preparation.public_video_readiness={};},p=>{p.replacement_preparation.bridge_readiness.source_cut_id='fake';},p=>{p.replacement_preparation.bridge_readiness.painted_frames=1;},p=>{p.replacement_preparation.bridge_readiness.decoded_rtp_timestamp=-1;},p=>{p.replacement_preparation.bridge_readiness.decoded_rtp_timestamp=0x100000000;},p=>{p.replacement_preparation.bridge_readiness.decoded_frames=0;},p=>{p.replacement_preparation.bridge_readiness.binding.stream_id='camera-a';},p=>{p.replacement_preparation.bridge_readiness.decoder_startup='fresh-peer-first-decoded-frame';},p=>{p.streams_offered[2].direction='sendrecv';}]) {
             const body=bridgeOffer();change(body);assert.throws(()=>client.requestReplacementContinuation('connection.offer',body,scope(),{timeoutMs:200}),{code:'invalid-request'});
         }
         assert.equal(f.sent.filter(v=>v.type==='connection.offer').length,0);
@@ -198,3 +203,29 @@ for(const algorithm of ['EdDSA','ES256'])test(`${algorithm} verified physical pu
         stop();stopSecond?.();
     },{algorithm});
 });
+
+for(const transport of ['websocket','webtransport'])test(`BrowserClient ${transport} requires bounded positive private paint evidence before signing`,()=>boundary(async({client,f})=>{
+    const payload=offer();
+    delete payload.webrtc_video_receive_reservation;
+    payload.streams_offered.pop();
+    if(transport==='webtransport'){
+        payload.substrate='webtransport';
+        delete payload.substrate_setup;
+        payload.streams_offered[1].direction='recvonly';
+    }
+    const video={stream_id:'camera-a',decoded_frames:2,decoded_keyframes:1,decoder_startup:'fresh-peer-first-decoded-frame'};
+    payload.replacement_preparation={profile:'connect-replacement-ready-v1',operation_record_id:'record',
+        readiness:{nonce:'nonce',source_generation:1,target_generation:2,stream_revision:2,
+            audio:{stream_id:'audio',decoded_samples:2880},video}};
+    for(const painted of [undefined,null,0,-1,1.5,3,'1',true,Number.MAX_SAFE_INTEGER+1]){
+        if(painted!==undefined)video.painted_frames=painted;
+        assert.throws(()=>client.requestReplacementContinuation('connection.offer',payload,scope(),{timeoutMs:200}),{code:'invalid-request'});
+    }
+    assert.equal(f.sent.filter(frame=>frame.type==='connection.offer').length,0);
+    video.painted_frames=1;
+    await client.requestReplacementContinuation('connection.offer',payload,scope(),{timeoutMs:200});
+    const sent=f.sent.filter(frame=>frame.type==='connection.offer');
+    assert.equal(sent.length,1);assert.ok(sent[0].signature);
+    assert.equal(sent[0].payload.replacement_preparation.readiness.video.painted_frames,1);
+    assert.equal(client.closed,false);
+},{transport}));

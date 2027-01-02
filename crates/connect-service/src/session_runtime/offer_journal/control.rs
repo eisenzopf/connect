@@ -16,6 +16,7 @@ pub(crate) use codecs::CodecSelection;
 mod witness;
 pub(super) use witness::{Applied, Witness};
 mod update;
+pub(super) use update::GateRefusal;
 
 pub(super) fn issuer(
     source: &durable::OperationSource,
@@ -74,6 +75,7 @@ impl Admission {
             digest: audience.request_digest(),
             ready: None,
             parent: Some(Arc::new(plan.binding()?)),
+            current_end: wire.command == Wire::End && plan.revision_matches(),
             source: durable::OperationSource {
                 conversation_id: wire.conversation_id.clone(),
                 session_id: wire.session_id.clone(),

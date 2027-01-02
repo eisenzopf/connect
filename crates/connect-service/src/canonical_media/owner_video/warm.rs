@@ -1,8 +1,59 @@
 //! B packet admission is bound to one authorized source and the exact
 //! warm scope Core created. A preview grant alone cannot feed another B.
+use super::super::owner_program::Routes;
 use crate::canonical_media::{owner_continuation::Invocation, owner_start::Start, *};
 use crate::session_runtime::replace_participant_control::HeldPhase;
-use rvoip_core::staged_streams::direct_subscriptions::PostCutPublicVideoScope;
+use rvoip_core::staged_streams::{direct_subscriptions::PostCutPublicVideoScope, PacketEpoch};
+
+// B is already a separate physical receiver while A is showing a preview.
+// Bind its queued generation once, before adoption. Neither the preview nor
+// any subsequent replacement may stand in for the original public receiver.
+pub(super) struct QueuedReceiver {
+    scope: std::sync::Weak<PostCutPublicVideoScope>,
+    routes: crate::back_reference::BackRef<Routes>,
+    original: connect_session_runtime::OriginalId,
+    before: Arc<dyn PacketEpoch>,
+    deadline: tokio::time::Instant,
+    expires: chrono::DateTime<chrono::Utc>,
+}
+
+impl QueuedReceiver {
+    fn expired(&self) -> bool {
+        tokio::time::Instant::now() >= self.deadline || chrono::Utc::now() >= self.expires
+    }
+}
+
+impl PacketEpoch for QueuedReceiver {
+    fn current(&self) -> bool {
+        let Some(scope) = self.scope.upgrade() else {
+            return false;
+        };
+        if self.expired() || !scope.is_current() {
+            return false;
+        }
+        if scope.is_published() {
+            return self
+                .routes
+                .upgrade()
+                .is_some_and(|routes| routes.receiver_generation(&self.original, &scope, false));
+        }
+        self.before.current() && !scope.is_published()
+    }
+
+    // This may only defer the same queued packet, never authorize a write.
+    fn queued_public_video_pending(&self, scope: &PostCutPublicVideoScope) -> bool {
+        if self.expired()
+            || !std::ptr::eq(self.scope.as_ptr(), scope)
+            || !(scope.adoption_pending() || (scope.is_published() && scope.is_current()))
+        {
+            return false;
+        }
+        self.routes
+            .upgrade()
+            .is_some_and(|routes| routes.receiver_generation(&self.original, scope, true))
+            || self.current() // Publication won between observations. Retry with all guards.
+    }
+}
 
 impl Start {
     pub(in crate::canonical_media) fn bind_warm(
@@ -45,13 +96,41 @@ impl Start {
             {
                 return Err(deny());
             }
-        } else {
-            let cut = video.public.cut.get().ok_or_else(deny)?;
-            if !matches!(cut.warm.scopes().as_slice(),[s] if std::ptr::eq(*s,warm)) {
+            // Control admission precedes installation of the warm scope.
+            return self.lease(scope, None, true);
+        }
+        let cut = video.public.cut.get().ok_or_else(deny)?;
+        let exact = cut
+            .warm
+            .only_scope()
+            .filter(|s| std::ptr::eq(Arc::as_ptr(s), warm))
+            .ok_or_else(deny)?;
+        let mut lease = self.private_lease(scope, None, true)?;
+        if root.private.is_none() {
+            let deadline = warm
+                .deadline()
+                .ok_or(StreamControlError::NotReady)?
+                .min(root.deadline);
+            let expires = lease.expires_at().ok_or_else(deny)?;
+            let generation = video.public.queued_receiver.get_or_init(|| {
+                Arc::new(QueuedReceiver {
+                    scope: Arc::downgrade(exact),
+                    routes: Arc::downgrade(&self.routes).into(),
+                    original: root.original.clone(),
+                    before: lease.epoch.clone(),
+                    deadline,
+                    expires,
+                })
+            });
+            if generation.expires != expires
+                || !Arc::ptr_eq(&generation.before, &lease.epoch)
+                || !std::ptr::eq(generation.scope.as_ptr(), warm)
+            {
                 return Err(deny());
             }
+            lease.epoch = generation.clone();
         }
-        self.lease(scope, None, true)
+        Ok(Box::new(lease))
     }
 }
 

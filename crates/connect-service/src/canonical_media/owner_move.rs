@@ -31,7 +31,7 @@ pub(crate) struct NativeMove {
     pub(super) watch: super::owner_revocation::Watch,
     pub(super) video: Option<Box<super::owner_video::Video>>,
     pub(super) private: Option<established_native::private_rtp::PrivateMove>,
-    pub(crate) source: Arc<Connection>,
+    pub(crate) source: super::owner_source::Source,
     pub(crate) retained: super::owner_kept::Kept,
     pub(crate) endpoint: Arc<VerifiedEndpoint>,
     pub(crate) provisional: Option<Arc<crate::canonical_native::workers::Pending>>,
@@ -91,6 +91,16 @@ impl NativeMove {
         {
             return Err(Error::forbidden());
         }
+        // A device carries only the media it was provisioned for, in a move
+        // as in an ordinary offer. Refuse before anything is reserved.
+        let moves_video = matches!(
+            &request.intent,
+            connect_protocol::transitions::TransitionIntent::Replace { video: Some(_), .. }
+        );
+        let carries = |kind: &str| endpoint.capabilities.iter().any(|have| have == kind);
+        if !carries("audio") || (moves_video && !carries("video")) {
+            return Err(Error::forbidden());
+        }
         use connect_durable::ReplacementTransport;
         authority.transport = Some(match endpoint.transport {
             EndpointTransport::Quic | EndpointTransport::Webtransport => {
@@ -100,13 +110,6 @@ impl NativeMove {
             EndpointTransport::Telephone => ReplacementTransport::Telephone,
             _ => return Err(Error::forbidden()),
         });
-        let get = |id: &connect_session_runtime::ConnectionId| {
-            runtime
-                .media
-                .entry(&ConnectionId::from_string(id.as_str()))
-                .map_err(|_| Error::forbidden())
-        };
-        let source = get(&submit.old)?;
         let retained = super::owner_kept::Kept::find(
             runtime,
             &ConnectionId::from_string(
@@ -118,7 +121,23 @@ impl NativeMove {
                     .as_str(),
             ),
         )?;
-        if source.principal.subject != actor.identity_id
+        let source = super::owner_source::Source::find(
+            runtime,
+            admission.slot,
+            &request.session_id,
+            &ConnectionId::from_string(submit.old.as_str()),
+            &retained,
+            super::owner_source::native_destination(
+                &endpoint.transport,
+                provisional.is_some() || authority.candidate_connection_id.is_some(),
+                matches!(
+                    &request.intent,
+                    connect_protocol::transitions::TransitionIntent::Replace { video: Some(_), .. }
+                ),
+            ),
+        )?;
+        if source.original_view.session.actor.identity_id != actor.identity_id
+            || (source.phone().is_none() && source.principal.subject != actor.identity_id)
             || retained.subject() != authority.retained_identity
             || source.origin.membership_epoch() != authority.actor_epoch
             || source.origin.participant_id() != authority.actor_participant_id
@@ -139,8 +158,10 @@ impl NativeMove {
                 return Err(Error::forbidden());
             }
         }
-        for conn in std::iter::once(&source).chain(retained.device().ok()) {
-            if conn.original_view.session.initiator_identity != authority.initiator_identity {
+        for view in std::iter::once(&source.original_view)
+            .chain(retained.device().ok().map(|entry| &entry.original_view))
+        {
+            if view.session.initiator_identity != authority.initiator_identity {
                 return Err(Error::forbidden());
             }
         }
@@ -167,10 +188,11 @@ impl NativeMove {
                 connect_protocol::transitions::TransitionIntent::Replace { video: Some(_), .. }
             );
         let private = match retained.device() {
+            Ok(_) if source.phone().is_some() => None,
             Ok(kept) => established_native::private_rtp::PrivateMove::capture(
                 runtime,
                 admission.slot,
-                &source,
+                source.device().map_err(|_| Error::forbidden())?,
                 kept,
                 private_audio,
             )?,
@@ -182,18 +204,17 @@ impl NativeMove {
         if let Some(pair) = &private {
             authority.private_consultation = Some(pair.grant.consultation().to_owned());
         }
-        let sip = if (private_audio || retained.is_phone()) && private.is_none() {
+        let sip = if source.phone().is_none()
+            && (private_audio || retained.is_phone())
+            && private.is_none()
+        {
             runtime
                 .media
-                .retained_sip(&source)
+                .retained_sip(source.device().map_err(|_| Error::forbidden())?)
                 .map_err(super::sip_installed::packet_prepare_error)?
         } else {
             None
         };
-        let moves_video = matches!(
-            &request.intent,
-            connect_protocol::transitions::TransitionIntent::Replace { video: Some(_), .. }
-        );
         // The right that names both people, in both directions, exists only
         // while these two are the Session's current pair.
         if retained.is_phone()
@@ -265,9 +286,11 @@ impl NativeMove {
         let endpoint = self.endpoint.clone();
         let deadline = self.deadline;
         let private = self.private.as_ref().map(|p| p.witness());
+        let phone = self.source.phone_guard();
         move || {
             Instant::now() < deadline
                 && private.as_ref().is_none_or(|current| current())
+                && phone.as_ref().is_none_or(|current| current())
                 && controller.current()
                 && membership.current()
                 && !endpoint.withdrawn()
@@ -304,7 +327,16 @@ impl NativeMove {
         if self.sip.as_ref().is_some_and(|sip| !sip.current()) {
             return Err(Error::forbidden());
         }
-        self.current_member(runtime, &self.source)?;
+        if let Ok(source) = self.source.device() {
+            self.current_member(runtime, source)?;
+        } else {
+            self.source.check_phone(
+                runtime,
+                self.slot,
+                self.retained.device().map_err(|_| Error::forbidden())?,
+            )?;
+            self.phone_moves_alone(runtime)?;
+        }
         match self.retained.device() {
             Ok(kept) => self.current_member(runtime, kept),
             Err(_) => {
@@ -521,7 +553,7 @@ impl ParticipantReplacementLease for Preparation {
                 .current(owner)
                 .map_err(|_| deny())
         };
-        let old = current(source)?;
+        let old = source.active().map_err(|_| deny())?;
         match (p.retained.device(), &p.sip) {
             (Ok(kept), _) => drop(current(kept)?),
             (Err(_), Some(phone)) => drop(phone.control_owner().map_err(|_| deny())?),
@@ -533,7 +565,11 @@ impl ParticipantReplacementLease for Preparation {
             return Err(deny());
         }
         let binding = IdentityBinding::from_authenticated(
-            &source.principal,
+            if source.phone().is_some() {
+                principal
+            } else {
+                &source.principal
+            },
             IdentityId::from_string(p.endpoint.identity.clone()),
             chrono::Utc::now(),
         )
@@ -551,7 +587,11 @@ impl ParticipantReplacementLease for Preparation {
             .map_err(|_| deny())?;
         Ok(ParticipantReplacementAuthority {
             actor: current_member(principal, &source.original_view.session).map_err(|_| deny())?,
-            target: old.member,
+            target: if source.phone().is_some() {
+                current_member(principal, &source.original_view.session).map_err(|_| deny())?
+            } else {
+                old.member
+            },
             endpoint,
             may_send_audio: self.role != "observer" && old.receive_media.contains(&Medium::Audio),
             may_receive_audio: old.send_media.contains(&Medium::Audio),

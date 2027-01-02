@@ -42,6 +42,27 @@ fn current_initial_sip_read_uses_committed_wal_while_command_sql_is_owned() {
     drop(command);
 }
 
+/// An end or a leave is heard before it is saved. Nothing is written then, so
+/// no writer withdraws the reads that the phone's packets hold.
+#[test]
+fn a_held_phone_read_ends_with_its_person_before_anything_is_saved() {
+    for everybody in [false, true] {
+        let f = Fixture::new();
+        let media = answered(&f);
+        let read = || f.store.try_initial_telephone_media_read(media.clone());
+        let held = read().unwrap();
+        let who = (!everybody).then(|| f.parts[1].as_str());
+        let sid = media.source().session_id.clone();
+        f.store
+            .silence_runtime_roster(&sid, Some(&f.parts[0]))
+            .unwrap();
+        assert!(held.current(), "somebody else goes");
+        f.store.silence_runtime_roster(&sid, who).unwrap();
+        assert!(!held.current(), "the phone is still heard");
+        assert_eq!(read().unwrap_err().code, "forbidden");
+    }
+}
+
 #[test]
 fn exhausted_observers_refuse_then_recover_without_preserving_withdrawn_rights() {
     let f = Fixture::new();

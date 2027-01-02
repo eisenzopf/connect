@@ -76,12 +76,9 @@ impl Proposal {
         };
         let manager = match &r.action {
             Action::Invite { .. } => !self.initial,
-            Action::Role { .. }
-            | Action::Cancel { .. }
-            | Action::Upgrade { .. }
-            | Action::Renegotiate { .. } => true,
+            Action::Role { .. } | Action::Cancel { .. } | Action::Renegotiate { .. } => true,
             Action::Leave { participant_id } => participant_id != &self.issuer.participant,
-            Action::End { .. } => self.manager_end,
+            Action::End { .. } | Action::Upgrade { .. } => self.not_present,
             _ => false,
         };
         let record = OperationRecord {
@@ -91,7 +88,7 @@ impl Proposal {
             conversation_id: Some(r.conversation_id.clone()),
             session_id: Some(r.session_id.clone()),
             connection_id: None,
-            expected_revision: r.expected_revision,
+            expected_revision: self.asked_revision,
             subscription_record_id: None,
             state: OperationState::Completed,
             // A local command completes in its first durable outcome.
@@ -121,6 +118,9 @@ impl Proposal {
             manager,
             seq,
             record,
+            followed: r
+                .expected_revision
+                .filter(|applied| Some(*applied) != self.asked_revision),
         })
     }
 }
@@ -196,14 +196,14 @@ pub(super) fn resources(
                 .filter(|p| {
                     p.member.epoch == actor.epoch
                         && p.member.identity == actor.identity
-                        // An exact target racing a committed cancellation may
-                        // still reach the owner's stale-revision refusal. Keep
-                        // the original issuer, epoch and recipient checks below.
-                        && (p.state == "invited"
-                            || (p.cancelled_pending && live.is_some_and(|s| {
-                                request.expected_revision.and_then(|r| r.checked_add(1))
-                                    == Some(s.session.topology_revision)
-                            })))
+                        // A person whose invitation was cancelled still reaches
+                        // the owner, at whatever revision the late decision
+                        // names, and the owner answers "conflict" and saves
+                        // nothing. Somebody who was never invited carries no
+                        // such mark and stays forbidden. Keep the original
+                        // issuer, epoch and recipient checks below, which
+                        // every decision passes.
+                        && (p.state == "invited" || p.cancelled_pending)
                 })
                 .ok_or(Refusal::WrongState)?;
             let source = target.invitation.as_ref().ok_or(Refusal::Forbidden)?;

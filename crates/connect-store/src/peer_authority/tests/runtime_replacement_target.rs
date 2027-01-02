@@ -11,6 +11,7 @@ fn target_setup() -> (Fixture, RuntimeReplacement, PeerAuthorityRequest, String)
         .unwrap()
         .id;
     original.target = Some(RuntimeTarget {
+        source_phone: None,
         runtime_connection_id: "replace-target-test".into(),
         endpoint: endpoint.clone(),
         endpoint_revision: 1,
@@ -462,4 +463,23 @@ fn device_withdrawal_wakes_only_its_bound_endpoint_including_late_waiters() {
     assert!(pin!(prior.invalidated()).poll(&mut cx).is_ready());
     assert!(!foreign.withdrawn() && different.poll(&mut cx).is_pending());
     assert!(other.store.endpoint_directory().unwrap().current(foreign));
+}
+
+#[test]
+fn installed_target_does_not_inherit_its_controllers_credential_loss() {
+    let (f, original, request, controller) = target_setup();
+    let guard = f
+        .store
+        .admit_runtime_peer(&request, &wait(), &original)
+        .unwrap();
+    let signed = guard
+        .runtime_session_witness()
+        .unwrap()
+        .signed_target_credential();
+    drop(guard);
+    let admin = f.store.revalidate(&f.admin).unwrap();
+    f.store.revoke(&admin, &controller).unwrap();
+    assert!(signed.current());
+    f.store.revoke(&admin, &f.user).unwrap();
+    assert!(!signed.current());
 }

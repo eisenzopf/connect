@@ -9,6 +9,7 @@ use connect_protocol::{native_gates::GateObservation, native_streams::CodecObser
 use connect_session_runtime::connection::OfferOutcome;
 use control::{Armed, Start};
 use engine::Engine;
+use rvoip_core::staged_streams::StagedRtpAuthority;
 use rvoip_uctp::v2::native_negotiation::NativeOfferError;
 
 enum Update {
@@ -24,6 +25,41 @@ struct Target<'a> {
     id: ConnectionId,
     signed: Arc<AuthorizedEnvelope>,
     deadline: Instant,
+}
+
+/// Whether the engine could carry out this update on the connection as it
+/// stands. Only plans are made: nothing is reserved, bound or sent.
+fn valid(
+    host: &Arc<Runtime>,
+    engine: &Engine,
+    a: &AuthorizedEnvelope,
+    physical: &Physical,
+    armed: &Armed,
+) -> Result<()> {
+    armed.check(host, a, physical)?;
+    let control = &armed.prepared;
+    let id = ConnectionId::from_string(control.origin().runtime_connection_id());
+    let wire = control.intent();
+    if wire.quality_interval_ms().is_some() {
+        engine.native()?;
+    } else if wire.codec_update() {
+        engine
+            .native()?
+            .plan_native_codec_update(&id, a)
+            .map_err(|_| Error::forbidden())?;
+    } else if connect_protocol::native_gates::is_gate(&wire.payload) {
+        match engine {
+            Engine::Native(native) => {
+                native.plan_native_control(&id, a).map_err(plan_refusal)?;
+            }
+            Engine::Rtc(_) => {
+                host.rtc_gate_plan(a, &id, control.stream_revision())?;
+            }
+        }
+    } else {
+        return Err(Error::forbidden());
+    }
+    Ok(())
 }
 
 impl Target<'_> {
@@ -70,7 +106,7 @@ impl Target<'_> {
                 Engine::Native(native) => Plan::Gates(
                     native
                         .plan_native_control(&self.id, a)
-                        .map_err(|_| Error::forbidden())?,
+                        .map_err(plan_refusal)?,
                 ),
                 Engine::Rtc(_) => Plan::RtcGates(self.host.rtc_gate_plan(
                     a,
@@ -99,25 +135,60 @@ impl Target<'_> {
     }
 }
 
-/// Exactly one gate change on the engine that owns the ports.
+/// Somebody else's device move may raise the revision between the check of a
+/// command and its plan. That is no verdict on the command itself.
+fn plan_refusal(error: NativeOfferError) -> Error {
+    match error {
+        NativeOfferError::Conflict | NativeOfferError::RevisionConflict { .. } => {
+            Error::new("conflict", "The stream revision has changed")
+        }
+        _ => Error::forbidden(),
+    }
+}
+
+/// Why the engine did not change the gates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unchanged {
+    /// Another step took the revision this command names.
+    Conflict,
+    Refused,
+    /// Nobody can say whether the ports changed.
+    Unknown,
+}
+
+impl From<NativeOfferError> for Unchanged {
+    fn from(error: NativeOfferError) -> Self {
+        match error {
+            NativeOfferError::Conflict | NativeOfferError::RevisionConflict { .. } => {
+                Self::Conflict
+            }
+            NativeOfferError::CleanupUnconfirmed => Self::Unknown,
+            _ => Self::Refused,
+        }
+    }
+}
+
+/// Exactly one gate change on the engine that owns the ports. The engine
+/// changes the model and the ports in one step that cannot fail halfway, so
+/// each of its refusals comes before any effect.
 async fn change_gates(
     engine: &Engine,
     id: &ConnectionId,
     signed: Arc<AuthorizedEnvelope>,
     invocation: Arc<StreamInvocation>,
     deadline: Instant,
-) -> Option<(u64, Vec<rvoip_core::stream_lifecycle::LogicalStream>)> {
+) -> std::result::Result<(u64, Vec<rvoip_core::stream_lifecycle::LogicalStream>), Unchanged> {
     match engine {
         Engine::Native(native) => native
             .control_native_media(id, signed, invocation, deadline)
             .await
-            .ok()
-            .map(|outcome| (outcome.revision, outcome.streams)),
+            .map(|outcome| (outcome.revision, outcome.streams))
+            .map_err(Unchanged::from),
         Engine::Rtc(_) => {
-            let plan = invocation.rtc_gates()?.clone();
+            let plan = invocation.rtc_gates().ok_or(Unchanged::Refused)?.clone();
             engine
                 .controller(id)
-                .ok()?
+                .map_err(|_| Unchanged::Refused)?
                 .set_media_gate_with_held(
                     plan.expected,
                     &plan.streams,
@@ -126,21 +197,75 @@ async fn change_gates(
                     invocation,
                 )
                 .await
-                .ok()
+                .map_err(|error| NativeOfferError::from(error).into())
         }
     }
 }
 
 impl Runtime {
+    /// Give a camera that came along closed its route before its gate opens.
+    /// A lock in use for a moment says nothing about this command: wait for
+    /// the release of exactly that lock, within the command's own deadline.
+    async fn stage_moved_camera(
+        &self,
+        engine: &Engine,
+        id: &ConnectionId,
+        invocation: &StreamInvocation,
+        deadline: Instant,
+    ) -> Result<Option<impl StagedRtpAuthority>> {
+        use rvoip_core::staged_streams::metadata_release;
+        let controller = engine.controller(id)?;
+        loop {
+            let scope = self.media.store.release_scope();
+            let (staged, refused) = scope
+                .scoped(async {
+                    metadata_release::recording(|| invocation.stage_moved_camera(&controller))
+                })
+                .await;
+            let busy = match staged {
+                Err(error) if error.code == "authority-busy" => error,
+                staged => return staged,
+            };
+            let (core, store) = (!refused.is_empty(), scope.refused());
+            if !core && !store {
+                return Err(busy);
+            }
+            tokio::select! { biased;
+                _ = tokio::time::sleep_until(deadline) => return Err(busy),
+                _ = refused.released(), if core => (),
+                _ = scope.busy(), if store => (),
+            }
+        }
+    }
+
     pub(super) async fn session_update(
         self: &Arc<Self>,
         a: Arc<AuthorizedEnvelope>,
         physical: Arc<Physical>,
         credential: &str,
+        answer: &Answer,
     ) -> Result<Reply> {
         let engine = Engine::of(self, &physical)?;
-        let mut armed = match self.start_control(&a, &physical, credential).await? {
+        let started = self
+            .start_control(&a, &physical, credential, answer, |armed| {
+                valid(self, &engine, &a, &physical, armed)
+            })
+            .await?;
+        let mut armed = match started {
             Start::Reply(reply) => return Ok(reply),
+            Start::Settle(settling) => {
+                drop(a);
+                return settling.finish(self).await;
+            }
+            Start::Refused(armed, error) => {
+                let refusal = armed.refused();
+                drop(a);
+                if refusal == OfferOutcome::Refused && error.code == "conflict" {
+                    let pending = armed.open.stale_revision(self.media.store.clone())?;
+                    return armed.finish(self, pending).await;
+                }
+                return armed.fail(self, refusal).await;
+            }
             Start::Dispatch(armed) => armed,
         };
         let id = ConnectionId::from_string(armed.prepared.origin().runtime_connection_id());
@@ -153,9 +278,17 @@ impl Runtime {
             signed: a,
             deadline,
         };
-        let Ok(update) = target.prepare(&mut armed) else {
-            let refusal = armed.refused();
-            return armed.fail(self, refusal).await;
+        let update = match target.prepare(&mut armed) {
+            Ok(update) => update,
+            Err(error) => {
+                let refusal = armed.refused();
+                drop(target);
+                if refusal == OfferOutcome::Refused && error.code == "conflict" {
+                    let pending = armed.open.update_conflict(self.media.store.clone())?;
+                    return armed.finish(self, pending).await;
+                }
+                return armed.fail(self, refusal).await;
+            }
         };
         let Target {
             engine, id, signed, ..
@@ -167,35 +300,69 @@ impl Runtime {
         let mut confirmed = None;
         let pending = match update {
             // All returned errors precede this synchronous setter's mutation.
-            Update::Quality(policy) => match engine
-                .native()?
-                .configure_native_quality(&id, &signed, &policy)
-            {
-                Ok(interval) => armed.open.quality(store, plan, interval),
-                Err(NativeOfferError::Conflict) => armed.open.quality_conflict(store),
-                Err(_) => return armed.fail(self, OfferOutcome::Refused).await,
-            },
+            Update::Quality(policy) => {
+                let applied = engine
+                    .native()?
+                    .configure_native_quality(&id, &signed, &policy);
+                // A save that has to wait must not keep the signed command's
+                // rights. The other updates hand theirs to the adapter.
+                drop((policy, signed));
+                match applied {
+                    Ok(interval) => armed.open.quality(store, plan, interval),
+                    Err(NativeOfferError::Conflict) => armed.open.update_conflict(store),
+                    Err(_) => return armed.fail(self, OfferOutcome::Refused).await,
+                }
+            }
             Update::Gates(invocation) => {
+                let camera = tokio::select! {
+                    camera = self.stage_moved_camera(&engine, &id, &invocation, deadline) => camera,
+                    _ = self.stop.cancelled() => Err(Error::storage()),
+                    _ = armed.stop.cancelled() => Err(Error::forbidden()),
+                };
+                // The gate is still closed, so the camera is still muted.
+                let Ok(mut camera) = camera else {
+                    // A save that has to wait must not keep these rights.
+                    drop((invocation, signed));
+                    let pending = armed.open.gates_refused(store, false)?;
+                    return armed.finish(self, pending).await;
+                };
+                #[cfg(feature = "test-support")]
+                update_probe::pause(self, plan, update_probe::UpdateStep::Issued).await;
                 let result = tokio::select! {
                     result = change_gates(&engine, &id, signed, invocation, deadline) => result,
-                    _ = self.stop.cancelled() => None,
+                    _ = self.stop.cancelled() => Err(Unchanged::Unknown),
                 };
-                result
-                    .ok_or_else(Error::storage)
-                    .and_then(|(revision, streams)| {
-                        let observed = GateObservation {
-                            connection_id: origin.connection_id().into(),
-                            connection_generation: origin.generation(),
-                            action: plan.intent().payload["action"]
-                                .as_str()
-                                .ok_or_else(Error::storage)?
-                                .into(),
-                            stream_revision: revision,
-                            resources_changed: false,
-                            gate_streams: gate_streams(&streams, origin.generation())?,
-                        };
-                        armed.open.gates(store, plan, &observed)
-                    })
+                if let (Ok(_), Some(camera)) = (&result, &mut camera) {
+                    camera.commit();
+                }
+                #[cfg(feature = "test-support")]
+                update_probe::pause(self, plan, update_probe::UpdateStep::Changed).await;
+                // A refusal that changed nothing is a definite result. Told
+                // as unknown it would close this connection to every later
+                // command, the next mute included.
+                match result {
+                    Err(reason @ (Unchanged::Conflict | Unchanged::Refused)) => {
+                        let conflict = reason == Unchanged::Conflict;
+                        let pending = armed.open.gates_refused(store, conflict)?;
+                        return armed.finish(self, pending).await;
+                    }
+                    Ok(changed) => Ok(changed),
+                    Err(Unchanged::Unknown) => Err(Error::storage()),
+                }
+                .and_then(|(revision, streams)| {
+                    let observed = GateObservation {
+                        connection_id: origin.connection_id().into(),
+                        connection_generation: origin.generation(),
+                        action: plan.intent().payload["action"]
+                            .as_str()
+                            .ok_or_else(Error::storage)?
+                            .into(),
+                        stream_revision: revision,
+                        resources_changed: false,
+                        gate_streams: gate_streams(&streams, origin.generation())?,
+                    };
+                    armed.open.gates(store, plan, &observed)
+                })
             }
             Update::Codecs(invocation) => {
                 let native = engine.native()?;

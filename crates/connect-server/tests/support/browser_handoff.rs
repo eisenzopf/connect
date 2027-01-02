@@ -1,4 +1,5 @@
 //! Actual owned browser handoff from an independently prepared synthetic target.
+use super::journal_facts::Journal;
 use super::*;
 use rcgen::PublicKeyData;
 use rustls::pki_types::{pem::PemObject, CertificateDer};
@@ -76,24 +77,18 @@ async fn run_handoff(audio_probe: bool, privacy_probe: bool) {
     if audio_probe {
         assert_eq!(result["result"]["reports"].as_array().unwrap().len(), 1);
         assert_eq!(result["result"]["original_mutations"], 9);
-        let db = rusqlite::Connection::open(&h.f.config.database).unwrap();
-        let count = |sql| db.query_row(sql, [], |r| r.get::<_, u64>(0)).unwrap();
-        assert_eq!(
-            count("SELECT COUNT(*) FROM operations WHERE command_type='session.handoff'"),
-            0
-        );
-        assert_eq!(count("SELECT COUNT(*) FROM operations WHERE command_type='connection.offer' AND state='completed'"),2);
+        let journal = Journal::read(&h.f.config.database);
+        assert!(journal.movements("session.handoff").is_empty());
+        let offers = journal.commands("ConnectionOffer");
+        assert_eq!(offers.iter().filter(|c| c.completed()).count(), 2);
     } else if privacy_probe {
         assert_eq!(result["result"]["reports"].as_array().unwrap().len(), 2);
         assert_eq!(result["result"]["original_mutations"], 24);
-        let db = rusqlite::Connection::open(&h.f.config.database).unwrap();
-        let count = |sql| db.query_row(sql, [], |r| r.get::<_, u64>(0)).unwrap();
-        assert_eq!(
-            count("SELECT COUNT(*) FROM operations WHERE command_type='session.handoff'"),
-            0
-        );
-        assert_eq!(count("SELECT COUNT(*) FROM operations WHERE command_type='connection.offer' AND state='completed'"), 6);
-        assert_eq!(count("SELECT COUNT(*) FROM operations o JOIN native_stream_operations n ON n.operation_record_id=o.record_id WHERE (o.operation_id LIKE 'handoff-public-to-prepared-%' OR o.operation_id LIKE 'handoff-prepared-to-public-%') AND o.state='failed' AND json_extract(o.problem_json,'$.code')='forbidden' AND n.effect_started=0 AND n.effect_id IS NULL AND n.attempt_id IS NULL"), 4);
+        let journal = Journal::read(&h.f.config.database);
+        assert!(journal.movements("session.handoff").is_empty());
+        let offers = journal.commands("ConnectionOffer");
+        assert_eq!(offers.iter().filter(|c| c.completed()).count(), 6);
+        preparation_refused(&journal);
     } else {
         assert_eq!(result["result"]["reports"].as_array().unwrap().len(), 2);
         assert_eq!(result["result"]["original_mutations"], 32);
@@ -104,29 +99,41 @@ async fn run_handoff(audio_probe: bool, privacy_probe: bool) {
                 assert_eq!(report["descriptorContinuity"].as_array().unwrap().len(), 2);
                 assert_eq!(report["gateResourceRevisions"].as_array().unwrap().len(), 2);
             }
-            let db = rusqlite::Connection::open(&h.f.config.database).unwrap();
-            let count = |sql| db.query_row(sql, [], |r| r.get::<_, u64>(0)).unwrap();
-            assert_eq!(count("SELECT COUNT(*) FROM operations WHERE command_type='connection.update' AND state='completed'"), 4);
-            assert_eq!(
-                count("SELECT COUNT(*) FROM operations WHERE command_type='session.handoff'"),
-                4
-            );
-            assert_eq!(count("SELECT COUNT(*) FROM operations WHERE command_type='session.handoff' AND state='completed'"), 2);
-            assert_eq!(
-            count(
-                "SELECT COUNT(*) FROM native_handoffs WHERE started=1 AND applied_json IS NOT NULL"
-            ),
-            2
-        );
-            assert_eq!(count("SELECT COUNT(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.command_type='session.handoff' AND e.state='confirmed' AND e.attempt=1"), 2);
-            assert_eq!(count("SELECT COUNT(*) FROM connection_offers WHERE json_extract(offer_json,'$.handoff_preparation.profile')='connect-handoff-preparation-v1'"), 2);
-            assert_eq!(count("SELECT COUNT(*) FROM native_consultation_legs"), 0);
-            assert_eq!(count("SELECT COUNT(*) FROM operations o JOIN native_stream_operations n ON n.operation_record_id=o.record_id WHERE (o.operation_id LIKE 'handoff-public-to-prepared-%' OR o.operation_id LIKE 'handoff-prepared-to-public-%') AND o.state='failed' AND json_extract(o.problem_json,'$.code')='forbidden' AND n.effect_started=0 AND n.effect_id IS NULL AND n.attempt_id IS NULL"),4);
-            assert_eq!(
-                count("SELECT COUNT(*) FROM operations WHERE command_type='connection.offer'"),
-                6
-            );
-            assert_eq!(count("SELECT COUNT(*) FROM operations o WHERE o.command_type='session.handoff' AND o.state='failed' AND json_extract(o.problem_json,'$.code')='forbidden' AND NOT EXISTS(SELECT 1 FROM operation_effects e WHERE e.operation_record_id=o.record_id) AND NOT EXISTS(SELECT 1 FROM native_handoffs n WHERE n.operation_record_id=o.record_id)"),2);
+            let journal = Journal::read(&h.f.config.database);
+            let updates = journal.commands("ConnectionUpdate");
+            assert_eq!(updates.iter().filter(|c| c.completed()).count(), 4);
+            let offers = journal.commands("ConnectionOffer");
+            assert_eq!(offers.len(), 6);
+            assert!(offers.iter().all(|c| c.completed()));
+            let prepared = offers
+                .iter()
+                .map(|c| c.payload()["handoff_preparation"].clone());
+            let prepared: Vec<_> = prepared.filter(|v| !v.is_null()).collect();
+            assert_eq!(prepared.len(), 2);
+            assert!(prepared
+                .iter()
+                .all(|v| v["profile"] == "connect-handoff-preparation-v1"));
+            preparation_refused(&journal);
+            assert!(journal.movements("session.consult").is_empty());
+            let handoffs = journal.movements("session.handoff");
+            assert_eq!(handoffs.len(), 4);
+            for (name, states, problem) in handoffs {
+                if name.starts_with("handoff-wrong-policy-") {
+                    assert_eq!(states, ["accepted", "failed"]);
+                    assert_eq!(
+                        problem,
+                        json!({"code":"forbidden","source":"native-handoff"})
+                    );
+                    assert_eq!(journal.applied(&name), 0);
+                } else {
+                    assert!(name.starts_with("handoff-switch-"));
+                    assert_eq!(states.first().unwrap(), "accepted");
+                    assert_eq!(states.iter().filter(|v| *v == "completed").count(), 1);
+                    assert_eq!(states.last().unwrap(), "completed");
+                    assert!(problem.is_null());
+                    assert_eq!(journal.applied(&name), 1);
+                }
+            }
         }
     }
     drop(chrome);
@@ -134,4 +141,18 @@ async fn run_handoff(audio_probe: bool, privacy_probe: bool) {
     page.stop.cancel();
     page.task.await.unwrap();
     h.f.server.shutdown().await.unwrap();
+}
+/// Nobody hears the prepared device, and it hears nobody, before the handoff.
+fn preparation_refused(journal: &Journal) {
+    let subscriptions = journal.commands("StreamSubscribe");
+    let early: Vec<_> = subscriptions
+        .iter()
+        .filter(|c| {
+            ["handoff-public-to-prepared-", "handoff-prepared-to-public-"]
+                .iter()
+                .any(|name| c.original.starts_with(name))
+        })
+        .collect();
+    assert_eq!(early.len(), 4);
+    assert!(early.iter().all(|c| c.failed("Forbidden")));
 }

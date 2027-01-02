@@ -679,6 +679,7 @@ impl ReadyGate {
             (Some(expected), Some(video)) => {
                 video.stream_id != *expected
                     || video.decoded_frames == 0
+                    || !(1..=video.decoded_frames).contains(&video.painted_frames)
                     || (self.counted_video_required && video.decoded_keyframes.is_none())
                     || video.decoder_startup != "fresh-peer-first-decoded-frame"
                     || video

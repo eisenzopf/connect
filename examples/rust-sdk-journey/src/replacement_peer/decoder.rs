@@ -68,7 +68,7 @@ async fn decode(
     let mut answer = [0u8; 32];
     output.read_exact(&mut answer).await?;
     let word = |at| u32::from_le_bytes(answer[at..at + 4].try_into().unwrap());
-    if &answer[..4] != b"V8D1"
+    if &answer[..4] != b"V8P1"
         || word(4) != r.ordinal
         || word(8) != 1
         || word(12) != u32::from(r.frame.keyframe)

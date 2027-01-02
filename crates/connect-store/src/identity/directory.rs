@@ -241,6 +241,26 @@ impl Directory {
             .get(id)
             .is_some_and(|p| tenant.is_none_or(|tenant| p.tenant_id == tenant)))
     }
+    /// Resolve both identities under one read lock. A personal device still
+    /// needs a same-tenant provisioner, but does not use its account.
+    pub(crate) fn endpoint_principals(
+        &self,
+        tenant: &str,
+        identity: &str,
+        route_owner: &str,
+        personal: bool,
+    ) -> Result<bool> {
+        let state = self.0.read().map_err(err)?;
+        Ok(state
+            .people
+            .get(identity)
+            .is_some_and(|person| person.tenant_id == tenant && !person.revoked)
+            && state
+                .people
+                .get(route_owner)
+                .is_some_and(|owner| owner.tenant_id == tenant && (personal || !owner.revoked)))
+    }
+
     pub(crate) fn get(&self, id: &str) -> Result<Person> {
         let state = self.0.read().map_err(err)?;
         state

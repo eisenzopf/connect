@@ -70,6 +70,56 @@ impl RuntimeModel {
 }
 
 impl Flow {
+    pub(super) fn remote_end(
+        &mut self,
+        correlated: bool,
+        binding: bool,
+        confirmed: bool,
+    ) -> Result<(), ConnectionError> {
+        let (next, step) = decide(
+            self.0,
+            Event::RemoteEnd,
+            GuardValues {
+                event_custody_matches_fact_custody: correlated,
+                event_binding_matches_fact_binding: binding,
+                event_remote_loss: confirmed,
+                ..Default::default()
+            },
+        )?;
+        if next.connection_transport != Transport::Ending
+            || step.effects
+                != [
+                    Effect::AuthorityFenceConnection,
+                    Effect::ExecutorJoinConnection,
+                ]
+        {
+            return Err(ConnectionError::WrongState);
+        }
+        self.0 = next;
+        Ok(())
+    }
+
+    pub(super) fn remote_joined(
+        &mut self,
+        correlated: bool,
+        released: bool,
+    ) -> Result<(), ConnectionError> {
+        let (next, step) = decide(
+            self.0,
+            Event::ConnectionJoined,
+            GuardValues {
+                event_custody_matches_fact_custody: correlated,
+                event_applied_witness: released,
+                ..Default::default()
+            },
+        )?;
+        if next.connection_transport != Transport::Ended || !step.effects.is_empty() {
+            return Err(ConnectionError::WrongState);
+        }
+        self.0 = next;
+        Ok(())
+    }
+
     pub(super) fn reserve(
         &mut self,
         facts: OfferAuthority,

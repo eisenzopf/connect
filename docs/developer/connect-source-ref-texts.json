@@ -63,6 +63,9 @@
    "The participant model commits both role/departure changes in one revision with": 1,
    "The retained remote and incoming Connection become the speaking pair. The": 2
   },
+  "contracts/device-replacement.md": {
+   "invalidates the old paint. Require `1 <= painted_frames <= decoded_frames`.": 1
+  },
   "contracts/native-codec-profile.md": {
    "Core prepares the complete retained program and the server sends one scoped": 1,
    "Every selected stream must have a compatible preference in the current server": 1,
@@ -77,7 +80,7 @@
   "contracts/native-lifecycle-profile.md": {
    "A transport EOF may prevent final hints from being written. Explicit Connection": 1,
    "For codec replacement, an announced transport produces one adjacent": 1,
-   "For the first `connection.ready`, every current selected binding must have": 2,
+   "For the first `connection.ready`, every current selected audio binding must have": 2,
    "Reliable data has separate observation points: accepted contextual native data": 1,
    "The pinned UCTP protocol, `docs/CONVERSATION_PROTOCOL.md` in prepared rvoip,": 1,
    "The signed `native-prepared/1` setup discloses provisional handles before public": 1,
@@ -91,10 +94,12 @@
    "\"$ref\": \"#/components/schemas/WebRtcPublicVideoBridgeOptIn\"\n},\n\"operation.get\": {": 1,
    "\"$ref\": \"#/components/schemas/WebRtcPublicVideoBridgeReadyMarker\"": 1,
    "\"authority\": \"Current original operation read only. Missing opt-in omits this field; no row grants IO.\"\n},\n\"post-cut-observation\": {": 1,
+   "\"http\": \"Finite conversation.subscribe catch-up emits the original session.started before its conversation.event with subscription correlation, subject to current source and epoch access.\",": 1,
    "\"oneOf\": [\n{\n\"$ref\": \"#/components/schemas/ReplyBatch\"": 1,
    "\"properties\": {\n\"delivery\": {\n\"const\": \"inline\"": 1,
    "\"reference\": \"contracts/webrtc-public-video-precut-bridge.md\"\n},\n\"x-transition-receipt-identity\": {": 1,
-   "\"replay\": \"Every original offer/key/device/credential field is immutable except profile replacement and public_video_readiness. Host matches the whole retained marker including counts before metadata … sha256:c1a5d8b6b7aa0c8c\n},\n\"phases\": \"NegotiatedNeverFed, CutBoundPostF and DecodedReady require their actual opaque original runtime owners. Activated is appended atomically with ready Completed under same installation commit … sha256:640dacc228fbfba1": 1,
+   "\"replay\": \"Every original offer/key/device/credential field is immutable except profile replacement and public_video_readiness. A successful private staging paint on the original receiver is mandatory… sha256:7ebb7dbc6e6bfe14": 1,
+   "\"source\": \"Initial activation waits for current observed public native/SIP readiness covering every accepted Participant. Actual native flow and actual owned SIP connected observations qualify their o… sha256:378f13b5a841a8d2": 1,
    "]\n}\n}": 1,
    "{\n\"$ref\": \"#/components/schemas/ReplyBatch\"\n},": 1
   },
@@ -114,6 +119,10 @@
   },
   "contracts/webrtc-ice-restart.md": {
    "Passive repair of an existing path creates no restart operation. An explicit": 1
+  },
+  "contracts/webrtc-public-video.md": {
+   "target reports decoded readiness and a successful private paint on B, Core drains OLD and records its last exposed": 1,
+   "the SDK verifies the signed release and its final RTP floor, then paints": 1
   }
  },
  "docs/developer/connect-contract-gaps.json": {
@@ -607,7 +616,7 @@
   },
   "crates/connect-service/src/canonical_media/owner_revocation.rs": {
    "async fn target_loss(": 1,
-   "pub(crate) fn watch_authority(self: &Arc<Self>) {": 1
+   "pub(crate) fn watch_authority(self: &Arc<Self>, handle: &tokio::runtime::Handle) {": 1
   },
   "crates/connect-service/src/canonical_media/owner_setup.rs": {
    "pub(crate) fn bind_setup(&self, accepted: &AcceptedRef) -> Result<()> {": 1,
@@ -738,7 +747,6 @@
   "crates/connect-service/src/canonical_sessions.rs": {
    "// A dropped HTTP or peer waiter must not abandon a fenced owner.": 1,
    "async fn settled_session_decisions_require_current_http_target_access() {": 1,
-   "let checked = request.clone();\nlet proof = tokio::task::spawn_blocking(move || {\nlet peer = authority": 1,
    "let mut request = Request {": 1,
    "let proof = tokio::task::spawn_blocking(move || {\nlet peer = authority\n.as_ref()": 1,
    "pub(crate) async fn run_member_command(": 1,
@@ -748,6 +756,7 @@
    "pub(crate) fn run_admitted_member_command(": 1,
    "runtime.stop.cancel();\n}\n}": 1,
    "self.run_admitted_member_command(proof, request, signed, pending, current, None)": 1,
+   "}\nlet peer = authority\n.as_ref()": 1,
    "}\n};\nlet aggregate = route.is_some();": 1
   },
   "crates/connect-service/src/canonical_subscriptions.rs": {
@@ -1124,7 +1133,7 @@
    "Event::SessionCancel,": 1
   },
   "crates/connect-session-runtime/src/membership/lifecycle/ending.rs": {
-   "match grace(engagement, Event::SessionEnd, &inputs) {": 1
+   "match grace_with_row(engagement, Event::SessionEnd, &inputs) {": 1
   },
   "crates/connect-session-runtime/src/membership/lifecycle/invitations.rs": {
    "match self.reserve_invitation(current, Some(0), targets, fits)? {": 1
@@ -1433,6 +1442,9 @@
   "crates/connect-store/src/messages/journal/contact.rs": {
    "pub(crate) fn commit(": 1
   },
+  "crates/connect-store/src/messages/journal/prefix.rs": {
+   "pub(super) fn receipt_pair(&self, member: &MemberView) -> Result<(Address, Address)> {": 1
+  },
   "crates/connect-store/src/messages/journal/providers.rs": {
    "pub(crate) fn stage(c: &Connection, store: &Store, p: Progress, deadline: i64) -> Result<()> {": 2
   },
@@ -1442,8 +1454,10 @@
    "pub(super) fn history_bounds(&self, cid: &str, after: i64) -> Result<HistoryBounds> {": 1
   },
   "crates/connect-store/src/messages/journal/reports.rs": {
+   "fn load(state: &State, id: &str, current: &MemberView) -> Result<Self> {": 1,
+   "pub(crate) fn receipt_sender(": 1,
    "pub(super) fn current(c: &Connection, cid: &str, address: &Address) -> Result<Option<MemberView>> {": 1,
-   "pub(super) fn load(c: &Connection, cid: &str, id: &str, current: &MemberView) -> Result<Self> {": 1
+   "pub(super) fn receipt_source(": 1
   },
   "crates/connect-store/src/messages/journal/rule.rs": {
    "fn receipt(report: Option<Report>) -> Transition {": 1,
@@ -1912,23 +1926,23 @@
    "async fn fresh_store_and_restart_preserve_session_audience_checks() {": 1
   },
   "orchestration/connect.yaml": {
-   "\"Connection.transport\": \"negotiated\"\n},\n\"emit\": [],": 1,
-   "\"contract_paths\": [\n\"contracts/connect-audiences.md\",\n\"contracts/connect-transitions.md\",": 1,
-   "\"contract_paths\": [\n\"contracts/connect-transitions.md\",\n\"contracts/connect-events.md\",": 1,
-   "\"contract_paths\": [\n\"contracts/connect-uctp.md\",\n\"contracts/connect-audiences.md\",": 1,
-   "\"contracts/connect-audiences.md\",\n\"contracts/connect-transitions.md\",\n\"contracts/connect-events.md\"": 1,
-   "\"correlated\",\n\"effectTimerMatches\",\n\"effectExpired\"": 1,
-   "\"guards\": [\n\"correlated\",\n\"currentBinding\",": 1,
-   "\"id\": \"ORCH-CONSULT/handoff-unpublished-agent-fenced\",": 1,
-   "\"on\": \"capability.advertise\",": 1,
-   "\"on\": \"conversation.participant.add\",\n\"from\": {\n\"Participant.membership\": [": 1,
-   "\"on\": \"stream.program-refused\",": 1,
-   "\"originalNotice\",\n\"targetAuthorized\"\n],": 1,
-   "\"prepareExpired\"\n],\n\"assign\": {": 1,
-   "\"proof\": \"COS-T02\"\n},\n{": 1,
-   "\"symbol\": \"recordConsultEnded\"": 1,
-   "\"usable\"\n]\n},": 1,
-   "},\n\"emit\": [\n\"authority.fenceSession\",": 1
+   "\"id\": \"ORCH-CLOSE/accept-owned\",": 1,
+   "\"id\": \"ORCH-CONSULT/applied-parties-present\",": 1,
+   "\"id\": \"ORCH-END/session-ended\",": 1,
+   "\"id\": \"ORCH-END/session.end\",": 1,
+   "\"id\": \"ORCH-FILE-CHUNK/artifact_append\",": 1,
+   "\"id\": \"ORCH-FILE-FINISH/verified\",": 1,
+   "\"id\": \"ORCH-HANDOFF/begin\",": 1,
+   "\"id\": \"ORCH-INVITE/additional-accepted\",": 1,
+   "\"id\": \"ORCH-INVITE/solo\",": 1,
+   "\"id\": \"ORCH-MEMBER/remove\",": 1,
+   "\"id\": \"ORCH-MESSAGE/submit\",": 1,
+   "\"id\": \"ORCH-RECEIPT/message.read\",": 1,
+   "\"id\": \"ORCH-RENEGOTIATE/preserve\",": 1,
+   "\"id\": \"ORCH-REPAIR/connection.update:ice-restart\",": 1,
+   "\"id\": \"ORCH-REPLACE/request-publish\",": 1,
+   "\"id\": \"ORCH-RETURN/begin\",": 1,
+   "\"id\": \"ORCH-SIGNAL/dtmf.send\",": 1
   },
   "scripts/check-gate6-sdk-contract.py": {
    "'crates/connect-store/src/transitions/consultation_source/join.rs',": 1,
@@ -2021,7 +2035,7 @@
   "sdk/typescript/src/browser_sdk_events.ts": {
    "const park = ctx.arm();": 1,
    "private receive(source: LiveSource, frame: Envelope) {": 1,
-   "private subscribe(source: LiveSource) {": 1
+   "private subscribe(source: LiveSource, retryUntil?: number) {": 1
   },
   "sdk/typescript/src/event_session.ts": {
    "export function departure(d: unknown): d is Obj {": 1
@@ -2239,51 +2253,63 @@
    "pub(crate) fn observe_consultation_step(": 1
   },
   "orchestration/connect.yaml": {
-   "\"Artifact.content\": \"uploading\"\n},\n\"emit\": [": 1,
-   "\"Connection.transport\": \"negotiated\"\n},\n\"emit\": [],": 1,
-   "\"absent\"\n]\n},": 1,
-   "\"authority.withdrawAppearance\"\n],\n\"contract_paths\": [": 1,
-   "\"contract_paths\": [\n\"contracts/connect-transitions.md\",\n\"contracts/connect-events.md\",": 1,
-   "\"contracts/connect-audiences.md\",\n\"contracts/connect-transitions.md\",\n\"contracts/connect-events.md\"": 2,
-   "\"contracts/connect-events.md\"\n],\n\"proof\": \"COS-T03\"": 1,
-   "\"contracts/connect-operations.md\",\n\"contracts/connect-transitions.md\"\n],": 1,
-   "\"contracts/connect-transitions.md\"\n],\n\"proof\": \"COS-T06\"": 1,
-   "\"contracts/connect-uctp.md\",\n\"contracts/connect-audiences.md\"\n],": 1,
-   "\"contracts/connect-uctp.md\",\n\"contracts/connect-audiences.md\",\n\"contracts/connect-events.md\"": 1,
-   "\"docs/decisions/018-orchestration-handoff-and-file-contracts.md\"\n],\n\"proof\": \"COS-T08\"": 1,
-   "\"family\": \"ORCH-OPERATION\",\n\"on\": \"effect-completion:unknown\",\n\"from\": {": 1,
-   "\"from\": {\n\"Artifact.content\": [\n\"absent\"": 1,
-   "\"from\": {\n\"Session.engagement\": [\n\"absent\"": 1,
-   "\"from\": {\n\"Session.engagement\": [\n\"ending\"": 1,
-   "\"from\": {\n\"Session.permit\": [\n\"withdrawn\"": 1,
-   "\"guards\": [\n\"correlated\",\n\"noSubmission\",": 1,
-   "\"id\": \"ORCH-CONSULT/handoff-unpublished-agent-fenced\",": 1,
-   "\"id\": \"ORCH-MEMBER/update\",\n\"family\": \"ORCH-MEMBER\",\n\"on\": \"conversation.participant.update\",": 1,
-   "\"id\": \"ORCH-OPERATION/unknown\",\n\"family\": \"ORCH-OPERATION\",\n\"on\": \"effect-completion:unknown\",": 1,
-   "\"id\": \"ORCH-RECEIPT/committed-delivered\",\n\"family\": \"ORCH-RECEIPT\",\n\"on\": \"receipt.committed-delivered\",": 1,
-   "\"notify.attributedSignal\"\n],\n\"contract_paths\": [": 1,
-   "\"on\": \"capability.advertise\",": 1,
-   "\"on\": \"connection.joined\",\n\"from\": {\n\"Connection.transport\": [": 1,
-   "\"on\": \"conversation.participant.add\",\n\"from\": {\n\"Participant.membership\": [": 1,
-   "\"on\": \"conversation.participant.remove\",\n\"from\": {\n\"Participant.membership\": [": 1,
-   "\"on\": \"message.read\",\n\"from\": {\n\"Message.delivery\": [": 1,
-   "\"on\": \"session.all-rejected\",\n\"from\": {\n\"Session.engagement\": [": 1,
-   "\"on\": \"stream.program-refused\",": 1,
-   "\"originalNotice\",\n\"targetAuthorized\"\n],": 1,
-   "\"owner\": \"executor\",\n\"args_type\": \"OriginalEffectRequest\",\n\"completion\": \"Inspect only the original provider submission reference under current authority and exact recipient/channel. Report definite outcome or retain unknown. No reorigination. Contradictory t… sha256:9fad106502b6e220": 1,
-   "\"owner\": \"journal\",\n\"args_type\": \"BoundJournalMutation\",\n\"completion\": \"Withdraw authorized visibility for the named share only. Event batches/cursors and future data fetches apply the exact updated scope. Media access is independently scoped and continues.… sha256:219db57d61c14625": 1,
-   "\"owner\": \"journal\",\n\"args_type\": \"BoundJournalMutation\",\n\"completion\": \"original effect identity and Applied(witness), NotApplied(reason), or Unknown(custody), returned to scheduled control owner\",": 1,
-   "\"preparing\",\n\"publishing\",\n\"uncertain\"": 2,
-   "\"proof\": \"COS-T06\"\n},\n{": 1,
-   "\"symbol\": \"recordConsultEnded\"": 1,
-   "\"usable\"\n]\n},": 1,
-   "]\n},\n\"guards\": [": 2,
-   "},\n\"emit\": [\n\"authority.fenceSession\",": 1,
-   "},\n\"guards\": [\n\"correlated\"": 1,
-   "},\n\"guards\": [\n\"currentAuthority\",": 1,
-   "},\n{\n\"id\": \"ORCH-CONSULT/handoff-revoked-at-cut\",": 1,
-   "},\n{\n\"id\": \"ORCH-REPLACE/begin-ephemeral\",": 1,
-   "},\n{\n\"id\": \"ORCH-REPLACE/preparation-refused\",": 1
+   "\"id\": \"ORCH-CLOSE/accept-owned\",": 1,
+   "\"id\": \"ORCH-CLOSE/settle\",": 1,
+   "\"id\": \"ORCH-CONNECTION-PREPARE/offer-reserve\",": 1,
+   "\"id\": \"ORCH-CONNECTION-PREPARE/offer-reserved\",": 1,
+   "\"id\": \"ORCH-CONSULT/applied-parties-present\",": 1,
+   "\"id\": \"ORCH-CONSULT/consult.reserved\",": 1,
+   "\"id\": \"ORCH-CONSULT/session.consult-durable\",": 1,
+   "\"id\": \"ORCH-CREATE/request\",": 1,
+   "\"id\": \"ORCH-END/session-ended\",": 1,
+   "\"id\": \"ORCH-END/session.end\",": 1,
+   "\"id\": \"ORCH-FILE-BEGIN/begin\",": 1,
+   "\"id\": \"ORCH-FILE-CHUNK/artifact_append\",": 1,
+   "\"id\": \"ORCH-FILE-CHUNK/progress\",": 1,
+   "\"id\": \"ORCH-FILE-FINISH/ready\",": 1,
+   "\"id\": \"ORCH-FILE-FINISH/verified\",": 1,
+   "\"id\": \"ORCH-HANDOFF/begin\",": 1,
+   "\"id\": \"ORCH-INVITE-DECISION/last-reject-ends\",": 1,
+   "\"id\": \"ORCH-INVITE/deliver\",": 1,
+   "\"id\": \"ORCH-INVITE/first-addressed\",": 1,
+   "\"id\": \"ORCH-INVITE/solo\",": 1,
+   "\"id\": \"ORCH-MEMBER/identity-revoked\",": 1,
+   "\"id\": \"ORCH-MEMBER/remove\",": 1,
+   "\"id\": \"ORCH-MESSAGE/accepted\",": 1,
+   "\"id\": \"ORCH-MESSAGE/submit\",": 1,
+   "\"id\": \"ORCH-NOTIFY/ack\",": 1,
+   "\"id\": \"ORCH-NOTIFY/expire\",": 1,
+   "\"id\": \"ORCH-NOTIFY/repeat-notice\",": 1,
+   "\"id\": \"ORCH-OPERATION/cancel-requested\",": 1,
+   "\"id\": \"ORCH-OPERATION/cancel-requested-submitted\",": 1,
+   "\"id\": \"ORCH-OPERATION/restart-connected\",": 1,
+   "\"id\": \"ORCH-OPERATION/restart-connected-released\",": 1,
+   "\"id\": \"ORCH-OPERATION/restart-effect-lost\",": 1,
+   "\"id\": \"ORCH-OPERATION/restart-effect-unknown\",": 1,
+   "\"id\": \"ORCH-OPERATION/restart-expired\",": 1,
+   "\"id\": \"ORCH-OPERATION/restart-interrupted\",": 1,
+   "\"id\": \"ORCH-OPERATION/restart-unknown\",": 1,
+   "\"id\": \"ORCH-OPERATION/restart-unknown-kept\",": 1,
+   "\"id\": \"ORCH-OPERATION/restart-unknown-released\",": 1,
+   "\"id\": \"ORCH-PRESENCE/revoked\",": 1,
+   "\"id\": \"ORCH-RECEIPT/message.delivered\",": 1,
+   "\"id\": \"ORCH-RECEIPT/message.read\",": 1,
+   "\"id\": \"ORCH-RENEGOTIATE/ad\",": 1,
+   "\"id\": \"ORCH-RENEGOTIATE/installed\",": 1,
+   "\"id\": \"ORCH-RENEGOTIATE/preserve\",": 1,
+   "\"id\": \"ORCH-RENEGOTIATE/request\",": 1,
+   "\"id\": \"ORCH-REPAIR/connection.update:ice-restart\",": 1,
+   "\"id\": \"ORCH-REPLACE/begin\",": 1,
+   "\"id\": \"ORCH-REPLACE/request-publish\",": 1,
+   "\"id\": \"ORCH-SESSION-UPDATE/applied\",": 1,
+   "\"id\": \"ORCH-SESSION-UPDATE/leave\",": 1,
+   "\"id\": \"ORCH-SESSION-UPDATE/renegotiate\",": 1,
+   "\"id\": \"ORCH-SIGNAL/dtmf.send\",": 1,
+   "\"id\": \"ORCH-SIGNAL/native-signal-observation\",": 1,
+   "\"id\": \"ORCH-STREAM-INTENT/stream.reconcile\",": 1,
+   "\"id\": \"ORCH-STREAM-INTENT/stream.subscribe\",": 1,
+   "\"journal.reserveConsultation\": {": 1,
+   "\"journal.reserveOriginalOffer\": {": 1
   }
  },
  "docs/developer/connect-journal-validation-plan.md": {
@@ -2384,7 +2410,7 @@
    "&key,\n&cid,\nSnapshotQuery {": 1
   },
   "orchestration/connect.yaml": {
-   "\"proof\": \"COS-T04\"\n},\n{": 1
+   "\"id\": \"ORCH-INVITE/solo\",": 1
   }
  },
  "docs/developer/connect-runtime-contract-audit.json": {
@@ -2486,7 +2512,9 @@
    "Use [private custody](connect-operations.md#runtime-ownership-and-journal-checkpoints)": 1
   },
   "crates/connect-client/src/canonical.rs": {
-   "async fn open_inner(mut config: CanonicalClientConfig) -> Result<Self> {": 1,
+   "async fn open_inner(": 1,
+   "async fn write(&mut self, value: Value, signed: bool) -> Result<()> {": 1,
+   "client.write(response, true).await?;": 1,
    "let (code, message) = match code {": 2,
    "pub fn rebind_network(&mut self, bind: SocketAddr) -> Result<SocketAddr> {": 1
   },
@@ -2495,6 +2523,9 @@
    "pub async fn history(": 1,
    "pub async fn report_read(": 1,
    "pub async fn send_message(": 1
+  },
+  "crates/connect-client/src/canonical/exchange.rs": {
+   "pub(crate) async fn begin_exchange(": 1
   },
   "crates/connect-client/src/canonical/http.rs": {
    "fn rejection_error(status: u16, rejection: contract::Rejection) -> ClientError {": 2
@@ -2592,6 +2623,9 @@
   "crates/connect-client/src/sdk/streams.rs": {
    "pub async fn receive_packet(&self, options: RequestOptions) -> Result<MediaPacket> {": 1,
    "pub async fn send_rtp(": 1
+  },
+  "crates/connect-client/src/sdk/worker/reconciliations.rs": {
+   "peer.begin_exchange(": 1
   },
   "crates/connect-client/tests/sdk_contract.rs": {
    "pub async fn declared<A: Api>(": 2,
@@ -2942,7 +2976,7 @@
   },
   "crates/connect-service/src/canonical_media/owner_revocation.rs": {
    "async fn target_loss(": 4,
-   "pub(crate) fn watch_authority(self: &Arc<Self>) {": 4
+   "pub(crate) fn watch_authority(self: &Arc<Self>, handle: &tokio::runtime::Handle) {": 4
   },
   "crates/connect-service/src/canonical_media/owner_setup.rs": {
    "fn setup_transport(endpoint: &EndpointTransport) -> Option<ReplacementTransport> {": 1,
@@ -3014,8 +3048,8 @@
   },
   "crates/connect-service/src/canonical_native_streams/control.rs": {
    "fn rejected(error: durable::Error) -> Error {": 2,
-   "if !current() || armed.open.begin().wait().await.is_err() || !current() {": 1,
    "let committed = finish_journal(runtime, &self.open, pending).await?;": 1,
+   "match armed.open.begin().wait().await {": 1,
    "pub(crate) async fn start_codec_control(": 1
   },
   "crates/connect-service/src/canonical_native_streams/control/chart.rs": {
@@ -3118,7 +3152,6 @@
    "// A dropped HTTP or peer waiter must not abandon a fenced owner.": 1,
    "if let Some(record) = runtime.close_operation(identity, operation, claim)? {": 1,
    "let Some(record) = runtime.session_operation(identity, operation) else {": 1,
-   "let checked = request.clone();\nlet proof = tokio::task::spawn_blocking(move || {\nlet peer = authority": 1,
    "let proof = tokio::task::spawn_blocking(move || {\nlet peer = authority\n.as_ref()": 1,
    "let route = runtime.codec_book.route(identity, operation)?;": 1,
    "pub(crate) async fn run_member_command(": 2,
@@ -3128,7 +3161,8 @@
    "pub(crate) async fn session_until(": 4,
    "pub(crate) fn run_admitted_member_command(": 1,
    "runtime.stop.cancel();\n}\n}": 1,
-   "self.run_admitted_member_command(proof, request, signed, pending, current, None)": 1
+   "self.run_admitted_member_command(proof, request, signed, pending, current, None)": 1,
+   "}\nlet peer = authority\n.as_ref()": 1
   },
   "crates/connect-service/src/canonical_subscriptions.rs": {
    "pub(crate) async fn subscribe(": 2
@@ -3374,8 +3408,8 @@
   },
   "crates/connect-service/src/session_runtime/offer_journal.rs": {
    "async fn reserve(": 10,
-   "let answer = tx.accept_device_with_source(": 1,
-   "pub(super) fn terminal(": 10
+   "pub(super) fn terminal(": 10,
+   "tx.accept_device_with_source(intent, &self.source, scope)?": 1
   },
   "crates/connect-service/src/session_runtime/offer_journal/attempt.rs": {
    "let (handle, effect) = tx.begin_effect_kept(": 2,
@@ -3558,7 +3592,7 @@
    "pub fn set_role(": 1
   },
   "crates/connect-session-runtime/src/membership/lifecycle/ending.rs": {
-   "match grace(engagement, Event::SessionEnd, &inputs) {": 1
+   "match grace_with_row(engagement, Event::SessionEnd, &inputs) {": 1
   },
   "crates/connect-session-runtime/src/membership/lifecycle/invitations.rs": {
    "Refusal::Ended": 1,
@@ -3631,6 +3665,7 @@
   "crates/connect-store/src/artifacts/command.rs": {
    "*pending = Some(Pending::Artifact(Prepared {": 1,
    ".append_application_group(&tx, &group)": 2,
+   ".commit()": 2,
    ".verified_blob(&a, revision, at, at < deadline)?;": 1,
    "Operation::ArtifactAppend { offset, .. }": 1,
    "a.state = \"ready\".into();": 1,
@@ -3642,7 +3677,6 @@
    "let opening = crate::membership::journal::opening_rule::admit(&group, current, reserved)?;": 1,
    "let result = (|| -> Result<Artifact> {": 1,
    "let send = crate::messages::journal::rule::admit_staged(&group, current, reserved)?;": 1,
-   "let seq = tx.commit().map_err(io)?;": 2,
    "pub(crate) fn commit(mut self) -> Result<()> {": 4,
    "pub(crate) fn stage_application(": 2,
    "super::rules::request(": 1
@@ -3671,6 +3705,7 @@
    "fn indexed_source(": 1
   },
   "crates/connect-store/src/authority_facts.rs": {
+   "pub(crate) fn refuse_retired_write(connection: &Connection) -> Result<()> {": 1,
    "pub(crate) fn steady<T>(": 1
   },
   "crates/connect-store/src/authority_writer_boundary/route_changes.rs": {
@@ -3706,6 +3741,7 @@
   },
   "crates/connect-store/src/enrollment/revoke.rs": {
    "\"UPDATE main.credentials SET revoked=1 WHERE id=?1\",": 1,
+   "crate::authority_facts::refuse_retired_write(&tx)?;": 1,
    "if installed {": 1,
    "journal::commit(self, tx, &actor, proofs, actor.expires_at)?;": 1,
    "let managed = journal::installed(&tx)": 1,
@@ -3849,6 +3885,7 @@
    "pub(super) fn prepare_message(": 3
   },
   "crates/connect-store/src/messages/journal/prefix.rs": {
+   "pub(super) fn receipt_pair(&self, member: &MemberView) -> Result<(Address, Address)> {": 1,
    "pub(super) fn restore_history(&mut self, c: &Connection) -> Result<()> {": 1
   },
   "crates/connect-store/src/messages/journal/providers.rs": {
@@ -3865,8 +3902,10 @@
    "pub(super) fn history_bounds(&self, cid: &str, after: i64) -> Result<HistoryBounds> {": 1
   },
   "crates/connect-store/src/messages/journal/reports.rs": {
+   "fn load(state: &State, id: &str, current: &MemberView) -> Result<Self> {": 1,
+   "pub(crate) fn receipt_sender(": 1,
    "pub(super) fn current(c: &Connection, cid: &str, address: &Address) -> Result<Option<MemberView>> {": 1,
-   "pub(super) fn load(c: &Connection, cid: &str, id: &str, current: &MemberView) -> Result<Self> {": 1
+   "pub(super) fn receipt_source(": 1
   },
   "crates/connect-store/src/messages/journal/rule.rs": {
    "fn receipt(report: Option<Report>) -> Transition {": 1,
@@ -4089,7 +4128,7 @@
    "self.current() && !self.claimed.swap(true, Ordering::AcqRel) && self.current()": 1
   },
   "crates/connect-store/src/runtime_membership/bindings.rs": {
-   "pub(crate) fn reserve_route(&self, sid: &str, credential: &str) -> Result<()> {": 2
+   "pub(crate) fn claim_route(&self, sid: &str, credential: &str) -> Result<RouteClaim> {": 2
   },
   "crates/connect-store/src/runtime_membership/controller.rs": {
    "pub fn current(&self) -> bool {": 2,
@@ -4388,24 +4427,32 @@
    "pub(crate) fn busy(&self, cid: &str) -> Result<bool> {": 1
   },
   "orchestration/connect.yaml": {
-   "\"Connection.transport\": \"negotiated\"\n},\n\"emit\": [],": 1,
-   "\"completion\": \"Fence every holder of the revoked or expired credential binding before the revocation is visible. Each holder's region receives its own fence input. original effect identity and Applied… sha256:6df23ef141c5bca7": 1,
-   "\"contract_paths\": [\n\"contracts/connect-audiences.md\",\n\"contracts/connect-transitions.md\",": 1,
-   "\"contract_paths\": [\n\"contracts/connect-transitions.md\",\n\"contracts/connect-events.md\",": 4,
-   "\"contract_paths\": [\n\"contracts/connect-uctp.md\",\n\"contracts/connect-audiences.md\",": 1,
-   "\"contracts/connect-audiences.md\",\n\"contracts/connect-transitions.md\",\n\"contracts/connect-events.md\"": 1,
-   "\"correlated\",\n\"currentBinding\",\n\"lastConnection\"": 1,
-   "\"correlated\",\n\"effectTimerMatches\",\n\"effectExpired\"": 1,
-   "\"from\": {\n\"Session.engagement\": [\n\"ending\"": 1,
-   "\"guards\": [\n\"correlated\",\n\"currentBinding\",": 1,
-   "\"on\": \"capability.advertise\",": 1,
-   "\"on\": \"conversation.participant.add\",\n\"from\": {\n\"Participant.membership\": [": 1,
-   "\"on\": \"stream.program-refused\",": 1,
-   "\"originalNotice\",\n\"targetAuthorized\"\n],": 1,
-   "\"preparing\",\n\"publishing\",\n\"uncertain\"": 1,
-   "\"proof\": \"COS-T02\"\n},\n{": 1,
-   "\"usable\"\n]\n},": 1,
-   "},\n\"emit\": [\n\"authority.fenceSession\",": 1
+   "\"id\": \"ORCH-CLOSE/accept-owned\",": 1,
+   "\"id\": \"ORCH-CONNECTION-CONFIRM/connection.answer\",": 1,
+   "\"id\": \"ORCH-CONNECTION-PREPARE/offer-reserve\",": 1,
+   "\"id\": \"ORCH-CONSULT/applied-parties-present\",": 1,
+   "\"id\": \"ORCH-END/session-ended\",": 1,
+   "\"id\": \"ORCH-END/session.end\",": 1,
+   "\"id\": \"ORCH-FILE-CHUNK/artifact_append\",": 1,
+   "\"id\": \"ORCH-FILE-FINISH/verified\",": 1,
+   "\"id\": \"ORCH-HANDOFF/begin\",": 1,
+   "\"id\": \"ORCH-MEMBER/binding-bind\",": 1,
+   "\"id\": \"ORCH-MEMBER/binding-expire\",": 1,
+   "\"id\": \"ORCH-MEMBER/binding-refresh\",": 1,
+   "\"id\": \"ORCH-MEMBER/binding-release\",": 1,
+   "\"id\": \"ORCH-MEMBER/binding-revoke\",": 1,
+   "\"id\": \"ORCH-MEMBER/identity-revoked\",": 1,
+   "\"id\": \"ORCH-MEMBER/remove\",": 1,
+   "\"id\": \"ORCH-MESSAGE/submit\",": 1,
+   "\"id\": \"ORCH-OPERATION/cancel-requested-submitted\",": 1,
+   "\"id\": \"ORCH-RECEIPT/message.read\",": 1,
+   "\"id\": \"ORCH-RENEGOTIATE/installed\",": 1,
+   "\"id\": \"ORCH-RENEGOTIATE/preserve\",": 1,
+   "\"id\": \"ORCH-REPAIR/connection.update:ice-restart\",": 1,
+   "\"id\": \"ORCH-REPLACE/request-publish\",": 1,
+   "\"id\": \"ORCH-RETURN/begin\",": 1,
+   "\"id\": \"ORCH-SIGNAL/dtmf.send\",": 1,
+   "\"id\": \"ORCH-STREAM-INTENT/stream.subscribe\",": 1
   },
   "scripts/check-runtime-writer-inventory.py": {
    "#!/usr/bin/env python3": 3
@@ -4509,7 +4556,7 @@
   "sdk/typescript/src/browser_sdk_events.ts": {
    "const park = ctx.arm();": 1,
    "private receive(source: LiveSource, frame: Envelope) {": 1,
-   "private subscribe(source: LiveSource) {": 1
+   "private subscribe(source: LiveSource, retryUntil?: number) {": 1
   },
   "sdk/typescript/src/browser_voice.ts": {
    "const moved = this.client.watchOperation(operationId);": 1,
@@ -4630,7 +4677,7 @@
    "const park = ctx.arm();": 1,
    "export class BrowserEventLeases {": 1,
    "private receive(source: LiveSource, frame: Envelope) {": 1,
-   "private subscribe(source: LiveSource) {": 1
+   "private subscribe(source: LiveSource, retryUntil?: number) {": 1
   },
   "sdk/typescript/src/node_events.ts": {
    "return undefined;": 1
@@ -4648,7 +4695,7 @@
  },
  "docs/developer/connect-sdk-routes.json": {
   "crates/connect-client/src/canonical.rs": {
-   "async fn write(&mut self, value: Value, signed: bool) -> Result<()> {": 19
+   "async fn write_observed(": 28
   },
   "crates/connect-client/src/canonical/calls.rs": {
    "pub async fn close_conversation(": 1,
@@ -4656,8 +4703,9 @@
    "pub async fn report_read(": 1
   },
   "crates/connect-client/src/canonical/exchange.rs": {
-   "pub(crate) async fn begin_exchange(": 28,
-   "pub(crate) fn accept_exchange_frame_at(": 6
+   "pub(crate) async fn begin_exchange_until(": 28,
+   "pub(crate) fn accept_exchange_frame_at(": 6,
+   "self.write_observed(value, true, sent, until),": 9
   },
   "crates/connect-client/src/sdk.rs": {
    "async fn request(": 26,
@@ -4807,7 +4855,7 @@
    "permit.send(Command {": 9,
    "pub(super) async fn native_offer(": 1,
    "pub(super) async fn request(": 18,
-   "result=peer.begin_exchange(&command.kind,command.payload,command.scope,&mut sent)=>Some(result)": 28
+   "result=peer.begin_exchange_until(&command.kind,command.payload,command.scope,&mut sent,deadline)=>Some(result)": 28
   },
   "crates/connect-client/src/sdk/worker/events.rs": {
    "fn page(batch: &ReplyBatch, inbox: &api::Inbox) -> Result<Page> {": 1,
@@ -4855,7 +4903,8 @@
   },
   "crates/connect-durable/src/worker.rs": {
    "pub async fn write_published<R, F, P>(&self, pin: P, body: F) -> Result<Done<R>>": 1,
-   "pub fn committed_session_operation(": 1
+   "pub fn committed_session_operation(": 1,
+   "pub fn has_released(&self) -> bool {": 1
   },
   "crates/connect-durable/src/worker_commit.rs": {
    "(job.reply)(Ok((cost, group)));": 6,
@@ -4915,7 +4964,7 @@
    "pub(crate) fn queue_consultation(": 1
   },
   "crates/connect-service/src/canonical_consultation_return.rs": {
-   ".turn(self.core.change_staged_audio_audience_with_held(": 1,
+   ".change_staged_audio_audience_with_held(": 1,
    "async fn apply_consultation_return(": 1,
    "async fn begin_original_return(": 1,
    "async fn settle_consultation_return(": 1,
@@ -4929,6 +4978,7 @@
   "crates/connect-service/src/canonical_handoff.rs": {
    "async fn apply_handoff(": 1,
    "async fn settle_original_handoff(": 1,
+   "fn take_unstarted_lease<T>(": 1,
    "pub(crate) fn queue_handoff(": 1
   },
   "crates/connect-service/src/canonical_handoff/managed_final.rs": {
@@ -4943,10 +4993,20 @@
   "crates/connect-service/src/canonical_invitations/delivery.rs": {
    "pub(crate) async fn queue_session_invitations(": 1
   },
+  "crates/connect-service/src/canonical_media/owner_adoption.rs": {
+   "fn describe_streams(": 1,
+   "pub(super) fn reserve_takeback(": 1,
+   "pub(super) fn successor(&self) -> Result<Successor> {": 1
+  },
+  "crates/connect-service/src/canonical_media/owner_audio.rs": {
+   "fn controller(&self, id: &ConnectionId) -> Option<Arc<StreamController>> {": 1,
+   "fn observe_audience(&self, id: &ConnectionId, commit: &AudioAudienceCommit) -> bool {": 1
+  },
   "crates/connect-service/src/canonical_media/owner_execution.rs": {
    ".commit(&self.plan, &successor.entry, &accepted.record_id, &external)": 1,
    ".stopped_after_loss(&runtime, root, &published, true, true)": 1,
    "async fn run(mut self) -> Option<PublishedMove> {": 1,
+   "emit(&successor.entry.origin, &bindings, &root.operation, Phase::ReplacementPublished);": 1,
    "if !owner.settle_unpublished_target(": 1,
    "if video.publish_release(root, &external.id).is_err() {": 1,
    "let Some((accepted, external)) = self.owner.begin_native(root, attempt).await else {": 1,
@@ -4954,8 +5014,60 @@
    "published.retire_source().await;": 1,
    "self.owner.publish_installed(": 1
   },
+  "crates/connect-service/src/canonical_media/owner_packets.rs": {
+   "pub(super) fn private_lease(": 1
+  },
+  "crates/connect-service/src/canonical_media/owner_program.rs": {
+   "fn original_receiver(": 1,
+   "fn video_binding<'a>(": 1,
+   "pub(super) fn receiver_generation(": 1
+  },
+  "crates/connect-service/src/canonical_media/owner_retirement.rs": {
+   "pub(crate) async fn claim_source_retirement(": 1
+  },
+  "crates/connect-service/src/canonical_media/owner_revocation.rs": {
+   "fn with_phone_authority(self, current: Option<bool>) -> Self {": 1,
+   "pub(crate) fn pending_cancelled_start(": 2
+  },
+  "crates/connect-service/src/canonical_media/owner_source.rs": {
+   "fn published_source(&self, sid: &str, id: &ConnectionId) -> Result<(Arc<Line>, MoveOrigin)> {": 1,
+   "pub(crate) fn move_origin(&self, sid: &str, id: &ConnectionId) -> Result<MoveOrigin> {": 1,
+   "pub(super) fn check_phone(": 1,
+   "pub(super) fn find(": 1,
+   "pub(super) fn native_destination(": 1,
+   "pub(super) fn route_guard(": 1,
+   "pub(super) fn with_route<T>(": 1
+  },
+  "crates/connect-service/src/canonical_media/owner_telephone/dialog.rs": {
+   "pub(crate) fn dial_resolved(&self) -> bool {": 2
+  },
+  "crates/connect-service/src/canonical_media/owner_telephone/invite.rs": {
+   "async fn write(": 2,
+   "fn close(&mut self, confirmed_bye: bool) -> bool {": 2,
+   "fn resolved(status: Option<u16>, confirmed_bye: bool) -> bool {": 2,
+   "fn sending(&mut self, attempt: Option<InviteFinal>) -> Result<()> {": 2,
+   "pub(super) fn close(&self, confirmed_bye: bool) -> bool {": 2
+  },
+  "crates/connect-service/src/canonical_media/owner_telephone/line.rs": {
+   "async fn end_takeback(&self, owner: &SessionRuntime, active: u64) {": 1,
+   "async fn join_end(&self) -> bool {": 1,
+   "pub(crate) async fn end(&self) -> bool {": 1,
+   "pub(in crate::canonical_media) async fn confirmed_absent(&self) -> bool {": 1,
+   "pub(in crate::canonical_media) fn installed_controller(": 1,
+   "pub(in crate::canonical_media) fn resolve_takeback_loss(": 1,
+   "pub(in crate::canonical_media) fn takeback_authority_current(&self) -> bool {": 1,
+   "pub(in crate::canonical_media) fn takeback_origin(": 1
+  },
   "crates/connect-service/src/canonical_media/owner_video/release.rs": {
    "async fn end_signal(": 1
+  },
+  "crates/connect-service/src/canonical_media/owner_video/warm.rs": {
+   "fn current(&self) -> bool {": 1,
+   "fn queued_public_video_pending(&self, scope: &PostCutPublicVideoScope) -> bool {": 1,
+   "pub(in crate::canonical_media) fn bind_warm(": 1
+  },
+  "crates/connect-service/src/canonical_media/source_binding_witness.rs": {
+   "pub(crate) fn emit(": 1
   },
   "crates/connect-service/src/canonical_membership.rs": {
    "pub(crate) async fn canonical_membership_held(": 3,
@@ -4984,7 +5096,7 @@
    "pub(crate) async fn native_stream(": 4
   },
   "crates/connect-service/src/canonical_native_streams/control.rs": {
-   ".acceptance(&self.durable, store.clone())": 1,
+   ".clone()\n.acceptance(&self.durable, store.clone())\n.wait()": 1,
    "async fn start_prepared(": 4,
    "pub(crate) async fn start_codec_control(": 1,
    "pub(super) async fn settle_held(": 3,
@@ -5074,6 +5186,10 @@
   "crates/connect-service/src/peer_authority/replacement.rs": {
    "return Ok((store.admit_peer_authority(request, wait)?, None))": 6
   },
+  "crates/connect-service/src/read_wait.rs": {
+   "async fn again_beside<S: Settles>(": 1,
+   "async fn before_limit<F: std::future::Future>(limit: Instant, event: F) -> Option<F::Output> {": 1
+  },
   "crates/connect-service/src/session_runtime.rs": {
    "fn runnable(&self, slot: SlotRef, original: &OriginalId) -> Option<CutPlan> {": 1
   },
@@ -5108,7 +5224,7 @@
    "pub(crate) fn execute_with_task(": 6,
    "receipt::submit(": 1,
    "runtime.stage_consultation_accept(first, tick(self.clock), draft)?": 1,
-   "self.execute_with_task(admission, request, None, current, publish)": 1,
+   "self.execute_with_task(admission, request, None, false, current, publish)": 1,
    "views.commit_live(proposal, seq, &confirmed, slot)?;": 6
   },
   "crates/connect-service/src/session_runtime/membership_journal/close_journal/driver.rs": {
@@ -5160,7 +5276,8 @@
    "pub(super) async fn join_end(": 1,
    "pub(super) fn publish(": 6,
    "s.confirm_staged_end(stamp, &turn, correlated, same),": 1,
-   "s.reserve_staged_end(stamp, &admission.actor, request.expected_revision);": 1,
+   "s.reserve_staged_end(stamp, &admission.actor, request.expected_revision)": 1,
+   "s.reserve_staged_shutdown(": 1,
    "{\nend_attempt::settle_bound(journal, fact, stamp, departures)?;\nreturn Ok(Cost::default());": 1
   },
   "crates/connect-service/src/session_runtime/membership_journal/projection.rs": {
@@ -5229,18 +5346,27 @@
    "read.session_mutation_absent(expected.tenant_k, expected.actor_k, mutation_id)": 1
   },
   "crates/connect-service/src/session_runtime/replace/dispatch.rs": {
+   "Ok(finish) => self.finish(original, finish),": 1,
    "fn cut(&self, slot: SlotRef, plan: CutPlan) {": 1,
    "match self.sink.reserve(&record, &reservation) {": 1
   },
+  "crates/connect-service/src/session_runtime/replace/observation.rs": {
+   "owner.cancel_record(slot, &id, &record, revision);": 1
+  },
   "crates/connect-service/src/session_runtime/replace/operations.rs": {
+   "match session.request_cancel(original) {": 1,
    "pub(crate) fn publish_installed(": 1,
    "pub(crate) fn publish_while_current(": 1,
    "pub(crate) fn settle_unpublished_target(": 1
   },
   "crates/connect-service/src/session_runtime/replace/settlement.rs": {
+   ".and_then(|plan| plan.pending_cancelled_start())": 2,
    "pin.answer(false);": 1,
    "pin.answer(true);": 1,
    "pub(super) fn finish(&self, original: &OriginalId, outcome: Finish) -> DurableOutcome {": 1
+  },
+  "crates/connect-service/src/session_runtime/replace/telephone/call.rs": {
+   "pub(crate) async fn close(mut self) {": 2
   },
   "crates/connect-service/src/session_runtime/replace/telephone/call/worker.rs": {
    "self.owner.publish_while_current(": 1
@@ -5248,6 +5374,9 @@
   "crates/connect-service/src/session_runtime/replace_adapter.rs": {
    "fn cut(&self, slot: SlotRef, plan: CutPlan, _: &ReplaceLive) -> Vec<MediaEffect> {": 1,
    "pub(crate) async fn begin_native(": 1
+  },
+  "crates/connect-service/src/session_runtime/replace_index.rs": {
+   "pub(crate) fn moves_from_installed_phone(": 1
   },
   "crates/connect-session-runtime/src/connection/control.rs": {
    "pub fn control(self, intent: ControlIntent, facts: ControlFacts) -> Result<ControlTurn> {": 4
@@ -5323,12 +5452,23 @@
    "pub fn answer_offer(&mut self, n: &Negotiation, answer: Answer) -> Result<(), ConnectionError> {": 1,
    "pub fn ready_offer(": 1
   },
+  "crates/connect-session-runtime/src/session/retirement.rs": {
+   "Command::JournalSettleOriginal => effects.push(Effect::Settle {": 1,
+   "let effects = self.abandon(original, Event::MoveCancel);": 1,
+   "pub fn request_cancel(&mut self, original: &OriginalId) -> Result<Vec<Effect>, MoveError> {": 1
+  },
   "crates/connect-store/src/artifacts/command.rs": {
    "pub(crate) fn commit(mut self) -> Result<()> {": 4,
    "pub(crate) fn stage_application(": 4
   },
   "crates/connect-store/src/canonical_control.rs": {
    "pub fn execute_canonical_read_receipt(": 1
+  },
+  "crates/connect-store/src/connection_control/tests/handoff_custody/unstarted.rs": {
+   "fn returned_worker_cannot_overwrite_begin_or_an_uncertain_switch() {": 1
+  },
+  "crates/connect-store/src/connection_control/tests/handoff_lifetimes.rs": {
+   "fn returned_worker_releases_an_unlinked_onward_move_without_prepared_scopes() {": 1
   },
   "crates/connect-store/src/conversation_queries.rs": {
    "pub(crate) fn history_query(": 1
@@ -5338,6 +5478,9 @@
    "pub fn execute_conversation_with_peer(": 1,
    "pub(crate) fn execute_runtime_authority(": 1,
    "return self.commit_message(tx, &actor, operation, peer);": 1
+  },
+  "crates/connect-store/src/events/continuation_slots.rs": {
+   "pub async fn snapshot_slots_available(&self) -> bool {": 1
   },
   "crates/connect-store/src/events/journal.rs": {
    "fn ordinary(": 1,
@@ -5362,10 +5505,15 @@
    "if crate::membership::journal::index(c).is_some() {": 1,
    "let room = crate::membership::journal::room(c, cid)?;": 1,
    "pub(super) fn page(": 1,
+   "pub(super) fn publish(store: &Store, pending: Option<Continuation>) -> Result<()> {": 1,
    "pub(super) fn visit_sources(": 1
   },
   "crates/connect-store/src/events/snapshots/connections.rs": {
    "pub(super) fn capture(": 1
+  },
+  "crates/connect-store/src/installation_ownership/native_work.rs": {
+   "async fn handoff_begin_waits_for_its_exact_journal_turn_including_release_before_arm() {": 1,
+   "pub(crate) fn try_handoff_transaction(": 1
   },
   "crates/connect-store/src/membership/journal.rs": {
    "fn fact(&self, body: Vec<u8>) -> Result<Fact> {": 3,
@@ -5428,6 +5576,10 @@
   "crates/connect-store/src/peer_authority/binding.rs": {
    "pub fn execute_membership_with_peer(": 3
   },
+  "crates/connect-store/src/peer_authority/connection_media/runtime_successor.rs": {
+   "fn matches_phone(": 1,
+   "pub fn runtime_successor_from_installed(": 1
+  },
   "crates/connect-store/src/peer_authority/connection_media/session_offer/control.rs": {
    "pub fn prepare_session_control(&self, proof: &PeerAuthorityGuard) -> Result<PreparedControl> {": 4
   },
@@ -5437,6 +5589,12 @@
   "crates/connect-store/src/peer_authority/read_receipts.rs": {
    "pub fn execute_read_receipt_with_peer(": 1
   },
+  "crates/connect-store/src/peer_authority/runtime_replacement/controller.rs": {
+   "fn check(": 1
+  },
+  "crates/connect-store/src/peer_authority/runtime_replacement/target.rs": {
+   "pub(super) fn check(": 1
+  },
   "crates/connect-store/src/peer_authority/session_admission.rs": {
    "pub(crate) fn held_runtime_session(": 6,
    "pub(super) fn runtime_session_peer(": 6
@@ -5444,6 +5602,10 @@
   "crates/connect-store/src/peer_authority/subscriptions.rs": {
    "let mut page = self.conversation_events_with_peer(credential, &command, &proof)?;": 1,
    "pub fn start_peer_subscription(": 1
+  },
+  "crates/connect-store/src/release_wait.rs": {
+   "pub fn busy(&self) -> StoreReleaseWait {": 1,
+   "pub(crate) fn journal_busy(&self, activity: connect_durable::worker::WriterActivity) {": 1
   },
   "crates/connect-store/src/runtime_membership/load.rs": {
    "pub fn publish_runtime_roster(&self, roster: RuntimeRoster) -> Result<()> {": 6
@@ -5506,11 +5668,16 @@
    "|| row.generation >= 9_007_199_254_740_990\n{\nreturn Err(conflict());": 1
   },
   "crates/connect-store/src/transitions/native_handoffs.rs": {
+   "fn begin_selected_native_handoff(": 1,
    "let pending = self.stage_confirmed_topology(": 1,
-   "pending.commit(tx, || {})?;": 1
+   "pending.commit(tx, || {})?;": 1,
+   "pub fn prepare_native_handoff(": 1
   },
   "crates/connect-store/src/transitions/native_handoffs/owned_journal.rs": {
    "pub fn prepare_owned_native_handoff(": 1
+  },
+  "crates/connect-store/src/transitions/native_handoffs/unstarted.rs": {
+   "pub fn refuse_unstarted_native_handoff(&self, lease: &NativeHandoffLease) -> Result<bool> {": 1
   },
   "crates/connect-store/src/transitions/native_returns/custody.rs": {
    "let pending = self.stage_confirmed_topology(": 1,
@@ -5526,6 +5693,9 @@
   },
   "crates/connect-store/src/transitions/rows.rs": {
    "pub(super) fn find(c: &Connection, tenant: &str, owner: &str, id: &str) -> Result<Option<Saved>> {": 3
+  },
+  "crates/connect-store/src/transitions/telephone_signals/installed.rs": {
+   "pub(crate) fn move_authority(": 1
   },
   "sdk/python/connect_sdk/_sdk_helper.py": {
    "async def request(self, action: dict, options: RequestOptions, decode: Callable[[Any], T],": 3
@@ -5693,7 +5863,7 @@
   },
   "crates/connect-client/src/canonical.rs": {
    "\"auth.hello\",": 1,
-   "async fn write(&mut self, value: Value, signed: bool) -> Result<()> {": 13,
+   "async fn write_observed(": 13,
    "fn check_current(&self) -> Result<()> {": 1,
    "if session.kind() != \"auth.session\"": 1
   },
@@ -5703,7 +5873,7 @@
    "pub async fn report_read(": 1
   },
   "crates/connect-client/src/canonical/exchange.rs": {
-   "pub(crate) async fn begin_exchange(": 22,
+   "pub(crate) async fn begin_exchange_until(": 22,
    "pub(crate) fn accept_exchange_frame_at(": 6
   },
   "crates/connect-client/src/sdk.rs": {
@@ -5830,7 +6000,7 @@
    "pub(super) async fn native_offer(": 1,
    "pub(super) async fn request(": 12,
    "pub(super) fn start(mut peer: CanonicalClient) -> Result<Arc<Self>> {": 10,
-   "result=peer.begin_exchange(&command.kind,command.payload,command.scope,&mut sent)=>Some(result)\n};\nlet Some(result)=result else {": 22
+   "result=peer.begin_exchange_until(&command.kind,command.payload,command.scope,&mut sent,deadline)=>Some(result)": 22
   },
   "crates/connect-client/src/sdk/worker/events.rs": {
    "pub(in crate::sdk) async fn subscribe_events(": 1
@@ -5954,8 +6124,8 @@
    "pub(crate) fn queue_consultation(": 1
   },
   "crates/connect-service/src/canonical_consultation_return.rs": {
+   ".change_staged_audio_audience_with_held(": 1,
    ".get(origin.consultation_record_id())": 1,
-   ".turn(self.core.change_staged_audio_audience_with_held(": 1,
    "// One original metadata-admission window. Never renew it on a fresh": 1,
    "async fn settle_consultation_return(": 1,
    "let saved = self": 1,
@@ -5969,6 +6139,7 @@
   },
   "crates/connect-service/src/canonical_handoff.rs": {
    "async fn settle_original_handoff(": 1,
+   "fn take_unstarted_lease<T>(": 1,
    "handoff_store_call(\"origin_context\", move || {": 1,
    "if let Some((capacity, attempt)) = self.control_owners.uncertain_handoff(&record) {": 1,
    "pub(crate) fn queue_handoff(": 1
@@ -6031,12 +6202,12 @@
    "self.ledger_stream_worker(a, physical, credential, tx).await;": 4
   },
   "crates/connect-service/src/canonical_native_streams/control.rs": {
-   ".acceptance(&self.durable, store.clone())": 1,
+   ".clone()\n.acceptance(&self.durable, store.clone())\n.wait()": 1,
    "Reservation::Replay(row) => {": 4,
-   "if !current() || armed.open.begin().wait().await.is_err() || !current() {": 1,
    "if let Some(prior) = grant.session_control_replay(credential, &wire)? {": 4,
    "if observation": 4,
    "let committed = finish_journal(runtime, &self.open, pending).await?;": 4,
+   "match armed.open.begin().wait().await {": 1,
    "pub(crate) async fn start_codec_control(": 1,
    "pub(super) async fn settle_held(": 1,
    "} else {\nself.registered\n.publish_control(committed, &self.prepared, &mut self.slot)?;": 3
@@ -6128,12 +6299,12 @@
   },
   "crates/connect-service/src/canonical_transitions.rs": {
    ")\n.await\n}": 1,
-   ".and_then(|_| store.revalidate(&credential).ok())": 3,
    "caller,\ncommand,\nauthority,": 1,
    "command.normalize()?;": 3,
    "if matches!(command.intent, TransitionIntent::Handoff { .. }) {": 3,
    "if matches!(command.intent, TransitionIntent::Replace { .. }) {": 1,
-   "let queue_credential = result": 3
+   "let actor = store.revalidate(&credential).ok()?;": 3,
+   "let queued = result": 3
   },
   "crates/connect-service/src/idle_policy.rs": {
    "Ok(IdleDecision::Blocked) => match pending {": 1,
@@ -6158,6 +6329,9 @@
   },
   "crates/connect-service/src/peer_authority/replacement.rs": {
    "let observed = match runtime.codec_book.route(identity, operation)? {": 2
+  },
+  "crates/connect-service/src/read_wait.rs": {
+   "async fn again_beside<S: Settles>(": 1
   },
   "crates/connect-service/src/session_runtime/durable_admission.rs": {
    "match tx.accept_with_source(": 1
@@ -6240,8 +6414,8 @@
    "if media_supported(&request.action, live, actor) {": 2,
    "let state = self.state.read().map_err(|_| Error::storage())?;": 6,
    "pub(crate) fn stage(": 6,
-   "self.stage_after(a, request, intent, None)\n}\n": 1,
-   "{\nreturn Err(Refusal::WrongScope);\n}": 4
+   "return Err(Refusal::WrongScope);": 4,
+   "self.stage_after(a, request, intent, None)\n}\n": 1
   },
   "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs": {
    "PeerSessionProjection {\nsession: self.current(key, live)?,\ninitiator_identity: live.initiator.clone(),": 6,
@@ -6280,9 +6454,9 @@
    "if control::issuer(&self.source, command).map(|a| &a.initiator_identity)": 1,
    "journal.append_in(tx, &[row])?;": 3,
    "let actor = control::issuer(&self.source, command)": 1,
-   "let answer = tx.accept_device_with_source(": 3,
    "let command = self.command()?;": 4,
-   "let digest = self.record_digest()?;": 4
+   "let digest = self.record_digest()?;": 4,
+   "tx.accept_device_with_source(intent, &self.source, scope)?": 3
   },
   "crates/connect-service/src/session_runtime/offer_journal/attempt.rs": {
    "let (handle, effect) = tx.begin_effect_kept(": 3,
@@ -6318,8 +6492,8 @@
   "crates/connect-service/src/session_runtime/replace/dispatch.rs": {
    "Err(": 1,
    "Err(DurableError::Unknown) => DurableOutcome::Unknown,": 1,
-   "Ok(Accept::Conflict) => {": 1,
    "Ok(Accept::Replay(existing)) => {": 1,
+   "Ok(reason @ (Accept::Conflict | Accept::Capacity)) => {": 1,
    "if native {": 1,
    "let attempt = ExternalAttempt::takeover(&plan.attempt);": 1,
    "let me = self.me.clone();": 1,
@@ -6430,6 +6604,12 @@
   "crates/connect-store/src/canonical_control.rs": {
    "pub fn execute_canonical_read_receipt(": 1
   },
+  "crates/connect-store/src/connection_control/tests/handoff_custody/unstarted.rs": {
+   "fn returned_worker_cannot_overwrite_begin_or_an_uncertain_switch() {": 1
+  },
+  "crates/connect-store/src/connection_control/tests/handoff_lifetimes.rs": {
+   "fn returned_worker_releases_an_unlinked_onward_move_without_prepared_scopes() {": 1
+  },
   "crates/connect-store/src/conversation_control.rs": {
    "pub(crate) fn create_plan(": 1,
    "pub(crate) fn normalize_create(": 1
@@ -6457,6 +6637,9 @@
    "let (events, _, _) = journal::page(tx, actor, cid, &plan, &tokens)?;": 2,
    "let tokens = cursor::EventKey::new(tx);": 1,
    "resource(": 1
+  },
+  "crates/connect-store/src/events/continuation_slots.rs": {
+   "pub async fn snapshot_slots_available(&self) -> bool {": 1
   },
   "crates/connect-store/src/events/journal.rs": {
    "(Some((a, _)), Some((b, _))) if a == b => return Err(Error::storage()),": 1,
@@ -6486,6 +6669,7 @@
    "let (mut scopes, members) = roster(c, actor, cid, |item| {": 1,
    "let first = render_page(": 1,
    "pub(super) fn create_captured(": 1,
+   "pub(super) fn publish(store: &Store, pending: Option<Continuation>) -> Result<()> {": 1,
    "pub(super) fn read_sources(": 1
   },
   "crates/connect-store/src/journal_append.rs": {
@@ -6550,6 +6734,7 @@
    "receipts::check_receipt_authority(&tx, actor, &saved, None)?;": 2
   },
   "crates/connect-store/src/messages/journal/prefix.rs": {
+   "pub(super) fn receipt_pair(&self, member: &MemberView) -> Result<(Address, Address)> {": 2,
    "pub(super) fn restore_history(&mut self, c: &Connection) -> Result<()> {": 1
   },
   "crates/connect-store/src/messages/journal/read.rs": {
@@ -6559,8 +6744,10 @@
    "pub(super) fn history_bounds(&self, cid: &str, after: i64) -> Result<HistoryBounds> {": 1
   },
   "crates/connect-store/src/messages/journal/reports.rs": {
+   "fn load(state: &State, id: &str, current: &MemberView) -> Result<Self> {": 2,
+   "pub(crate) fn receipt_sender(": 2,
    "pub(super) fn current(c: &Connection, cid: &str, address: &Address) -> Result<Option<MemberView>> {": 2,
-   "pub(super) fn load(c: &Connection, cid: &str, id: &str, current: &MemberView) -> Result<Self> {": 2
+   "pub(super) fn receipt_source(": 2
   },
   "crates/connect-store/src/messages/journal/rule.rs": {
    "fn receipt(report: Option<Report>) -> Transition {": 1,
@@ -6737,10 +6924,14 @@
   "crates/connect-store/src/transitions/native_handoffs.rs": {
    "let pending = self.stage_confirmed_topology(": 1,
    "let result = pending.result(row.record, &row.owner, &row.digest)?;": 1,
-   "pending.commit(tx, || {})?;": 1
+   "pending.commit(tx, || {})?;": 1,
+   "pub fn prepare_native_handoff(": 1
   },
   "crates/connect-store/src/transitions/native_handoffs/owned_journal.rs": {
    "pub fn prepare_owned_native_handoff(": 1
+  },
+  "crates/connect-store/src/transitions/native_handoffs/unstarted.rs": {
+   "pub fn refuse_unstarted_native_handoff(&self, lease: &NativeHandoffLease) -> Result<bool> {": 1
   },
   "crates/connect-store/src/transitions/native_returns/custody.rs": {
    "// append as the return. No earlier engagement can be revived.": 1,
@@ -6904,7 +7095,6 @@
    "pub async fn issue_user_delegation(": 1
   },
   "crates/connect-client/src/canonical.rs": {
-   ".await\n.map_err(|_| ClientError::Timeout)?\n}": 3,
    "fn remote_error(code: u64) -> ClientError {": 1,
    "pub async fn keepalive(&mut self) -> Result<String> {": 1,
    "pub async fn receive(&mut self) -> Result<Envelope> {": 18,
@@ -6913,6 +7103,7 @@
    "pub async fn request(&mut self, payload: Payload, scope: CommandScope) -> Result<ReplyBatch> {": 3,
    "pub fn ack(&self) -> Result<&payloads::Ack> {": 1,
    "pub fn step_up_request(&self) -> Option<&payloads::IdentityStepUpRequest> {": 1,
+   "tokio::time::timeout_at(until, Self::open_inner(config, &mut opening_endpoint))": 3,
    "}\n}\nimpl CanonicalClient {": 4
   },
   "crates/connect-client/src/canonical/calls.rs": {
@@ -7258,6 +7449,9 @@
   "crates/connect-service/src/canonical_media/owner_program/credential.rs": {
    "pub(crate) fn stage_retained_telephone(": 1
   },
+  "crates/connect-service/src/canonical_media/owner_telephone/line.rs": {
+   "async fn receive_tones(self: &Arc<Self>) {": 1
+  },
   "crates/connect-service/src/canonical_membership.rs": {
    "pub(crate) async fn canonical_membership_held(": 6,
    "pub(crate) fn request(e: &Envelope) -> Result<Option<MembershipRequest>> {": 3
@@ -7316,7 +7510,8 @@
    "pub(crate) fn observation(": 2
   },
   "crates/connect-service/src/canonical_received_dtmf.rs": {
-   "async fn deliver_received_dtmf(": 1
+   "async fn deliver_received_dtmf(": 1,
+   "pub(crate) fn enqueue_received_dtmf(": 1
   },
   "crates/connect-service/src/canonical_receiver_video_release.rs": {
    "pub(crate) fn publish(": 3
@@ -7350,6 +7545,10 @@
    "pub(crate) fn correlated_cancel(e: &Envelope) -> bool {": 1,
    "pub(crate) fn run_admitted_member_command(": 1,
    "use connect_protocol::transitions::OperationRecord;": 5
+  },
+  "crates/connect-service/src/canonical_sip_signal.rs": {
+   "pub(crate) fn installed_signal_leg(&self, p: PublishedTelephone) -> Option<Installed> {": 1,
+   "pub(crate) fn subscribe(": 1
   },
   "crates/connect-service/src/canonical_subscriptions.rs": {
    ")?);\n}\n": 1,
@@ -7409,6 +7608,16 @@
    "pub(crate) async fn http_session_end(": 2,
    "pub(crate) async fn signed_session_end(": 2
   },
+  "crates/connect-service/src/session_runtime/publications.rs": {
+   "pub(super) fn committed(": 1
+  },
+  "crates/connect-service/src/session_runtime/publications/telephone.rs": {
+   "pub(crate) async fn committed_telephone(": 1
+  },
+  "crates/connect-service/src/session_runtime/replace/settlement.rs": {
+   "fn publish_finish(": 1,
+   "fn write_finish(&self, original: &OriginalId, request: Request) -> DurableOutcome {": 1
+  },
   "crates/connect-service/src/session_runtime/replace_submit.rs": {
    "pub(crate) fn admission(": 1
   },
@@ -7448,6 +7657,12 @@
   },
   "crates/connect-store/src/enrollment/revoke.rs": {
    "enrollment_id: &str,": 2
+  },
+  "crates/connect-store/src/identity/directory.rs": {
+   "pub(crate) fn endpoint_principals(": 1
+  },
+  "crates/connect-store/src/membership/journal.rs": {
+   "pub(crate) fn require_open_room(&self, cid: &str, tenant: &str) -> Result<()> {": 1
   },
   "crates/connect-store/src/membership/journal/command.rs": {
    "addresses.retain(|a| !a.matches(m));": 1,
@@ -7519,6 +7734,9 @@
    "pub fn delivery_sms(": 2,
    "pub fn receive_sms(&self, incoming: &crate::SmsObservation<'_>) -> Result<bool> {": 2
   },
+  "crates/connect-store/src/session_signal/evidence.rs": {
+   "pub(crate) fn recover(": 1
+  },
   "crates/connect-store/src/sip_legs.rs": {
    "pub(crate) fn status(c: &Connection, conversation_id: &str, id: &str) -> Result<SipLeg> {": 1
   },
@@ -7544,6 +7762,17 @@
    "fn execute_task_runtime_at(": 2,
    "fn execute_task_runtime_with(": 16,
    "pub fn execute_task_with_runtime(": 1
+  },
+  "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs": {
+   "pub(crate) fn telephone_route_projection(": 1
+  },
+  "crates/connect-store/src/transitions/received_dtmf.rs": {
+   "pub fn prepare_received_dtmf_waiting(": 1,
+   "pub fn try_record_received_dtmf_outcome_waiting(": 1,
+   "pub fn try_start_received_dtmf_write_waiting(": 1
+  },
+  "crates/connect-store/src/transitions/telephone_signals.rs": {
+   "pub(crate) fn require_sip_native_signal(": 1
   },
   "crates/connect-store/src/user_delegation.rs": {
    "pub fn issue_user_delegation(": 2
@@ -7613,6 +7842,12 @@
    "\"id\": \"ORCH-STREAM-INTENT/stream.subscribe\",": 1,
    "\"id\": \"ORCH-STREAM-INTENT/stream.unsubscribe\",": 1
   },
+  "sdk/python/connect_sdk/client.py": {
+   "async def close(self, input: ConversationCloseOptions, options: MutationOptions) -> Operation[Conversation]:": 1,
+   "async def history(self, query: MessageHistoryQuery, options: RequestOptions) -> CanonicalHistoryPage:": 1,
+   "async def report_read(self, message_id: MessageId, read_at: str, options: MutationOptions) -> Operation[ReceiptAcknowledgement]:": 1,
+   "async def return_to_retained(self: Operation[ConsultationResult], expected_topology_revision: TopologyRevision, options: MutationOptions) -> Operation[Session]:": 1
+  },
   "sdk/python/connect_sdk/http.py": {
    "def download_artifact_chunk(self, conversation_id, artifact_id, offset, limit):": 1,
    "def request(self, operation, *, task_binding=None):": 1,
@@ -7651,13 +7886,22 @@
    "def provider_status(self, conversation_id):": 1,
    "def receipt_preferences(self, conversation_id):": 1,
    "def resolve(self, address):": 1,
-   "def session_observations(self, conversation_id, session_id, query=None):": 1,
+   "def session_observations(self, conversation_id, session_id, query=None):": 2,
    "def set_receipt_preferences(self, request_id, conversation_id, delivery, read):": 1,
    "def sip_release(self, request_id, conversation_id, sip_leg_id, attestation,": 1,
    "def sip_status(self, conversation_id, sip_leg_id):": 1
   },
   "sdk/python/connect_sdk/sdk_http.py": {
    "async def request(self,type: str,payload: Mapping[str,Json],scope: HttpCommandScope,options: RequestOptions) -> Sequence[HttpEnvelope]:": 1
+  },
+  "sdk/python/connect_sdk/sdk_sessions.py": {
+   "async def accept(self, capabilities: Json, expected_topology_revision: TopologyRevision, options: MutationOptions) -> Operation[Session]:": 1,
+   "async def cancel_invitation(self, reason_code: int, reason: str, expected_topology_revision: TopologyRevision, options: MutationOptions) -> Operation[SessionDecision]:": 1,
+   "async def consult(self, input: ConsultInput, options: MutationOptions) -> ConsultationOperation:": 1,
+   "async def handoff(self, input: HandoffInput, options: MutationOptions) -> Operation[HandoffResult]:": 1,
+   "async def invite(self, session_id: SessionId, to: Sequence[ParticipantId], medium: InviteMedium, intent: str, capabilities: Json, options: MutationOptions) -> Operation[Session]:": 1,
+   "async def reject(self, reason_code: int, reason: str, expected_topology_revision: TopologyRevision, options: MutationOptions) -> Operation[SessionDecision]:": 1,
+   "async def update(self, input: SessionUpdate, expected_topology_revision: TopologyRevision, options: MutationOptions) -> Operation[Session]:": 1
   },
   "sdk/python/connect_sdk/task_operations.py": {
    "def task(self, command: TaskCommand) -> TaskOutcome:": 1
@@ -7674,6 +7918,19 @@
    "async request(": 1,
    "async uploadArtifactChunk(": 1
   },
+  "sdk/typescript/src/browser_sdk.ts": {
+   "accept(": 1,
+   "async handoff(": 1,
+   "async history(": 1,
+   "async returnToRetained(": 1,
+   "cancelInvitation(": 1,
+   "close(": 1,
+   "consult(": 1,
+   "invite: (": 1,
+   "reportRead(": 1,
+   "}\nreject(\ninput: {": 1,
+   "}\nupdate(\ninput: BrowserSessionUpdate,": 1
+  },
   "sdk/typescript/src/browser_webrtc_signaling.ts": {
    "private receive(frame: Envelope): void {": 1
   },
@@ -7687,6 +7944,21 @@
    "async downloadArtifactChunk(": 1,
    "async request(": 1,
    "async uploadArtifactChunk(": 1
+  },
+  "sdk/typescript/src/node_sdk.ts": {
+   "close(": 1,
+   "history(": 1,
+   "reportRead(": 1,
+   "returnToRetained(": 1
+  },
+  "sdk/typescript/src/node_sessions.ts": {
+   "accept(": 1,
+   "cancelInvitation(": 1,
+   "consult(": 1,
+   "invite: (input: SdkSessionInvite, options: SdkMutationOptions) => {": 1,
+   "reject(": 1,
+   "update(": 1,
+   "}\nhandoff(\ninput: SdkHandoffInput,": 1
   },
   "sdk/typescript/src/operations.ts": {
    "artifactAppend(": 1,
@@ -7721,7 +7993,7 @@
    "providerStatus(conversation_id: string) {": 1,
    "receiptPreferences(conversation_id: string) {": 1,
    "resolve(address: string) {": 1,
-   "sessionObservations(": 1,
+   "sessionObservations(": 2,
    "setReceiptPreferences(": 1,
    "sipRelease(": 1,
    "sipStatus(conversation_id: string, sip_leg_id: string) {": 1
@@ -7731,6 +8003,9 @@
   }
  },
  "scripts/check-contract-master.py": {
+  "contracts/private-consultation.md": {
+   "## Answer a consultation": 2
+  },
   "crates/connect-client/src/application/administration.rs": {
    "pub async fn provision_with_cancel(": 1
   },
@@ -7845,6 +8120,10 @@
    "object.__setattr__(self, \"_helper\", _SdkHelper(config, executable))": 1,
    "session_codec_reconcile: OperationKind[CodecReconciliationOutcome] = field(": 1
   },
+  "sdk/python/connect_sdk/sdk_connections.py": {
+   "async def answer_consultation(self, connection_id: ConnectionId, consultation: OperationRecordId, audio: OfferedStream, options: MutationOptions) -> Operation[Connection]:": 1,
+   "prepared_consultation: OperationRecordId | None = None": 1
+  },
   "sdk/python/connect_sdk/sdk_http.py": {
    "helper=_SdkHelper(\"explicit-http\",sys.executable,http=True)": 1
   },
@@ -7856,6 +8135,7 @@
   },
   "sdk/typescript/src/browser_sdk.ts": {
    ".beginControl(": 1,
+   "answerConsultation: async (": 1,
    "async restartIce(": 1,
    "codecReconciliation(): BrowserOperation<SdkCodecReconciliationOutcome> | undefined {": 1,
    "const finish = (error: unknown, value?: T) => {": 1,
@@ -7865,6 +8145,10 @@
   },
   "sdk/typescript/src/browser_webrtc_signaling.ts": {
    "restartIce(": 1
+  },
+  "sdk/typescript/src/node_connections.ts": {
+   "answerConsultation: (": 1,
+   "readonly preparedConsultation?: OperationRecordId,": 1
   },
   "sdk/typescript/src/node_sdk.ts": {
    "session_codec_reconcile: kind(\"session_codec_reconcile\", codecCommand,": 1,
@@ -8013,6 +8297,16 @@
    "| conversation.send/history/reportRead | message.send/history/read | accepted message, authorized history with cursor, explicit opt-in read receipt |": 1,
    "| session.join | session.invite with existing sid, then accept | participant.joined and ready connection |": 1,
    "| sessions.invite/accept/reject/cancel/end | session.invite/accept/reject/cancel/end | accepted operation, started/ended facts |": 1
+  },
+  "contracts/native-lifecycle-profile.md": {
+   "A transport EOF may prevent final hints from being written. Explicit Connection": 1,
+   "For codec replacement, an announced transport produces one adjacent": 1,
+   "Reliable data has separate observation points: accepted contextual native data": 1,
+   "`connection.ready` is emitted once for the Connection, after the native graph's": 1,
+   "`native_lifecycle_registration` seals the exact successful source offer, retained": 1
+  },
+  "contracts/openapi-canonical-http.json": {
+   "\"replay\": \"Every original offer/key/device/credential field is immutable except profile replacement and public_video_readiness. A successful private staging paint on the original receiver is mandatory… sha256:7ebb7dbc6e6bfe14": 1
   }
  },
  "scripts/runtime-edit-plan-template.html": {

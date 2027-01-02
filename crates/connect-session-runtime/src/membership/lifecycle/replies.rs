@@ -16,6 +16,11 @@ pub struct PendingInvitation {
 }
 
 impl PendingInvitation {
+    /// The Session revision that issued this invitation.
+    pub fn issued_revision(&self) -> u64 {
+        self.source.revision
+    }
+
     pub(super) fn matches(
         &self,
         participant: &ParticipantId,
@@ -266,5 +271,101 @@ impl SessionMembership {
             }
         }
         Ok(answer)
+    }
+}
+
+impl SessionMembership {
+    /// Check the committed invitation against the live slot before exposing
+    /// the staged routes. A later invitee joins an already accepted Session.
+    pub(super) fn confirm_acceptance(
+        &self,
+        previous: &Self,
+        intent: &Intent,
+        applied: bool,
+    ) -> Result<(), Refusal> {
+        use connect_orchestration::typed::{
+            connection_selection as engagement, participant_appearance as appearance,
+        };
+        let Fact::InvitationAccepted {
+            participant,
+            epoch,
+            source,
+            session_accepted,
+        } = &intent.fact
+        else {
+            return Err(Refusal::WrongState);
+        };
+        let original = previous
+            .presence
+            .get(participant)
+            .ok_or(Refusal::UnknownParticipant)?;
+        let target = self
+            .presence
+            .get(participant)
+            .ok_or(Refusal::UnknownParticipant)?;
+        if original.state != PresenceState::Invited
+            || !original.registered
+            || target.identity != original.identity
+            || target.epoch != *epoch
+            || target.state != PresenceState::Accepted
+            || self.phase != Phase::Accepted
+            || *session_accepted != (previous.phase == Phase::Invited)
+        {
+            return Err(Refusal::WrongState);
+        }
+        let correlated = intent.conversation == previous.conversation
+            && self.conversation == previous.conversation
+            && intent.session.as_ref() == Some(&previous.session)
+            && self.session == previous.session
+            && previous.revision() == intent.base_revision
+            && intent.base_revision.checked_add(1) == Some(intent.revision)
+            && self.revision == intent.revision;
+        let (next, row) = appearance::step(
+            appearance::State {
+                participant_appearance: ParticipantAppearance::Invited,
+            },
+            Event::InviteAcceptCommitted,
+            &GuardValues {
+                event_invite_matches_fact_invite: original.epoch == *epoch
+                    && original
+                        .invitation
+                        .as_ref()
+                        .is_some_and(|v| Arc::ptr_eq(v, source)),
+                event_custody_matches_fact_custody: correlated,
+                event_applied_witness: applied,
+                ..Default::default()
+            },
+        )
+        .map_err(|_| Refusal::WrongState)?;
+        if row.id != "ORCH-INVITE-DECISION/commit-accept"
+            || next.participant_appearance != ParticipantAppearance::Accepted
+            || !row.effects.is_empty()
+        {
+            return Err(Refusal::WrongState);
+        }
+        if *session_accepted {
+            let (next, row) = engagement::step(
+                engagement::State {
+                    // The first acceptance was written against Invited. A
+                    // later end fence still wins on live route publication.
+                    session_engagement: engagement::SessionEngagement::Inviting,
+                    ..Default::default()
+                },
+                engagement::Event::SessionAcceptanceRecorded,
+                &engagement::GuardValues {
+                    event_custody_matches_fact_custody: correlated,
+                    event_applied_witness: applied,
+                    ..Default::default()
+                },
+            )
+            .map_err(|_| Refusal::WrongState)?;
+            if row.id != "ORCH-SESSION-START/negotiate"
+                || next.session_engagement != engagement::SessionEngagement::Negotiating
+                || !row.effects.is_empty()
+            {
+                return Err(Refusal::WrongState);
+            }
+        }
+        Ok(())
     }
 }

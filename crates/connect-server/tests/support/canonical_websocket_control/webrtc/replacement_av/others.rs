@@ -26,6 +26,8 @@ fn picture_of(device: usize) -> Vec<u8> {
 struct Got {
     sound: BTreeMap<usize, usize>,
     pictures: BTreeMap<usize, usize>,
+    first: BTreeMap<usize, MediaFrame>,
+    progress: Arc<tokio::sync::Notify>,
     last: Option<Instant>,
     gap: Duration,
     /// When the longest silence ended.
@@ -171,6 +173,9 @@ fn listen(received: Received, got: Arc<Mutex<Got>>) -> Vec<Arc<WebRtcMediaStream
             }
             for from in tones {
                 *got.sound.entry(from).or_default() += 1;
+                if got.sound[&from] == 3 {
+                    got.progress.notify_one();
+                }
             }
         }
     });
@@ -185,7 +190,14 @@ fn watch(mut video: tokio::sync::mpsc::Receiver<MediaFrame>, got: Arc<Mutex<Got>
             let (from, picture) = rtp.payload[1..].split_last().unwrap();
             assert_eq!(picture, PICTURE);
             let mut got = got.lock().unwrap();
-            *got.pictures.entry(usize::from(*from)).or_default() += 1;
+            let sender = usize::from(*from);
+            *got.pictures.entry(sender).or_default() += 1;
+            if got.pictures[&sender] == 1 {
+                assert!(rtp.header.marker);
+                assert_eq!(rtp.payload[0], 0x10);
+                got.first.insert(sender, frame);
+                got.progress.notify_one();
+            }
         }
     });
 }
@@ -568,27 +580,39 @@ impl Room {
             binding.payload_type,
             Some(track),
         );
-        let shown = Arc::new(tokio::sync::Notify::new());
-        let (send, receive) = tokio::sync::mpsc::channel(32);
         let mut video = stream.try_frames_in().unwrap();
-        let first = shown.clone();
-        watch(receive, got);
-        tokio::spawn(async move {
-            while let Some(frame) = video.recv().await {
-                first.notify_one();
-                let _ = send.send(frame).await;
-            }
-        });
-        tokio::time::timeout(Duration::from_secs(5), shown.notified())
+        let cutoff = tokio::time::Instant::from_std(until)
+            .min(tokio::time::Instant::now() + Duration::from_secs(5));
+        let first = tokio::time::timeout_at(cutoff, video.recv())
             .await
-            .unwrap_or_else(|_| panic!("{step}: the public stream is dark"));
+            .unwrap_or_else(|_| panic!("{step}: the public stream is dark"))
+            .expect("public video ended before its first picture");
+        assert_eq!(first.payload_type, Some(binding.payload_type));
+        let packet = rvoip_rtp_core::packet::RtpPacket::parse(&first.payload).unwrap();
+        assert_eq!(packet.header.ssrc, binding.primary_ssrc);
+        assert!(packet.header.marker);
+        assert_eq!(packet.payload[0], 0x10);
+        let from = self.sender(3);
+        let expected = picture_of(from);
+        assert_eq!(&packet.payload[1..], expected.as_slice());
+        *got.lock().unwrap().pictures.entry(from).or_default() += 1;
+        watch(video, got);
+        let painted = private_marker::decode(
+            first,
+            &expected,
+            &format!("{step}-public"),
+            self.f.temp.path(),
+            private_marker::MarkerColor::Black,
+            cutoff,
+        )
+        .await;
         let mut seen = renew(ready);
         seen["payload"]["replacement_preparation"] = json!({
             "profile":READY_PROFILE,
             "operation_record_id":
                 seen["payload"]["replacement_preparation"]["operation_record_id"],
             "public_video_readiness":{"reservation_id":reservation,"source_cut_id":cut,
-                "nonce":nonce,"binding":binding,"decoded_frames":1,"decoded_keyframes":1,
+                "nonce":nonce,"binding":binding,"decoded_frames":1,"painted_frames":painted,"decoded_keyframes":1,
                 "decoder_startup":DECODER_STARTUP}
         });
         ws.send(seen, true).await;
@@ -712,16 +736,26 @@ impl Room {
         let streams = listen(receive(&peer, index).await, got.clone());
         let retained = self.sender(3);
         let until = Instant::now() + Duration::from_secs(5);
-        let decoded = loop {
+        let (samples, first) = loop {
             let seen = got.lock().unwrap().clone();
             let sound = seen.sound.get(&retained).copied().unwrap_or(0);
             let pictures = seen.pictures.get(&retained).copied().unwrap_or(0);
             if sound >= 3 && pictures >= 1 {
-                break (sound * 960, pictures);
+                break (sound * 960, seen.first[&retained].clone());
             }
-            assert!(Instant::now() < until, "{step}: private preview {seen:?}");
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            tokio::time::timeout_at(until.into(), seen.progress.notified())
+                .await
+                .unwrap_or_else(|_| panic!("{step}: private preview {seen:?}"));
         };
+        let painted = private_marker::decode(
+            first,
+            &picture_of(retained),
+            &format!("{step}-private"),
+            self.f.temp.path(),
+            private_marker::MarkerColor::Black,
+            until.into(),
+        )
+        .await;
         // Until the switch nobody receives the new device.
         for (to, device) in self.people.iter().enumerate() {
             let seen = device.got.lock().unwrap().clone();
@@ -732,8 +766,8 @@ impl Room {
         }
         let mut observation = payload["replacement_preparation"]["readiness"].clone();
         observation["audio"] =
-            json!({"stream_id":format!("{step}-audio"),"decoded_samples":decoded.0});
-        observation["video"] = json!({"stream_id":reservation["preview_stream_id"],"decoded_frames":decoded.1,"decoded_keyframes":decoded.1,"decoder_startup":"fresh-peer-first-decoded-frame"});
+            json!({"stream_id":format!("{step}-audio"),"decoded_samples":samples});
+        observation["video"] = json!({"stream_id":reservation["preview_stream_id"],"decoded_frames":1,"painted_frames":painted,"decoded_keyframes":1,"decoder_startup":"fresh-peer-first-decoded-frame"});
         let mut ready = renew(media);
         ready["payload"]["replacement_preparation"]["profile"] =
             json!("connect-replacement-ready-v1");

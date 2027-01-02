@@ -14,6 +14,43 @@ use rvoip_core::{
 };
 use tokio::sync::broadcast;
 
+/// A single private native slot. Each increment is serialized with all
+/// insertions, and abandoned attempts release their slot without a lock.
+pub(super) struct TakebackSlot<'a>(&'a Policy);
+
+impl Drop for TakebackSlot<'_> {
+    fn drop(&mut self) {
+        self.0
+            .takeback_slots
+            .fetch_sub(1, std::sync::atomic::Ordering::Release);
+    }
+}
+
+impl Policy {
+    pub(super) fn available_native_capacity(&self) -> usize {
+        self.capacity.saturating_sub(
+            self.takeback_slots
+                .load(std::sync::atomic::Ordering::Acquire),
+        )
+    }
+
+    pub(super) fn reserve_takeback(
+        &self,
+        candidate: &ConnectionId,
+    ) -> ControlResult<TakebackSlot<'_>> {
+        let entries = self.entries.try_lock().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => StreamControlError::MetadataBusy,
+            std::sync::TryLockError::Poisoned(_) => StreamControlError::Authority,
+        })?;
+        if entries.contains_key(candidate) || entries.len() >= self.available_native_capacity() {
+            return Err(StreamControlError::Authority);
+        }
+        self.takeback_slots
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
+        Ok(TakebackSlot(self))
+    }
+}
+
 pub(super) struct Successor {
     pub(super) entry: Arc<Connection>,
     pub(super) id: AttachmentId,
@@ -72,14 +109,27 @@ impl Prepared {
         {
             return Err(Error::forbidden());
         }
-        let origin = runtime.media.store.runtime_successor_with_scope(
-            &root.source.origin,
-            &allocated.credentials,
-            &allocated.session,
-            &start.target.connection,
-            root.candidate.as_str(),
-            root.private.as_ref().map(|p| p.grant.clone()),
-        )?;
+        let origin = match &root.source.origin {
+            connect_store::MoveOrigin::Installed(phone) => {
+                runtime.media.store.runtime_successor_from_installed(
+                    phone,
+                    &allocated.credentials,
+                    &allocated.session,
+                    &start.target.connection,
+                    root.candidate.as_str(),
+                )
+            }
+            connect_store::MoveOrigin::Device(previous) => {
+                runtime.media.store.runtime_successor_with_scope(
+                    previous,
+                    &allocated.credentials,
+                    &allocated.session,
+                    &start.target.connection,
+                    root.candidate.as_str(),
+                    root.private.as_ref().map(|p| p.grant.clone()),
+                )
+            }
+        }?;
         if origin.offer_record_id() != start.record
             || origin.runtime_successor_current() != Some(true)
             || start.target.session.conversation_k != root.conversation_k
@@ -154,7 +204,7 @@ impl Prepared {
             renewed: Default::default(),
         });
         entry.physical_retirement.bind(&physical.lifetime);
-        let view = root.source.owner_view.get().ok_or_else(Error::forbidden)?;
+        let view = root.source.view().ok_or_else(Error::forbidden)?;
         if root
             .retained
             .device()
@@ -256,7 +306,8 @@ impl Successor {
         runtime: &Runtime,
         root: &NativeMove,
         publication: &Publication,
-    ) -> Result<()> {
+        slot: Option<TakebackSlot<'_>>,
+    ) -> Result<Option<Vec<rvoip_core::stream_lifecycle::ReadyMediaBinding>>> {
         if let Some(private) = &root.private {
             let next = publication
                 .handle
@@ -367,9 +418,25 @@ impl Successor {
         let started = root.started.get().ok_or_else(Error::forbidden)?;
         // A missing description leaves the new device's streams unlisted. It
         // never refuses a move whose media already changed over.
-        if let Err(error) = self.describe_streams(&started.controller, commit, &root.candidate) {
-            tracing::debug!(?error, "Replacement streams have no complete description");
-        }
+        // Keep only the exact revision already read for installation. A fresh
+        // snapshot after the writer answers could describe a later negotiation.
+        let witness = match self.describe_streams(&started.controller, commit, &root.candidate) {
+            Ok(bindings)
+                if source_binding_witness::enabled()
+                    && root.private.is_none()
+                    && matches!(
+                        root.endpoint.transport,
+                        connect_protocol::provisioning::EndpointTransport::Webrtc
+                    ) =>
+            {
+                Some(bindings)
+            }
+            Ok(_) => None,
+            Err(error) => {
+                tracing::debug!(?error, "Replacement streams have no complete description");
+                None
+            }
+        };
         // Prepare the target-specific writer before taking the registry lock.
         // The pending observer is the one already attached to the transport.
         // Scope mismatch refuses adoption while Start still owns teardown.
@@ -380,17 +447,31 @@ impl Successor {
             .transpose()?;
         {
             let mut entries = runtime.media.entries.lock().map_err(|_| Error::storage())?;
+            // Exchange the reservation for the real entry under the same
+            // writer. No other registration can borrow this slot in between.
+            if root.source.phone().is_some() != slot.is_some() {
+                return Err(Error::forbidden());
+            }
+            drop(slot);
             let source = &publication.observed.replaced;
             let retained = &publication.observed.retained;
-            if !entries
-                .get(source)
-                .is_some_and(|e| Arc::ptr_eq(e, &root.source))
+            let same_source = match root.source.device() {
+                Ok(old) => {
+                    entries.get(source).is_some_and(|e| Arc::ptr_eq(e, old))
+                        && entries.len().saturating_sub(1)
+                            < runtime.media.available_native_capacity()
+                }
+                // The phone owns a reserved slot. A concurrent device move
+                // can temporarily keep both entries during its receive drain,
+                // but it cannot consume that slot or undo this physical cut.
+                Err(_) => root.source.names_phone(source) && !entries.contains_key(source),
+            };
+            if !same_source
                 || (!root.retained.is_phone()
                     && !entries
                         .get(retained)
                         .is_some_and(|e| root.retained.is_device(e)))
                 || entries.contains_key(&root.candidate)
-                || entries.len().saturating_sub(1) >= runtime.media.capacity
             {
                 return Err(Error::forbidden());
             }
@@ -434,7 +515,8 @@ impl Successor {
             },
             || started.start.unregister(),
             || runtime.media.remove_incarnation(&root.candidate, entry),
-        )
+        )?;
+        Ok(witness)
     }
 
     /// Reject a target which already stopped before handing the exact
@@ -687,7 +769,7 @@ impl Successor {
         controller: &StreamController,
         commit: &AudioAudienceCommit,
         candidate: &ConnectionId,
-    ) -> Result<()> {
+    ) -> Result<Vec<rvoip_core::stream_lifecycle::ReadyMediaBinding>> {
         let revision = controller.revision();
         let bindings = controller.active_bindings();
         if controller.revision() != revision {
@@ -697,7 +779,8 @@ impl Successor {
             revision,
             &crate::canonical_native_streams::codec_bindings(&bindings)?,
             &crate::canonical_runtime::changed_gates(commit, candidate)?,
-        )
+        )?;
+        Ok(bindings)
     }
 
     /// Under the owning shard. No SQL, Core callbacks or transport calls.
@@ -721,7 +804,11 @@ impl Successor {
         let Some(a) = s.attachment(&self.id) else {
             return false;
         };
-        let registration = crate::session_runtime::NativeAttachment::new(root.slot, a.generation);
+        let registration = crate::session_runtime::NativeAttachment::successor(
+            root.slot,
+            a.generation,
+            root.original.clone(),
+        );
         if !matches!(a.state, AttachmentState::Active)
             || a.participant.as_str() != target.participant_id
             || s.topology_revision() != view.session.session.topology_revision
@@ -733,6 +820,11 @@ impl Successor {
                 .is_err()
         {
             return false;
+        }
+        #[cfg(feature = "test-support")]
+        if let Some(runtime) = root.runtime.upgrade() {
+            let faults = &runtime.media.switch_faults;
+            faults.sealing(|| publication.pair.arriving_packets());
         }
         owner.project_bound_owner(
             self.id.clone(),
@@ -767,6 +859,40 @@ mod tests {
     use super::*;
     use std::cell::Cell;
     use tokio_util::sync::CancellationToken;
+
+    #[test]
+    fn a_takeback_reserves_one_slot_and_refusal_or_contention_does_not_leak_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::initialize(
+            &dir.path().join("state.sqlite3"),
+            connect_protocol::Limits::default(),
+        )
+        .unwrap();
+        let policy = Policy::new(Arc::new(store), 1);
+        let first = ConnectionId::from_string("first");
+        let second = ConnectionId::from_string("second");
+        let held = policy.entries.lock().unwrap();
+        assert!(matches!(
+            policy.reserve_takeback(&first),
+            Err(StreamControlError::MetadataBusy)
+        ));
+        drop(held);
+        let reserved = policy.reserve_takeback(&first).unwrap();
+        assert_eq!(policy.available_native_capacity(), 0);
+        assert!(matches!(
+            policy.reserve_takeback(&second),
+            Err(StreamControlError::Authority)
+        ));
+        // Even a competing writer cannot prevent a cancelled attempt from
+        // returning its slot. No native connection has been published.
+        let held = policy.entries.lock().unwrap();
+        drop(reserved);
+        assert_eq!(held.len(), 0);
+        assert_eq!(policy.available_native_capacity(), 1);
+        drop(held);
+        drop(policy.reserve_takeback(&second).unwrap());
+        assert_eq!(policy.available_native_capacity(), 1);
+    }
 
     fn ended(id: &str) -> ParticipantRuntimeEvent {
         ParticipantRuntimeEvent::ConnectionEnded {

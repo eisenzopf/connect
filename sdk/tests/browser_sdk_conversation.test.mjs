@@ -54,8 +54,24 @@ async function scenario(run,{path='wss-webrtc',fault,algorithm='EdDSA'}={}){
    return reply('ack',{details:value},mode==='ack-scope'?{...frame,sid:'foreign'}:frame);
   }
   if(frame.type==='operation.get')return reply('operation.updated',{...records.get(frame.payload.operation_id),...(mode==='record-command'?{command_type:'message.send'}:{})});
+  const busy=async(scope=frame)=>{
+   await peer.emit('error',{code:503,category:'authorization',reason:'authority_unavailable'},frame.id,scope);
+   return true;
+  };
+  if(frame.type==='conversation.get' && mode==='snapshot-busy'){mode=undefined;return busy();}
+  if(frame.type==='conversation.get' && mode==='snapshot-busy-then-silent'){mode='silent-snapshot';return busy();}
+  if(frame.type==='conversation.get' && mode==='silent-snapshot')return true;
+  if(frame.type==='conversation.get' && mode==='snapshot-foreign')return busy({...frame,cid:'other'});
+  if(frame.type==='conversation.get' && mode==='snapshot-partial'){
+   await peer.emit('conversation.snapshot',{revision:0,cursor:'cursor-0',items:[],has_more:false},frame.id,frame);
+   return busy();
+  }
   if(frame.type==='conversation.get')return reply('conversation.snapshot',{revision:0,cursor:'cursor-0',items:[{kind:'conversation',data:{conversation_id:'room',revision:0,closed:false,policy:'persistent'}}],has_more:false});
   if(frame.type==='conversation.subscribe'){
+   if(!frame.payload.live && mode==='finite-busy'){mode=undefined;return busy();}
+   if(frame.payload.live && mode==='live-busy'){mode=undefined;return busy();}
+   if(frame.payload.live && mode==='busy-then-silent'){mode='silent-renewal';return busy();}
+   if(frame.payload.live && mode==='always-busy')return busy();
    if(mode==='revoked')return peer.emit('error',{code:403,category:'auth',reason:'forbidden'},frame.id,frame).then(()=>true);
    const position=Number(frame.payload.after.split('-').at(-1));const selected=journal.find(v=>Number(v.cursor.split('-').at(-1))>position);const captured=selected?structuredClone(selected):undefined;if(gate)await gate(frame);
    if(frame.payload.live===true){
@@ -70,7 +86,7 @@ async function scenario(run,{path='wss-webrtc',fault,algorithm='EdDSA'}={}){
      if(event)await peer.emit('conversation.event',{event_id:event.event_id,cursor:event.cursor,kind:event.kind,revision:event.revision,data:event},requestId,{...scope,operation_id:event.operation_id});
      await peer.emit('ack',{details:{cursor:event?.cursor??frame.payload.after,has_more:false,resync_required:false,lease:'lease-bound',live:true,expires_at,...details}},requestId,scope);
     };
-    await emit(captured);
+    if(mode!=='silent-renewal')await emit(captured);
     const source={peer,frame,emit};
     if(waiting.length)waiting.shift()(source);else sources.push(source);
     return true;
@@ -300,6 +316,92 @@ test('renewal at the signed lease deadline recovers a lost notice without any id
  assert.equal(fresh.frame.payload.after,initial.frame.payload.after);
  assert.deepEqual(subscriptions(f).map(v=>v.payload.live),[false,true,true,false]);
  await reader.close();
+}));
+
+test('one signed busy renewal keeps the original watermark and ignores its old lease',()=>scenario(async({room,journal,subscribed,f,setMode})=>{
+ const reader=room.events({},{timeoutMs:3500});
+ await reader.ready();
+ setMode('short-lease');
+ const waiting=reader.next(),initial=await subscribed();
+ setMode('live-busy');
+ journal.push(fact());
+ assert.equal((await waiting).value.cursor,'cursor-1');
+ const live=subscriptions(f).filter(v=>v.payload.live);
+ assert.equal(live.length,3);
+ assert.equal(new Set(live.map(v=>v.id)).size,3);
+ assert(live.every(v=>v.payload.after===initial.frame.payload.after));
+ assert.deepEqual(subscriptions(f).map(v=>v.payload.live),[false,true,true,true,false]);
+ await reader.close();
+}));
+
+for(const path of ['webtransport','wss-webrtc'])test(`a silent busy renewal on ${path} expires only that reader and drains its late reply without media`,()=>scenario(async({client,room,journal,subscribed,f,setMode})=>{
+ const reader=room.events({},{timeoutMs:3500}),epoch=client.transport.physicalEpoch;
+ await reader.ready();
+ setMode('short-lease');
+ const ended=assert.rejects(reader.next(),{kind:'resync-required',certainty:'read-only'});
+ const initial=await subscribed();
+ setMode('busy-then-silent');
+ await ended;
+ const live=subscriptions(f).filter(v=>v.payload.live);
+ assert.equal(live.length,3);
+ assert.equal(new Set(live.map(v=>v.id)).size,3);
+ assert(live.every(v=>v.payload.after===initial.frame.payload.after));
+ const late=await subscribed();
+ assert.equal(late.frame.id,live[2].id);
+ setMode(undefined);
+ const page=await room.history({sinceMsgId:'previous',limit:1,includeAttachments:false},opts);
+ assert.equal(page.messages[0].sender,'sender');
+ assert.equal(client.transport.physicalEpoch,epoch);
+ const next=reader.next(),fresh=await subscribed();
+ assert.equal(fresh.frame.payload.after,'cursor-0');
+ await late.emit(fact(9));
+ journal.push(fact());await fresh.emit(fact());
+ assert.equal((await next).value.cursor,'cursor-1');
+ assert.equal(client.transport.physicalEpoch,epoch);
+ await reader.close();
+},{path}));
+
+test('a second busy registration returns its refusal and keeps the reader position',()=>scenario(async({room,journal,f,setMode})=>{
+ const reader=room.events({},opts);
+ await reader.ready();
+ setMode('always-busy');
+ await assert.rejects(reader.next(),{kind:'application',certainty:'read-only',problem:{code:503,category:'authorization',reason:'authority_unavailable'}});
+ assert.deepEqual(subscriptions(f).map(v=>v.payload.live),[false,true,true]);
+ setMode('finite-busy');
+ journal.push(fact());
+ assert.equal((await reader.next()).value.cursor,'cursor-1');
+ const reads=subscriptions(f);
+ assert.deepEqual(reads.map(v=>v.payload.live),[false,true,true,false,false]);
+ assert(reads.every(v=>v.payload.after==='cursor-0'));
+ await reader.close();
+}));
+
+test('signed busy snapshot repeats once with a fresh request, never on a foreign or partial reply',()=>scenario(async({room,f,setMode})=>{
+ setMode('snapshot-busy');
+ await room.refresh(opts);
+ const snapshots=()=>f.sent.filter(v=>v.type==='conversation.get');
+ assert.equal(snapshots().length,2);
+ assert.notEqual(snapshots()[0].id,snapshots()[1].id);
+ assert.deepEqual(snapshots()[0].payload,snapshots()[1].payload);
+ for(const mode of ['snapshot-foreign','snapshot-partial']){
+  setMode(mode);
+  const before=snapshots().length;
+  await assert.rejects(room.refresh(opts),{kind:'application',certainty:'read-only'});
+  assert.equal(snapshots().length,before+1);
+ }
+}));
+
+test('a silent snapshot retry fails at its deadline without retiring shared control',()=>scenario(async({client,room,f,setMode})=>{
+ const epoch=client.transport.physicalEpoch;
+ setMode('snapshot-busy-then-silent');
+ await assert.rejects(room.refresh(opts),{kind:'deadline',certainty:'read-only'});
+ const reads=f.sent.filter(v=>v.type==='conversation.get');
+ assert.equal(reads.length,2);
+ assert.notEqual(reads[0].id,reads[1].id);
+ assert.deepEqual(reads[0].payload,reads[1].payload);
+ setMode(undefined);
+ await room.refresh(opts);
+ assert.equal(client.transport.physicalEpoch,epoch);
 }));
 
 test('a signed registration refusal requiring resync preserves the delivered cursor',()=>scenario(async({room,f,journal,setMode})=>{

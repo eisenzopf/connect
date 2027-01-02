@@ -335,10 +335,19 @@ impl Writer {
                                 }
                                 // Historical scope is confined to this private
                                 // decision. All future admissions authenticate anew.
+                                let codec = match body.codec {
+                                    Some(plan) => {
+                                        Some(plan.read_from(&fact).ok_or(Refusal::Conflict)?)
+                                    }
+                                    None => None,
+                                };
                                 let admission = Admission {
-                                    codec: body.codec.map(Arc::new),
+                                    codec: codec.map(Arc::new),
                                     closing: None,
                                     original_request: body.original_request.clone(),
+                                    follows: None,
+                                    silences: None,
+                                    intervals: None,
                                     gateway_digest: body.gateway_digest.clone(),
                                     record_retention: body.record_retention.clone(),
                                     actor: Actor {

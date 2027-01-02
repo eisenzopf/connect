@@ -193,13 +193,18 @@ fn open_room(kind: RoomKind, transport: EndpointTransport) -> Room {
     let commands = owner.clone();
     f.store
         .install_runtime_session_commands(move |credential, request, implicit| {
-            if implicit.is_some() {
-                return Err(Error::forbidden());
-            }
             let fixture = fixture.upgrade().ok_or_else(Error::storage)?;
             let proof = fixture
                 .store
                 .admit_runtime_session(&credential, &request, None)?;
+            // An explicit SessionControl names no issuer. The answer of a phone
+            // does, and it must be the admitted member's own.
+            if implicit
+                .as_deref()
+                .is_some_and(|issuer| issuer != proof.member.identity_id)
+            {
+                return Err(Error::forbidden());
+            }
             let record_id = format!("opr_{}", uuid::Uuid::new_v4().simple());
             let answer = commands.lock().unwrap().apply(
                 &fixture.store,
@@ -1550,7 +1555,15 @@ impl Store {
         &self,
         seed: std::collections::HashMap<String, Owner>,
     ) -> TaskSessionHost {
-        let reader = Arc::new(Store::open(self.path(), self.limits().clone()).unwrap());
+        // An ordinary open must save what it recovers, so it is refused while
+        // the journal is full. Beside an offline repair, read without it.
+        let reader = match Store::open(self.path(), self.limits().clone()) {
+            Err(e) if e.code == "capacity-exceeded" => {
+                Store::open_administration(self.path(), self.limits().clone())
+            }
+            opened => opened,
+        };
+        let reader = Arc::new(reader.unwrap());
         let weak = Arc::downgrade(&reader);
         let owners = Arc::new(HostedSessions(Mutex::new(seed)));
         let host = TaskSessionHost {

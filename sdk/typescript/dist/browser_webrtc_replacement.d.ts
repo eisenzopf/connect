@@ -22,6 +22,7 @@ export interface WebRtcDecodedReadiness {
     readonly video: null | {
         readonly stream_id: string;
         readonly decoded_frames: number;
+        readonly painted_frames: number;
         readonly decoded_keyframes: number | null;
         readonly decoder_startup: "fresh-peer-first-decoded-frame";
     };

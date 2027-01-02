@@ -63,11 +63,11 @@ original deadline and cancellation signal. Each attempt discards the previous
 snapshot's partial facts; all attempts share the 256-request and 2 MiB limits.
 An initial resync or a third eviction returns `ErrorKind::ResyncRequired`
 with `Certainty::ReadOnly`. Current policy denials and unrelated conflicts
-propagate. A signed `503 authorization/authority_unavailable` on any page
-returns the original typed read-only problem immediately. Snapshots have no
-page-specific availability notice. The SDK discards partial facts and leaves
-the caller free to begin a fresh authorized read. This recovery never
-resubmits a mutation. The [signed recovery evidence](../evidence/gate-6/sdk-snapshot-resync-recovery.json)
+propagate. A signed `503 authorization/authority_unavailable` that is the
+entire reply permits one repeat of that exact page across the snapshot.
+The SDK signs a fresh request under the original limits. A partial reply
+followed by an error or a second busy refusal returns the typed problem.
+This recovery never resubmits a mutation. The [signed recovery evidence](../evidence/gate-6/sdk-snapshot-resync-recovery.json)
 records the original counterexample and all 266 passing client library tests.
 
 Saved references contain original operation ID, command and scope, without
@@ -352,6 +352,13 @@ Source cleanup and target packet admission retain their current independent
 physical authority. A recovered observation does not acquire the new Device's
 transport or local hop handles.
 
+A move hands over sound and picture, not data. After it completes, the new Device
+opens its own data Stream with `Connection::update` (unmute, naming that Stream)
+and subscribes to the data Streams it wants to read. Everybody who read the old
+Device's data subscribes to the new Stream. Until then the new Device's messages
+are not delivered. See
+[the replacement contract](../../contracts/device-replacement.md).
+
 Both methods return typed original-ID operations even when work is still pending
 or records a failure. Unknown and interrupted states remain observations, and a
 cancelled caller leaves a submitted exchange owned. Saved transition references
@@ -528,7 +535,13 @@ suppressed even when an opaque cursor token changes. Changed facts under the sam
 ID refuse the source. Debug output redacts payloads and cursor tokens.
 
 The worker renews its 10-second lease using the last complete ACK watermark while
-preserving queued facts. `EventStream::cursor()` reports the last returned fact
+preserving queued facts. A signed `503 authorization/authority_unavailable`
+alone triggers one fresh request at the same cursor for registration, renewal
+or a finite event permission check. Registration and finite checks keep the
+original request deadline. A renewal must receive its signed ACK before the
+old lease ends. A second busy refusal ends that subscription attempt. A
+permission denial, partial reply or silence never triggers a retry.
+`EventStream::cursor()` reports the last returned fact
 or explicit snapshot/resume boundary. It does not confirm application processing:
 persist each event's cursor only after your own work succeeds. A resync, invalid
 scope or current-authority refusal clears unreturned facts and keeps the previous

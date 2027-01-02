@@ -435,3 +435,49 @@ fn a_membership_change_or_retired_attachment_refuses_the_late_activation() {
 }
 
 mod replacement;
+
+#[test]
+fn remote_driver_loss_is_local_to_one_ticket_and_requires_a_later_join() {
+    let (mut session, generation) = bound_session();
+    let first = session
+        .accepted_offer(spec("1"), request("1"), generation, allowed())
+        .unwrap();
+    session.answer_offer(&first, answer(1)).unwrap();
+    session.ready_offer(&first, ready_report()).unwrap();
+    let other_generation = session.attach(cid("core-2"), pid("alice")).unwrap();
+    let other = session
+        .accepted_offer(spec("2"), request("2"), other_generation, allowed())
+        .unwrap();
+    let (mut foreign, fg) = bound_session();
+    let wrong = foreign
+        .accepted_offer(spec("1"), request("1"), fg, allowed())
+        .unwrap();
+    assert!(session.remote_offer_ended(&wrong, true).is_err());
+    assert!(session.remote_offer_ended(&first, false).is_err());
+    assert!(session.remote_offer_ended(&other, true).is_err());
+    let edge = crate::Edge {
+        source: cid("core-1"),
+        receiver: cid("core-2"),
+        track: crate::TrackId::new("audio").unwrap(),
+    };
+    assert!(session.subscribe(edge.clone()).unwrap());
+    let effects = session.remote_offer_ended(&first, true).unwrap();
+    assert!(effects.iter().any(|effect| matches!(effect,
+        crate::Effect::FenceRoutes { removed, .. } if removed.contains(&edge))));
+    assert!(session.is_fenced(&cid("core-1")));
+    assert!(!session.is_fenced(&cid("core-2")));
+    assert!(session.subscribe(edge).is_err());
+    assert!(session.remote_offer_ended(&first, true).is_err());
+    assert_eq!(session.release_offer(&wrong), Observed::Stale);
+    let effects = applied(session.release_offer(&first));
+    assert!(matches!(
+        durables(&effects)[..],
+        [Durable::Retired {
+            cause: RetireCause::Lost,
+            ..
+        }]
+    ));
+    assert_eq!(session.release_offer(&first), Observed::Stale);
+    session.answer_offer(&other, answer(1)).unwrap();
+    session.ready_offer(&other, ready_report()).unwrap();
+}

@@ -450,7 +450,7 @@ After SDP/ICE/DTLS and private media startup, the target signs another
 `connection.offer` with profile `connect-replacement-ready-v1`, the same original
 record and unchanged SDP/stream intent. Its readiness payload includes the
 answer's nonce, source and target generations, stream revision, decoded audio
-samples and, when applicable, decoded video frames/keyframes. A fresh decoder's
+samples and, when applicable, decoded frames, keyframes and a positive count of privately painted video frames. A fresh decoder's
 first decoded frame can establish startup when the browser omits its keyframe
 counter; the observation records that method explicitly. The signed observation
 is an endpoint report, not independent proof that an untrusted endpoint decoded
@@ -494,8 +494,12 @@ media offer and scope again with profile `connect-replacement-ready-v1`. Its
 `readiness` repeats the challenge and includes `audio: {stream_id,
 decoded_samples}` from actual private decoded PCM. If the original signed move
 maps an incoming video receiver, it also includes `video: {stream_id,
-decoded_frames, decoded_keyframes, decoder_startup}` with positive actual frame
+decoded_frames, painted_frames, decoded_keyframes, decoder_startup}` with positive actual frame
 and keyframe counts and `decoder_startup: "fresh-peer-first-decoded-frame"`.
+Every video receiver must first paint a complete frame to a private surface
+on the exact selected stream and current generation. A source epoch change
+invalidates the old paint. Require `1 <= painted_frames <= decoded_frames`.
+The receiver keeps pixels private. Audio-only movement requires no video proof.
 Native does not use the browser's missing-keyframe-counter fallback. Counts are
 frozen before the first signed observation; a transport reply loss may only
 reobserve that same observation/original operation. Different counts, nonce,
@@ -1212,7 +1216,7 @@ A-only receive copy.
 The separate public acknowledgment uses the original signed `connection.offer`
 with `connect-replacement-public-video-ready-v1`, not another physical target or
 an HTTP command. It freezes the exact original B binding/cut/public nonce and
-native decoder counts. The Host retains the whole parsed marker before replay;
+native decoder and staging paint counts. The Host retains the whole parsed marker before replay;
 Store metadata does not reconstruct a browser decoder lease or compare counts
 that were never persisted. No phase or endpoint report alone grants movement.
 

@@ -211,6 +211,9 @@ pub struct NativeMedia {
 #[derive(Clone)]
 pub enum SourceMedia {
     Native(Box<NativeMedia>),
+    /// Published SIP projection in the live Session. Carries no signed
+    /// native offer and no authority to publish or subscribe.
+    Installed(Box<NativeMedia>),
     Telephone(Box<TelephoneMedia>),
 }
 

@@ -207,9 +207,23 @@ fn add_connection(
     } else {
         None
     };
-    let retained = issued.as_ref().map(|slot| slot.retained);
-    let (pid, owner, epoch, endpoint, gen, state, runtime) = match (&held, issued) {
-        (Some(live), _) => {
+    let waiting = if held.is_none() && issued.is_none() {
+        super::waiting_telephone::find(c, store, actor, r, id)?
+    } else {
+        None
+    };
+    if let Some(phone) = &waiting {
+        // A change to the account behind the phone cannot pass unseen
+        // between this read and the record.
+        sources.additional_readers.push(phone.route_scope()?);
+    }
+    let retained = match (&issued, &waiting) {
+        (Some(slot), _) => Some(slot.retained),
+        (None, Some(_)) => Some(true),
+        (None, None) => None,
+    };
+    let (pid, owner, epoch, endpoint, gen, state, runtime) = match (&held, issued, &waiting) {
+        (Some(live), ..) => {
             let origin = live.origin();
             (
                 origin.participant_id().into(),
@@ -221,7 +235,7 @@ fn add_connection(
                 Some(store.runtime_epoch().into()),
             )
         }
-        (None, Some(slot)) => {
+        (None, Some(slot), _) => {
             if slot.session != r.session_id {
                 return Err(Error::forbidden());
             }
@@ -235,7 +249,19 @@ fn add_connection(
                 slot.runtime,
             )
         }
-        (None, None) => adapter_slot(c, &r.session_id, id)?,
+        (None, None, Some(phone)) => {
+            let line = phone.facts();
+            (
+                line.participant_id.clone(),
+                line.identity_id.clone(),
+                line.membership_epoch,
+                phone.endpoint().into(),
+                line.generation,
+                "active".into(),
+                Some(store.runtime_epoch().into()),
+            )
+        }
+        (None, None, None) => adapter_slot(c, &r.session_id, id)?,
     };
     let m = add_member(c, actor, &r.conversation_id, &pid, sources)?;
     let selected_candidate = held.is_none()
@@ -1189,6 +1215,32 @@ fn return_admission(
                     field("endpoint_id")?,
                     number,
                     state.to_string(),
+                    Some(store.runtime_epoch().into()),
+                )
+            }
+            None if slot["source_kind"] == "installed-sip" => {
+                // No row names this line. The live Session says whether it is
+                // still on the call, and the checks below read its rights.
+                let state = if Store::recorded_sip_live(c, slot, store.runtime_epoch())? {
+                    "active"
+                } else {
+                    "retired"
+                };
+                let field = |key: &str| {
+                    slot[key]
+                        .as_str()
+                        .map(str::to_owned)
+                        .ok_or_else(Error::storage)
+                };
+                (
+                    field("participant_id")?,
+                    field("identity_id")?,
+                    slot["membership_epoch"]
+                        .as_u64()
+                        .ok_or_else(Error::storage)?,
+                    field("endpoint_id")?,
+                    generation,
+                    state.to_owned(),
                     Some(store.runtime_epoch().into()),
                 )
             }

@@ -244,6 +244,8 @@ pub(crate) enum Accept {
     Replay(DurableRecord),
     /// The same operation ID with a different intent.
     Conflict,
+    /// The writer proved there was no room for this new operation.
+    Capacity,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

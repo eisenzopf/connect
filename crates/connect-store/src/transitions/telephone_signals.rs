@@ -3,8 +3,8 @@ use super::*;
 use crate::{AuthorityGuardSet, AuthorityScope, NativeMediaOrigin, NativeSignalRead};
 use connect_protocol::membership::MemberView;
 
+pub use installed::{InstalledAudienceRead, InstalledTelephone, InstalledTelephoneOrigin};
 use installed::{InstalledNativeSignalRead, InstalledSignalRead};
-pub use installed::{InstalledTelephone, InstalledTelephoneOrigin};
 
 #[derive(Clone)]
 pub enum SipSignalOrigin {
@@ -323,6 +323,8 @@ impl Store {
     /// its record decides: an agent who stays to listen gets the keys of the
     /// phone and sends none, and the device prepared to take over does both.
     /// Before one, `invited` says whether the device's owner may hear the phone.
+    /// Two who talk in private need no such invitation: the consultation named
+    /// both of them, and it lets no other device through.
     pub(crate) fn require_sip_native_signal(
         &self,
         c: &Connection,
@@ -339,8 +341,8 @@ impl Store {
                 TelephoneSignalDirection::ToTelephone => handed.phone_hears,
             },
             None => {
-                self.require_sip_native_pair_context(c, phone, native, private)?;
-                invited && !view.handoff_preparation
+                let alone = self.require_unhanded_pair_context(c, phone, native, private)?;
+                (invited || alone) && !view.handoff_preparation
             }
         };
         if allowed {
@@ -359,18 +361,33 @@ impl Store {
         native: &NativeMediaOrigin,
         private_record: Option<&str>,
     ) -> Result<()> {
-        use crate::connection_control::private_consultation::replacement_lineage::open_floor;
-        use crate::transitions::private_execution::links::media::registration;
         // The handoff that kept this phone decides who it talks with. The
         // private invitation of the person who took over is spent by then.
         if crate::peer_authority::handed_phone_pair(self, c, native, phone)?.is_some() {
             return Ok(());
         }
+        self.require_unhanded_pair_context(c, phone, native, private_record)
+            .map(drop)
+    }
+
+    // The caller has already resolved handoff direction under this authority
+    // interval. A second lookup must never replace that direction with a
+    // generic successful pair check. Returns whether these two, and nobody
+    // else, are the pair of one private consultation.
+    fn require_unhanded_pair_context(
+        &self,
+        c: &Connection,
+        phone: &str,
+        native: &NativeMediaOrigin,
+        private_record: Option<&str>,
+    ) -> Result<bool> {
+        use crate::connection_control::private_consultation::replacement_lineage::open_floor;
+        use crate::transitions::private_execution::links::media::registration;
         let phone_floor = open_floor(c, phone)?;
         let native_floor = open_floor(c, native.connection_id())?;
         if phone_floor.is_none() && native_floor.is_none() {
             return if private_record.is_none() {
-                Ok(())
+                Ok(false)
             } else {
                 Err(Error::forbidden())
             };
@@ -402,7 +419,7 @@ impl Store {
                     && leg.primary == native.connection_id()
                     && private_record.is_none()
             };
-            return exact.then_some(()).ok_or_else(Error::forbidden);
+            return exact.then_some(true).ok_or_else(Error::forbidden);
         }
         let binding: Option<(String, String, String, String)> = c.query_row(
             "SELECT b.operation_record_id,b.candidate_kind,b.connection_id,b.primary_connection_id
@@ -428,7 +445,7 @@ impl Store {
             _ => false,
         };
         if exact {
-            Ok(())
+            Ok(true)
         } else {
             Err(Error::forbidden())
         }

@@ -436,3 +436,81 @@ async fn command_replay_racing_the_finish_latches_a_single_recovery_hint() {
     assert_eq!(r.media.cuts.lock().unwrap().len(), 1);
     r.stop.cancel();
 }
+
+#[tokio::test]
+async fn committed_cancel_signal_arriving_after_issue_stops_a_new_switch_plan() {
+    cancel_near_replan(false).await;
+    cancel_near_replan(true).await;
+}
+
+async fn cancel_near_replan(between_plans: bool) {
+    let r = rig();
+    let (request, _) = with_command("late-cancel");
+    let key = request.key.clone();
+    let original = o("late-cancel");
+    r.replacer.submit(r.slot, &grant(), request).unwrap();
+    prepared(&r, "late-cancel").await;
+    let replacer = Arc::new(r.replacer);
+    let live = replacer.observe_operation(&key).unwrap().unwrap();
+    let (target, signal) = replacer
+        .prepare_cancel(&live, &key, &live.scope.record)
+        .unwrap();
+    assert!(target.cancel_requested);
+    assert!((signal.valid)());
+    // The physical attempt leaves its owner between the write fence and
+    // postcommit delivery of the already authorized signal.
+    for track in [audio(Direction::Receive), audio(Direction::Send)] {
+        replacer.ready(r.slot, &original, &c("phone"), &track);
+    }
+    eventually("takeover sent", || !r.media.cuts.lock().unwrap().is_empty()).await;
+    let attempt = r.media.cuts.lock().unwrap()[0].attempt.clone();
+    assert_eq!(
+        replacer.status(r.slot, &original),
+        ReplaceStatus::Committing
+    );
+    let mut pending = Some(signal);
+    if !between_plans {
+        pending.take().unwrap().publish();
+        assert!(!r.carriers.lock()[&original].cancel_requested);
+    }
+    replacer
+        .owner()
+        .turn(r.slot, |s| {
+            assert_eq!(s.issued_cut(&original), Some(&attempt));
+            let effects = s
+                .complete_cut(
+                    &attempt,
+                    connect_session_runtime::CutOutcome::Unpublished,
+                    3,
+                )
+                .unwrap();
+            assert_eq!(
+                s.phase(&original),
+                Some(&if between_plans {
+                    connect_session_runtime::MovePhase::Preparing
+                } else {
+                    connect_session_runtime::MovePhase::Cancelled
+                })
+            );
+            ((), effects)
+        })
+        .unwrap();
+    if let Some(signal) = pending {
+        assert_eq!(
+            replacer.status(r.slot, &original),
+            ReplaceStatus::Committing
+        );
+        signal.publish();
+    }
+    eventually("unpublished settlement", || r.sink.writes().finishes == 1).await;
+    let done = replacer.stored(&key).unwrap().unwrap();
+    assert_eq!(done.state, DurableState::Failed);
+    assert_eq!(
+        done.outcome,
+        Some(Finish::Failed {
+            problem: connect_media::replace::FinishProblem::NotPublished,
+        })
+    );
+    assert_eq!(r.media.cuts.lock().unwrap().len(), 1);
+    r.stop.cancel();
+}

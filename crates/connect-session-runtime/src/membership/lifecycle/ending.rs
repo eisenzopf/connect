@@ -3,7 +3,7 @@
 use super::*;
 use connect_orchestration::typed::{
     connection_selection::{Event, GuardValues},
-    presence::{grace, Engagement, GraceChange},
+    presence::{grace, grace_with_row, Engagement, GraceChange},
 };
 use std::sync::Weak;
 
@@ -52,7 +52,7 @@ pub enum EndFrom {
 
 /// Issued by the installed chart. The service also uses this check on an
 /// admitted command before asking the physical owner to release its routes.
-pub struct EndTurn(());
+pub struct EndTurn(&'static str);
 
 /// The operation owns this exact fenced incarnation until COMMIT. Losing
 /// the waiter, a timeout or an uncertain join never re-opens admission.
@@ -60,6 +60,11 @@ pub struct EndTurn(());
 pub struct TerminalFence(Arc<()>);
 
 impl EndTurn {
+    /// The actual chart row that reserved this turn.
+    pub fn selected_row(&self) -> &'static str {
+        self.0
+    }
+
     pub fn fence(&self, session: &mut Session) -> Result<(TerminalFence, Vec<Effect>), Refusal> {
         if session.membership_claimed {
             return Err(Refusal::WrongState);
@@ -89,7 +94,31 @@ impl TerminalFence {
     }
 }
 
+impl EndFrom {
+    fn engagement(self) -> Engagement {
+        match self {
+            Self::Inviting => Engagement::Inviting,
+            Self::Negotiating => Engagement::Negotiating,
+            Self::Active => Engagement::Active,
+            Self::Grace => Engagement::Grace,
+        }
+    }
+}
+
 impl crate::RuntimeModel {
+    /// The owner has already admitted the original routed End. Only its
+    /// issued physical effect can take the shutdown branch.
+    pub fn routed_shutdown(self, from: EndFrom, correlated: bool) -> Result<EndTurn, Refusal> {
+        let facts = GuardValues {
+            event_custody_matches_fact_custody: correlated,
+            ..Default::default()
+        };
+        match grace_with_row(from.engagement(), Event::Shutdown, &facts) {
+            Ok((GraceChange::FenceAndJoin, row)) => Ok(EndTurn(row)),
+            _ => Err(Refusal::WrongState),
+        }
+    }
+
     pub fn session_end(
         self,
         from: EndFrom,
@@ -97,20 +126,15 @@ impl crate::RuntimeModel {
         expected: Option<u64>,
         revision: u64,
     ) -> Result<EndTurn, Refusal> {
-        let engagement = match from {
-            EndFrom::Inviting => Engagement::Inviting,
-            EndFrom::Negotiating => Engagement::Negotiating,
-            EndFrom::Active => Engagement::Active,
-            EndFrom::Grace => Engagement::Grace,
-        };
+        let engagement = from.engagement();
         let inputs = GuardValues {
             fact_current_authority: authorized,
             event_revision: expected,
             fact_revision: Some(revision),
             ..Default::default()
         };
-        match grace(engagement, Event::SessionEnd, &inputs) {
-            Ok(GraceChange::FenceAndJoin) => Ok(EndTurn(())),
+        match grace_with_row(engagement, Event::SessionEnd, &inputs) {
+            Ok((GraceChange::FenceAndJoin, row)) => Ok(EndTurn(row)),
             _ if !authorized => Err(Refusal::Forbidden),
             _ if expected != Some(revision) => Err(Refusal::StaleRevision),
             _ => Err(Refusal::WrongState),
@@ -120,6 +144,10 @@ impl crate::RuntimeModel {
 
 impl EndTurn {
     pub fn joined(&self, correlated: bool, applied: bool) -> Result<(), Refusal> {
+        Self::check_join(correlated, applied)
+    }
+
+    fn check_join(correlated: bool, applied: bool) -> Result<(), Refusal> {
         let inputs = GuardValues {
             event_custody_matches_fact_custody: correlated,
             event_applied_witness: applied,
@@ -194,7 +222,7 @@ impl SessionMembership {
         reason: &OriginalId,
     ) -> Result<Decision, Refusal> {
         self.require_routes(session)?;
-        EndTurn(()).joined(self.failing(session), session.can_release())?;
+        EndTurn::check_join(self.failing(session), session.can_release())?;
         Ok(self.unrequested_end(session, reason, reason.as_str()))
     }
 

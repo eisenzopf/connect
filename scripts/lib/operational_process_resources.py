@@ -184,11 +184,21 @@ class ProcessResources:
                 retired.add(key)
                 continue
             except (OSError, ValueError) as error:
-                unavailable.add(key)
+                # A task can vanish between opening and reading /proc/PID/stat.
+                # ESRCH alone proves nothing. Require fresh evidence that this
+                # exact birth retired, never a substitute live resource sample.
+                identity = (self._identity_after(key)
+                    if isinstance(error, OSError) and error.errno == errno.ESRCH else {})
+                status = "retired" if identity.get("status") == "retired" else "unavailable"
+                if status == "retired":
+                    retired.add(key)
+                else:
+                    unavailable.add(key)
+                    if self.open_resources:
+                        resource_unavailable.add(key)
                 if self.open_resources:
-                    resource_unavailable.add(key)
-                    self._fd_diagnostic(key, role, None, {}, error,
-                        "initial-process-metadata", "unavailable")
+                    self._fd_diagnostic(key, role, None, identity, error,
+                        "initial-process-metadata", status)
                 continue
             if value["start_ticks"] != started:
                 retired.add(key)

@@ -277,6 +277,35 @@ impl Index {
         Ok(Some((route.credential.clone(), request.as_ref().clone())))
     }
 
+    /// A caller-provided reason is insufficient. Only the original server
+    /// route can supply a shutdown, while its exact projection is current.
+    pub(crate) fn routed_shutdown(
+        &self,
+        credential: &str,
+        request: &Request,
+        tenant: &str,
+    ) -> Result<Option<Generation>> {
+        if !matches!(&request.action, Action::End { reason, .. } if reason == "server-shutdown") {
+            return Ok(None);
+        }
+        let index = self.0.get().ok_or_else(Error::forbidden)?;
+        let entries = index.directory.read().map_err(|_| Error::storage())?;
+        let sid = &request.session_id;
+        let Some(route) = entries.bindings.routes.get(sid) else {
+            return Ok(None);
+        };
+        if route.credential != credential || route.end.as_deref() != Some(request) {
+            return Ok(None);
+        }
+        let session = entries.attached(sid)?;
+        if session.tenant != tenant
+            || session.view.session.conversation_id != request.conversation_id
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(Some(session.generation.clone()))
+    }
+
     /// A writer can suspend a live projection while applying an observation.
     /// Wait for that exact ticket. Suspension is not an observed terminal fact.
     pub(crate) fn projection_lifetime(&self, sid: &str) -> Result<Option<(Generation, bool)>> {
@@ -293,6 +322,15 @@ impl Index {
             .get(sid)
             .filter(|live| live.generation.current() && live.attachable())
             .map(|live| (live.generation.clone(), false)))
+    }
+
+    pub(crate) fn is_open(&self, sid: &str) -> Result<bool> {
+        let index = self.0.get().ok_or_else(Error::forbidden)?;
+        let entries = index.directory.read().map_err(|_| Error::storage())?;
+        Ok(entries
+            .sessions
+            .get(sid)
+            .is_some_and(|live| live.view.is_open() && !terminal(&live.view.session.state)))
     }
 
     pub(crate) fn terminal_bindings(&self, ids: &[String]) -> Result<Vec<String>> {

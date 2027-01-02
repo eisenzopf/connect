@@ -3,6 +3,9 @@
 //! named by the move may never have listened to the device that moves.
 use super::*;
 
+#[path = "../support/canonical_native_connections/consultation/groups/replacement/decoded_readiness/video.rs"]
+mod paint;
+
 #[path = "replace_video_changes.rs"]
 mod changes;
 #[path = "video_call_revoked.rs"]
@@ -84,6 +87,7 @@ struct Got {
     /// The longest time without sound once there was some.
     gap: Duration,
     pictures: BTreeMap<u16, usize>,
+    first: BTreeMap<u16, connect_client::NativeVideoFrame>,
 }
 
 struct Person {
@@ -103,6 +107,9 @@ struct Person {
 
 impl Person {
     fn show(&mut self) {
+        if self.camera_handle == 0 {
+            return;
+        }
         self.picture = self.picture.wrapping_add(1);
         let mut rtp = vec![0x80, 0x80 | 96];
         rtp.extend_from_slice(&self.picture.to_be_bytes());
@@ -188,6 +195,7 @@ impl Got {
         if let Ok(Some(frame)) = assemblers.entry(stream).or_default().push(&video) {
             assert_eq!(frame.encoded.as_slice(), PICTURE);
             assert!(frame.keyframe);
+            self.first.entry(stream).or_insert(frame);
             *self.pictures.entry(stream).or_default() += 1;
         }
     }
@@ -546,6 +554,7 @@ impl Room {
                 .map(|who| (*who, format!("{step}-incoming-{who}"), 0))
                 .collect(),
             retained,
+            shows: !self.sight.is_empty(),
             handles: [0; 2],
             scope: None,
             sequence: 0,
@@ -555,7 +564,8 @@ impl Room {
             endpoint_id: Some(endpoint),
             candidate_connid: None,
             retained_connid: self.people[retained].party.connection.clone(),
-            video: Some(ReplacementVideo {
+            // A call in which nobody watches anybody moves as sound alone.
+            video: next.shows.then(|| ReplacementVideo {
                 publications: vec![ReplacementVideoStream {
                     previous: self.people[MOVER].camera.clone(),
                     replacement: next.camera.clone(),
@@ -582,6 +592,21 @@ impl Room {
         // A device that took the call over named this stream itself.
         let step = mover.voice.strip_suffix("-voice").unwrap();
         format!("{step}-incoming-{source}")
+    }
+
+    /// From now on the second person is the one whose device moves. Only for a
+    /// call without pictures: a moved camera's stream has another name.
+    async fn the_other_person_moves_next(&mut self) {
+        assert!(self.sight.is_empty());
+        self.people.swap(MOVER, 1);
+        self.sound = (self.sound.iter())
+            .map(|(from, to)| (1 - from, 1 - to))
+            .collect();
+        self.mover = self.people[MOVER].identity.clone();
+        let key = self.host.issue(&self.mover, REPLACE_OPS);
+        let config = self.host.http_config(&key.token);
+        let store = &self.host.server().store;
+        self.controller = Controller::from_config(config, store, self.mover.clone()).await;
     }
 
     async fn move_to(&mut self, step: &str, retained: usize, asks: Asks) -> Vec<Got> {
@@ -728,6 +753,8 @@ struct Next {
     /// Whose camera arrives on which stream, and its handle.
     incoming: Vec<(usize, String, u16)>,
     retained: usize,
+    /// It has a camera. Without one the second handle stays zero.
+    shows: bool,
     /// Of the voice and the camera.
     handles: [u16; 2],
     scope: Option<CommandScope>,
@@ -739,8 +766,10 @@ impl Next {
     fn offer(&self) -> Value {
         let mut streams = vec![
             json!({"id":self.voice,"kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}),
-            json!({"id":self.camera,"kind":"video","direction":"sendonly","codec_preferences":["vp8"]}),
         ];
+        if self.shows {
+            streams.push(json!({"id":self.camera,"kind":"video","direction":"sendonly","codec_preferences":["vp8"]}));
+        }
         for (_, incoming, _) in &self.incoming {
             streams.push(json!({"id":incoming,"kind":"video","direction":"recvonly","codec_preferences":["vp8"]}));
         }
@@ -795,7 +824,9 @@ impl Next {
             callback.original()
         );
         self.handles[0] = handle(&answer, &self.voice);
-        self.handles[1] = handle(&answer, &self.camera);
+        if self.shows {
+            self.handles[1] = handle(&answer, &self.camera);
+        }
         for (_, incoming, port) in &mut self.incoming {
             *port = handle(&callback, incoming);
         }
@@ -833,12 +864,24 @@ impl Next {
             }
         }
         let shown = self.incoming.iter().find(|(who, ..)| *who == self.retained);
-        let pictures = shown.and_then(|(_, _, port)| got.pictures.get(port));
-        let pictures = pictures.copied().unwrap_or(0) as u64;
-        let decoded = watches.then_some(NativeDecodedVideoReadiness {
-            decoded_frames: pictures,
-            decoded_keyframes: pictures,
-        });
+        let decoded = if watches {
+            let (_, _, port) = shown.expect("the retained participant's video stream");
+            let render = paint::decode(&got.first[port], until);
+            tokio::pin!(render);
+            let output = loop {
+                tokio::select! {
+                    _ = tick.tick() => self.send(),
+                    result = &mut render => break result.expect("private video must paint"),
+                }
+            };
+            Some(NativeDecodedVideoReadiness {
+                decoded_frames: 1,
+                painted_frames: output.painted_frames,
+                decoded_keyframes: 1,
+            })
+        } else {
+            None
+        };
         readiness.with_decoded(samples, decoded).unwrap()
     }
 
@@ -911,7 +954,7 @@ impl Sender<'_> {
             &picture,
         );
         let mut streams = vec![(self.handles[0], sound)];
-        if u32::from(sequence) % PICTURE_EVERY == 0 {
+        if self.handles[1] != 0 && u32::from(sequence) % PICTURE_EVERY == 0 {
             streams.push((self.handles[1], picture));
         }
         for (stream_local_id, payload) in streams {
@@ -988,6 +1031,137 @@ async fn a_move_that_names_no_stream_for_a_watched_camera_is_refused() {
     room.retired.push(next.person(&BTreeSet::new()));
     room.check("refused").await;
     room.close().await;
+}
+
+/// Nobody's packet is refused while the owner seals a switch. The routes of
+/// that turn are published only at its end, and a packet that arrives before
+/// then still belongs to the switch. One lost fragment of a picture freezes it
+/// until the next whole one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_packet_is_refused_while_a_move_is_being_sealed() {
+    use connect_service::Arriving;
+    use rvoip_core::stream_lifecycle::Medium;
+    let mut room = Room::open(4, &RING, &RING).await;
+    let faults = room.host.server().service.switch_faults_for_test().unwrap();
+    for (step, asks) in [("video-next", Asks::Signed), ("video-last", Asks::Http)] {
+        let before = faults.sealed().len();
+        room.move_to(step, 3, asks).await;
+        let sealed = faults.sealed().split_off(before);
+        assert_eq!(sealed.len(), 1, "{step}: {sealed:?}");
+        // The person who stays, and the new device to the one who came along.
+        for medium in [Medium::Audio, Medium::Video] {
+            for from_new_device in [false, true] {
+                let expected = Arriving {
+                    medium,
+                    from_new_device,
+                    admitted: true,
+                };
+                assert!(sealed[0].packets.contains(&expected), "{step}: {sealed:?}");
+            }
+        }
+        assert!(
+            sealed[0].packets.iter().all(|packet| packet.admitted),
+            "{step}: {sealed:?}"
+        );
+    }
+    room.close().await;
+}
+
+/// The person who stays speaks on through every move. What they said just
+/// before a second move still waits for the mixer at the switch. It was sent
+/// under the first move, which the second one ends, and it is heard all the
+/// same: every right of its sender is unchanged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sound_sent_just_before_a_second_move_stays_valid() {
+    let both = [(0, 1), (1, 0)];
+    let mut room = Room::open(2, &both, &both).await;
+    let faults = room.host.server().service.switch_faults_for_test().unwrap();
+    room.move_to("video-next", 1, Asks::Signed).await;
+    assert_eq!(faults.sound_sent_before_the_switch_is_valid(), None);
+    room.move_to("video-last", 1, Asks::Http).await;
+    assert_eq!(faults.sound_sent_before_the_switch_is_valid(), Some(true));
+    room.check("after the second move").await;
+    // It is valid for as long as its sender may speak, and no longer.
+    room.host.revoke(&room.people[1].credential).await;
+    let until = Instant::now() + Duration::from_secs(5);
+    while faults.sound_sent_before_the_switch_is_valid() == Some(true) && Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(faults.sound_sent_before_the_switch_is_valid(), Some(false));
+    room.close().await;
+}
+
+/// How the person who speaks loses the right to.
+#[derive(Clone, Copy, Debug)]
+enum Loses {
+    SignIn,
+    /// The owner lets them only listen from now on.
+    Role,
+}
+
+/// The sound that person 1 sent before the latest switch is valid now, and no
+/// longer once they may not speak.
+async fn valid_until_its_sender_may_not_speak(room: &Room, loses: Loses) {
+    let faults = room.host.server().service.switch_faults_for_test().unwrap();
+    assert_eq!(faults.sound_sent_before_the_switch_is_valid(), Some(true));
+    let speaker = &room.people[1];
+    match loses {
+        Loses::SignIn => room.host.revoke(&speaker.credential).await,
+        Loses::Role => {
+            only_listens(
+                &room.host,
+                &room.reader,
+                &room.cid,
+                speaker.participant.clone(),
+            )
+            .await;
+        }
+    }
+    let until = Instant::now() + Duration::from_secs(5);
+    while faults.sound_sent_before_the_switch_is_valid() == Some(true) && Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(
+        faults.sound_sent_before_the_switch_is_valid(),
+        Some(false),
+        "{loses:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sound_sent_just_before_a_second_move_ends_with_the_role_of_its_sender() {
+    let both = [(0, 1), (1, 0)];
+    let mut room = Room::open(2, &both, &both).await;
+    room.move_to("video-next", 1, Asks::Signed).await;
+    room.move_to("video-last", 1, Asks::Http).await;
+    valid_until_its_sender_may_not_speak(&room, Loses::Role).await;
+    room.close().await;
+}
+
+/// First the one who speaks moves, then the one who listens. The sound on its
+/// way was sent under the first move by the device that it brought in.
+async fn the_listener_moves_after_the_speaker(loses: Loses) {
+    let both = [(0, 1), (1, 0)];
+    let mut room = Room::open(2, &both, &[]).await;
+    let faults = room.host.server().service.switch_faults_for_test().unwrap();
+    room.move_to("speaker-next", 1, Asks::Signed).await;
+    assert_eq!(faults.sound_sent_before_the_switch_is_valid(), None);
+    room.the_other_person_moves_next().await;
+    room.move_to("listener-next", 1, Asks::Http).await;
+    assert_eq!(faults.sound_sent_before_the_switch_is_valid(), Some(true));
+    room.check("after both have moved").await;
+    valid_until_its_sender_may_not_speak(&room, loses).await;
+    room.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sound_of_a_moved_speaker_stays_valid_when_the_listener_moves() {
+    the_listener_moves_after_the_speaker(Loses::SignIn).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sound_of_a_moved_speaker_ends_with_their_role_when_the_listener_has_moved() {
+    the_listener_moves_after_the_speaker(Loses::Role).await;
 }
 
 /// Two people, as before this rule.
@@ -1235,6 +1409,10 @@ async fn a_read_right_after_a_move_is_answered_while_the_move_is_being_settled()
         .await
         .unwrap();
     let client = std::sync::Arc::new(client);
+    // The first read also opens what later reads only use.
+    session_read(&client, &cid)
+        .await
+        .expect("the first read was refused");
     let before = Instant::now();
     session_read(&client, &cid)
         .await

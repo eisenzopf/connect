@@ -1,3 +1,4 @@
+import { ownsVideoTrack, paintPrivateElement } from "./browser_video_paint.js";
 import { OperationWatch } from "./operation_watch.js";
 import { postCutRtpEligible } from "./browser_webrtc_public_video_bridge.js";
 import { ConnectError } from "./errors.js";
@@ -70,6 +71,7 @@ class OriginalVideoObservation {
     trackTask;
     preCut;
     picture;
+    stream;
     callback;
     original;
     marker;
@@ -91,6 +93,7 @@ class OriginalVideoObservation {
     presented = 0;
     rtpOutput;
     frameCount = 0;
+    paintedFrames = 0;
     detachOwner;
     constructor(owner, peer, roles, phase, budget, signal, trackTask, preCut = false) {
         this.owner = owner;
@@ -142,6 +145,11 @@ class OriginalVideoObservation {
         this.original ??= current;
         if (typeof current.receiver.getStats !== "function")
             throw unsupported();
+        if (this.picture) {
+            if (!this.stream || !ownsVideoTrack(this.picture, this.stream, current.track) ||
+                current.receiver.track !== current.track)
+                throw changed();
+        }
     }
     run(work) {
         this.check();
@@ -171,7 +179,10 @@ class OriginalVideoObservation {
             return;
         try {
             this.check();
-            if (metadata.width > 0 && metadata.height > 0 && Number.isFinite(metadata.mediaTime) && Number.isSafeInteger(metadata.presentedFrames) && metadata.presentedFrames > this.presented) {
+            if (Number.isSafeInteger(metadata.width) && metadata.width > 0 &&
+                Number.isSafeInteger(metadata.height) && metadata.height > 0 &&
+                Number.isFinite(metadata.mediaTime) && Number.isSafeInteger(metadata.presentedFrames) &&
+                metadata.presentedFrames > this.presented) {
                 this.presented = metadata.presentedFrames;
                 // VideoFrameCallbackMetadata.rtpTimestamp is optional across
                 // engines. The release profile MUST fail closed when absent;
@@ -187,6 +198,13 @@ class OriginalVideoObservation {
                     }
                 }
                 if (!this.marker) {
+                    // A retained pre-cut callback cannot prove readiness. Only
+                    // a new draw on the warm element inside an eligible rVFC can.
+                    if (!this.preCut && !this.paintedFrames &&
+                        (!this.witness || postCutRtpEligible(this.witness, this.rtpOutput))) {
+                        paintPrivateElement(this.picture, this.stream, this.original.track, () => this.check());
+                        this.paintedFrames++;
+                    }
                     this.frameCount++;
                     this.output.notify();
                 }
@@ -268,7 +286,8 @@ class OriginalVideoObservation {
             throw unsupported();
         this.picture.muted = true;
         this.picture.playsInline = true;
-        this.picture.srcObject = new MediaStream([this.original.track]);
+        this.stream = new MediaStream([this.original.track]);
+        this.picture.srcObject = this.stream;
         this.callback = this.picture.requestVideoFrameCallback(this.frame);
         const playing = this.run(() => this.picture.play());
         if (waitForPlay)
@@ -381,16 +400,18 @@ class OriginalVideoObservation {
                 // Take the current frame before inspecting the receiver. A
                 // frame during the read is retained for another exact check.
                 this.output.take();
-                const presented = this.presented;
+                const painted = this.paintedFrames;
                 const report = await this.run(() => this.original.receiver.getStats());
                 this.check();
-                const output = presented ? this.decoded(report) : undefined;
-                if (output && (!this.witness || postCutRtpEligible(this.witness, this.rtpOutput))) {
+                const output = painted ? this.decoded(report) : undefined;
+                if (output && painted <= output.frames &&
+                    (!this.witness || postCutRtpEligible(this.witness, this.rtpOutput))) {
                     this.marker = Object.freeze({ profile: "connect-replacement-public-video-ready-v1",
                         operation_record_id: this.phase.operation_record_id,
                         public_video_readiness: Object.freeze({ reservation_id: this.phase.reservation_id,
                             source_cut_id: this.phase.source_cut_id, nonce: this.phase.public_readiness.nonce,
-                            binding: this.phase.binding, decoded_frames: output.frames, decoded_keyframes: output.keys,
+                            binding: this.phase.binding, decoded_frames: output.frames, painted_frames: painted,
+                            decoded_keyframes: output.keys,
                             decoder_startup: "fresh-receiver-first-decoded-frame" }),
                     });
                     return this;
@@ -449,6 +470,7 @@ class OriginalVideoObservation {
         this.signal?.removeEventListener("abort", this.cancel);
         const element = this.picture;
         this.picture = undefined;
+        this.stream = undefined;
         let failure;
         if (element && this.callback !== undefined)
             try {

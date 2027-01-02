@@ -34,7 +34,11 @@ impl TelephoneMove {
         };
         let (source, retained) = match self.pair.retained.device() {
             Ok(kept) => (
-                self.pair.source.project_for_replacement(&source, until),
+                self.pair
+                    .source
+                    .device()
+                    .map_err(|_| Error::forbidden())?
+                    .project_for_replacement(&source, until),
                 kept.project_for_replacement(&retained, until),
             ),
             Err(_) => {
@@ -85,7 +89,8 @@ impl TelephoneMove {
         }
         let prepared = self.preparation(ctx)?;
         live.preparation = Some(prepared.clone());
-        let old = active(&self.pair.source).map_err(|_| Error::forbidden())?;
+        let old = active(self.pair.source.device().map_err(|_| Error::forbidden())?)
+            .map_err(|_| Error::forbidden())?;
         let destination = self.route.destination(&ctx.target_address);
         let resolved = c4::target(
             live,

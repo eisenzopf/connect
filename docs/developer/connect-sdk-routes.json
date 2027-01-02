@@ -16,25 +16,25 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Prepare correlation and call write with signing enabled."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Prepare signed correlation and bound the first byte of subscription reads by the original deadline."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
@@ -154,25 +154,25 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Prepare correlation and call write with signing enabled."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Prepare signed correlation and bound the first byte of subscription reads by the original deadline."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
@@ -214,7 +214,7 @@
       {
         "layer": "store",
         "fn": "Store::commit_message",
-        "ref": "crates/connect-store/src/messages/journal/command.rs:280",
+        "ref": "crates/connect-store/src/messages/journal/command.rs:270",
         "note": "Validate the logical ID, sender scope and immutable original. A matching replay returns the authorized result without a new append."
       },
       {
@@ -244,11 +244,11 @@
       {
         "layer": "durable",
         "fn": "Durable::append_application",
-        "ref": "crates/connect-durable/src/movement.rs:334",
+        "ref": "crates/connect-durable/src/movement.rs:352",
         "note": "Insert a single fact batch and at most one delivery batch. Check the source, deadline and current installation before commit.",
         "branch_refs": [
-          "crates/connect-store/src/messages/journal/command.rs:311",
-          "crates/connect-store/src/messages/journal/command.rs:321"
+          "crates/connect-store/src/messages/journal/command.rs:301",
+          "crates/connect-store/src/messages/journal/command.rs:311"
         ]
       },
       {
@@ -257,9 +257,9 @@
         "ref": "crates/connect-store/src/messages/journal.rs:826",
         "note": "Install history, original and audience in Rust after commit, before returning acceptance.",
         "branch_refs": [
-          "crates/connect-store/src/messages/journal/command.rs:340",
-          "crates/connect-store/src/messages/journal/command.rs:344",
-          "crates/connect-store/src/messages/journal/command.rs:345"
+          "crates/connect-store/src/messages/journal/command.rs:330",
+          "crates/connect-store/src/messages/journal/command.rs:334",
+          "crates/connect-store/src/messages/journal/command.rs:335"
         ]
       },
       {
@@ -295,25 +295,25 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Prepare correlation and call write with signing enabled."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Prepare signed correlation and bound the first byte of subscription reads by the original deadline."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
@@ -343,22 +343,22 @@
       {
         "layer": "store",
         "fn": "Store::conversation_snapshot_with_peer",
-        "ref": "crates/connect-store/src/events/mod.rs:203",
+        "ref": "crates/connect-store/src/events/mod.rs:214",
         "note": "Run the bounded snapshot attempt."
       },
       {
         "layer": "store",
         "fn": "Store::snapshot_attempt",
-        "ref": "crates/connect-store/src/events/mod.rs:310",
+        "ref": "crates/connect-store/src/events/mod.rs:321",
         "note": "Capture a fresh authorized view or recheck the retained page under the current membership epoch.",
         "branch_refs": [
-          "crates/connect-store/src/events/snapshots.rs:175"
+          "crates/connect-store/src/events/snapshots.rs:176"
         ]
       },
       {
         "layer": "store",
         "fn": "snapshots::read_sources",
-        "ref": "crates/connect-store/src/events/snapshots.rs:470",
+        "ref": "crates/connect-store/src/events/snapshots.rs:471",
         "note": "Bind the read window and journal high watermarks. The installed view still uses SQL for cursor and retention boundaries.",
         "branch_refs": [
           "crates/connect-store/src/events/order.rs:110",
@@ -374,19 +374,40 @@
       {
         "layer": "store",
         "fn": "snapshots::visit_sources",
-        "ref": "crates/connect-store/src/events/snapshots.rs:565",
+        "ref": "crates/connect-store/src/events/snapshots.rs:566",
         "note": "Combine current roster and topology sources. Legacy connection and participant readers apply only to their fallback paths.",
         "branch_refs": [
-          "crates/connect-store/src/events/snapshots.rs:632",
-          "crates/connect-store/src/events/snapshots.rs:699",
+          "crates/connect-store/src/events/snapshots.rs:633",
+          "crates/connect-store/src/events/snapshots.rs:700",
           "crates/connect-store/src/events/snapshots/connections.rs:62"
         ]
       },
       {
         "layer": "runtime",
         "fn": "runtime_membership::Index::snapshot_sessions",
-        "ref": "crates/connect-store/src/runtime_membership/snapshots.rs:132",
+        "ref": "crates/connect-store/src/runtime_membership/snapshots.rs:135",
         "note": "Use the Conversation reverse index and refuse a suspended or stale generation."
+      },
+      {
+        "layer": "store",
+        "fn": "snapshots::publish",
+        "ref": "crates/connect-store/src/events/snapshots.rs:109",
+        "note": "Only a page with a successor needs a slot. Refuse a busy slot immediately after verification and commit."
+      },
+      {
+        "layer": "service",
+        "fn": "ReadWait::again_beside",
+        "ref": "crates/connect-service/src/read_wait.rs:161",
+        "note": "For the exact continuation refusal wait for release within the original budget. Repeat the full checked read only before expiry.",
+        "branch_refs": [
+          "crates/connect-service/src/read_wait.rs:34"
+        ]
+      },
+      {
+        "layer": "store",
+        "fn": "Store::snapshot_slots_available",
+        "ref": "crates/connect-store/src/events/continuation_slots.rs:56",
+        "note": "Listen before probing the in-memory page slots. An unlock grants no authority and reserves no slot."
       }
     ],
     "gap": "Initial capture still joins SQL and Rust data. Continuation pages use a bounded snapshot with renewed authorization.",
@@ -421,25 +442,25 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Prepare correlation and call write with signing enabled."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Prepare signed correlation and bound the first byte of subscription reads by the original deadline."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
@@ -517,7 +538,7 @@
       {
         "layer": "store",
         "fn": "Decision::fact",
-        "ref": "crates/connect-store/src/membership/journal.rs:266",
+        "ref": "crates/connect-store/src/membership/journal.rs:273",
         "note": "Encode the signed request, result, revision and roster delta with each authorized delivery epoch."
       },
       {
@@ -541,7 +562,7 @@
       {
         "layer": "store",
         "fn": "membership::journal::State::install",
-        "ref": "crates/connect-store/src/membership/journal.rs:395",
+        "ref": "crates/connect-store/src/membership/journal.rs:402",
         "note": "Only after commit, install the authorized change and original result in the Rust membership directory."
       },
       {
@@ -583,25 +604,25 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Prepare correlation and call write with signing enabled."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Prepare signed correlation and bound the first byte of subscription reads by the original deadline."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
@@ -679,7 +700,7 @@
       {
         "layer": "store",
         "fn": "Decision::fact",
-        "ref": "crates/connect-store/src/membership/journal.rs:266",
+        "ref": "crates/connect-store/src/membership/journal.rs:273",
         "note": "Encode the signed request, result, revision and roster delta with each authorized delivery epoch."
       },
       {
@@ -703,7 +724,7 @@
       {
         "layer": "store",
         "fn": "membership::journal::State::install",
-        "ref": "crates/connect-store/src/membership/journal.rs:395",
+        "ref": "crates/connect-store/src/membership/journal.rs:402",
         "note": "Only after commit, install the authorized change and original result in the Rust membership directory."
       },
       {
@@ -745,25 +766,25 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Prepare correlation and call write with signing enabled."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Prepare signed correlation and bound the first byte of subscription reads by the original deadline."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
@@ -847,7 +868,7 @@
       {
         "layer": "store",
         "fn": "Decision::fact",
-        "ref": "crates/connect-store/src/membership/journal.rs:266",
+        "ref": "crates/connect-store/src/membership/journal.rs:273",
         "note": "Encode the signed request, result, revision and roster delta with each authorized delivery epoch."
       },
       {
@@ -871,7 +892,7 @@
       {
         "layer": "store",
         "fn": "membership::journal::State::install",
-        "ref": "crates/connect-store/src/membership/journal.rs:395",
+        "ref": "crates/connect-store/src/membership/journal.rs:402",
         "note": "Only after commit, install the authorized change and original result in the Rust membership directory."
       },
       {
@@ -925,37 +946,37 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Use the ordinary command queue."
       },
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:761",
+        "ref": "crates/connect-client/src/sdk/worker.rs:773",
         "note": "Validate the envelope and enqueue the command with its deadline and reply channel."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The running worker starts a correlated exchange for the queued command."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
         "note": "Prepare the attempt and request a signed write."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and serialize the canonical envelope for the transport."
       },
       {
         "layer": "service",
         "fn": "RunningCanonicalServer::start_inner",
-        "ref": "crates/connect-server/src/canonical.rs:526",
+        "ref": "crates/connect-server/src/canonical.rs:529",
         "note": "Server setup binds the verified peer profile and CanonicalHandler. This is the transport boundary."
       },
       {
@@ -1003,7 +1024,7 @@
       {
         "layer": "store",
         "fn": "RuntimeSessionAdmission::bind",
-        "ref": "crates/connect-store/src/session_admission/access.rs:62",
+        "ref": "crates/connect-store/src/session_admission/access.rs:78",
         "note": "Bind participant, minimum expiry and directory to the admitted actor."
       },
       {
@@ -1063,7 +1084,7 @@
       {
         "layer": "store",
         "fn": "Store::admit_runtime_session",
-        "ref": "crates/connect-store/src/session_admission/access.rs:298",
+        "ref": "crates/connect-store/src/session_admission/access.rs:333",
         "note": "Reuse the peer proof. Unsigned HTTP instead calls admit_session_http."
       },
       {
@@ -1075,13 +1096,13 @@
       {
         "layer": "service",
         "fn": "Writer::activate",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:696",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:779",
         "note": "Reuse the current provisioned generation or reconcile the directory."
       },
       {
         "layer": "service",
         "fn": "Writer::admission",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:784",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:867",
         "note": "Resolve the actor, original session key and deadline bounded by credential expiry."
       },
       {
@@ -1099,19 +1120,19 @@
       {
         "layer": "service",
         "fn": "Writer::execute_with_task",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:537",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:540",
         "note": "Runtime::run_admitted_member_command submits the admitted SDK request without a Task effect. Check live membership, activate a cold slot if needed and retain the receipt permit."
       },
       {
         "layer": "service",
         "fn": "Turn::stage_bound",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:955",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:960",
         "note": "Bind issuer, scope and stable operation digest. A recognized replay bypasses the append."
       },
       {
         "layer": "service",
         "fn": "Admission::prepare",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:390",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:393",
         "note": "Open a new session or invite participants at the current topology revision."
       },
       {
@@ -1123,7 +1144,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::stage",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:251",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:260",
         "note": "Decide against a private preview and retain an exact proposal stamp for a new mutation.",
         "branch_refs": [
           "crates/connect-session-runtime/src/membership/lifecycle/staging/proposal.rs:42"
@@ -1171,7 +1192,7 @@
       {
         "layer": "service",
         "fn": "Turn::stage_after",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:1105",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:1110",
         "note": "Encode one immediate fact with the original digest and addressed delivery epochs, including authorized history readers."
       },
       {
@@ -1259,7 +1280,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::reserve_commit",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:452",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:486",
         "note": "Verify proposal, suspension, deadline and base. Publication still requires the final guard and COMMIT."
       },
       {
@@ -1295,7 +1316,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::finish",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:483",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:517",
         "note": "Only a confirmed commit publishes the staged membership."
       },
       {
@@ -1310,13 +1331,13 @@
       {
         "layer": "service",
         "fn": "Writer::execute_with_task",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:878",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:883",
         "note": "The successful callback settles grants and installs the committed views."
       },
       {
         "layer": "service",
         "fn": "Views::commit_live",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection.rs:373",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection.rs:394",
         "note": "Publish the committed membership and receipt together. Keep the exact local opening slot for the first signed snapshot."
       },
       {
@@ -1328,7 +1349,7 @@
       {
         "layer": "service",
         "fn": "Host::publish",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:498",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:578",
         "note": "Project the current roster for Store consumers."
       },
       {
@@ -1346,7 +1367,7 @@
       {
         "layer": "service",
         "fn": "Host::dispatch",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:540",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:623",
         "note": "Dispatch the committed decision’s effects and wake the owning deadline shard."
       },
       {
@@ -1364,7 +1385,7 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:1003",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:1026",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
@@ -1394,7 +1415,7 @@
       {
         "layer": "client",
         "fn": "CanonicalClient::accept_exchange_frame_at",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:141",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:172",
         "note": "Check reply scope, deadline and batch bounds."
       },
       {
@@ -1505,37 +1526,37 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Use the ordinary command queue."
       },
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:761",
+        "ref": "crates/connect-client/src/sdk/worker.rs:773",
         "note": "Validate the envelope and enqueue the command with its deadline and reply channel."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The running worker starts a correlated exchange for the queued command."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
         "note": "Prepare the attempt and request a signed write."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and serialize the canonical envelope for the transport."
       },
       {
         "layer": "service",
         "fn": "RunningCanonicalServer::start_inner",
-        "ref": "crates/connect-server/src/canonical.rs:526",
+        "ref": "crates/connect-server/src/canonical.rs:529",
         "note": "Server setup binds the verified peer profile and CanonicalHandler. This is the transport boundary."
       },
       {
@@ -1583,7 +1604,7 @@
       {
         "layer": "store",
         "fn": "RuntimeSessionAdmission::bind",
-        "ref": "crates/connect-store/src/session_admission/access.rs:62",
+        "ref": "crates/connect-store/src/session_admission/access.rs:78",
         "note": "Bind participant, minimum expiry and directory to the admitted actor."
       },
       {
@@ -1643,7 +1664,7 @@
       {
         "layer": "store",
         "fn": "Store::admit_runtime_session",
-        "ref": "crates/connect-store/src/session_admission/access.rs:298",
+        "ref": "crates/connect-store/src/session_admission/access.rs:333",
         "note": "Reuse the peer proof. Unsigned HTTP instead calls admit_session_http."
       },
       {
@@ -1655,7 +1676,7 @@
       {
         "layer": "service",
         "fn": "Writer::activate",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:696",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:779",
         "note": "Reuse the current provisioned generation or reconcile the directory."
       },
       {
@@ -1667,7 +1688,7 @@
       {
         "layer": "service",
         "fn": "Writer::admission",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:784",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:867",
         "note": "Resolve the actor, original session key and deadline bounded by credential expiry."
       },
       {
@@ -1685,19 +1706,19 @@
       {
         "layer": "service",
         "fn": "Writer::execute_with_task",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:537",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:540",
         "note": "Runtime::run_admitted_member_command submits the admitted SDK request without a Task effect. Check live membership, activate a cold slot if needed and retain the receipt permit."
       },
       {
         "layer": "service",
         "fn": "Turn::stage_bound",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:955",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:960",
         "note": "Bind issuer, scope and stable operation digest. A recognized replay bypasses the append."
       },
       {
         "layer": "service",
         "fn": "Admission::prepare",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:390",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:393",
         "note": "Accept the current issue for this participant."
       },
       {
@@ -1709,7 +1730,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::stage",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:251",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:260",
         "note": "Decide against a private preview and retain an exact proposal stamp for a new mutation.",
         "branch_refs": [
           "crates/connect-session-runtime/src/membership/lifecycle/staging/proposal.rs:42"
@@ -1754,7 +1775,7 @@
       {
         "layer": "service",
         "fn": "Turn::stage_after",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:1105",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:1110",
         "note": "Encode one immediate fact with the original digest and addressed delivery epochs, including authorized history readers."
       },
       {
@@ -1842,7 +1863,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::reserve_commit",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:452",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:486",
         "note": "Verify proposal, suspension, deadline and base. Publication still requires the final guard and COMMIT."
       },
       {
@@ -1878,7 +1899,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::finish",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:483",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:517",
         "note": "Only a confirmed commit publishes the staged membership."
       },
       {
@@ -1893,13 +1914,13 @@
       {
         "layer": "service",
         "fn": "Writer::execute_with_task",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:878",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:883",
         "note": "The successful callback settles grants and installs the committed views."
       },
       {
         "layer": "service",
         "fn": "Views::commit_live",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection.rs:373",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection.rs:394",
         "note": "Publish the committed membership and receipt together. Keep the exact local opening slot for the first signed snapshot."
       },
       {
@@ -1911,7 +1932,7 @@
       {
         "layer": "service",
         "fn": "Host::publish",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:498",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:578",
         "note": "Project the current roster for Store consumers."
       },
       {
@@ -1929,7 +1950,7 @@
       {
         "layer": "service",
         "fn": "Host::dispatch",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:540",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:623",
         "note": "Dispatch the committed decision’s effects and wake the owning deadline shard."
       },
       {
@@ -1947,7 +1968,7 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:1003",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:1026",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
@@ -1971,7 +1992,7 @@
       {
         "layer": "client",
         "fn": "CanonicalClient::accept_exchange_frame_at",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:141",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:172",
         "note": "Check reply scope, deadline and batch bounds."
       },
       {
@@ -2031,37 +2052,37 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Use the ordinary command queue."
       },
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:761",
+        "ref": "crates/connect-client/src/sdk/worker.rs:773",
         "note": "Validate the envelope and enqueue the command with its deadline and reply channel."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The running worker starts a correlated exchange for the queued command."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
         "note": "Prepare the attempt and request a signed write."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and serialize the canonical envelope for the transport."
       },
       {
         "layer": "service",
         "fn": "RunningCanonicalServer::start_inner",
-        "ref": "crates/connect-server/src/canonical.rs:526",
+        "ref": "crates/connect-server/src/canonical.rs:529",
         "note": "Server setup binds the verified peer profile and CanonicalHandler. This is the transport boundary."
       },
       {
@@ -2109,7 +2130,7 @@
       {
         "layer": "store",
         "fn": "RuntimeSessionAdmission::bind",
-        "ref": "crates/connect-store/src/session_admission/access.rs:62",
+        "ref": "crates/connect-store/src/session_admission/access.rs:78",
         "note": "Bind participant, minimum expiry and directory to the admitted actor."
       },
       {
@@ -2169,7 +2190,7 @@
       {
         "layer": "store",
         "fn": "Store::admit_runtime_session",
-        "ref": "crates/connect-store/src/session_admission/access.rs:298",
+        "ref": "crates/connect-store/src/session_admission/access.rs:333",
         "note": "Reuse the peer proof. Unsigned HTTP instead calls admit_session_http."
       },
       {
@@ -2181,7 +2202,7 @@
       {
         "layer": "service",
         "fn": "Writer::activate",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:696",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:779",
         "note": "Reuse the current provisioned generation or reconcile the directory."
       },
       {
@@ -2193,7 +2214,7 @@
       {
         "layer": "service",
         "fn": "Writer::admission",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:784",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:867",
         "note": "Resolve the actor, original session key and deadline bounded by credential expiry."
       },
       {
@@ -2211,19 +2232,19 @@
       {
         "layer": "service",
         "fn": "Writer::execute_with_task",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:537",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:540",
         "note": "Runtime::run_admitted_member_command submits the admitted SDK request without a Task effect. Check live membership, activate a cold slot if needed and retain the receipt permit."
       },
       {
         "layer": "service",
         "fn": "Turn::stage_bound",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:955",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:960",
         "note": "Bind issuer, scope and stable operation digest. A recognized replay bypasses the append."
       },
       {
         "layer": "service",
         "fn": "Admission::prepare",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:390",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:393",
         "note": "Reject one pending appearance and preserve other participants."
       },
       {
@@ -2235,7 +2256,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::stage",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:251",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:260",
         "note": "Decide against a private preview and retain an exact proposal stamp for a new mutation.",
         "branch_refs": [
           "crates/connect-session-runtime/src/membership/lifecycle/staging/proposal.rs:42"
@@ -2280,7 +2301,7 @@
       {
         "layer": "service",
         "fn": "Turn::stage_after",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:1105",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:1110",
         "note": "Encode one immediate fact with the original digest and addressed delivery epochs, including authorized history readers."
       },
       {
@@ -2368,7 +2389,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::reserve_commit",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:452",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:486",
         "note": "Verify proposal, suspension, deadline and base. Publication still requires the final guard and COMMIT."
       },
       {
@@ -2404,7 +2425,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::finish",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:483",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:517",
         "note": "Only a confirmed commit publishes the staged membership."
       },
       {
@@ -2419,13 +2440,13 @@
       {
         "layer": "service",
         "fn": "Writer::execute_with_task",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:878",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:883",
         "note": "The successful callback settles grants and installs the committed views."
       },
       {
         "layer": "service",
         "fn": "Views::commit_live",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection.rs:373",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection.rs:394",
         "note": "Publish the committed membership and receipt together. Keep the exact local opening slot for the first signed snapshot."
       },
       {
@@ -2437,7 +2458,7 @@
       {
         "layer": "service",
         "fn": "Host::publish",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:498",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:578",
         "note": "Project the current roster for Store consumers."
       },
       {
@@ -2455,7 +2476,7 @@
       {
         "layer": "service",
         "fn": "Host::dispatch",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:540",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:623",
         "note": "Dispatch the committed decision’s effects and wake the owning deadline shard."
       },
       {
@@ -2473,7 +2494,7 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:1003",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:1026",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
@@ -2497,7 +2518,7 @@
       {
         "layer": "client",
         "fn": "CanonicalClient::accept_exchange_frame_at",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:141",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:172",
         "note": "Check reply scope, deadline and batch bounds."
       },
       {
@@ -2557,37 +2578,37 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Use the ordinary command queue."
       },
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:761",
+        "ref": "crates/connect-client/src/sdk/worker.rs:773",
         "note": "Validate the envelope and enqueue the command with its deadline and reply channel."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The running worker starts a correlated exchange for the queued command."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
         "note": "Prepare the attempt and request a signed write."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and serialize the canonical envelope for the transport."
       },
       {
         "layer": "service",
         "fn": "RunningCanonicalServer::start_inner",
-        "ref": "crates/connect-server/src/canonical.rs:526",
+        "ref": "crates/connect-server/src/canonical.rs:529",
         "note": "Server setup binds the verified peer profile and CanonicalHandler. This is the transport boundary."
       },
       {
@@ -2635,7 +2656,7 @@
       {
         "layer": "store",
         "fn": "RuntimeSessionAdmission::bind",
-        "ref": "crates/connect-store/src/session_admission/access.rs:62",
+        "ref": "crates/connect-store/src/session_admission/access.rs:78",
         "note": "Bind participant, minimum expiry and directory to the admitted actor."
       },
       {
@@ -2695,7 +2716,7 @@
       {
         "layer": "store",
         "fn": "Store::admit_runtime_session",
-        "ref": "crates/connect-store/src/session_admission/access.rs:298",
+        "ref": "crates/connect-store/src/session_admission/access.rs:333",
         "note": "Reuse the peer proof. Unsigned HTTP instead calls admit_session_http."
       },
       {
@@ -2707,13 +2728,13 @@
       {
         "layer": "service",
         "fn": "Writer::activate",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:696",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:779",
         "note": "Reuse the current provisioned generation or reconcile the directory."
       },
       {
         "layer": "service",
         "fn": "Writer::admission",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:784",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:867",
         "note": "Resolve the actor, original session key and deadline bounded by credential expiry."
       },
       {
@@ -2731,19 +2752,19 @@
       {
         "layer": "service",
         "fn": "Writer::execute_with_task",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:537",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:540",
         "note": "Runtime::run_admitted_member_command submits the admitted SDK request without a Task effect. Check live membership, activate a cold slot if needed and retain the receipt permit."
       },
       {
         "layer": "service",
         "fn": "Turn::stage_bound",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:955",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:960",
         "note": "Bind issuer, scope and stable operation digest. A recognized replay bypasses the append."
       },
       {
         "layer": "service",
         "fn": "Admission::prepare",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:390",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:393",
         "note": "Cancel a pending session before the first invitee accepts."
       },
       {
@@ -2755,7 +2776,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::stage",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:251",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:260",
         "note": "Decide against a private preview and retain an exact proposal stamp for a new mutation.",
         "branch_refs": [
           "crates/connect-session-runtime/src/membership/lifecycle/staging/proposal.rs:42"
@@ -2782,7 +2803,7 @@
       {
         "layer": "service",
         "fn": "Turn::stage_after",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:1105",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:1110",
         "note": "Encode one immediate fact with the original digest and addressed delivery epochs, including authorized history readers."
       },
       {
@@ -2870,7 +2891,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::reserve_commit",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:452",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:486",
         "note": "Verify proposal, suspension, deadline and base. Publication still requires the final guard and COMMIT."
       },
       {
@@ -2906,7 +2927,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::finish",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:483",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:517",
         "note": "Only a confirmed commit publishes the staged membership."
       },
       {
@@ -2921,13 +2942,13 @@
       {
         "layer": "service",
         "fn": "Writer::execute_with_task",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:878",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:883",
         "note": "The successful callback settles grants and installs the committed views."
       },
       {
         "layer": "service",
         "fn": "Views::commit_live",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection.rs:373",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection.rs:394",
         "note": "Publish the committed membership and receipt together. Keep the exact local opening slot for the first signed snapshot."
       },
       {
@@ -2939,7 +2960,7 @@
       {
         "layer": "service",
         "fn": "Host::publish",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:498",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:578",
         "note": "Project the current roster for Store consumers."
       },
       {
@@ -2957,7 +2978,7 @@
       {
         "layer": "service",
         "fn": "Host::dispatch",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:540",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:623",
         "note": "Dispatch the committed decision’s effects and wake the owning deadline shard."
       },
       {
@@ -2975,7 +2996,7 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:1003",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:1026",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
@@ -2999,7 +3020,7 @@
       {
         "layer": "client",
         "fn": "CanonicalClient::accept_exchange_frame_at",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:141",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:172",
         "note": "Check reply scope, deadline and batch bounds."
       },
       {
@@ -3047,20 +3068,24 @@
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:815",
+        "ref": "crates/connect-client/src/sdk/worker.rs:827",
         "note": "Enqueue one command with the logical operation key."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The owned peer dequeues and starts the correlated exchange."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Write a signed UCTP request with a fresh transport ID."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Sign and submit this correlated request through write_observed. A submitted frame stays owned until its response or transport deadline.",
+        "branch_refs": [
+          "crates/connect-client/src/canonical/exchange.rs:156",
+          "crates/connect-client/src/canonical.rs:418"
+        ]
       },
       {
         "layer": "service",
@@ -3089,19 +3114,19 @@
       {
         "layer": "store",
         "fn": "Store::admit_transition_inner",
-        "ref": "crates/connect-store/src/transitions/mod.rs:509",
+        "ref": "crates/connect-store/src/transitions/mod.rs:520",
         "note": "Claim the original under its issuer and freeze sources, resources and expiry. A matching retry shares that admission."
       },
       {
         "layer": "service",
         "fn": "Runtime::queue_consultation",
-        "ref": "crates/connect-service/src/canonical_consultation.rs:147",
+        "ref": "crates/connect-service/src/canonical_consultation.rs:182",
         "note": "Queue eligible work on the original record. Acceptance precedes the physical switch."
       },
       {
         "layer": "service",
         "fn": "Runtime::apply_consultation",
-        "ref": "crates/connect-service/src/canonical_consultation.rs:333",
+        "ref": "crates/connect-service/src/canonical_consultation.rs:368",
         "note": "Plan the private audience. If a configured assistant must join, admit its invitation and acceptance separately, bind both to the private parent, and commit all three facts in one optional append. Only then expose the joined leg. Recovery rejects a missing or unrelated child.",
         "branch_refs": [
           "crates/connect-store/src/transitions/consultation_source/join.rs:362",
@@ -3110,38 +3135,38 @@
           "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:214",
           "crates/connect-durable/src/session_journal/consultation.rs:138",
           "crates/connect-store/src/transitions/private_execution/links/replay.rs:90",
-          "crates/connect-service/src/session_runtime/membership_journal.rs:1091",
+          "crates/connect-service/src/session_runtime/membership_journal.rs:1096",
           "crates/connect-session-runtime/src/directory/membership.rs:208"
         ]
       },
       {
         "layer": "store",
         "fn": "Store::prepare_native_consultation",
-        "ref": "crates/connect-store/src/transitions/native_consultations.rs:732",
+        "ref": "crates/connect-store/src/transitions/native_consultations.rs:754",
         "note": "Reserve lease, effect and native consultation attempt."
       },
       {
         "layer": "store",
         "fn": "Store::begin_native_consultation",
-        "ref": "crates/connect-store/src/transitions/native_consultations.rs:892",
+        "ref": "crates/connect-store/src/transitions/native_consultations.rs:914",
         "note": "Begin the reserved attempt under the current scene read."
       },
       {
         "layer": "service",
         "fn": "Runtime::apply_consultation",
-        "ref": "crates/connect-service/src/canonical_consultation.rs:552",
+        "ref": "crates/connect-service/src/canonical_consultation.rs:601",
         "note": "Call Core start_private_consultation_with_held and capture the applied audience."
       },
       {
         "layer": "service",
         "fn": "Runtime::settle_consultation",
-        "ref": "crates/connect-service/src/canonical_consultation.rs:659",
+        "ref": "crates/connect-service/src/canonical_consultation.rs:741",
         "note": "Record the applied receipt and decoded evidence before completing the private lifetime."
       },
       {
         "layer": "store",
         "fn": "Store::complete_native_consultation",
-        "ref": "crates/connect-store/src/transitions/native_consultations.rs:482",
+        "ref": "crates/connect-store/src/transitions/native_consultations.rs:504",
         "note": "Stage the confirmed change in the same Store transaction as the operation result."
       },
       {
@@ -3156,7 +3181,7 @@
       {
         "layer": "service",
         "fn": "membership_journal::Writer::movement",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/topology.rs:225",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/topology.rs:223",
         "note": "Resolve the roster, check the base revision and stage the observed movement."
       },
       {
@@ -3184,7 +3209,7 @@
       {
         "layer": "durable",
         "fn": "Durable::append_confirmed_movement_group",
-        "ref": "crates/connect-durable/src/movement.rs:324",
+        "ref": "crates/connect-durable/src/movement.rs:342",
         "note": "Append the complete confirmed group in the active Store transaction.",
         "branch_refs": [
           "crates/connect-store/src/runtime_membership/topology.rs:526",
@@ -3224,7 +3249,7 @@
       {
         "layer": "store",
         "fn": "Store::complete_native_consultation",
-        "ref": "crates/connect-store/src/transitions/native_consultations.rs:495",
+        "ref": "crates/connect-store/src/transitions/native_consultations.rs:517",
         "note": "Return the correlated result after the pending movement commits. The commit callback resolves the Session stamp."
       },
       {
@@ -3260,20 +3285,24 @@
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:815",
+        "ref": "crates/connect-client/src/sdk/worker.rs:827",
         "note": "Enqueue one command with the logical operation key."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The owned peer dequeues and starts the correlated exchange."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Write a signed UCTP request with a fresh transport ID."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Sign and submit this correlated request through write_observed. A submitted frame stays owned until its response or transport deadline.",
+        "branch_refs": [
+          "crates/connect-client/src/canonical/exchange.rs:156",
+          "crates/connect-client/src/canonical.rs:418"
+        ]
       },
       {
         "layer": "service",
@@ -3302,19 +3331,19 @@
       {
         "layer": "store",
         "fn": "Store::admit_transition_inner",
-        "ref": "crates/connect-store/src/transitions/mod.rs:509",
+        "ref": "crates/connect-store/src/transitions/mod.rs:520",
         "note": "Claim the original under its issuer and freeze sources, resources and expiry. A matching retry shares that admission."
       },
       {
         "layer": "service",
         "fn": "Runtime::queue_consultation_return",
-        "ref": "crates/connect-service/src/canonical_consultation_return.rs:46",
+        "ref": "crates/connect-service/src/canonical_consultation_return.rs:47",
         "note": "Queue restoration for the admitted return record."
       },
       {
         "layer": "service",
         "fn": "Runtime::apply_consultation_return",
-        "ref": "crates/connect-service/src/canonical_consultation_return.rs:158",
+        "ref": "crates/connect-service/src/canonical_consultation_return.rs:159",
         "note": "Resolve the original retained engagement and plan restoration."
       },
       {
@@ -3326,7 +3355,7 @@
       {
         "layer": "service",
         "fn": "Runtime::begin_original_return",
-        "ref": "crates/connect-service/src/canonical_consultation_return.rs:69",
+        "ref": "crates/connect-service/src/canonical_consultation_return.rs:70",
         "note": "Begin the exact reservation using the remaining deadline."
       },
       {
@@ -3338,13 +3367,13 @@
       {
         "layer": "service",
         "fn": "Runtime::apply_consultation_return",
-        "ref": "crates/connect-service/src/canonical_consultation_return.rs:444",
+        "ref": "crates/connect-service/src/canonical_consultation_return.rs:448",
         "note": "Call Core change_staged_audio_audience_with_held. An ambiguous result enters reconciliation."
       },
       {
         "layer": "service",
         "fn": "Runtime::settle_consultation_return",
-        "ref": "crates/connect-service/src/canonical_consultation_return.rs:519",
+        "ref": "crates/connect-service/src/canonical_consultation_return.rs:559",
         "note": "Record the applied witness, then request completion."
       },
       {
@@ -3365,7 +3394,7 @@
       {
         "layer": "service",
         "fn": "membership_journal::Writer::movement",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/topology.rs:225",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/topology.rs:223",
         "note": "Resolve the roster, check the base revision and stage the observed movement."
       },
       {
@@ -3393,7 +3422,7 @@
       {
         "layer": "durable",
         "fn": "Durable::append_confirmed_movement_group",
-        "ref": "crates/connect-durable/src/movement.rs:324",
+        "ref": "crates/connect-durable/src/movement.rs:342",
         "note": "Append the complete confirmed group in the active Store transaction.",
         "branch_refs": [
           "crates/connect-store/src/runtime_membership/topology.rs:526",
@@ -3469,20 +3498,24 @@
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:815",
+        "ref": "crates/connect-client/src/sdk/worker.rs:827",
         "note": "Enqueue one command with the logical operation key."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The owned peer dequeues and starts the correlated exchange."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Write a signed UCTP request with a fresh transport ID."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Sign and submit this correlated request through write_observed. A submitted frame stays owned until its response or transport deadline.",
+        "branch_refs": [
+          "crates/connect-client/src/canonical/exchange.rs:156",
+          "crates/connect-client/src/canonical.rs:418"
+        ]
       },
       {
         "layer": "service",
@@ -3511,20 +3544,33 @@
       {
         "layer": "store",
         "fn": "Store::admit_transition_inner",
-        "ref": "crates/connect-store/src/transitions/mod.rs:509",
+        "ref": "crates/connect-store/src/transitions/mod.rs:520",
         "note": "Claim the original under its issuer and freeze sources, resources and expiry. A matching retry shares that admission."
       },
       {
         "layer": "service",
         "fn": "Runtime::queue_handoff",
-        "ref": "crates/connect-service/src/canonical_handoff.rs:320",
+        "ref": "crates/connect-service/src/canonical_handoff.rs:336",
         "note": "Schedule the compatible original under its existing record ID."
       },
       {
         "layer": "service",
         "fn": "Runtime::apply_handoff",
-        "ref": "crates/connect-service/src/canonical_handoff.rs:622",
-        "note": "Plan the takeover. A Session owner selects the owned reservation path."
+        "ref": "crates/connect-service/src/canonical_handoff.rs:638",
+        "note": "Plan the takeover. A Session owner selects the owned reservation path. If the sole unlinked worker returns before Begin, verify the exact unsent reservation before recording failure. A possible dispatch keeps its original custody. Before dispatch, a busy BEGIN that overlaps a Session journal turn waits for that turn to end. The next attempt checks the same lease and authority again.",
+        "branch_refs": [
+          "crates/connect-store/src/transitions/native_handoffs.rs:799",
+          "crates/connect-service/src/canonical_handoff.rs:209",
+          "crates/connect-store/src/transitions/native_handoffs/unstarted.rs:9",
+          "crates/connect-store/src/connection_control/tests/handoff_lifetimes.rs:495",
+          "crates/connect-store/src/connection_control/tests/handoff_custody/unstarted.rs:39",
+          "crates/connect-store/src/transitions/native_handoffs.rs:1187",
+          "crates/connect-store/src/installation_ownership/native_work.rs:421",
+          "crates/connect-store/src/release_wait.rs:340",
+          "crates/connect-store/src/release_wait.rs:352",
+          "crates/connect-durable/src/worker.rs:945",
+          "crates/connect-store/src/installation_ownership/native_work.rs:806"
+        ]
       },
       {
         "layer": "store",
@@ -3547,13 +3593,13 @@
       {
         "layer": "service",
         "fn": "Runtime::settle_original_handoff",
-        "ref": "crates/connect-service/src/canonical_handoff.rs:1163",
+        "ref": "crates/connect-service/src/canonical_handoff.rs:1249",
         "note": "Record the applied attempt and request the final operation result."
       },
       {
         "layer": "store",
         "fn": "Store::complete_native_handoff",
-        "ref": "crates/connect-store/src/transitions/native_handoffs.rs:671",
+        "ref": "crates/connect-store/src/transitions/native_handoffs.rs:672",
         "note": "Stage the confirmed change in the same Store transaction as the operation result."
       },
       {
@@ -3568,7 +3614,7 @@
       {
         "layer": "service",
         "fn": "membership_journal::Writer::movement",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/topology.rs:225",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/topology.rs:223",
         "note": "Resolve the roster, check the base revision and stage the observed movement."
       },
       {
@@ -3596,7 +3642,7 @@
       {
         "layer": "durable",
         "fn": "Durable::append_confirmed_movement_group",
-        "ref": "crates/connect-durable/src/movement.rs:324",
+        "ref": "crates/connect-durable/src/movement.rs:342",
         "note": "Append the complete confirmed group in the active Store transaction.",
         "branch_refs": [
           "crates/connect-store/src/runtime_membership/topology.rs:526",
@@ -3636,7 +3682,7 @@
       {
         "layer": "store",
         "fn": "Store::complete_native_handoff",
-        "ref": "crates/connect-store/src/transitions/native_handoffs.rs:680",
+        "ref": "crates/connect-store/src/transitions/native_handoffs.rs:681",
         "note": "Return the correlated result after the pending movement commits. The commit callback resolves the Session stamp."
       },
       {
@@ -3684,37 +3730,37 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Use the ordinary command queue."
       },
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:761",
+        "ref": "crates/connect-client/src/sdk/worker.rs:773",
         "note": "Validate the envelope and enqueue the command with its deadline and reply channel."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The running worker starts a correlated exchange for the queued command."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
         "note": "Prepare the attempt and request a signed write."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and serialize the canonical envelope for the transport."
       },
       {
         "layer": "service",
         "fn": "RunningCanonicalServer::start_inner",
-        "ref": "crates/connect-server/src/canonical.rs:526",
+        "ref": "crates/connect-server/src/canonical.rs:529",
         "note": "Server setup binds the verified peer profile and CanonicalHandler. This is the transport boundary."
       },
       {
@@ -3762,7 +3808,7 @@
       {
         "layer": "store",
         "fn": "RuntimeSessionAdmission::bind",
-        "ref": "crates/connect-store/src/session_admission/access.rs:62",
+        "ref": "crates/connect-store/src/session_admission/access.rs:78",
         "note": "Bind participant, minimum expiry and directory to the admitted actor."
       },
       {
@@ -3822,7 +3868,7 @@
       {
         "layer": "store",
         "fn": "Store::admit_runtime_session",
-        "ref": "crates/connect-store/src/session_admission/access.rs:298",
+        "ref": "crates/connect-store/src/session_admission/access.rs:333",
         "note": "Reuse the peer proof. Unsigned HTTP instead calls admit_session_http."
       },
       {
@@ -3834,13 +3880,13 @@
       {
         "layer": "service",
         "fn": "Writer::activate",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:696",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:779",
         "note": "Reuse the current provisioned generation or reconcile the directory."
       },
       {
         "layer": "service",
         "fn": "Writer::admission",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:784",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:867",
         "note": "Resolve the actor, original session key and deadline bounded by credential expiry."
       },
       {
@@ -3858,19 +3904,19 @@
       {
         "layer": "service",
         "fn": "Writer::execute_with_task",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:537",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:540",
         "note": "Runtime::run_admitted_member_command submits the admitted SDK request without a Task effect. Check live membership, activate a cold slot if needed and retain the receipt permit."
       },
       {
         "layer": "service",
         "fn": "Turn::stage_bound",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:955",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:960",
         "note": "Bind issuer, scope and stable operation digest. A recognized replay bypasses the append."
       },
       {
         "layer": "service",
         "fn": "Admission::prepare",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:390",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:393",
         "note": "Map leave and role to member changes, upgrade and codec to Parameters with a codec flag."
       },
       {
@@ -3882,7 +3928,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::stage",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:251",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:260",
         "note": "Decide against a private preview and retain an exact proposal stamp for a new mutation.",
         "branch_refs": [
           "crates/connect-session-runtime/src/membership/lifecycle/staging/proposal.rs:42"
@@ -3897,21 +3943,21 @@
       {
         "layer": "runtime",
         "fn": "SessionMembership::leave",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/changes.rs:177",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/changes.rs:230",
         "note": "Select the leave rule for the current engagement and apply the exact epoch withdrawal.",
         "branch_refs": [
-          "crates/connect-session-runtime/src/membership/lifecycle/changes.rs:111",
-          "crates/connect-session-runtime/src/membership/lifecycle/changes.rs:26"
+          "crates/connect-session-runtime/src/membership/lifecycle/changes.rs:150",
+          "crates/connect-session-runtime/src/membership/lifecycle/changes.rs:65"
         ]
       },
       {
         "layer": "runtime",
         "fn": "SessionMembership::set_role",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/changes.rs:216",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/changes.rs:269",
         "note": "Select the role rule for the current engagement and apply the authorized delta to the exact target.",
         "branch_refs": [
-          "crates/connect-session-runtime/src/membership/lifecycle/changes.rs:111",
-          "crates/connect-session-runtime/src/membership/lifecycle/changes.rs:26"
+          "crates/connect-session-runtime/src/membership/lifecycle/changes.rs:150",
+          "crates/connect-session-runtime/src/membership/lifecycle/changes.rs:65"
         ]
       },
       {
@@ -3929,13 +3975,13 @@
         "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging/proposal.rs:171",
         "note": "Use the actual roster engagement for upgrade and codec selection. Negotiation admits policy preparation only. Grace cannot reserve a change.",
         "branch_refs": [
-          "crates/connect-session-runtime/src/membership/lifecycle/changes.rs:97"
+          "crates/connect-session-runtime/src/membership/lifecycle/changes.rs:136"
         ]
       },
       {
         "layer": "service",
         "fn": "Turn::stage_after",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:1105",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:1110",
         "note": "Encode one immediate fact with the original digest and addressed delivery epochs, including authorized history readers."
       },
       {
@@ -3947,7 +3993,7 @@
       {
         "layer": "service",
         "fn": "membership_journal::check_policy",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:349",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:352",
         "note": "For medium and codec changes, check the prepared proposal and SessionUpdateApplied effect. Physical adapter confirmation is separate."
       },
       {
@@ -4029,7 +4075,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::reserve_commit",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:452",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:486",
         "note": "Verify proposal, suspension, deadline and base. Publication still requires the final guard and COMMIT."
       },
       {
@@ -4065,7 +4111,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::finish",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:483",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:517",
         "note": "Only a confirmed commit publishes the staged membership."
       },
       {
@@ -4080,13 +4126,13 @@
       {
         "layer": "service",
         "fn": "Writer::execute_with_task",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:878",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:883",
         "note": "The successful callback settles grants and installs the committed views."
       },
       {
         "layer": "service",
         "fn": "Views::commit_live",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection.rs:373",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection.rs:394",
         "note": "Publish the committed membership and receipt together. Keep the exact local opening slot for the first signed snapshot."
       },
       {
@@ -4098,7 +4144,7 @@
       {
         "layer": "service",
         "fn": "Host::publish",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:498",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:578",
         "note": "Project the current roster for Store consumers."
       },
       {
@@ -4116,7 +4162,7 @@
       {
         "layer": "service",
         "fn": "Host::dispatch",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:540",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:623",
         "note": "Dispatch the committed decision’s effects and wake the owning deadline shard."
       },
       {
@@ -4134,13 +4180,13 @@
       {
         "layer": "service",
         "fn": "Runtime::start_codec_control",
-        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:354",
+        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:383",
         "note": "Asynchronous codec child only. Verify the actual prepared control and use the codec initiator."
       },
       {
         "layer": "service",
         "fn": "Runtime::start_prepared",
-        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:392",
+        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:435",
         "note": "For a changed target follow the connection.update control path in TX-006. Its durable admission, physical attempt and terminal outcome are separate from the policy append."
       },
       {
@@ -4158,7 +4204,7 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:1003",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:1026",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
@@ -4182,7 +4228,7 @@
       {
         "layer": "client",
         "fn": "CanonicalClient::accept_exchange_frame_at",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:141",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:172",
         "note": "Check reply scope, deadline and batch bounds."
       },
       {
@@ -4242,37 +4288,37 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Use the ordinary command queue."
       },
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:761",
+        "ref": "crates/connect-client/src/sdk/worker.rs:773",
         "note": "Validate the envelope and enqueue the command with its deadline and reply channel."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The running worker starts a correlated exchange for the queued command."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
         "note": "Prepare the attempt and request a signed write."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and serialize the canonical envelope for the transport."
       },
       {
         "layer": "service",
         "fn": "RunningCanonicalServer::start_inner",
-        "ref": "crates/connect-server/src/canonical.rs:526",
+        "ref": "crates/connect-server/src/canonical.rs:529",
         "note": "Server setup binds the verified peer profile and CanonicalHandler. This is the transport boundary."
       },
       {
@@ -4320,7 +4366,7 @@
       {
         "layer": "store",
         "fn": "RuntimeSessionAdmission::bind",
-        "ref": "crates/connect-store/src/session_admission/access.rs:62",
+        "ref": "crates/connect-store/src/session_admission/access.rs:78",
         "note": "Bind participant, minimum expiry and directory to the admitted actor."
       },
       {
@@ -4380,7 +4426,7 @@
       {
         "layer": "store",
         "fn": "Store::admit_runtime_session",
-        "ref": "crates/connect-store/src/session_admission/access.rs:298",
+        "ref": "crates/connect-store/src/session_admission/access.rs:333",
         "note": "Reuse the peer proof. Unsigned HTTP instead calls admit_session_http."
       },
       {
@@ -4392,13 +4438,13 @@
       {
         "layer": "service",
         "fn": "Writer::activate",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:696",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:779",
         "note": "Reuse the current provisioned generation or reconcile the directory."
       },
       {
         "layer": "service",
         "fn": "Writer::admission",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:784",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:867",
         "note": "Resolve the actor, original session key and deadline bounded by credential expiry."
       },
       {
@@ -4416,25 +4462,25 @@
       {
         "layer": "service",
         "fn": "Runtime::run_admitted_member_command",
-        "ref": "crates/connect-service/src/canonical_sessions.rs:998",
+        "ref": "crates/connect-service/src/canonical_sessions.rs:1008",
         "note": "Detach the end command so caller cancellation does not abandon a fenced slot."
       },
       {
         "layer": "service",
         "fn": "Writer::execute_with_task",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:537",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:540",
         "note": "Runtime::run_admitted_member_command submits the admitted SDK request without a Task effect. Check live membership, activate a cold slot if needed and retain the receipt permit."
       },
       {
         "layer": "service",
         "fn": "Turn::stage_bound",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:955",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:960",
         "note": "Bind issuer, scope and stable operation digest. A recognized replay bypasses the append."
       },
       {
         "layer": "service",
         "fn": "Admission::prepare",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:390",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:393",
         "note": "Preserve reason and checked code in the terminal proposal."
       },
       {
@@ -4446,7 +4492,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::stage",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:251",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:260",
         "note": "Decide against a private preview and retain an exact proposal stamp for a new mutation.",
         "branch_refs": [
           "crates/connect-session-runtime/src/membership/lifecycle/staging/proposal.rs:42"
@@ -4461,28 +4507,28 @@
       {
         "layer": "runtime",
         "fn": "SessionMembership::begin_end",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/ending.rs:230",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/ending.rs:258",
         "note": "Prepare a scoped terminal ticket against the preview or recognize replay."
       },
       {
         "layer": "runtime",
         "fn": "RuntimeModel::session_end",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/ending.rs:93",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/ending.rs:122",
         "note": "Select the typed fence-and-join transition from the current phase and revision."
       },
       {
         "layer": "runtime",
         "fn": "SessionMembership::project_end",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/ending.rs:310",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/ending.rs:338",
         "note": "Stage the terminal result in the preview. The live join still has to succeed."
       },
       {
         "layer": "service",
         "fn": "Turn::stage_after",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:1105",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:1110",
         "note": "Encode the proposed parent and addressed recipients. Freeze departure and Task inputs before issuing a physical End.",
         "branch_refs": [
-          "crates/connect-service/src/session_runtime/membership_journal.rs:771",
+          "crates/connect-service/src/session_runtime/membership_journal.rs:775",
           "crates/connect-service/src/session_runtime/membership_journal/end_attempt.rs:260"
         ]
       },
@@ -4501,37 +4547,38 @@
       {
         "layer": "service",
         "fn": "Host::join_end",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:331",
-        "note": "Reserve the stamped end and persist the private release issue. Check the caller at issue commit. A confirmed retry resumes settlement without issuing a second release.",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:355",
+        "note": "Reserve the stamped session.end and persist the private release issue. Only a correlated server ingress can select routed shutdown. A caller supplying the same reason or operation ID still selects session.end. Check the caller at issue commit. A confirmed retry resumes settlement without issuing a second release.",
         "branch_refs": [
-          "crates/connect-service/src/session_runtime/membership_journal/host.rs:260",
-          "crates/connect-service/src/session_runtime/membership_journal/host.rs:288",
+          "crates/connect-service/src/session_runtime/membership_journal/host.rs:272",
+          "crates/connect-service/src/session_runtime/membership_journal/host.rs:300",
+          "crates/connect-service/src/session_runtime/membership_journal/host.rs:307",
           "crates/connect-service/src/session_runtime/membership_journal/end_attempt.rs:419"
         ]
       },
       {
         "layer": "runtime",
         "fn": "Session::fence_staged_end",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging/media.rs:162",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging/media.rs:208",
         "note": "Fence only the stamped Session with an issued release. Authority was checked at the irreversible issue boundary.",
         "branch_refs": [
-          "crates/connect-service/src/session_runtime/membership_journal/host.rs:352"
+          "crates/connect-service/src/session_runtime/membership_journal/host.rs:376"
         ]
       },
       {
         "layer": "service",
         "fn": "Host::join_end",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:370",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:394",
         "note": "End the exact matching Core session when present and join the registered releases. A missing confirmation cannot authorize a successful final append."
       },
       {
         "layer": "runtime",
         "fn": "Session::confirm_staged_end",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging/media.rs:199",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging/media.rs:245",
         "note": "Match the actual release to the stamped turn and bind settlement to that same issue.",
         "branch_refs": [
-          "crates/connect-service/src/session_runtime/membership_journal/host.rs:419",
-          "crates/connect-service/src/session_runtime/membership_journal/host.rs:424",
+          "crates/connect-service/src/session_runtime/membership_journal/host.rs:443",
+          "crates/connect-service/src/session_runtime/membership_journal/host.rs:448",
           "crates/connect-service/src/session_runtime/membership_journal/end_attempt.rs:478"
         ]
       },
@@ -4541,8 +4588,8 @@
         "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:192",
         "note": "Submit the confirmed parent and any departures together. A later revocation limits disclosure and cannot veto settlement after physical release.",
         "branch_refs": [
-          "crates/connect-service/src/session_runtime/membership_journal.rs:844",
-          "crates/connect-service/src/session_runtime/membership_journal.rs:858"
+          "crates/connect-service/src/session_runtime/membership_journal.rs:849",
+          "crates/connect-service/src/session_runtime/membership_journal.rs:863"
         ]
       },
       {
@@ -4612,7 +4659,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::reserve_commit",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:452",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:486",
         "note": "Verify proposal, suspension, deadline and base. Publication still requires the final guard and COMMIT."
       },
       {
@@ -4648,7 +4695,7 @@
       {
         "layer": "runtime",
         "fn": "Owner::finish",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:483",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:517",
         "note": "Only a confirmed commit publishes the staged membership."
       },
       {
@@ -4663,13 +4710,13 @@
       {
         "layer": "service",
         "fn": "Writer::execute_with_task",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:878",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:883",
         "note": "The successful callback settles grants and installs the committed views."
       },
       {
         "layer": "service",
         "fn": "Views::commit_live",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection.rs:373",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection.rs:394",
         "note": "Publish the committed membership and receipt together. Keep the exact local opening slot for the first signed snapshot."
       },
       {
@@ -4681,7 +4728,7 @@
       {
         "layer": "service",
         "fn": "Host::publish",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:498",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:578",
         "note": "Project the current roster for Store consumers."
       },
       {
@@ -4699,7 +4746,7 @@
       {
         "layer": "service",
         "fn": "Host::dispatch",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:540",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:623",
         "note": "Dispatch the committed decision’s effects and wake the owning deadline shard."
       },
       {
@@ -4717,7 +4764,7 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:1003",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:1026",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
@@ -4741,7 +4788,7 @@
       {
         "layer": "client",
         "fn": "CanonicalClient::accept_exchange_frame_at",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:141",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:172",
         "note": "Check reply scope, deadline and batch bounds."
       },
       {
@@ -4771,32 +4818,36 @@
       {
         "layer": "client",
         "fn": "Session::offer_connection",
-        "ref": "crates/connect-client/src/sdk/connections.rs:205",
+        "ref": "crates/connect-client/src/sdk/connections.rs:214",
         "note": "Pass the named connection and stream set to the native offer worker."
       },
       {
         "layer": "client",
         "fn": "Shared::native_offer",
-        "ref": "crates/connect-client/src/sdk/worker.rs:751",
+        "ref": "crates/connect-client/src/sdk/worker.rs:763",
         "note": "Use the physical offer exchange, with native answer handling."
       },
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:815",
+        "ref": "crates/connect-client/src/sdk/worker.rs:827",
         "note": "Enqueue one command with the logical operation key."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The owned peer dequeues and starts the correlated exchange."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Write a signed UCTP request with a fresh transport ID."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Sign and submit this correlated request through write_observed. A submitted frame stays owned until its response or transport deadline.",
+        "branch_refs": [
+          "crates/connect-client/src/canonical/exchange.rs:156",
+          "crates/connect-client/src/canonical.rs:418"
+        ]
       },
       {
         "layer": "service",
@@ -4807,7 +4858,7 @@
       {
         "layer": "service",
         "fn": "Runtime::native_offer",
-        "ref": "crates/connect-service/src/canonical_native.rs:268",
+        "ref": "crates/connect-service/src/canonical_native.rs:270",
         "note": "Register the physical owner and spawn native_worker."
       },
       {
@@ -4837,13 +4888,13 @@
       {
         "layer": "service",
         "fn": "Running::start",
-        "ref": "crates/connect-service/src/canonical_native/running.rs:95",
+        "ref": "crates/connect-service/src/canonical_native/running.rs:96",
         "note": "An accepted Session offer gets one issued device signal. An exact replay returns the original."
       },
       {
         "layer": "service",
         "fn": "offer_journal::Admission::reserve",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:177",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:180",
         "note": "Reserve the exact original. Only a new acceptance appends the owner event."
       },
       {
@@ -4855,13 +4906,13 @@
       {
         "layer": "service",
         "fn": "offer_journal::Admission::reserve",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:260",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:265",
         "note": "Fresh original only. An acceptance event commits here, separately from the later terminal event."
       },
       {
         "layer": "service",
         "fn": "offer_journal::Open::issue",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal/attempt.rs:98",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal/attempt.rs:131",
         "note": "On a new dispatch begin the device attempt."
       },
       {
@@ -4873,25 +4924,25 @@
       {
         "layer": "runtime",
         "fn": "Session::accepted_offer",
-        "ref": "crates/connect-session-runtime/src/session/offers.rs:57",
+        "ref": "crates/connect-session-runtime/src/session/offers.rs:62",
         "note": "Transport::start installs the admitted operation in the Session ConnectionBook."
       },
       {
         "layer": "runtime",
         "fn": "Session::answer_offer",
-        "ref": "crates/connect-session-runtime/src/session/offers.rs:149",
+        "ref": "crates/connect-session-runtime/src/session/offers.rs:154",
         "note": "Transport::answered supplies the matching negotiated bindings."
       },
       {
         "layer": "runtime",
         "fn": "Session::ready_offer",
-        "ref": "crates/connect-session-runtime/src/session/offers.rs:158",
+        "ref": "crates/connect-session-runtime/src/session/offers.rs:163",
         "note": "Transport::ready separately submits current controller evidence."
       },
       {
         "layer": "service",
         "fn": "Running::ready",
-        "ref": "crates/connect-service/src/canonical_native/running.rs:216",
+        "ref": "crates/connect-service/src/canonical_native/running.rs:217",
         "note": "Complete the original from the observed bindings and readiness."
       },
       {
@@ -4950,7 +5001,7 @@
       }
     ],
     "gap": "Installed Session offers and controls stage operations and addressed results in Rust. Native, WebRTC and telephone replacements share the movement journal. An offer records acceptance, issue and outcome separately. Registered Ready adds a public fact in the outcome append. Test the full request, later retirement and each transport independently. Park an uncertain reservation until a newer commit or an authorized duplicate. The pending finish retains one settlement ticket and never dispatches media again.",
-    "managed": "crates/connect-client/src/sdk/helper/connection.rs:156"
+    "managed": "crates/connect-client/src/sdk/helper/connection.rs:161"
   },
   "connection.update": {
     "chain": [
@@ -4969,20 +5020,24 @@
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:815",
+        "ref": "crates/connect-client/src/sdk/worker.rs:827",
         "note": "Enqueue one command with the logical operation key."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The owned peer dequeues and starts the correlated exchange."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Write a signed UCTP request with a fresh transport ID."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Sign and submit this correlated request through write_observed. A submitted frame stays owned until its response or transport deadline.",
+        "branch_refs": [
+          "crates/connect-client/src/canonical/exchange.rs:156",
+          "crates/connect-client/src/canonical.rs:418"
+        ]
       },
       {
         "layer": "service",
@@ -5011,25 +5066,25 @@
       {
         "layer": "service",
         "fn": "Runtime::start_control",
-        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:295",
+        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:324",
         "note": "Return exact prior results or reserve the original physical control slot."
       },
       {
         "layer": "store",
         "fn": "Store::prepare_session_control",
-        "ref": "crates/connect-store/src/peer_authority/connection_media/session_offer/control.rs:215",
+        "ref": "crates/connect-store/src/peer_authority/connection_media/session_offer/control.rs:221",
         "note": "Build the prepared control from the peer evidence."
       },
       {
         "layer": "service",
         "fn": "Runtime::start_prepared",
-        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:371",
+        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:400",
         "note": "Accept and register the original. A stale revision stops before dispatch."
       },
       {
         "layer": "service",
         "fn": "offer_journal::Admission::reserve",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:177",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:180",
         "note": "Reserve the exact original. Only a new acceptance appends the owner event."
       },
       {
@@ -5041,13 +5096,13 @@
       {
         "layer": "service",
         "fn": "offer_journal::Admission::reserve",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:260",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:265",
         "note": "Fresh original only. An acceptance event commits here, separately from the later terminal event."
       },
       {
         "layer": "service",
         "fn": "offer_journal::Open::issue",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal/attempt.rs:98",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal/attempt.rs:131",
         "note": "On a new dispatch begin the device attempt."
       },
       {
@@ -5083,7 +5138,7 @@
       {
         "layer": "service",
         "fn": "offer_journal::Open::control_result",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal/control.rs:215",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal/control.rs:216",
         "note": "Require the original acknowledged attempt, matching parent and audience."
       },
       {
@@ -5148,7 +5203,7 @@
       }
     ],
     "gap": "Installed Session offers and controls stage operations and addressed results in Rust. Native, WebRTC and telephone replacements share the movement journal. An offer records acceptance, issue and outcome separately. Registered Ready adds a public fact in the outcome append. Test the full request, later retirement and each transport independently. Park an uncertain reservation until a newer commit or an authorized duplicate. The pending finish retains one settlement ticket and never dispatches media again.",
-    "managed": "crates/connect-client/src/sdk/helper/connection.rs:173"
+    "managed": "crates/connect-client/src/sdk/helper/connection.rs:191"
   },
   "connection.replace": {
     "chain": [
@@ -5173,20 +5228,24 @@
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:815",
+        "ref": "crates/connect-client/src/sdk/worker.rs:827",
         "note": "Enqueue one command with the logical operation key."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The owned peer dequeues and starts the correlated exchange."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Write a signed UCTP request with a fresh transport ID."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Sign and submit this correlated request through write_observed. A submitted frame stays owned until its response or transport deadline.",
+        "branch_refs": [
+          "crates/connect-client/src/canonical/exchange.rs:156",
+          "crates/connect-client/src/canonical.rs:418"
+        ]
       },
       {
         "layer": "service",
@@ -5209,8 +5268,18 @@
       {
         "layer": "service",
         "fn": "Service::submit_replace",
-        "ref": "crates/connect-service/src/canonical_transitions.rs:223",
-        "note": "Resolve replay, capture a grant and call the installed Replacer. The SDK receives accepted status before the later cut."
+        "ref": "crates/connect-service/src/canonical_transitions.rs:228",
+        "note": "Resolve replay, capture a grant and call the installed Replacer. The SDK receives accepted status before the later cut. For a return from a moved phone, bind the installed SIP line, original member and retained peer. Include the current route owner in admission.",
+        "branch_refs": [
+          "crates/connect-service/src/canonical_media/owner_source.rs:24",
+          "crates/connect-service/src/canonical_media/owner_source.rs:33",
+          "crates/connect-service/src/canonical_media/owner_source.rs:53",
+          "crates/connect-service/src/canonical_media/owner_source.rs:123",
+          "crates/connect-service/src/canonical_media/owner_source.rs:223",
+          "crates/connect-service/src/canonical_media/owner_telephone/line.rs:195",
+          "crates/connect-store/src/peer_authority/runtime_replacement/controller.rs:23",
+          "crates/connect-store/src/transitions/telephone_signals/installed.rs:73"
+        ]
       },
       {
         "layer": "service",
@@ -5227,7 +5296,7 @@
       {
         "layer": "service",
         "fn": "ReplaceCarriers::durable",
-        "ref": "crates/connect-service/src/session_runtime/replace/dispatch.rs:109",
+        "ref": "crates/connect-service/src/session_runtime/replace/dispatch.rs:110",
         "note": "RecordIntent invokes the durable sink reservation."
       },
       {
@@ -5245,8 +5314,16 @@
       {
         "layer": "service",
         "fn": "SessionRuntime::runnable",
-        "ref": "crates/connect-service/src/session_runtime.rs:630",
-        "note": "Resume on target events. Signed devices confirm preparation, allocation and muted start separately. For a telephone, record the private SIP Call-ID before the INVITE."
+        "ref": "crates/connect-service/src/session_runtime.rs:666",
+        "note": "Resume on target events. Signed devices confirm preparation, allocation and muted start separately. For a telephone, record the private SIP Call-ID before the INVITE. During return from SIP, match the signed target to the installed predecessor. Confirm the muted audience receipt names its live SIP controller with unchanged speaking revision. Distinguish an ended line from withdrawn authority before selecting the YAML decision.",
+        "branch_refs": [
+          "crates/connect-store/src/peer_authority/runtime_replacement/target.rs:73",
+          "crates/connect-service/src/canonical_media/owner_revocation.rs:107",
+          "crates/connect-service/src/canonical_media/owner_telephone/line.rs:47",
+          "crates/connect-service/src/canonical_media/owner_audio.rs:19",
+          "crates/connect-service/src/canonical_media/owner_audio.rs:30",
+          "crates/connect-service/src/canonical_media/owner_telephone/line.rs:252"
+        ]
       },
       {
         "layer": "runtime",
@@ -5263,14 +5340,23 @@
       {
         "layer": "service",
         "fn": "ServiceMedia::cut",
-        "ref": "crates/connect-service/src/session_runtime/replace_adapter.rs:357",
+        "ref": "crates/connect-service/src/session_runtime/replace_adapter.rs:380",
         "note": "Dispatch the telephone cut to its SIP owner or the prepared native or WebRTC plan to the signed device adapter."
       },
       {
         "layer": "service",
         "fn": "NativeMove::dispatch_cut",
-        "ref": "crates/connect-service/src/canonical_media/owner_execution.rs:364",
-        "note": "Run the signed device completion job for the issued plan. A telephone retains its own settlement ticket."
+        "ref": "crates/connect-service/src/canonical_media/owner_execution.rs:399",
+        "note": "Run the signed device completion job for the issued plan. A telephone retains its own settlement ticket. Join retirement alongside settlement. Confirm the original SIP dialog ended before reporting cleanup of a returned phone.",
+        "branch_refs": [
+          "crates/connect-service/src/canonical_media/owner_retirement.rs:88",
+          "crates/connect-service/src/canonical_media/owner_telephone/line.rs:338",
+          "crates/connect-service/src/canonical_media/owner_telephone/line.rs:407",
+          "crates/connect-service/src/canonical_media/owner_telephone/line.rs:343",
+          "crates/connect-service/src/canonical_media/owner_telephone/line.rs:357",
+          "crates/connect-service/src/canonical_media/owner_telephone/line.rs:461",
+          "crates/connect-service/src/session_runtime/replace_index.rs:269"
+        ]
       },
       {
         "layer": "service",
@@ -5287,27 +5373,43 @@
       {
         "layer": "service",
         "fn": "owner_execution::Completion::run",
-        "ref": "crates/connect-service/src/canonical_media/owner_execution.rs:63",
-        "note": "Issue the original cut once. Keep the incumbent through duplex publication. A sealed physical switch releases video and runs the receive drain independently of the final journal write. Only the exact target registration waits for the writer’s answer.",
+        "ref": "crates/connect-service/src/canonical_media/owner_execution.rs:65",
+        "note": "Issue the original cut once. Keep the incumbent through duplex publication. A sealed physical switch releases video and runs the receive drain independently of the final journal write. Only the exact target registration waits for the writer’s answer. Keep the phone speaking until confirmation and recheck the route at the switch. Reserve a slot before the physical switch. The successor advances the generation and uses the new device credential. With diagnostics enabled, a confirmed public WebRTC move reports the installed sender bindings captured at the cut. The queued public receiver keeps its exact stream, source, original operation and expiry through adoption. A pending transfer defers a packet and confers no send permission.",
         "branch_refs": [
-          "crates/connect-service/src/canonical_media/owner_execution.rs:135",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:159",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:244",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:259",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:283",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:299",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:411",
-          "crates/connect-service/src/canonical_media/owner_video/release.rs:302"
+          "crates/connect-store/src/peer_authority/connection_media/runtime_successor.rs:117",
+          "crates/connect-store/src/peer_authority/connection_media/runtime_successor.rs:254",
+          "crates/connect-service/src/canonical_media/owner_adoption.rs:98",
+          "crates/connect-service/src/canonical_media/owner_adoption.rs:37",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:155",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:179",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:270",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:285",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:323",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:334",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:447",
+          "crates/connect-service/src/canonical_media/owner_video/release.rs:312",
+          "crates/connect-service/src/canonical_media/owner_source.rs:249",
+          "crates/connect-service/src/canonical_media/owner_source.rs:272",
+          "crates/connect-service/src/canonical_media/owner_video/warm.rs:59",
+          "crates/connect-service/src/canonical_media/owner_packets.rs:216",
+          "crates/connect-service/src/canonical_media/owner_video/warm.rs:27",
+          "crates/connect-service/src/canonical_media/owner_video/warm.rs:44",
+          "crates/connect-service/src/canonical_media/owner_program.rs:960",
+          "crates/connect-service/src/canonical_media/owner_program.rs:969",
+          "crates/connect-service/src/canonical_media/owner_program.rs:1018",
+          "crates/connect-service/src/canonical_media/owner_adoption.rs:767",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:306",
+          "crates/connect-service/src/canonical_media/source_binding_witness.rs:22"
         ]
       },
       {
         "layer": "service",
         "fn": "Replacer::publish_installed",
-        "ref": "crates/connect-service/src/session_runtime/replace/operations.rs:523",
+        "ref": "crates/connect-service/src/session_runtime/replace/operations.rs:544",
         "note": "Seal the matching cut only while custody is current. Native and WebRTC installation supplies a publication pin. Telephone settlement enters through publish_while_current without a pin.",
         "branch_refs": [
           "crates/connect-service/src/session_runtime/replace/telephone/call/worker.rs:105",
-          "crates/connect-service/src/session_runtime/replace/operations.rs:512"
+          "crates/connect-service/src/session_runtime/replace/operations.rs:533"
         ]
       },
       {
@@ -5319,14 +5421,23 @@
       {
         "layer": "service",
         "fn": "ReplaceCarriers::finish",
-        "ref": "crates/connect-service/src/session_runtime/replace/settlement.rs:19",
-        "note": "Invalidate obsolete lifecycle snapshots before a completed cut. Retire the original connection in the matching appearance. Wake only observers waiting for this topology revision.",
+        "ref": "crates/connect-service/src/session_runtime/replace/settlement.rs:31",
+        "note": "On pre-cut cancellation, wait for the original native Start observation before settling. Preserve uncertainty if that observation is lost. A SIP cancellation needs the original INVITE outcome and, after an answer, confirmation of the exact hangup. Invalidate obsolete lifecycle snapshots before a completed cut. Retire the original connection in the matching appearance. Wake only observers waiting for this topology revision.",
         "branch_refs": [
-          "crates/connect-service/src/session_runtime/replace/settlement.rs:154",
-          "crates/connect-service/src/session_runtime/replace/settlement.rs:209",
-          "crates/connect-service/src/session_runtime/durable_sink.rs:316",
-          "crates/connect-service/src/session_runtime/replace/operations.rs:129",
-          "crates/connect-service/src/session_runtime/publications.rs:185"
+          "crates/connect-service/src/session_runtime/replace/settlement.rs:78",
+          "crates/connect-service/src/canonical_media/owner_revocation.rs:179",
+          "crates/connect-service/src/session_runtime/replace/telephone/call.rs:244",
+          "crates/connect-service/src/canonical_media/owner_telephone/dialog.rs:213",
+          "crates/connect-service/src/canonical_media/owner_telephone/invite.rs:201",
+          "crates/connect-service/src/canonical_media/owner_telephone/invite.rs:38",
+          "crates/connect-service/src/canonical_media/owner_telephone/invite.rs:100",
+          "crates/connect-service/src/canonical_media/owner_telephone/invite.rs:61",
+          "crates/connect-service/src/canonical_media/owner_telephone/invite.rs:74",
+          "crates/connect-service/src/session_runtime/replace/settlement.rs:203",
+          "crates/connect-service/src/session_runtime/replace/settlement.rs:268",
+          "crates/connect-service/src/session_runtime/durable_sink.rs:318",
+          "crates/connect-service/src/session_runtime/replace/operations.rs:137",
+          "crates/connect-service/src/session_runtime/publications.rs:263"
         ]
       },
       {
@@ -5339,7 +5450,7 @@
           "crates/connect-service/src/session_runtime/durable_binding.rs:425",
           "crates/connect-service/src/session_runtime/durable_binding/finish.rs:6",
           "crates/connect-service/src/session_runtime/durable_binding/finish.rs:125",
-          "crates/connect-durable/src/worker.rs:624",
+          "crates/connect-durable/src/worker.rs:659",
           "crates/connect-durable/src/worker_commit.rs:133",
           "crates/connect-durable/src/worker_commit.rs:664"
         ]
@@ -5401,20 +5512,24 @@
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:815",
+        "ref": "crates/connect-client/src/sdk/worker.rs:827",
         "note": "Enqueue one command with the logical operation key."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The owned peer dequeues and starts the correlated exchange."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Write a signed UCTP request with a fresh transport ID."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Sign and submit this correlated request through write_observed. A submitted frame stays owned until its response or transport deadline.",
+        "branch_refs": [
+          "crates/connect-client/src/canonical/exchange.rs:156",
+          "crates/connect-client/src/canonical.rs:418"
+        ]
       },
       {
         "layer": "service",
@@ -5443,25 +5558,25 @@
       {
         "layer": "service",
         "fn": "Runtime::start_control",
-        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:295",
+        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:324",
         "note": "Return exact prior results or reserve the original physical control slot."
       },
       {
         "layer": "store",
         "fn": "Store::prepare_session_control",
-        "ref": "crates/connect-store/src/peer_authority/connection_media/session_offer/control.rs:215",
+        "ref": "crates/connect-store/src/peer_authority/connection_media/session_offer/control.rs:221",
         "note": "Build the prepared control from the peer evidence."
       },
       {
         "layer": "service",
         "fn": "Runtime::start_prepared",
-        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:371",
+        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:400",
         "note": "Accept and register the original. A stale revision stops before dispatch."
       },
       {
         "layer": "service",
         "fn": "offer_journal::Admission::reserve",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:177",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:180",
         "note": "Reserve the exact original. Only a new acceptance appends the owner event."
       },
       {
@@ -5473,13 +5588,13 @@
       {
         "layer": "service",
         "fn": "offer_journal::Admission::reserve",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:260",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:265",
         "note": "Fresh original only. An acceptance event commits here, separately from the later terminal event."
       },
       {
         "layer": "service",
         "fn": "offer_journal::Open::issue",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal/attempt.rs:98",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal/attempt.rs:131",
         "note": "On a new dispatch begin the device attempt."
       },
       {
@@ -5491,7 +5606,7 @@
       {
         "layer": "service",
         "fn": "Runtime::native_worker",
-        "ref": "crates/connect-service/src/canonical_native/worker.rs:156",
+        "ref": "crates/connect-service/src/canonical_native/worker.rs:163",
         "note": "The original connection worker takes the pending end claim from its retirement mailbox."
       },
       {
@@ -5515,19 +5630,19 @@
       {
         "layer": "service",
         "fn": "Runtime::native_worker",
-        "ref": "crates/connect-service/src/canonical_native/worker.rs:167",
+        "ref": "crates/connect-service/src/canonical_native/worker.rs:174",
         "note": "End the one Core connection, drain and return an observed release fact."
       },
       {
         "layer": "service",
         "fn": "offer_journal::Open::ended",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal/control.rs:249",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal/control.rs:250",
         "note": "Validate the released fact against the parent connection. Uncertain release is not success."
       },
       {
         "layer": "service",
         "fn": "Armed::settle_held",
-        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:236",
+        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:265",
         "note": "Await the guarded journal finish before publishing the control or catalog. The chart check runs inside finish, before submitting the write."
       },
       {
@@ -5586,7 +5701,7 @@
       }
     ],
     "gap": "Installed Session offers and controls stage operations and addressed results in Rust. Native, WebRTC and telephone replacements share the movement journal. An offer records acceptance, issue and outcome separately. Registered Ready adds a public fact in the outcome append. Test the full request, later retirement and each transport independently. Park an uncertain reservation until a newer commit or an authorized duplicate. The pending finish retains one settlement ticket and never dispatches media again.",
-    "managed": "crates/connect-client/src/sdk/helper/connection.rs:186"
+    "managed": "crates/connect-client/src/sdk/helper/connection.rs:204"
   },
   "stream.subscribe": {
     "chain": [
@@ -5611,20 +5726,24 @@
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:815",
+        "ref": "crates/connect-client/src/sdk/worker.rs:827",
         "note": "Enqueue one command with the logical operation key."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The owned peer dequeues and starts the correlated exchange."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Write a signed UCTP request with a fresh transport ID."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Sign and submit this correlated request through write_observed. A submitted frame stays owned until its response or transport deadline.",
+        "branch_refs": [
+          "crates/connect-client/src/canonical/exchange.rs:156",
+          "crates/connect-client/src/canonical.rs:418"
+        ]
       },
       {
         "layer": "service",
@@ -5653,25 +5772,25 @@
       {
         "layer": "service",
         "fn": "Runtime::start_control",
-        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:295",
+        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:324",
         "note": "Return exact prior results or reserve the original physical control slot."
       },
       {
         "layer": "store",
         "fn": "Store::prepare_session_control",
-        "ref": "crates/connect-store/src/peer_authority/connection_media/session_offer/control.rs:215",
+        "ref": "crates/connect-store/src/peer_authority/connection_media/session_offer/control.rs:221",
         "note": "Build the prepared control from the peer evidence."
       },
       {
         "layer": "service",
         "fn": "Runtime::start_prepared",
-        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:371",
+        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:400",
         "note": "Accept and register the original. A stale revision stops before dispatch."
       },
       {
         "layer": "service",
         "fn": "offer_journal::Admission::reserve",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:177",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:180",
         "note": "Reserve the exact original. Only a new acceptance appends the owner event."
       },
       {
@@ -5683,13 +5802,13 @@
       {
         "layer": "service",
         "fn": "offer_journal::Admission::reserve",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:260",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:265",
         "note": "Fresh original only. An acceptance event commits here, separately from the later terminal event."
       },
       {
         "layer": "service",
         "fn": "offer_journal::Open::issue",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal/attempt.rs:98",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal/attempt.rs:131",
         "note": "On a new dispatch begin the device attempt."
       },
       {
@@ -5745,13 +5864,13 @@
       {
         "layer": "service",
         "fn": "offer_journal::Open::selection",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal/control.rs:239",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal/control.rs:240",
         "note": "Validate the observed selection before writing the result."
       },
       {
         "layer": "service",
         "fn": "Armed::settle_held",
-        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:236",
+        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:265",
         "note": "Await the guarded journal finish before publishing the control or catalog. The chart check runs inside finish, before submitting the write."
       },
       {
@@ -5810,7 +5929,7 @@
       }
     ],
     "gap": "Installed Session offers and controls stage operations and addressed results in Rust. Native, WebRTC and telephone replacements share the movement journal. An offer records acceptance, issue and outcome separately. Registered Ready adds a public fact in the outcome append. Test the full request, later retirement and each transport independently. Park an uncertain reservation until a newer commit or an authorized duplicate. The pending finish retains one settlement ticket and never dispatches media again.",
-    "managed": "crates/connect-client/src/sdk/helper/connection.rs:199"
+    "managed": "crates/connect-client/src/sdk/helper/connection.rs:217"
   },
   "stream.unsubscribe": {
     "chain": [
@@ -5835,20 +5954,24 @@
       {
         "layer": "client",
         "fn": "Shared::request_inner",
-        "ref": "crates/connect-client/src/sdk/worker.rs:815",
+        "ref": "crates/connect-client/src/sdk/worker.rs:827",
         "note": "Enqueue one command with the logical operation key."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The owned peer dequeues and starts the correlated exchange."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Write a signed UCTP request with a fresh transport ID."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Sign and submit this correlated request through write_observed. A submitted frame stays owned until its response or transport deadline.",
+        "branch_refs": [
+          "crates/connect-client/src/canonical/exchange.rs:156",
+          "crates/connect-client/src/canonical.rs:418"
+        ]
       },
       {
         "layer": "service",
@@ -5877,25 +6000,25 @@
       {
         "layer": "service",
         "fn": "Runtime::start_control",
-        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:295",
+        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:324",
         "note": "Return exact prior results or reserve the original physical control slot."
       },
       {
         "layer": "store",
         "fn": "Store::prepare_session_control",
-        "ref": "crates/connect-store/src/peer_authority/connection_media/session_offer/control.rs:215",
+        "ref": "crates/connect-store/src/peer_authority/connection_media/session_offer/control.rs:221",
         "note": "Build the prepared control from the peer evidence."
       },
       {
         "layer": "service",
         "fn": "Runtime::start_prepared",
-        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:371",
+        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:400",
         "note": "Accept and register the original. A stale revision stops before dispatch."
       },
       {
         "layer": "service",
         "fn": "offer_journal::Admission::reserve",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:177",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:180",
         "note": "Reserve the exact original. Only a new acceptance appends the owner event."
       },
       {
@@ -5907,13 +6030,13 @@
       {
         "layer": "service",
         "fn": "offer_journal::Admission::reserve",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:260",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal.rs:265",
         "note": "Fresh original only. An acceptance event commits here, separately from the later terminal event."
       },
       {
         "layer": "service",
         "fn": "offer_journal::Open::issue",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal/attempt.rs:98",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal/attempt.rs:131",
         "note": "On a new dispatch begin the device attempt."
       },
       {
@@ -5969,13 +6092,13 @@
       {
         "layer": "service",
         "fn": "offer_journal::Open::selection",
-        "ref": "crates/connect-service/src/session_runtime/offer_journal/control.rs:239",
+        "ref": "crates/connect-service/src/session_runtime/offer_journal/control.rs:240",
         "note": "Validate the observed selection before writing the result."
       },
       {
         "layer": "service",
         "fn": "Armed::settle_held",
-        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:236",
+        "ref": "crates/connect-service/src/canonical_native_streams/control.rs:265",
         "note": "Await the guarded journal finish before publishing the control or catalog. The chart check runs inside finish, before submitting the write."
       },
       {
@@ -6034,7 +6157,7 @@
       }
     ],
     "gap": "Installed Session offers and controls stage operations and addressed results in Rust. Native, WebRTC and telephone replacements share the movement journal. An offer records acceptance, issue and outcome separately. Registered Ready adds a public fact in the outcome append. Test the full request, later retirement and each transport independently. Park an uncertain reservation until a newer commit or an authorized duplicate. The pending finish retains one settlement ticket and never dispatches media again.",
-    "managed": "crates/connect-client/src/sdk/helper/connection.rs:216"
+    "managed": "crates/connect-client/src/sdk/helper/connection.rs:234"
   },
   "operation.status": {
     "chain": [
@@ -6059,25 +6182,25 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Prepare correlation and call write with signing enabled."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Prepare signed correlation and bound the first byte of subscription reads by the original deadline."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
@@ -6119,13 +6242,13 @@
       {
         "layer": "runtime",
         "fn": "Runtime::session_operation",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:888",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:1010",
         "note": "Read the Rust membership writer’s projected operation by issuer and logical ID."
       },
       {
         "layer": "store",
         "fn": "Store::runtime_session_get_member",
-        "ref": "crates/connect-store/src/session_admission/access.rs:398",
+        "ref": "crates/connect-store/src/session_admission/access.rs:433",
         "note": "Recheck the caller against this Session and the asserted operation scope."
       },
       {
@@ -6142,7 +6265,7 @@
         "branch_refs": [
           "crates/connect-service/src/session_runtime/durable_lookup.rs:40",
           "crates/connect-service/src/session_runtime/durable_binding.rs:294",
-          "crates/connect-durable/src/worker.rs:472",
+          "crates/connect-durable/src/worker.rs:507",
           "crates/connect-durable/src/movement_ledger/resident.rs:58",
           "crates/connect-durable/src/movement_ledger/resident.rs:41",
           "crates/connect-durable/src/worker_commit.rs:414"
@@ -6205,25 +6328,25 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Prepare correlation and call write with signing enabled."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Prepare signed correlation and bound the first byte of subscription reads by the original deadline."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
@@ -6265,7 +6388,7 @@
       {
         "layer": "runtime",
         "fn": "Runtime::session_operation",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:888",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:1010",
         "note": "Look up the membership projection by issuer and original ID. Codec decisions retain an independent reference and a private cancellation fact."
       },
       {
@@ -6290,7 +6413,24 @@
         "layer": "runtime",
         "fn": "Replacer::decide",
         "ref": "crates/connect-service/src/session_runtime/replace/decisions.rs:491",
-        "note": "Derive the decision receipt under the cancellation ID. Append the immutable target link once under the final guard and only then signal a live target."
+        "note": "Derive the decision receipt under the cancellation ID. Append the immutable target link once under the final guard and only then signal a live target. A pre-cut cancellation joins its issued Start. A cut in flight retains its own outcome. For a telephone target, correlate the initial INVITE final and any required BYE before settling cleanup.",
+        "branch_refs": [
+          "crates/connect-service/src/session_runtime/replace/observation.rs:252",
+          "crates/connect-service/src/session_runtime/replace/operations.rs:323",
+          "crates/connect-session-runtime/src/session/retirement.rs:232",
+          "crates/connect-session-runtime/src/session/retirement.rs:258",
+          "crates/connect-session-runtime/src/session/retirement.rs:364",
+          "crates/connect-service/src/session_runtime/replace/dispatch.rs:204",
+          "crates/connect-service/src/session_runtime/replace/settlement.rs:78",
+          "crates/connect-service/src/canonical_media/owner_revocation.rs:179",
+          "crates/connect-service/src/session_runtime/replace/telephone/call.rs:244",
+          "crates/connect-service/src/canonical_media/owner_telephone/dialog.rs:213",
+          "crates/connect-service/src/canonical_media/owner_telephone/invite.rs:201",
+          "crates/connect-service/src/canonical_media/owner_telephone/invite.rs:38",
+          "crates/connect-service/src/canonical_media/owner_telephone/invite.rs:100",
+          "crates/connect-service/src/canonical_media/owner_telephone/invite.rs:61",
+          "crates/connect-service/src/canonical_media/owner_telephone/invite.rs:74"
+        ]
       },
       {
         "layer": "store",
@@ -6313,31 +6453,31 @@
       {
         "layer": "store",
         "fn": "Store::execute_operation_action_inner",
-        "ref": "crates/connect-store/src/transitions/actions.rs:732",
+        "ref": "crates/connect-store/src/transitions/actions.rs:736",
         "note": "Classify installed commands before historical actions. For a live movement use the YAML cancellation decision and retain a possibly submitted attempt.",
         "branch_refs": [
           "crates/connect-store/src/transitions/actions.rs:579",
-          "crates/connect-store/src/transitions/actions.rs:708",
-          "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1257"
+          "crates/connect-store/src/transitions/actions.rs:712",
+          "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1323"
         ]
       },
       {
         "layer": "store",
         "fn": "native_control::settle",
-        "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1351",
+        "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1417",
         "note": "Stage the decision ID, target and exact disposition together. A finished application original uses its own typed receipt.",
         "branch_refs": [
-          "crates/connect-store/src/transitions/actions.rs:742",
-          "crates/connect-store/src/transitions/actions.rs:788"
+          "crates/connect-store/src/transitions/actions.rs:746",
+          "crates/connect-store/src/transitions/actions.rs:792"
         ]
       },
       {
         "layer": "store",
         "fn": "Pending::commit",
-        "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1474",
+        "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1540",
         "note": "Append the control fact once and check the current guard before commit. Publish the signed decision only after success.",
         "branch_refs": [
-          "crates/connect-durable/src/movement.rs:334",
+          "crates/connect-durable/src/movement.rs:352",
           "crates/connect-durable/src/session_journal.rs:1256"
         ]
       },
@@ -6362,7 +6502,7 @@
       {
         "layer": "store",
         "fn": "Store::runtime_codec_cancel_member",
-        "ref": "crates/connect-store/src/session_admission/access.rs:426",
+        "ref": "crates/connect-store/src/session_admission/access.rs:461",
         "note": "Require current member authority over the issuing Session and cancellation."
       },
       {
@@ -6432,25 +6572,25 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Prepare correlation and call write with signing enabled."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Prepare signed correlation and bound the first byte of subscription reads by the original deadline."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
@@ -6492,7 +6632,7 @@
       {
         "layer": "runtime",
         "fn": "Runtime::session_operation",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:888",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:1010",
         "note": "Read the Rust membership writer’s projected operation by issuer and logical ID."
       },
       {
@@ -6522,7 +6662,7 @@
       {
         "layer": "store",
         "fn": "Store::execute_operation_action_inner",
-        "ref": "crates/connect-store/src/transitions/actions.rs:614",
+        "ref": "crates/connect-store/src/transitions/actions.rs:618",
         "note": "Require the same terminal outcome and evidence bound to that exact original. Reject an unsupported live native reconciliation.",
         "branch_refs": [
           "crates/connect-store/src/runtime_membership/topology/attempts/control/evidence.rs:56"
@@ -6531,26 +6671,26 @@
       {
         "layer": "store",
         "fn": "Store::execute_operation_action_inner",
-        "ref": "crates/connect-store/src/transitions/actions.rs:722",
+        "ref": "crates/connect-store/src/transitions/actions.rs:726",
         "note": "Only confirm a supported disposition. A terminal match leaves the original physical result unchanged."
       },
       {
         "layer": "store",
         "fn": "native_control::settle",
-        "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1351",
+        "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1417",
         "note": "Stage the decision ID, target and exact disposition together. A finished application original uses its own typed receipt.",
         "branch_refs": [
-          "crates/connect-store/src/transitions/actions.rs:742",
-          "crates/connect-store/src/transitions/actions.rs:788"
+          "crates/connect-store/src/transitions/actions.rs:746",
+          "crates/connect-store/src/transitions/actions.rs:792"
         ]
       },
       {
         "layer": "store",
         "fn": "Pending::commit",
-        "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1474",
+        "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1540",
         "note": "Append the control fact once and check the current guard before commit. Publish the signed decision only after success.",
         "branch_refs": [
-          "crates/connect-durable/src/movement.rs:334",
+          "crates/connect-durable/src/movement.rs:352",
           "crates/connect-durable/src/session_journal.rs:1256"
         ]
       },
@@ -6581,31 +6721,31 @@
       {
         "layer": "client",
         "fn": "EventStream::open",
-        "ref": "crates/connect-client/src/sdk/events.rs:549",
+        "ref": "crates/connect-client/src/sdk/events.rs:578",
         "note": "Without a cursor read a snapshot first and adopt its cursor. Open the live subscription when the stream is consumed."
       },
       {
         "layer": "client",
         "fn": "Shared::subscribe_events",
-        "ref": "crates/connect-client/src/sdk/worker/events.rs:285",
+        "ref": "crates/connect-client/src/sdk/worker/events.rs:325",
         "note": "Queue conversation.subscribe with the inbox and the selected cursor through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Prepare correlation and call write with signing enabled."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Prepare signed correlation and bound the first byte of subscription reads by the original deadline."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
@@ -6629,7 +6769,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::subscribe",
-        "ref": "crates/connect-service/src/canonical_subscriptions.rs:562",
+        "ref": "crates/connect-service/src/canonical_subscriptions.rs:585",
         "note": "Read the initial page and retain the live origin after bounding the response."
       },
       {
@@ -6641,7 +6781,7 @@
       {
         "layer": "service",
         "fn": "Subscriptions::journal_delivery",
-        "ref": "crates/connect-service/src/canonical_subscriptions.rs:468",
+        "ref": "crates/connect-service/src/canonical_subscriptions.rs:491",
         "note": "On subsequent wakeups read_peer_subscription rechecks the physical source and resumes the journal."
       },
       {
@@ -6653,13 +6793,13 @@
       {
         "layer": "store",
         "fn": "Store::conversation_events_with_peer",
-        "ref": "crates/connect-store/src/events/mod.rs:396",
+        "ref": "crates/connect-store/src/events/mod.rs:407",
         "note": "Pass the peer scope and query to events_held."
       },
       {
         "layer": "store",
         "fn": "Store::events_held",
-        "ref": "crates/connect-store/src/events/mod.rs:410",
+        "ref": "crates/connect-store/src/events/mod.rs:421",
         "note": "Check epoch, cursor and lease under an immediate transaction. A missing or expired boundary can return a snapshot."
       },
       {
@@ -6705,13 +6845,13 @@
       {
         "layer": "client",
         "fn": "sdk::worker::events::page",
-        "ref": "crates/connect-client/src/sdk/worker/events.rs:41",
+        "ref": "crates/connect-client/src/sdk/worker/events.rs:42",
         "note": "Decode cursor-bearing conversation.event frames and treat associated hint frames separately."
       },
       {
         "layer": "client",
         "fn": "EventStream::next",
-        "ref": "crates/connect-client/src/sdk/events.rs:649",
+        "ref": "crates/connect-client/src/sdk/events.rs:678",
         "note": "Yield the next journal event to the caller."
       }
     ],
@@ -6723,7 +6863,7 @@
       {
         "layer": "client",
         "fn": "SdkConversation.close",
-        "ref": "sdk/typescript/src/node_sdk.ts:1724",
+        "ref": "sdk/typescript/src/node_sdk.ts:1729",
         "note": "Choose one managed binding. Both submit the same action through the helper."
       },
       {
@@ -6735,7 +6875,7 @@
       {
         "layer": "client",
         "fn": "SdkHelper.request",
-        "ref": "sdk/typescript/src/sdk_helper.ts:148",
+        "ref": "sdk/typescript/src/sdk_helper.ts:149",
         "note": "Choose one managed binding. Both submit the same action through the helper."
       },
       {
@@ -6792,49 +6932,49 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Prepare correlation and call write with signing enabled."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Prepare signed correlation and bound the first byte of subscription reads by the original deadline."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
         "layer": "client",
         "fn": "BrowserConversation.close",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2690",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2707",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
         "layer": "client",
         "fn": "BrowserSdkClient.[submit]",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2222",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2239",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
         "layer": "client",
         "fn": "State.request",
-        "ref": "sdk/typescript/src/browser_sdk.ts:1249",
+        "ref": "sdk/typescript/src/browser_sdk.ts:1250",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
         "layer": "client",
         "fn": "BrowserSdkClient.[submit]",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2336",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2353",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
@@ -6906,7 +7046,7 @@
       {
         "layer": "service",
         "fn": "Writer::activate",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:696",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:779",
         "note": "Activate one current directory before deriving the close scope."
       },
       {
@@ -6940,7 +7080,7 @@
         "note": "End each recorded child generation with the installed End issue and settlement. After all children resolve, append the final close.",
         "branch_refs": [
           "crates/connect-service/src/session_runtime/membership_journal/close_journal/driver.rs:752",
-          "crates/connect-service/src/session_runtime/membership_journal.rs:534",
+          "crates/connect-service/src/session_runtime/membership_journal.rs:537",
           "crates/connect-service/src/session_runtime/membership_journal/end_attempt.rs:419",
           "crates/connect-service/src/session_runtime/membership_journal/end_attempt.rs:478",
           "crates/connect-service/src/session_runtime/membership_journal/close_journal/driver.rs:843"
@@ -6949,7 +7089,7 @@
       {
         "layer": "service",
         "fn": "Host::join_end",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:220",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/host.rs:231",
         "note": "Fence once and join the witnessed teardown."
       },
       {
@@ -7075,7 +7215,7 @@
       {
         "layer": "client",
         "fn": "SdkConversation.history",
-        "ref": "sdk/typescript/src/node_sdk.ts:1735",
+        "ref": "sdk/typescript/src/node_sdk.ts:1740",
         "note": "Choose one managed binding. Both submit the same action through the helper."
       },
       {
@@ -7087,7 +7227,7 @@
       {
         "layer": "client",
         "fn": "SdkHelper.request",
-        "ref": "sdk/typescript/src/sdk_helper.ts:148",
+        "ref": "sdk/typescript/src/sdk_helper.ts:149",
         "note": "Choose one managed binding. Both submit the same action through the helper."
       },
       {
@@ -7138,43 +7278,43 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Prepare correlation and call write with signing enabled."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Prepare signed correlation and bound the first byte of subscription reads by the original deadline."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
         "layer": "client",
         "fn": "BrowserConversation.history",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2707",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2724",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
         "layer": "client",
         "fn": "State.request",
-        "ref": "sdk/typescript/src/browser_sdk.ts:1249",
+        "ref": "sdk/typescript/src/browser_sdk.ts:1250",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
         "layer": "client",
         "fn": "BrowserConversation.history",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2727",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2744",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
@@ -7243,7 +7383,7 @@
         "ref": "crates/connect-store/src/conversation_queries.rs:76",
         "note": "Validate the cursor, interval, current grant and page limit. The mounted reader resolves starting IDs and historical ranks in Rust.",
         "branch_refs": [
-          "crates/connect-store/src/messages/journal/prefix.rs:41",
+          "crates/connect-store/src/messages/journal/prefix.rs:83",
           "crates/connect-store/src/messages/journal/read.rs:57",
           "crates/connect-store/src/messages/journal/read.rs:102"
         ]
@@ -7287,7 +7427,7 @@
       {
         "layer": "client",
         "fn": "SdkConversation.reportRead",
-        "ref": "sdk/typescript/src/node_sdk.ts:1745",
+        "ref": "sdk/typescript/src/node_sdk.ts:1750",
         "note": "Choose one managed binding. Both submit the same action through the helper."
       },
       {
@@ -7299,7 +7439,7 @@
       {
         "layer": "client",
         "fn": "SdkHelper.request",
-        "ref": "sdk/typescript/src/sdk_helper.ts:148",
+        "ref": "sdk/typescript/src/sdk_helper.ts:149",
         "note": "Choose one managed binding. Both submit the same action through the helper."
       },
       {
@@ -7356,49 +7496,49 @@
       {
         "layer": "client",
         "fn": "Shared::request",
-        "ref": "crates/connect-client/src/sdk/worker.rs:740",
+        "ref": "crates/connect-client/src/sdk/worker.rs:752",
         "note": "Queue an ordinary exchange through request_inner."
       },
       {
         "layer": "client",
         "fn": "Shared::start",
-        "ref": "crates/connect-client/src/sdk/worker.rs:403",
+        "ref": "crates/connect-client/src/sdk/worker.rs:412",
         "note": "The SDK worker sends the queued command with its original scope."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::begin_exchange",
-        "ref": "crates/connect-client/src/canonical/exchange.rs:121",
-        "note": "Prepare correlation and call write with signing enabled."
+        "fn": "CanonicalClient::begin_exchange_until",
+        "ref": "crates/connect-client/src/canonical/exchange.rs:142",
+        "note": "Prepare signed correlation and bound the first byte of subscription reads by the original deadline."
       },
       {
         "layer": "client",
-        "fn": "CanonicalClient::write",
-        "ref": "crates/connect-client/src/canonical.rs:393",
+        "fn": "CanonicalClient::write_observed",
+        "ref": "crates/connect-client/src/canonical.rs:418",
         "note": "Sign and write the length-prefixed envelope to the peer."
       },
       {
         "layer": "client",
         "fn": "BrowserConversation.reportRead",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2734",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2751",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
         "layer": "client",
         "fn": "BrowserSdkClient.[submit]",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2222",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2239",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
         "layer": "client",
         "fn": "State.request",
-        "ref": "sdk/typescript/src/browser_sdk.ts:1249",
+        "ref": "sdk/typescript/src/browser_sdk.ts:1250",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
         "layer": "client",
         "fn": "BrowserSdkClient.[submit]",
-        "ref": "sdk/typescript/src/browser_sdk.ts:2336",
+        "ref": "sdk/typescript/src/browser_sdk.ts:2353",
         "note": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper."
       },
       {
@@ -7476,7 +7616,7 @@
       {
         "layer": "store",
         "fn": "Store::commit_message",
-        "ref": "crates/connect-store/src/messages/journal/command.rs:262",
+        "ref": "crates/connect-store/src/messages/journal/command.rs:252",
         "note": "Authorize the report and any matching replay under the original logical ID."
       },
       {
@@ -7494,11 +7634,11 @@
       {
         "layer": "durable",
         "fn": "Durable::append_application",
-        "ref": "crates/connect-durable/src/movement.rs:334",
+        "ref": "crates/connect-durable/src/movement.rs:352",
         "note": "Append the signed decision with at most one batch of eligible deliveries. Suppressed or unchanged rank does not emit a new report.",
         "branch_refs": [
-          "crates/connect-store/src/messages/journal/command.rs:311",
-          "crates/connect-store/src/messages/journal/command.rs:321"
+          "crates/connect-store/src/messages/journal/command.rs:301",
+          "crates/connect-store/src/messages/journal/command.rs:311"
         ]
       },
       {
@@ -7507,9 +7647,9 @@
         "ref": "crates/connect-store/src/messages/journal.rs:826",
         "note": "Install the committed rank and original in Rust, then return the currently authorized projection.",
         "branch_refs": [
-          "crates/connect-store/src/messages/journal/command.rs:340",
-          "crates/connect-store/src/messages/journal/command.rs:344",
-          "crates/connect-store/src/messages/journal/command.rs:345"
+          "crates/connect-store/src/messages/journal/command.rs:330",
+          "crates/connect-store/src/messages/journal/command.rs:334",
+          "crates/connect-store/src/messages/journal/command.rs:335"
         ]
       },
       {

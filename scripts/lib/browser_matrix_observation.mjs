@@ -373,7 +373,7 @@ export class DecodedRoute {
             changed=this.lastPixels!==null&&pixels.some((v,i)=>v!==this.lastPixels[i]);this.lastPixels=retainedPixels;
         }
         if(kind==='pulse'&&!this.videoHigh)this.videoEdges.push(seconds);this.videoHigh=kind==='pulse';
-        const row={owner,seconds,timestamp,kind,duplicate,changed,native,row_index:this.video.length,sourceFrameIdentity:identity,sourceFrameKey,
+        const row={owner,seconds,atMs:at-this.begin,timestamp,kind,duplicate,changed,native,row_index:this.video.length,sourceFrameIdentity:identity,sourceFrameKey,
             presentation:presentation ? {profile:presentation.profile, element_id:presentation.element_id,
                 presentedFrames:presentation.presentedFrames, callbackTime:presentation.callbackTime ?? null,
                 rtpTimestamp:presentation.rtpTimestamp ?? null, mediaTime:presentation.mediaTime ?? null,
@@ -525,19 +525,22 @@ export class DecodedRoute {
         const perSecond=Array(60).fill(0);for(const row of video)if(validFrameId(row)&&row.changed&&!row.duplicate&&row.dimensions&&
             [String(this.expected),'pulse'].includes(row.kind))perSecond[Math.floor(row.seconds-start)]++;
         const changingVideo=video.filter(row=>validFrameId(row)&&row.changed&&!row.duplicate&&row.dimensions&&[String(this.expected),'pulse'].includes(row.kind));
-        const videoCoverage=transitionCoverage(changingVideo.map(row=>row.seconds*1000),this.videoCuts,
-            {startMs:start*1000,endMs:end*1000,frameMs:1000/30,minimumGapMs:50});
+        // Use the exact draw clock. Converting to seconds and back can
+        // put the first frame on the other side of its own selection.
+        const videoTiming=(rows,cuts)=>transitionCoverage(rows.map(row=>row.atMs),cuts,
+            {startMs:start*1000,endMs:end*1000,frameMs:1000/30,minimumGapMs:50,
+                paintOwners:rows.map(row=>row.presentation?row.owner:null)});
+        const videoCoverage=videoTiming(changingVideo,this.videoCuts);
         const requiredFrames=cleanBinDurations(videoCoverage,start*1000,seconds).map(ms=>Math.ceil(ms*24/1000-1e-9));
         const identity=sourceIdentityReport(counts,this.expected);
         const envelope=transitionEnvelope(originalAudio,audioCoverage,start,this.envelope.report(start));
         // Chrome direct decoded pixels qualify FPS; its independent rendered
         // pixels retain the ORIGINAL marker onset/transition clock for A/V.
-        const markerCoverage=renderedRoute?transitionCoverage(markerVideo.filter(row=>inWindow(row)&&row.changed&&!row.duplicate&&row.dimensions&&[String(this.expected),'pulse'].includes(row.kind)).map(row=>row.seconds*1000),renderedRoute.videoCuts,
-            {startMs:start*1000,endMs:end*1000,frameMs:1000/30,minimumGapMs:50}):videoCoverage;
+        const markerCoverage=renderedRoute?videoTiming(markerVideo.filter(row=>inWindow(row)&&row.changed&&!row.duplicate&&row.dimensions&&[String(this.expected),'pulse'].includes(row.kind)),renderedRoute.videoCuts):videoCoverage;
         if(markerCoverage.transitions.length){
             this.videoEdges=[];let high=null,next=0;
             for(const row of markerVideo){
-                if(next<markerCoverage.transitions.length&&row.seconds*1000>=markerCoverage.transitions[next].resumed_sample_ms){high=null;next++;}
+                if(next<markerCoverage.transitions.length&&row.atMs>=markerCoverage.transitions[next].resumed_sample_ms){high=null;next++;}
                 if(row.kind==='pulse'&&high===false)this.videoEdges.push(row.seconds);
                 high=row.kind==='pulse';
             }
@@ -727,8 +730,23 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
             try{return routes[owner.index].measure.audioFrame(connection,timestamp,at,samples,null,null,clock);}
             catch(error){invalidRtc(connection,String(error.message));}
         },
-        video(connection,timestamp,at,frame,width,height,presentation){
-            const owner=bindings.get(connection);if(closed||!owner||routes[owner.index].active!==connection)return;
+        video: function painted(connection,timestamp,at,frame,width,height,presentation){
+            const owner=bindings.get(connection);if(closed||!owner)return;
+            if(routes[owner.index].active!==connection){
+                if(!owner.renderWork||owner.videoSelected)return;
+                // The SDK calls selection synchronously after drawImage returns.
+                // Only the registered public canvas enters here. Retain one
+                // observation for this stack, with its original render clock.
+                if(owner.firstPaint)return invalidRtc(connection,'Multiple draws before RTC selection');
+                const pending={at,record:()=>painted(connection,timestamp,at,frame,width,height,presentation)};
+                owner.firstPaint=pending;
+                queueMicrotask(()=>{
+                    if(owner.firstPaint!==pending)return;
+                    owner.firstPaint=undefined;
+                    invalidRtc(connection,'Public draw without synchronous RTC selection');
+                });
+                return;
+            }
             try{
                 const context=owner.context;
                 let pixels,gray;
@@ -790,10 +808,10 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
         void work.then(()=>pendingRenders.delete(work),()=>pendingRenders.delete(work));
         return work;
     }
-    function recordCut(index,connectionId,publication){
+    function recordCut(index,connectionId,publication,paintedAt=performance.now()){
         const owner=bindings.get(connectionId);
         const measure=routes[index].measure;if(measure.begin===null)return;
-        const cut={id:connectionId,atMs:performance.now()-measure.begin,
+        const cut={id:connectionId,atMs:paintedAt-measure.begin,
             basis:Rtc?'validated-receipts-local-public-render-cut':'validated-native-public-cut-observed'};
         if(rtcSourceFrameWitness){
             const ledger=measure.publicOwnerIntervals,last=ledger.at(-1);
@@ -917,11 +935,12 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
                     &&route.active===publication.previous
                     &&selection.receiverVideoRelease?.profile==='connect-receiver-video-release-v1',
                     'Original signed physical public video selection required');
-                // This callback runs only after the SDK verifies the actual
-                // published cut and final floor, before the first public draw.
-                // Terminal operation receipt delivery may still be held.
-                recordCut(index,connectionId,publication);
+                const first=owner.firstPaint;
+                check(first&&Number.isFinite(first.at),'First successful public paint required for RTC selection');
+                recordCut(index,connectionId,publication,first.at);
                 route.active=connectionId;owner.videoSelected=selection;
+                owner.firstPaint=undefined;
+                first.record();
             });
             void owner.renderWork.catch(()=>{});
         },

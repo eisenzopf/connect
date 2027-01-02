@@ -145,6 +145,7 @@ impl ReadyReceipt {
     pub(crate) fn resources(&self, intent: &OfferIntent) -> Result<RuntimeTarget> {
         let entry = self.current(intent)?;
         Ok(RuntimeTarget {
+            source_phone: None,
             runtime_connection_id: entry.origin.runtime_connection_id().into(),
             endpoint: self.endpoint.id.clone(),
             endpoint_revision: self.endpoint.revision,

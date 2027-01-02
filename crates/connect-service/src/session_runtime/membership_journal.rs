@@ -27,6 +27,9 @@ pub(crate) mod counted;
 pub(crate) mod delivery;
 #[path = "membership_journal/end_attempt.rs"]
 mod end_attempt;
+#[path = "membership_journal/switch_turn.rs"]
+mod switch_turn;
+pub(crate) use switch_turn::{Following, Silences, SwitchTurn};
 #[path = "membership_journal/host.rs"]
 pub(crate) mod host;
 #[path = "membership_journal/projection.rs"]
@@ -121,6 +124,20 @@ pub(super) async fn await_receipts<G>(
     }
 }
 
+/// The answer to a Session command once its Conversation has begun to close.
+/// The Store's own check of a closed Conversation makes the same distinction:
+/// work that only ends a Session finds nothing left to end.
+fn closed_refusal(request: &Request) -> Refusal {
+    if matches!(
+        request.action,
+        Action::End { .. } | Action::Leave { .. } | Action::Cancel { .. } | Action::Reject { .. }
+    ) {
+        Refusal::WrongState
+    } else {
+        Refusal::ConversationClosed
+    }
+}
+
 impl Directory {
     fn publication_current(&self, generation: u64) -> bool {
         self.generation.load(MemoryOrder::Acquire) == generation
@@ -201,6 +218,10 @@ impl Directory {
     pub fn tenant_name(&self) -> String {
         self.tenant_label.clone()
     }
+    /// Whether the membership this was read from still stands.
+    fn provisioned(&self) -> bool {
+        self.provisioning.as_ref().is_none_or(|p| p.current())
+    }
     pub fn revision(&self) -> u64 {
         self.conversation_revision
     }
@@ -263,8 +284,25 @@ pub(crate) struct Admission {
     pub initial: bool,
     pub pending: Option<PendingInvitation>,
     pub original_request: Option<Request>,
+    /// The switch whose record this end or leave waits for.
+    pub follows: Option<Following>,
+    /// Whose sound this end or leave stops before it waits for a record.
+    pub silences: Option<Silences>,
+    /// Given up before this command waits for another change of its Session.
+    pub intervals: Option<connect_store::RuntimeSessionIntervals>,
     pub gateway_digest: Option<String>,
     pub record_retention: Option<connect_protocol::record_retention::Policy>,
+}
+
+impl Admission {
+    /// The change that holds the Session's turn may need the very intervals
+    /// of this command to be recorded. Waiting with them would hold that
+    /// record back until this command runs out.
+    fn give_way(&self) {
+        if let Some(intervals) = &self.intervals {
+            intervals.give_up();
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -534,14 +572,15 @@ impl Writer {
         current: impl Fn() -> bool + Send + Sync + 'static,
         publish: impl FnOnce(SlotRef, Decision, i64) + Send + 'static,
     ) -> crate::back_reference::Work<'_, Result<Outcome, Refusal>> {
-        self.execute_with_task(admission, request, None, current, publish)
+        self.execute_with_task(admission, request, None, false, current, publish)
     }
 
     pub(crate) fn execute_with_task(
         &self,
-        admission: Admission,
-        request: Request,
+        mut admission: Admission,
+        mut request: Request,
         mut task: Option<Box<connect_store::RuntimeTaskSession>>,
+        routed_shutdown: bool,
         current: impl Fn() -> bool + Send + Sync + 'static,
         publish: impl FnOnce(SlotRef, Decision, i64) + Send + 'static,
     ) -> crate::back_reference::Work<'_, Result<Outcome, Refusal>> {
@@ -564,9 +603,16 @@ impl Writer {
                             .clock
                             .checked_add(std::time::Duration::from_millis(deadline))
                             .ok_or(Refusal::Unavailable)?;
-                        let turn = tokio::time::timeout_at(expires, turn.lock_owned())
-                            .await
-                            .map_err(|_| Refusal::Unavailable)?;
+                        let turn = match turn.clone().try_lock_owned() {
+                            Ok(turn) => turn,
+                            Err(_) => {
+                                admission.give_way();
+                                let turn = self.turn_for(&mut admission, &request, turn, &current);
+                                tokio::time::timeout_at(expires, turn)
+                                    .await
+                                    .map_err(|_| Refusal::Unavailable)??
+                            }
+                        };
                         // The previous decision wakes a lifecycle writer before it
                         // releases this turn. Let that writer finish under the same
                         // absolute cutoff. A withdrawal invalidates the waiter even
@@ -610,6 +656,18 @@ impl Writer {
                         (None, permit)
                     }
                 };
+            if let Some(revision) = admission
+                .follows
+                .as_ref()
+                .and_then(|switch| switch.revision(request.expected_revision))
+            {
+                // The caller named the revision before the switch. The journal
+                // keeps those words beside the revision this applies to.
+                admission
+                    .original_request
+                    .get_or_insert_with(|| request.clone());
+                request.expected_revision = Some(revision);
+            }
             if admission.closing.is_none()
                 && self
                     .host
@@ -617,7 +675,7 @@ impl Writer {
                     .map_err(|_| Refusal::Unavailable)?
                     .is_some()
             {
-                return Err(Refusal::WrongState);
+                return Err(closed_refusal(&request));
             }
             directory.live_actor(&admission, &request)?;
             if self.host.installed()
@@ -793,6 +851,7 @@ impl Writer {
                                 &stamp,
                                 &retained,
                                 &body.request,
+                                routed_shutdown,
                                 self.clock,
                                 &self.journal,
                                 &mut fact,

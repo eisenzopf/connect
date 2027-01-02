@@ -321,7 +321,7 @@ The closed public B acknowledgment is a signed native `connection.offer` marker
 with profile `connect-replacement-public-video-ready-v1`, the original
 `operation_record_id` and `public_video_readiness`. It preserves the entire
 original offer, current signer/key/device and reservation. The observation is
-video-only on the exact original B receiver; audio/A retain their independent
+video-only on the exact original B receiver and requires a positive `painted_frames` count no greater than `decoded_frames`; audio/A retain their independent
 private readiness. Decoded-ready also requires the actual successful local-native
 submission receipt for the SAME whole post-F keyframe on the original B writer;
 the signed decoded observation alone does not supply that receipt.

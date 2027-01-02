@@ -344,3 +344,50 @@ async fn command_replay_wakes_only_the_exact_pending_intent_and_withholds_its_re
     assert_eq!(r.sink.writes().accepts, 2); // one original and the barrier
     r.stop.cancel();
 }
+
+#[tokio::test]
+async fn endpoint_withdrawal_while_reserving_settles_only_the_exact_late_acceptance() {
+    let r = rig();
+    let request = begin(&r, 60_000);
+    let id = o("pending");
+    held_attempts(&r, 1).await;
+    let first = r.replacer.stored(&request.key).unwrap().unwrap();
+    r.replacer
+        .owner()
+        .turn(r.slot, |s| {
+            let effects = crate::session_runtime::replace::withdraw_target(s, &id, &request.new);
+            assert_eq!(
+                s.move_transition(&id),
+                Some("ORCH-REPLACE/reservation-withdrawn")
+            );
+            assert!(s.is_fenced(&request.new));
+            assert!(!s.is_fenced(&request.old));
+            ((), effects)
+        })
+        .unwrap();
+    assert_eq!(r.sink.writes().finishes, 0);
+    release_ack(&r);
+    eventually("target withdrawal finish", || {
+        finished(&r, "pending").is_some()
+    })
+    .await;
+    let terminal = finished(&r, "pending").unwrap();
+    assert_eq!(terminal.accepted, first.accepted);
+    assert_eq!(
+        terminal.outcome,
+        Some(Finish::Failed {
+            problem: connect_media::replace::FinishProblem::CredentialRevoked
+        })
+    );
+    assert_eq!(
+        r.sink.writes(),
+        Writes {
+            accepts: 1,
+            externals: 0,
+            finishes: 1,
+            journal_entries: 2
+        }
+    );
+    check_fenced(&r);
+    r.stop.cancel();
+}

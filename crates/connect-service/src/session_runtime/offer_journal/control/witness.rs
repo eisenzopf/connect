@@ -187,6 +187,10 @@ impl Open {
                     issued && proof.belongs_to(attempt),
                     turn.effect() == ControlEffect::PrepareParameters,
                 ),
+                Answer::GatesRefused(proof) => turn.refused(
+                    issued && proof.belongs_to(attempt),
+                    turn.effect() == ControlEffect::ReplaceProgram,
+                ),
                 // A generic codec refusal is insufficient after dispatch.
                 // Other paths have a synchronous setter or a
                 // reconciliation report of NoEffect. A generic failure
@@ -215,7 +219,10 @@ impl Open {
         {
             // Only an unclaimed control may be refused without a turn.
             return Err(invalid);
-        } else if matches!(answer, Answer::Control(_) | Answer::CodecRefused(_)) {
+        } else if matches!(
+            answer,
+            Answer::Control(_) | Answer::CodecRefused(_) | Answer::GatesRefused(_)
+        ) {
             return Err(invalid);
         }
         (attempt.answer.get_or_init(|| answer.clone()) == answer)

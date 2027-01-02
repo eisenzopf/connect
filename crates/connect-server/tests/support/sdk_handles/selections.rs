@@ -149,7 +149,12 @@ async fn exercise(recording_failure: bool) {
         let before = target.native_negotiation().unwrap().unwrap();
         let db = rusqlite::Connection::open(&f.config.database).unwrap();
         if recording_failure {
-            db.execute_batch("CREATE TRIGGER isolated_selection_record_failure BEFORE INSERT ON journal WHEN json_extract(NEW.data_json,'$.operation_id')='selection-start' AND json_extract(NEW.data_json,'$.state')='completed' BEGIN SELECT RAISE(ABORT,'isolated SDK selection recording failure'); END;").unwrap();
+            crate::canonical_native_connections::refuse_fact(
+                &db,
+                "isolated_selection_record_failure",
+                "selection-start",
+                "$.change.Device.Result",
+            );
         }
         let original = target
             .subscribe(selectors(), revision(1), mutation("selection-start"))
@@ -159,7 +164,7 @@ async fn exercise(recording_failure: bool) {
         if recording_failure {
             assert_eq!(
                 original.status(options()).await.unwrap().state,
-                sdk::OperationState::Preparing
+                sdk::OperationState::Committing
             );
             assert_eq!(
                 target
@@ -175,15 +180,25 @@ async fn exercise(recording_failure: bool) {
                 .err()
                 .unwrap();
             assert_eq!(error.kind, sdk::ErrorKind::Conflict);
-            let rows: u64 = db
-                .query_row(
-                    "SELECT count(*) FROM operations WHERE operation_id='selection-busy'",
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            assert_eq!(rows, 0);
+            assert_eq!(journal::mutations(&f, "selection-busy"), 0);
             db.execute_batch("DROP TRIGGER isolated_selection_record_failure")
+                .unwrap();
+            // Any saved command wakes the waiting result; no timer does.
+            let current = session.refresh(options()).await.unwrap();
+            let participant_id = source.refresh(options()).await.unwrap().participant_id;
+            session
+                .update(
+                    sdk::SessionUpdate::RoleChange {
+                        participant_id,
+                        role: "speaker".into(),
+                    },
+                    current.topology_revision,
+                    mutation("saved-after-selection"),
+                )
+                .await
+                .unwrap()
+                .wait(options())
+                .await
                 .unwrap();
         }
         let receipt = original.wait(options()).await.unwrap().value;
@@ -349,8 +364,17 @@ async fn exercise(recording_failure: bool) {
             .unwrap()
             .is_none());
         fresh.close(options()).await.unwrap();
-        let effect:(u64,u64)=db.query_row("SELECT count(*),max(attempt) FROM operation_effects WHERE operation_record_id=(SELECT record_id FROM operations WHERE operation_id='selection-start')",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-        assert_eq!(effect, (1, 1));
+        assert_eq!(journal::mutations(&f, "selection-start"), 1);
+        let kept = journal::changes(&f, "selection-start");
+        let attempts = kept.iter().filter(|c| !c["Issue"].is_null()).count();
+        let answers: Vec<_> = kept
+            .iter()
+            .map(|c| &c["Device"]["Result"])
+            .filter(|r| !r.is_null())
+            .collect();
+        assert_eq!(attempts, 1, "{kept:?}");
+        assert_eq!(answers.len(), 1, "{kept:?}");
+        assert_eq!(answers[0]["state"], "Succeeded");
         println!("SDK selection media {algorithm}: both SDK peers, decoded audio loud={loud},video pixels={pixels},unsubscribe absence,route restoration,noop,replay one effect,recording_failure={recording_failure}");
         source
             .end(

@@ -80,12 +80,12 @@ impl Owners {
         let mut hears = BTreeSet::new();
         for to in owners.keys() {
             for from in owners.keys().filter(|from| *from != to) {
-                // A called phone listens to the person, not to one device of
-                // theirs. Core therefore also asks about the old device, which
-                // loses its right to speak to the phone in this same cut.
-                let old = root.retained.is_phone()
-                    && from.as_str() == root.source.origin.runtime_connection_id()
-                    && root.phone(to).is_some();
+                // Whoever stays may have chosen the person, not one device of
+                // theirs: a called phone always has, a device by choosing the
+                // participant. Core therefore also asks about the old device,
+                // which loses its right to speak to them in this same cut.
+                let old = from.as_str() == root.source.origin.runtime_connection_id()
+                    && to.as_str() == root.retained.origin.runtime_connection_id();
                 if !others.contains_key(from) && !others.contains_key(to) && !old {
                     continue; // The moving pair answers in Held::route.
                 }

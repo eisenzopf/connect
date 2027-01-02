@@ -3499,6 +3499,9 @@
         "binding": {
           "$ref": "#/$defs/WebRtcPublicVideoBinding"
         },
+        "painted_frames": {
+          "$ref": "#/$defs/WebRtcPublicVideoPositiveCount"
+        },
         "decoded_frames": {
           "$ref": "#/$defs/WebRtcPublicVideoPositiveCount"
         },
@@ -3521,12 +3524,13 @@
         "source_cut_id",
         "nonce",
         "binding",
+        "painted_frames",
         "decoded_frames",
         "decoded_keyframes",
         "decoder_startup"
       ],
       "additionalProperties": false,
-      "description": "Actual original B-only observation. Required nullable decoded_keyframes: a missing browser native keyframe counter may be null, a present counter must be positive and at most decoded_frames. Cross-field/keyframe semantics and actual native decoder ownership require runtime validation."
+      "description": "Actual original B-only observation. A successful private staging paint is mandatory before the switch. The painted count cannot exceed decoded_frames. Required nullable decoded_keyframes: a missing browser native keyframe counter may be null, a present counter must be positive and at most decoded_frames. Cross-field/keyframe semantics and actual native decoder ownership require runtime validation."
     },
     "WebRtcPublicVideoReadyMarker": {
       "type": "object",
@@ -3857,6 +3861,11 @@
           "maxLength": 128,
           "pattern": "^[A-Za-z0-9._~-]+$"
         },
+        "painted_frames": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
         "decoded_frames": {
           "type": "integer",
           "minimum": 1,
@@ -3880,12 +3889,13 @@
       },
       "required": [
         "stream_id",
+        "painted_frames",
         "decoded_frames",
         "decoded_keyframes",
         "decoder_startup"
       ],
       "additionalProperties": false,
-      "description": "Native requires an actual positive decoded-keyframe count no greater than decoded_frames. A browser that omits its keyframe counter may report null only after a fresh decoder outputs an actual frame."
+      "description": "Video requires a successful paint to the exact private staging surface before the switch. The painted count cannot exceed decoded_frames. Native requires an actual positive decoded-keyframe count no greater than decoded_frames. A browser that omits its keyframe counter may report null only after a fresh decoder outputs an actual frame."
     },
     "ReplacementReadinessObservation": {
       "type": "object",

@@ -1,7 +1,8 @@
 //! Restore only the actual original Core audience handle under fresh return authority.
 use crate::{
     canonical_consultation::{
-        descriptor, outcome_record, retry_metadata, store_call, MovementWait, ReceiverRetirements,
+        descriptor, observe_switch, outcome_record, retry_metadata, store_call, MovementWait,
+        ReceiverRetirements,
     },
     canonical_media::consultation::{changes_nothing_on_error, AudienceInvocation, AudienceRead},
     canonical_runtime::Runtime,
@@ -246,10 +247,20 @@ impl Runtime {
                     _ = retired.cancelled() => continue,
                 }
             }
-            let sips = self
-                .media
-                .scene_sip_origins(&command.session_id)
-                .map_err(|_| Error::forbidden())?;
+            let sips = match self.scene_phones(&command.session_id) {
+                Ok(sips) => sips,
+                Err(error) if error.code == "authority-busy" => {
+                    return_planning_pause(
+                        &self.stop,
+                        planning_deadline,
+                        &planning_until,
+                        &mut changes,
+                    )
+                    .await?;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             let store = self.media.store.clone();
             let read_origin = origin.clone();
             let read_sources = sources.clone();
@@ -432,7 +443,6 @@ impl Runtime {
         // Await Core here and nowhere else, for the reasons given where a
         // consultation starts. Everybody else stays connected if it refuses.
         let id = crate::canonical_consultation::live::original(origin.record_id())?;
-        let (applied, refused) = (Report::ReturnApplied(id.clone()), Report::ReturnRefused(id));
         // A lock that Core found held for a moment refuses the switch and
         // changes nothing. That may not end the return: the same attempt is
         // tried again as soon as the lock is free, until its own deadline.
@@ -441,12 +451,31 @@ impl Runtime {
         let actual = loop {
             let armed = busy.arm();
             let attempt = busy
-                .turn(self.core.change_staged_audio_audience_with_held(
-                    &sid,
-                    plan.clone(),
-                    until,
-                    invocation.cancel.clone(),
-                    &invocation,
+                .turn(observe_switch(
+                    async {
+                        let result = self
+                            .core
+                            .change_staged_audio_audience_with_held(
+                                &sid,
+                                plan.clone(),
+                                until,
+                                invocation.cancel.clone(),
+                                &invocation,
+                            )
+                            .await;
+                        #[cfg(feature = "test-support")]
+                        if result.is_ok() {
+                            self.media.switch_faults.answered();
+                        }
+                        result
+                    },
+                    || {
+                        self.tell_session(
+                            sid.as_str(),
+                            origin.consultation_record_id(),
+                            Report::ReturnUnknown(id.clone()),
+                        )
+                    },
                 ))
                 .await;
             let error = match attempt {
@@ -470,7 +499,11 @@ impl Runtime {
                 tracing::debug!(target:"connect_service::canonical_consultation",stage="return-core",?error,"Actual native return did not complete");
                 drop(invocation);
                 // Nothing changed, so the consultation is still private.
-                self.tell_session(sid.as_str(), origin.consultation_record_id(), refused);
+                self.tell_session(
+                    sid.as_str(),
+                    origin.consultation_record_id(),
+                    Report::ReturnRefused(id),
+                );
                 let attempt = Arc::new(attempt);
                 self.keep_recording(origin.record_id(), || {
                     let attempt = attempt.clone();
@@ -483,10 +516,23 @@ impl Runtime {
                 ));
             }
         };
-        #[cfg(feature = "test-support")]
-        self.media.switch_faults.answered();
         // Core has restored the call. A failed record cannot undo that.
-        self.tell_session(sid.as_str(), origin.consultation_record_id(), applied);
+        #[cfg(not(feature = "test-support"))]
+        self.tell_session(
+            sid.as_str(),
+            origin.consultation_record_id(),
+            Report::ReturnApplied(id),
+        );
+        #[cfg(feature = "test-support")]
+        let pending =
+            self.media
+                .hold_report_for_test(origin.consultation_record_id(), true, || {
+                    self.tell_session(
+                        sid.as_str(),
+                        origin.consultation_record_id(),
+                        Report::ReturnApplied(id),
+                    );
+                });
         let observation = outcome_record(&outcome);
         let receipt = AppliedReturn {
             receipt: Arc::new(attempt.applied(
@@ -505,6 +551,10 @@ impl Runtime {
             ReturnCapture::ConfirmationLost
         };
         drop(invocation);
+        #[cfg(feature = "test-support")]
+        if let Some(report) = pending {
+            report.after_readers_drop(&self.stop).await;
+        }
         #[cfg(feature = "test-support")]
         self.media
             .await_replacement_projection_for_test(

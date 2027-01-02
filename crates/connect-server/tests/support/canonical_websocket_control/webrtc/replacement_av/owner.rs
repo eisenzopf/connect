@@ -140,11 +140,11 @@ async fn scenario_signed(
     senders.push(opus::producer(&replacement, 660.0));
     senders.push(video_producer(&replacement, red.clone()));
     let mut c = receive(&replacement, 2).await;
-    let decoded_samples = private_marker::with_original_playout(
+    let (decoded_samples, painted) = private_marker::with_original_playout(
         [&mut a.audio, &mut a.video, &mut b.audio, &mut b.video],
         async {
             let n = decoded_private_audio(&mut c.audio).await;
-            private_marker::picture_once(
+            let painted = private_marker::picture_once(
                 &mut c.video,
                 &blue,
                 "private-target-first-blue-keyframe",
@@ -152,7 +152,7 @@ async fn scenario_signed(
                 false,
             )
             .await;
-            n
+            (n, painted)
         },
     )
     .await
@@ -165,7 +165,7 @@ async fn scenario_signed(
         json!({"stream_id":"replacement-audio","decoded_samples":decoded_samples});
     // The preceding independent VP8 decode consumed exactly one actual source
     // keyframe on this new receiver. No RTP-only readiness is substituted.
-    observation["video"] = json!({"stream_id":public_intent.preview_stream_id,"decoded_frames":1,"decoded_keyframes":1,"decoder_startup":"fresh-peer-first-decoded-frame"});
+    observation["video"] = json!({"stream_id":public_intent.preview_stream_id,"decoded_frames":1,"painted_frames":painted,"decoded_keyframes":1,"decoder_startup":"fresh-peer-first-decoded-frame"});
     let mut ready = renew(media);
     ready["payload"]["replacement_preparation"]["profile"] = json!("connect-replacement-ready-v1");
     ready["payload"]["replacement_preparation"]["readiness"] = observation;

@@ -474,6 +474,38 @@ fn physical_publication_advances_topology_once_without_rewriting_the_original() 
     }
 }
 
+/// The worker that prepares and the timer of the move wait for the same
+/// deadline, and either may be first. Both ends say that time ran out.
+#[test]
+fn a_preparation_refused_at_its_deadline_says_expired_whichever_comes_first() {
+    use connect_session_runtime::TimerKind;
+    for (now, rule, state) in [
+        (
+            99,
+            "ORCH-REPLACE/preparation-refused",
+            ReceiptState::Refused("preparation"),
+        ),
+        (
+            100,
+            "ORCH-REPLACE/preparation-expired",
+            ReceiptState::Expired,
+        ),
+    ] {
+        let (mut s, request) = fixture();
+        let id = request.original.clone();
+        s.admit(request).unwrap();
+        s.reserved(&id);
+        // Any turn brings the clock; this one concerns no move.
+        let other = OriginalId::new("another").unwrap();
+        assert!(s.expire(&other, TimerKind::Preparation, now).is_empty());
+        assert_eq!(s.prepare_refused(&id).len(), 3);
+        assert_eq!(s.move_transition(&id), Some(rule));
+        assert_eq!(s.receipt(&id).unwrap().state, state);
+        assert!(s.expire(&id, TimerKind::Preparation, now).is_empty());
+        assert_eq!(s.receipt(&id).unwrap().state, state);
+    }
+}
+
 /// A preparation ended because the call changed under it takes the chart
 /// turn of a refused preparation and emits exactly its effects. Only the
 /// receipt differs: it says `conflict`.
@@ -544,5 +576,43 @@ fn a_preparation_the_call_changed_under_ends_as_a_refused_one_that_says_conflict
     let early = s.prepare_outdated(&id);
     if early.is_empty() {
         assert_eq!(s.receipt(&id).unwrap().state, before);
+    }
+}
+
+#[test]
+fn admitted_cancel_prevents_a_second_plan_only_after_definite_nonpublication() {
+    for (published, uncertain) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (mut s, request) = fixture();
+        let id = request.original.clone();
+        let track = request.required[0].clone();
+        s.admit(request).unwrap();
+        let effects = s.reserved(&id);
+        let [Effect::Prepare { generation, .. }] = effects.as_slice() else {
+            panic!("{effects:?}")
+        };
+        s.observe_ready(&id, &track, *generation);
+        let first = s.begin_cut(&id, 2).unwrap().attempt;
+        // An already admitted cancellation reaches the owner after issue.
+        assert!(s.request_cancel(&id).unwrap().is_empty());
+        if uncertain {
+            s.complete_cut(&first, CutOutcome::Uncertain, 2).unwrap();
+            assert_eq!(s.receipt(&id).unwrap().state, ReceiptState::Uncertain);
+        }
+        assert_eq!(s.issued_cut(&id), Some(&first));
+        assert_eq!(s.work().publications, 0);
+        if published {
+            s.complete_cut(&first, CutOutcome::Published, 3).unwrap();
+            assert_eq!(s.work().publications, 1);
+            assert_ne!(s.phase(&id), Some(&MovePhase::Cancelled));
+        } else {
+            s.complete_cut(&first, CutOutcome::Unpublished, 3).unwrap();
+            assert_eq!(s.phase(&id), Some(&MovePhase::Cancelled));
+            assert_eq!(
+                s.move_transition(&id),
+                Some("ORCH-REPLACE/move.cancel-preparing")
+            );
+            assert!(s.begin_cut(&id, 4).is_err());
+            assert_eq!(s.work().publications, 0);
+        }
     }
 }

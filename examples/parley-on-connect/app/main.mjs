@@ -48,7 +48,7 @@ async function main() {
         info.size > 65536 || (info.mode & 0o077) || (await lstat(directory)).mode & 0o077 ||
         await realpath(directory) !== directory) fail("invalid-app-configuration");
     const config = JSON.parse(await readFile(configPath, "utf8"));
-    if (config.profile !== "parley-local-app/1" || config.mode !== "fixture" || config.sdkVersion !== "0.1.0" ||
+    if (config.profile !== "parley-local-app/1" || config.mode !== "fixture" || config.sdkVersion !== "0.1.1" ||
         !config.actors?.owner || Object.keys(config.actors).length > 5) fail("invalid-app-configuration");
     const entry = fileURLToPath(import.meta.resolve("@rudeless/connect"));
     const packageRoot = dirname(dirname(entry));

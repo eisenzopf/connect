@@ -273,6 +273,34 @@ mod tests {
         assert!(Instant::now() >= decoded_at + WEBRTC_KEYFRAME_REQUEST_INTERVAL);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn picture_turn_counts_decoding_and_restarts_only_for_a_recovery_request() {
+        let stop = CancellationToken::new();
+        let cancel = CancellationToken::new();
+        let initial = Instant::now();
+        let until = initial + Duration::from_secs(1);
+        tokio::time::advance(Duration::from_millis(310)).await;
+        let recovery = Instant::now();
+        tokio::time::advance(Duration::from_millis(200)).await;
+        wait_for_post_cut_picture_turn(recovery, until, &stop, &cancel)
+            .await
+            .unwrap();
+        assert_eq!(Instant::now(), recovery + WEBRTC_KEYFRAME_REQUEST_INTERVAL);
+        let ready = Instant::now();
+        wait_for_post_cut_picture_turn(initial, until, &stop, &cancel)
+            .await
+            .unwrap();
+        assert_eq!(Instant::now(), ready);
+        assert!(wait_for_post_cut_picture_turn(
+            ready,
+            ready + WEBRTC_KEYFRAME_REQUEST_INTERVAL,
+            &stop,
+            &cancel
+        )
+        .await
+        .is_err());
+    }
+
     #[tokio::test]
     async fn picture_turn_rejects_expiry_and_a_cancelled_bridge() {
         let stop = CancellationToken::new();

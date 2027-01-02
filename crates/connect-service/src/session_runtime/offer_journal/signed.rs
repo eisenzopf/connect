@@ -34,6 +34,7 @@ impl Admission {
             digest,
             ready: Some(super::ready::Scope::capture(view)?),
             parent: None,
+            current_end: false,
             source: durable::OperationSource {
                 conversation_id: wire.conversation_id.clone(),
                 session_id: wire.session_id.clone(),

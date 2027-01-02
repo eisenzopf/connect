@@ -187,7 +187,7 @@ impl Decoder {
         .await
         .expect("actual original VP8 decoder exceeded received frame age");
         let word = |at| u32::from_le_bytes(reply[at..at + 4].try_into().unwrap());
-        assert_eq!(&reply[..4], b"V8D1");
+        assert_eq!(&reply[..4], b"V8P1");
         assert_eq!(word(4), index);
         assert_eq!(word(8), 1);
         assert_eq!(word(12), u32::from(frame.keyframe));
@@ -438,7 +438,7 @@ pub(super) async fn activate(
             assert_eq!(before.record_id,root.record_id);
             assert_eq!(serde_json::to_value(before).unwrap()["state"],"preparing",
                 "actual private decoder output cannot commit without signed proof");
-            let ready=preparation.with_decoded(samples,Some(NativeDecodedVideoReadiness{decoded_frames:1,decoded_keyframes:1})).unwrap();
+            let ready=preparation.with_decoded(samples,Some(NativeDecodedVideoReadiness{decoded_frames:1,painted_frames:u64::from(decoder.outputs),decoded_keyframes:1})).unwrap();
             submit(client,&ready,controller,command,root,cutoff).await;
             let done=completed(f,controller,command).await;
             assert_eq!(done.record_id,root.record_id);
@@ -679,7 +679,7 @@ pub(super) async fn private_bootstrap(
             // audio and build the unchanged signed private readiness proof.
             let samples = audio(io, &preparation, cutoff).await;
             let ready = preparation.with_decoded(samples, Some(NativeDecodedVideoReadiness {
-                decoded_frames: 1, decoded_keyframes: 1,
+                decoded_frames: 1, painted_frames: u64::from(decoder.outputs), decoded_keyframes: 1,
             })).unwrap();
             if mode >= 14 {
                 assert_original_preparation(f, original);

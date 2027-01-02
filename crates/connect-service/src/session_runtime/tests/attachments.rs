@@ -332,3 +332,131 @@ async fn leave_handoff_only_keeps_the_outgoing_binding_for_physical_disconnect()
     assert!(owner.attached("candidate").is_some());
     stop.cancel();
 }
+
+#[tokio::test(start_paused = true)]
+async fn installed_target_withdrawal_survives_setup_release_and_leaves_the_old_drain_alone() {
+    for drain in [true, false] {
+        let stop = CancellationToken::new();
+        let owner = SessionRuntime::start(1, 64, Arc::new(Fake::default()), stop.clone());
+        let slot = two_party(&owner);
+        let target = c("phone");
+        let id = o("moved");
+        let mut request = replace("moved", true);
+        request.drain = drain.then_some(DrainPolicy { duration: 60_000 });
+        let at = owner.now();
+        let (generation, receipt, old) = owner
+            .turn(slot, |s| {
+                s.admit(request).unwrap();
+                let effects = s.reserved(&id);
+                let [Effect::Prepare {
+                    generation,
+                    required,
+                    ..
+                }] = effects.as_slice()
+                else {
+                    panic!()
+                };
+                for track in required {
+                    s.observe_ready(&id, track, *generation);
+                }
+                let plan = s.begin_cut(&id, at).unwrap();
+                s.complete_cut(&plan.attempt, CutOutcome::Published, at)
+                    .unwrap();
+                (
+                    (
+                        s.attachment(&target).unwrap().generation,
+                        s.receipt(&id).unwrap().clone(),
+                        s.attachment(&c("laptop")).unwrap().clone(),
+                    ),
+                    Vec::new(),
+                )
+            })
+            .unwrap();
+        let binding = NativeAttachment::successor(slot, generation, id.clone());
+        owner.project_bound_owner(
+            target.clone(),
+            "phone",
+            "alice",
+            slot,
+            "room",
+            Some(binding.clone()),
+        );
+        let stale = NativeAttachment::successor(slot, generation, id.clone());
+        assert_eq!(
+            owner.withdraw_installed_target(&target, &stale),
+            Err(RuntimeError::Stale)
+        );
+        assert!(!owner.read(slot, |s| s.is_fenced(&target)).unwrap());
+        owner.withdraw_installed_target(&target, &binding).unwrap();
+        // A delayed result still belongs to the original switch, while
+        // ordinary authority must use the new, fenced generation.
+        assert_ne!(binding.snapshot().1, generation);
+        assert_eq!(binding.publication_generation(slot, &id), Some(generation));
+        assert_eq!(binding.publication_generation(slot, &o("different")), None);
+        let other = owner.open(key("other")).unwrap();
+        assert_eq!(binding.publication_generation(other, &id), None);
+        assert_eq!(
+            NativeAttachment::new(slot, generation).publication_generation(slot, &id),
+            None
+        );
+        owner
+            .read(slot, |s| {
+                assert_eq!(
+                    s.move_transition(&id),
+                    Some("ORCH-REPLACE/withdraw-after-cut")
+                );
+                assert_eq!(s.receipt(&id), Some(&receipt));
+                assert_eq!(s.attachment(&c("laptop")), Some(&old));
+                assert_eq!(matches!(old.state, AttachmentState::ReceiveOnly(_)), drain);
+                assert!(s.is_fenced(&target));
+                assert_eq!(
+                    s.attachment(&target).unwrap().state,
+                    AttachmentState::Retired
+                );
+                assert_eq!(
+                    binding.snapshot().1,
+                    s.attachment(&target).unwrap().generation
+                );
+            })
+            .unwrap();
+        owner.disconnect_native(&target, &binding).unwrap();
+        assert!(owner.attached("phone").is_none());
+        stop.cancel();
+    }
+}
+
+#[tokio::test]
+async fn only_the_registered_physical_owner_can_unlink_a_late_fenced_retirement() {
+    let stop = CancellationToken::new();
+    let owner = SessionRuntime::start(1, 64, Arc::new(Fake::default()), stop.clone());
+    let registration = Default::default();
+    let (slot, before) = registered(&owner, "alice", "speaker", &registration).unwrap();
+    let connection = c("alice");
+    let bound = registration.get().unwrap();
+    let retired = owner
+        .turn(slot, |s| {
+            let effects = s.fence_connection(&connection);
+            let attachment = s.attachment(&connection).unwrap();
+            assert_eq!(attachment.state, AttachmentState::Retired);
+            (attachment.generation, effects)
+        })
+        .unwrap();
+    assert_ne!(retired, before);
+    assert_eq!(
+        owner.project_disconnect(slot, &connection, before),
+        Err(RuntimeError::Stale)
+    );
+    let foreign = NativeAttachment::new(slot, retired);
+    assert_eq!(
+        owner.disconnect_native(&connection, &foreign),
+        Err(RuntimeError::Stale)
+    );
+    assert!(owner.attached("alice").is_some());
+    owner.disconnect_native(&connection, bound).unwrap();
+    assert!(owner.attached("alice").is_none());
+    assert_eq!(
+        owner.disconnect_native(&connection, bound),
+        Err(RuntimeError::Stale)
+    );
+    stop.cancel();
+}

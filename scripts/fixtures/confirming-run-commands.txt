@@ -11,12 +11,14 @@ cargo test --locked --offline --no-fail-fast -p connect-media --lib -- --test-th
 # scripts/fixtures/confirming-run-programs.txt. The last step runs each of them once, with the same features,
 # environment and thread count; before, each ran twice. The check fails when one of them has no result file or is
 # taken out by a line of the exceptions file, when a line excuses one of their tests, or when that file is missing.
+# The mandatory connect-durable pages and wall_time programs use --release with test-support.
+# Their debug builds ignore these measurements. Keep both Cargo output and libtest logs together.
 # Whoever compares the frozen head's run files before the run compares that file too. Every test in them must pass: the last step accepts no known failure.
 
 # The checkers' own unit tests, the SDK folder and the video scripts (ruled 2026-12-28; none is left out in silence).
 python3 -m unittest discover -s scripts/tests -p 'test_*.py'
 node --test scripts/tests/*.test.mjs scripts/video/*.test.mjs
-node --test sdk/tests/
+python3 scripts/run-gate6-sdk-tests.py sdk/tests/*.test.mjs
 
 # Last: every named evidence program and library by name, the gate checks that write the dedicated logs of
 # ignored tests, and the final check. Red, missing, ignored without its log, or 'not run' fails the run.
@@ -25,6 +27,18 @@ node --test sdk/tests/
 #     python3 scripts/run-named-evidence.py --place cloud --out .local/gate-6/named-evidence-cloud
 # Its whole folder (result files and logs/) is copied here unchanged before the final check. Each program
 # runs in exactly one place; a red one is never moved; the check refuses a result that is not from its place.
+# For one local Ubuntu 24.04 ARM64 guest, select this mode before starting. Keep every preceding command
+# and the final clean-tree check. Replace only the next two named-evidence commands with this one:
+#   python3 scripts/run-named-evidence.py --single-guest --out .local/gate-6/named-evidence-single --before-final 'python3 scripts/check-gate6-incoming-calls.py --carried-by G6-100 --refusal-only' --final
+# The single guest lists the pinned macOS ARM64 voice-retirement load test as ignored.
+# Its receipt identifies that test and the two macOS Keychain cases as NOT RUN, never passed.
+# Both listener tests in that same binary and the Linux protected environment tests must pass.
+# Use a fresh folder for each whole run. Never combine it with split results or rerun an individual program.
+# Before starting, configure 203.0.113.7/32 on the guest loopback and export CONNECT_GATE6_FFMPEG
+# (absolute path to the decoder) and CONNECT_GATE6_AV_FIXTURE_DIR (absolute path containing red.vp8,
+# blue.vp8 and green.vp8 with their verified vp8-sha256.json in its parent). Only the five dedicated
+# ignored AV cases run from the listed binary. The exact hook runs the two telephone refusals. Both
+# dedicated logs are private to this run. Recheck with --single-guest --final --results DIR and no --log-root.
 # G6-100 is a label the incoming-call check copies into its report; it decides nothing. The check has no
 # Gate 6 row of its own yet; when it has one, this line changes by a patch.
 python3 scripts/run-named-evidence.py --place guest --out .local/gate-6/named-evidence --before-final 'python3 scripts/check-gate6-incoming-calls.py --carried-by G6-100 --refusal-only'

@@ -45,6 +45,15 @@ impl Parties {
         Ok(Self([device(candidate)?, device(agent)?, kept]))
     }
 
+    /// Keep the registration captured before publication, even if a
+    /// disconnect has since removed it from the live registry.
+    pub(super) fn candidate(&self, expected: &str) -> Option<&crate::canonical_media::Connection> {
+        let Party::Device { entry, .. } = &self.0[0] else {
+            return None;
+        };
+        (entry.origin.runtime_connection_id() == expected).then_some(entry.as_ref())
+    }
+
     /// Any party's own peer has gone, whether or not that is recorded yet.
     pub(super) fn ended(&self) -> bool {
         self.0.iter().any(Party::ended)

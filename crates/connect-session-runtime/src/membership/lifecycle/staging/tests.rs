@@ -927,6 +927,7 @@ fn confirmed_start_survives_preview_and_leave_waits_for_the_exact_writer() {
     r.precommit_membership(&first, 5, true).unwrap();
     r.finish_membership(&first, 6, MembershipWrite::RolledBack)
         .unwrap();
+    assert_eq!(first.0.refusal_row.get().copied(), FAILED_UPDATE);
     let second = write(&r, slot, leave.clone());
     assert!(r
         .finish_membership(&first, 7, MembershipWrite::Committed)
@@ -986,6 +987,88 @@ fn policy_uses_the_actual_engagement_and_rejects_grace_before_reserving_a_write(
             Ok(MembershipStage::Replay { revision: 2 })
         ));
     }
+}
+
+/// Anybody present adds media to a running call. A codec, and everything
+/// before media starts or in grace, stays with a manager.
+#[test]
+fn a_present_member_adds_media_only_while_the_call_runs() {
+    let (r, slot) = setup();
+    commit(&r, slot, open(&["guest", "pending"]));
+    commit(
+        &r,
+        slot,
+        command("guest", "accept", 0, MembershipAction::Accept),
+    );
+    let adds = |who, id, rev| {
+        let action = MembershipAction::Parameters { codec: false };
+        command(who, id, rev, action)
+    };
+    let refused = |request, expected| {
+        let answer = r.stage_membership(slot, 6, request);
+        assert!(matches!(answer, Err(e) if e == expected));
+    };
+    refused(adds("guest", "early", 1), Refusal::Forbidden);
+
+    let host = p("host");
+    let connection = crate::ConnectionId::new("device").unwrap();
+    r.turn(slot, 4, |s| {
+        s.attach(connection.clone(), host.clone()).unwrap();
+        let generation = s.attachment(&connection).unwrap().generation;
+        assert!(s.public_flow(&connection, &host, 1, generation).unwrap());
+        s.confirm_member_start("c1", "s1", 1).unwrap();
+    })
+    .unwrap();
+    for who in ["pending", "stranger"] {
+        refused(adds(who, "not-present", 1), Refusal::Forbidden);
+    }
+    let codec = MembershipAction::Parameters { codec: true };
+    refused(command("guest", "codec", 1, codec), Refusal::Forbidden);
+
+    let added = commit(&r, slot, adds("guest", "screen", 1));
+    assert_eq!(added.revision, 2);
+    assert!(added.effects.is_empty() && added.releases.is_empty());
+    // Its own sender repeats it without being a manager.
+    let replay = || r.stage_membership(slot, 7, adds("guest", "screen", 1));
+    assert!(matches!(
+        replay(),
+        Ok(MembershipStage::Replay { revision: 2 })
+    ));
+
+    r.turn(slot, 8, |s| s.detach_device(&connection)).unwrap();
+    refused(adds("guest", "grace", 2), Refusal::Forbidden);
+    refused(adds("host", "grace", 2), Refusal::WrongState);
+    assert!(matches!(
+        replay(),
+        Ok(MembershipStage::Replay { revision: 2 })
+    ));
+}
+
+#[test]
+fn a_member_who_left_adds_nothing_to_the_running_call() {
+    let (r, slot) = setup();
+    commit(&r, slot, open(&["guest"]));
+    commit(
+        &r,
+        slot,
+        command("guest", "accept", 0, MembershipAction::Accept),
+    );
+    let host = p("host");
+    let connection = crate::ConnectionId::new("device").unwrap();
+    r.turn(slot, 4, |s| {
+        s.attach(connection.clone(), host.clone()).unwrap();
+        let generation = s.attachment(&connection).unwrap().generation;
+        assert!(s.public_flow(&connection, &host, 1, generation).unwrap());
+        s.confirm_member_start("c1", "s1", 1).unwrap();
+    })
+    .unwrap();
+    let leave = MembershipAction::Leave { target: p("guest") };
+    commit(&r, slot, command("guest", "leave", 1, leave));
+    let action = MembershipAction::Parameters { codec: false };
+    assert!(matches!(
+        r.stage_membership(slot, 6, command("guest", "late", 2, action)),
+        Err(Refusal::Forbidden)
+    ));
 }
 
 fn paired(r: &Runtime, slot: SlotRef, guests: &[&str]) -> (MembershipStamp, MembershipStage) {
@@ -1077,3 +1160,419 @@ fn an_opening_pairs_only_with_its_single_invitee() {
             .is_err());
     }
 }
+
+#[test]
+fn acceptance_publication_requires_the_original_invite_and_a_matching_commit() {
+    let mut live = SessionMembership::new(cid("c1"), sid("s1"), SessionLimits::default());
+    let mut routes = Session::new(4);
+    live.open(
+        &mut routes,
+        &orig("open"),
+        grant("host", 1),
+        vec![grant("guest", 2)],
+    )
+    .unwrap();
+    let (mut staged, mut scratch) = live.preview(&routes).unwrap();
+    let Answer::Applied(answer) = staged
+        .accept(&mut scratch, &orig("reply"), &a("guest"), Some(0))
+        .unwrap()
+    else {
+        panic!("expected a new acceptance");
+    };
+    let intent = answer.intent.unwrap();
+    assert!(staged.confirm_acceptance(&live, &intent, false).is_err());
+    let mut foreign = intent.clone();
+    foreign.session = Some(sid("other"));
+    assert!(staged.confirm_acceptance(&live, &foreign, true).is_err());
+    let mut swapped = intent.clone();
+    let Fact::InvitationAccepted { source, .. } = &mut swapped.fact else {
+        panic!()
+    };
+    *source = Arc::new(source.as_ref().clone());
+    assert!(staged.confirm_acceptance(&live, &swapped, true).is_err());
+    let mut stale = intent.clone();
+    let Fact::InvitationAccepted {
+        session_accepted, ..
+    } = &mut stale.fact
+    else {
+        panic!()
+    };
+    *session_accepted = false;
+    assert!(staged.confirm_acceptance(&live, &stale, true).is_err());
+    assert_eq!(live.phase, Phase::Invited);
+    staged.confirm_acceptance(&live, &intent, true).unwrap();
+}
+
+#[test]
+fn interrupt_after_the_first_acceptance_write_never_reopens_routes() {
+    for result in [MembershipWrite::Committed, MembershipWrite::RolledBack] {
+        let (r, slot) = setup();
+        commit(&r, slot, open(&["guest"]));
+        let stamp = write(
+            &r,
+            slot,
+            command("guest", "accept", 0, MembershipAction::Accept),
+        );
+        r.precommit_membership(&stamp, 5, true).unwrap();
+        let (held, _) = r
+            .turn(slot, 6, |s| s.interrupt_member_session())
+            .unwrap()
+            .unwrap();
+        let decided = r.finish_membership(&stamp, 7, result).unwrap();
+        assert_eq!(decided.is_some(), result == MembershipWrite::Committed);
+        assert!(r.read(slot, |s| s.fenced_for_end()).unwrap());
+        assert!(!r
+            .read_membership(slot, |m| m.permits(&p("guest"), Permission::Send))
+            .unwrap());
+        r.turn(slot, 8, |s| {
+            s.member_interruption_joined(&held, &orig(crate::membership::INTERRUPTED).id)
+        })
+        .unwrap()
+        .unwrap();
+    }
+}
+
+const FAILED_UPDATE: Option<&str> = Some("ORCH-SESSION-UPDATE/failed");
+
+#[test]
+fn rejected_reservation_retires_the_exact_role_preview_before_the_receipt() {
+    let (r, slot) = setup();
+    commit(&r, slot, open(&["guest"]));
+    commit(
+        &r,
+        slot,
+        command("guest", "accept", 0, MembershipAction::Accept),
+    );
+    let mut request = command(
+        "host",
+        "demote",
+        1,
+        MembershipAction::Role {
+            target: p("guest"),
+            role: Role::observer(),
+        },
+    );
+    request.deadline = 8;
+    let refused = write(&r, slot, request);
+    assert_eq!(refused.0.refusal_row.get(), None);
+    assert!(matches!(
+        r.reserve_membership_commit(&refused, 8),
+        Err(Refusal::Unavailable)
+    ));
+    assert_eq!(refused.0.refusal_row.get().copied(), FAILED_UPDATE);
+    assert_eq!(
+        r.finish_membership(&refused, 9, MembershipWrite::RolledBack),
+        Err(Refusal::Unavailable)
+    );
+    assert_eq!(r.read_membership(slot, |m| m.revision()), Ok(1));
+    assert!(r
+        .read(slot, |s| s.permit_of(&p("guest")).unwrap().may_send)
+        .unwrap());
+}
+
+#[test]
+fn expiry_and_dropped_queue_retire_only_their_unsubmitted_updates() {
+    let (r, slot) = setup();
+    commit(&r, slot, open(&[]));
+    let mut request = command(
+        "host",
+        "policy",
+        0,
+        MembershipAction::Parameters { codec: false },
+    );
+    request.deadline = 8;
+    let old = write(&r, slot, request.clone());
+    request.deadline = 100;
+    let MembershipStage::Write { stamp: next, .. } = r.stage_membership(slot, 8, request).unwrap()
+    else {
+        panic!("expected replacement")
+    };
+    assert_eq!(old.0.refusal_row.get().copied(), FAILED_UPDATE);
+    assert_eq!(
+        r.finish_membership(&old, 9, MembershipWrite::Unknown),
+        Err(Refusal::Unavailable)
+    );
+    assert_eq!(next.0.refusal_row.get(), None);
+    assert!(r
+        .finish_membership(&next, 10, MembershipWrite::Unknown)
+        .unwrap()
+        .is_none());
+    assert_eq!(next.0.refusal_row.get().copied(), FAILED_UPDATE);
+    assert_eq!(r.read_membership(slot, |m| m.revision()), Ok(0));
+}
+
+#[test]
+fn only_a_definite_rollback_can_retire_a_submitted_policy_update() {
+    let (r, slot) = setup();
+    commit(&r, slot, open(&[]));
+    let request = command(
+        "host",
+        "policy",
+        0,
+        MembershipAction::Parameters { codec: true },
+    );
+    let first = write(&r, slot, request.clone());
+    let (other, other_slot) = setup();
+    commit(&other, other_slot, open(&[]));
+    let foreign = write(&other, other_slot, request.clone());
+    assert_eq!(first.slot(), foreign.slot());
+    assert_eq!(first.original(), foreign.original());
+    assert_eq!(
+        r.finish_membership(&foreign, 2, MembershipWrite::RolledBack),
+        Err(Refusal::Unavailable)
+    );
+    assert_eq!(foreign.0.refusal_row.get(), None);
+    assert_eq!(first.0.refusal_row.get(), None);
+    r.precommit_membership(&first, 2, true).unwrap();
+    assert!(r
+        .finish_membership(&first, 3, MembershipWrite::Unknown)
+        .unwrap()
+        .is_none());
+    assert!(r.stage_membership(slot, 4, request.clone()).is_err());
+    assert_eq!(first.0.refusal_row.get(), None);
+    assert!(r
+        .finish_membership(&first, 5, MembershipWrite::RolledBack)
+        .unwrap()
+        .is_none());
+    assert_eq!(first.0.refusal_row.get().copied(), FAILED_UPDATE);
+    let next = write(&r, slot, request);
+    assert!(r
+        .finish_membership(&first, 6, MembershipWrite::RolledBack)
+        .is_err());
+    assert_eq!(next.0.refusal_row.get(), None);
+    r.precommit_membership(&next, 7, true).unwrap();
+    assert_eq!(
+        r.finish_membership(&next, 8, MembershipWrite::Committed)
+            .unwrap()
+            .unwrap()
+            .revision,
+        1
+    );
+    assert_eq!(next.0.refusal_row.get(), None);
+}
+
+#[test]
+fn denied_group_check_is_not_a_rollback_witness_for_a_reserved_update() {
+    let (r, slot) = setup();
+    commit(&r, slot, open(&[]));
+    let request = command(
+        "host",
+        "policy",
+        0,
+        MembershipAction::Parameters { codec: false },
+    );
+    let stamp = write(&r, slot, request.clone());
+    let check = r.reserve_membership_commit(&stamp, 4).unwrap();
+    assert_eq!(check(5, false), Err(Refusal::Forbidden));
+    assert_eq!(
+        r.finish_membership(&stamp, 6, MembershipWrite::Unknown),
+        Err(Refusal::Unavailable)
+    );
+    assert_eq!(stamp.0.refusal_row.get(), None);
+    assert!(matches!(
+        r.stage_membership(slot, 7, request),
+        Err(Refusal::Unavailable)
+    ));
+}
+
+/// "host" talks with "guest" and "other"; Core has just made "guest" the one
+/// who speaks for the host.
+fn switched_call() -> (Runtime, SlotRef, MembershipRequest) {
+    let (r, slot) = setup();
+    commit(&r, slot, open(&["guest", "other"]));
+    for (revision, who) in ["guest", "other"].into_iter().enumerate() {
+        let id = format!("accept-{who}");
+        let accept = command(who, &id, revision as u64, MembershipAction::Accept);
+        commit(&r, slot, accept);
+    }
+    let handoff = Some((
+        p("guest"),
+        2,
+        Role::new("speaker").unwrap(),
+        p("host"),
+        1,
+        false,
+    ));
+    let record = MembershipAction::ConfirmTopology {
+        handoff,
+        reservation: None,
+    };
+    (r, slot, command("host", "topology_handoff", 2, record))
+}
+
+fn permitted(r: &Runtime, slot: SlotRef) -> Vec<String> {
+    let mut people: Vec<_> = r
+        .read(slot, |s| {
+            s.permits().map(|(id, _)| id.as_str().to_owned()).collect()
+        })
+        .unwrap();
+    people.sort();
+    people
+}
+
+#[test]
+fn a_removal_neither_undoes_nor_waits_for_the_record_of_a_finished_handoff() {
+    for removed_first in [true, false] {
+        let (r, slot, record) = switched_call();
+        let revoked = Revocation {
+            original: orig("withdraw").id,
+            conversation: cid("c1"),
+            participant: p("guest"),
+            epoch: 2,
+            sessions: vec![sid("s1")],
+        };
+        let fence = || {
+            r.fence_membership(slot, 2, &revoked).unwrap();
+            assert_eq!(permitted(&r, slot), ["host", "other"]);
+        };
+        if removed_first {
+            fence();
+        }
+        let stamp = write(&r, slot, record);
+        let check = r.reserve_membership_commit(&stamp, 2).unwrap();
+        if !removed_first {
+            fence();
+        }
+        check(2, true).unwrap();
+        let recorded = r
+            .finish_membership(&stamp, 3, MembershipWrite::Committed)
+            .unwrap()
+            .unwrap();
+        assert_eq!(recorded.revision, 3);
+        // The record still names the removed person and gives them nothing.
+        assert_eq!(permitted(&r, slot), ["host", "other"]);
+        let (removal, stamp) = r.stage_withdrawal(slot, 4, &revoked).unwrap();
+        r.confirm_withdrawal(stamp, 5).unwrap();
+        assert_eq!(removal.revision, 4);
+        assert_eq!(permitted(&r, slot), ["host", "other"]);
+    }
+}
+
+#[test]
+fn a_removal_still_stops_every_other_change_of_the_roster() {
+    let (r, slot, _) = switched_call();
+    r.fence_membership(
+        slot,
+        2,
+        &Revocation {
+            original: orig("withdraw").id,
+            conversation: cid("c1"),
+            participant: p("guest"),
+            epoch: 2,
+            sessions: vec![sid("s1")],
+        },
+    )
+    .unwrap();
+    let plain = MembershipAction::ConfirmTopology {
+        handoff: None,
+        reservation: None,
+    };
+    let leave = MembershipAction::Leave { target: p("other") };
+    for (id, action) in [("topology_plain", plain), ("leave", leave)] {
+        assert!(matches!(
+            r.stage_membership(slot, 3, command("other", id, 2, action)),
+            Err(Refusal::Unavailable)
+        ));
+    }
+}
+
+#[test]
+fn an_end_that_waits_for_a_record_silences_everybody_at_once() {
+    let (r, slot, record) = switched_call();
+    let device = crate::ConnectionId::new("host-device").unwrap();
+    r.turn(slot, 2, |s| s.attach(device, p("host")).unwrap())
+        .unwrap();
+    let effects = r.hush_membership(slot, 2, &a("guest"), None).unwrap();
+    assert!(!effects.is_empty());
+    assert!(permitted(&r, slot).is_empty());
+    // A second end finds nobody left to silence.
+    assert!(r
+        .hush_membership(slot, 2, &a("host"), None)
+        .unwrap()
+        .is_empty());
+    commit(&r, slot, record);
+    assert!(permitted(&r, slot).is_empty(), "the record gave sound back");
+    commit(
+        &r,
+        slot,
+        command(
+            "guest",
+            "end",
+            3,
+            MembershipAction::End {
+                reason_code: 200,
+                reason: "ended".into(),
+            },
+        ),
+    );
+    assert!(permitted(&r, slot).is_empty());
+}
+
+#[test]
+fn a_leave_that_waits_for_a_record_silences_its_person_only() {
+    let (r, slot, record) = switched_call();
+    let other = p("other");
+    let hush = |who: &str, target| r.hush_membership(slot, 2, &a(who), Some(target));
+    assert_eq!(hush("guest", &other).err(), Some(Refusal::Forbidden));
+    assert_eq!(permitted(&r, slot), ["guest", "host", "other"]);
+    hush("other", &other).unwrap();
+    assert_eq!(permitted(&r, slot), ["guest", "host"]);
+    commit(&r, slot, record);
+    assert_eq!(permitted(&r, slot), ["guest", "host"]);
+}
+
+/// The record of the leave fails, and other changes go on. The person stays
+/// silent until a departure is recorded. Invited again in the same membership
+/// epoch, they are heard again.
+#[test]
+fn a_leave_whose_record_fails_stays_silent_and_a_recorded_one_lets_the_person_return() {
+    let (r, slot, record) = switched_call();
+    let other = p("other");
+    r.hush_membership(slot, 2, &a("other"), Some(&other))
+        .unwrap();
+    commit(&r, slot, record);
+    let leave = |id| {
+        command(
+            "other",
+            id,
+            3,
+            MembershipAction::Leave { target: p("other") },
+        )
+    };
+    let stage = write(&r, slot, leave("leave"));
+    r.finish_membership(&stage, 4, MembershipWrite::RolledBack)
+        .unwrap();
+    assert_eq!(
+        permitted(&r, slot),
+        ["guest", "host"],
+        "the failure gave sound back"
+    );
+    let role = MembershipAction::Role {
+        target: p("guest"),
+        role: Role::observer(),
+    };
+    commit(&r, slot, command("host", "listen", 3, role));
+    assert_eq!(
+        permitted(&r, slot),
+        ["guest", "host"],
+        "another change gave sound back"
+    );
+    let leave = MembershipAction::Leave { target: p("other") };
+    commit(&r, slot, command("other", "leave-again", 4, leave));
+    assert_eq!(permitted(&r, slot), ["guest", "host"]);
+    let invited = vec![grant("other", 2)];
+    commit(
+        &r,
+        slot,
+        command("host", "return", 5, MembershipAction::Invite { invited }),
+    );
+    assert_eq!(permitted(&r, slot), ["guest", "host"]);
+    commit(
+        &r,
+        slot,
+        command("other", "accept-return", 6, MembershipAction::Accept),
+    );
+    assert_eq!(permitted(&r, slot), ["guest", "host", "other"]);
+}
+
+mod fence;

@@ -420,6 +420,9 @@
         "binding": {
           "$ref": "#/$defs/Binding"
         },
+        "painted_frames": {
+          "$ref": "#/$defs/PositiveCount"
+        },
         "decoded_frames": {
           "$ref": "#/$defs/PositiveCount"
         },
@@ -442,12 +445,13 @@
         "source_cut_id",
         "nonce",
         "binding",
+        "painted_frames",
         "decoded_frames",
         "decoded_keyframes",
         "decoder_startup"
       ],
       "additionalProperties": false,
-      "description": "Actual original B-only observation. Required nullable decoded_keyframes: a missing browser native keyframe counter may be null, a present counter must be positive and at most decoded_frames. Cross-field/keyframe semantics and actual native decoder ownership require runtime validation."
+      "description": "Actual original B-only observation. A successful private staging paint is mandatory before the switch. The painted count cannot exceed decoded_frames. Required nullable decoded_keyframes: a missing browser native keyframe counter may be null, a present counter must be positive and at most decoded_frames. Cross-field/keyframe semantics and actual native decoder ownership require runtime validation."
     },
     "ReadyMarker": {
       "type": "object",

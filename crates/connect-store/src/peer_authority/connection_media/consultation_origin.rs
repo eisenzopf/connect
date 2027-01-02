@@ -55,6 +55,7 @@ impl SipAudienceOrigin {
         match self {
             Self::Initial(origin) => crate::SipCutPeer::Initial(origin.clone()),
             Self::Established(origin) => crate::SipCutPeer::Established(origin.clone()),
+            Self::Installed(origin) => crate::SipCutPeer::Installed(origin.clone()),
         }
     }
 }

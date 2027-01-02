@@ -422,6 +422,7 @@ impl State {
         let p = &data.progress;
         let scope = (data.tenant, data.actor, data.room);
         let prior = self.originals.get(&p.record);
+        let same_original = prior.is_some_and(|base| base.matches(p, scope));
         let mut decision = None;
         let mut added = false;
         let mut released = false;
@@ -529,7 +530,7 @@ impl State {
                     events: vec![],
                 }
             }
-            (_, Some(base)) if base.matches(p, scope) => {
+            (_, Some(base)) if same_original => {
                 let mut result = (**base).clone();
                 let started =
                     attempt.is_some_and(|a| a.started) || private.is_some_and(|v| v.spent);
@@ -562,10 +563,7 @@ impl State {
                             return Err(Error::storage());
                         }
                         if switched.is_some()
-                            && (p.command != "session.consult"
-                                || *not_applied
-                                || problem.is_some()
-                                || !private.is_some_and(|v| v.switched))
+                            && (p.command != "session.consult" || *not_applied || problem.is_some())
                         {
                             return Err(Error::storage());
                         }
@@ -578,8 +576,20 @@ impl State {
                         }
                         result.problem = problem.clone();
                         result.result = switched.clone();
-                        if switched.is_some() {
-                            OperationState::Completed
+                        if let Some(outcome) = switched {
+                            // Live staging and sealed replay load the physical
+                            // attempt by this exact original. Spending the
+                            // provider or merely beginning is not a switch.
+                            applied_consultation(
+                                base.cancelled,
+                                same_original
+                                    && p.previous == previous
+                                    && p.previous.checked_add(1) == Some(p.revision),
+                                outcome.is_object()
+                                    && private.is_some_and(|a| {
+                                        a.switched && a.spent && !a.unchanged && !a.provider_only
+                                    }),
+                            )?
                         } else if p.state == OperationState::Preparing
                             && base.progress.state == OperationState::Accepted
                             && attempt.is_none()
@@ -1248,6 +1258,57 @@ pub(crate) fn admit(
         },
     )
 }
+
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static APPLIED_ROW: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+/// The switch owner has reported the original physical outcome. A prior
+/// cancel requested an abort, but did not prove that the switch failed.
+/// Both paths finish the same original in the caller's existing journal
+/// group. This decision neither dispatches again nor claims decoded media.
+pub(crate) fn applied_consultation(
+    cancelling: bool,
+    correlated: bool,
+    switched: bool,
+) -> Result<OperationState> {
+    use connect_orchestration::{
+        typed::connection_selection::{step, Event, GuardValues, OperationEffect as Phase, State},
+        Effect,
+    };
+    let state = State {
+        operation_effect: if cancelling {
+            Phase::Cancelling
+        } else {
+            Phase::Pending
+        },
+        ..State::default()
+    };
+    let guards = GuardValues {
+        event_custody_matches_fact_custody: correlated,
+        event_applied_witness: switched,
+        ..GuardValues::default()
+    };
+    let (next, row) = step(state, Event::EffectCompletionApplied, &guards).map_err(err)?;
+    if next.operation_effect != Phase::Applied
+        || !matches!(
+            (cancelling, row.id, row.effects),
+            (false, "ORCH-OPERATION/applied", [])
+                | (
+                    true,
+                    "ORCH-OPERATION/abort-applied",
+                    [Effect::JournalFinishOriginalOperation]
+                )
+        )
+    {
+        return Err(Error::storage());
+    }
+    #[cfg(test)]
+    APPLIED_ROW.set(Some(row.id));
+    Ok(OperationState::Completed)
+}
+
 pub(crate) struct Cancellation {
     pub(crate) state: OperationState,
     pub(crate) disposition: &'static str,
@@ -1500,7 +1561,21 @@ impl Pending {
         if let Some(session) = &self.session {
             session.decide()?;
         }
-        if tx.commit().is_err() {
+        #[cfg(feature = "test-support")]
+        let committed = if self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.roll_back_reservation_for_test())
+        {
+            // Use SQLite rollback, preserving the writer boundary hooks.
+            // Only the ordinary failed-write observer can prove absence.
+            tx.rollback().and(Err(connect_durable::Error::Storage))
+        } else {
+            tx.commit()
+        };
+        #[cfg(not(feature = "test-support"))]
+        let committed = tx.commit();
+        if committed.is_err() {
             drop((controls, returning));
             if let Some(session) = &self.session {
                 session.failed(present(store, &self.fact));
@@ -1734,9 +1809,7 @@ mod tests {
         assert!(s.prepare(&d, None).is_err());
     }
 
-    #[test]
-    fn private_cancel_requires_latest_revision_and_preserves_possible_submission() {
-        let mut state = State::default();
+    fn consultation_admission() -> Control {
         let mut d = admission();
         let Change::Admit(admitted) = &mut d.change else {
             unreachable!()
@@ -1750,6 +1823,103 @@ mod tests {
         d.progress.original_digest = digest;
         admitted.members.insert("q".into(), ("bob".into(), 1));
         admitted.intent = intent;
+        d
+    }
+
+    #[test]
+    fn a_recorded_consultation_switch_can_finish_only_its_own_live_original() {
+        for cancelling in [false, true] {
+            let mut state = State::default();
+            let mut d = consultation_admission();
+            state.publish(state.prepare(&d, None).unwrap());
+            let mut physical = private::Physical {
+                steps: 2,
+                spent: true,
+                reporting: true,
+                provider_only: false,
+                unchanged: false,
+                switched: false,
+            };
+            if cancelling {
+                cancel(&mut d);
+                d.progress.previous = 3;
+                d.progress.revision = 4;
+                d.progress.state = OperationState::Preparing;
+                let Change::Decision(request) = &mut d.change else {
+                    unreachable!()
+                };
+                request.result = serde_json::json!({"target_operation_id":"a","state_at_decision":"preparing","disposition":"cancel_requested"});
+                let request = state.prepare_step(&d, None, Some(physical), None).unwrap();
+                assert!(request.abort_original && !request.released);
+                state.publish(request);
+            }
+            physical.steps += 1;
+            physical.switched = true;
+            d.progress.state = OperationState::Completed;
+            d.progress.previous = state.originals["opr_a"].revision + physical.steps;
+            d.progress.revision = d.progress.previous + 1;
+            d.change = Change::Settle {
+                problem: None,
+                not_applied: false,
+                switched: Some(serde_json::json!({
+                    "admitted_connection_ids":["candidate"],
+                    "retained_connection_ids":["incumbent","remote"],
+                    "retired_connection_ids":[],
+                    "session_revision":2,
+                    "conversation_revision":null,
+                })),
+            };
+            APPLIED_ROW.set(None);
+            for missing in [
+                None,
+                Some(private::Physical {
+                    switched: false,
+                    ..physical
+                }),
+                Some(private::Physical {
+                    unchanged: true,
+                    ..physical
+                }),
+                Some(private::Physical {
+                    provider_only: true,
+                    ..physical
+                }),
+            ] {
+                assert!(state.prepare_step(&d, None, missing, None).is_err());
+            }
+            d.progress.epoch += 1;
+            assert!(state.prepare_step(&d, None, Some(physical), None).is_err());
+            d.progress.epoch -= 1;
+            d.progress.previous -= 1;
+            assert!(state.prepare_step(&d, None, Some(physical), None).is_err());
+            d.progress.previous += 1;
+            assert_eq!(APPLIED_ROW.take(), None);
+            let update = state.prepare_step(&d, None, Some(physical), None).unwrap();
+            assert!(update.released && !update.abort_original);
+            assert_eq!(
+                APPLIED_ROW.take(),
+                Some(if cancelling {
+                    "ORCH-OPERATION/abort-applied"
+                } else {
+                    "ORCH-OPERATION/applied"
+                })
+            );
+            state.publish(update);
+            assert_eq!(
+                state.originals["opr_a"].progress.state,
+                OperationState::Completed
+            );
+            assert_eq!(state.originals["opr_a"].cancelled, cancelling);
+            assert!(!state.open.contains("opr_a"));
+            assert!(state.prepare_step(&d, None, Some(physical), None).is_err());
+            assert_eq!(APPLIED_ROW.take(), None);
+        }
+    }
+
+    #[test]
+    fn private_cancel_requires_latest_revision_and_preserves_possible_submission() {
+        let mut state = State::default();
+        let mut d = consultation_admission();
         state.publish(state.prepare(&d, None).unwrap());
         cancel(&mut d);
         let observed = Some(private::Physical {
@@ -1781,6 +1951,24 @@ mod tests {
             state.originals["opr_a"].progress.state,
             OperationState::Unknown
         );
+        // A late observation cannot reopen an original already finalized
+        // as unknown, even when its revision and witness now match.
+        let late = private::Physical {
+            steps: 3,
+            switched: true,
+            ..observed.unwrap()
+        };
+        d.progress.previous = 5;
+        d.progress.revision = 6;
+        d.progress.state = OperationState::Completed;
+        d.change = Change::Settle {
+            problem: None,
+            not_applied: false,
+            switched: Some(serde_json::json!({"session_revision":2})),
+        };
+        APPLIED_ROW.set(None);
+        assert!(state.prepare_step(&d, None, Some(late), None).is_err());
+        assert_eq!(APPLIED_ROW.take(), None);
     }
 
     #[test]

@@ -71,7 +71,7 @@ impl SignedRole {
             &connection.participant_id,
             connection.membership_epoch,
         )?;
-        if !member.generation.same(admission) || endpoint.identity != self.actor.identity_id {
+        if !member.roster.same(admission) || endpoint.identity != self.actor.identity_id {
             return Err(Error::forbidden());
         }
         let mut connection = connection.clone();
@@ -135,7 +135,8 @@ impl SignedRole {
             phase_changed: Arc::new(event_listener::Event::new()),
             credential_epoch: 0,
             credential_phase: AtomicU8::new(READY),
-            admission: member.generation,
+            renewed_physical: Default::default(),
+            admission: member.roster,
             pending_controller: None,
             stream_revision: Default::default(),
             revision_changed: Default::default(),

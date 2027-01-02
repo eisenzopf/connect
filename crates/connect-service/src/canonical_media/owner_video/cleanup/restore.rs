@@ -100,7 +100,7 @@ impl Restore {
     fn owner(&self, route: bool) -> ControlResult<MediaOwner> {
         let root = &self.original.root;
         let handle = root.prepared.get().ok_or(StreamControlError::Authority)?;
-        let old = &root.source;
+        let old = root.source.device()?;
         if self.original.host.stop.is_cancelled()
             || Instant::now() >= self.original.deadline
             || handle.is_committed()

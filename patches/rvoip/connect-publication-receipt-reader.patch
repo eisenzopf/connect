@@ -1,0 +1,49 @@
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release/publication_receipt.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release/publication_receipt.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release/publication_receipt.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release/publication_receipt.rs
+@@ -13,5 +13,6 @@
+     tracks: String,
+     identity: OnceLock<Value>,
+-    acknowledged: OnceLock<(String, String)>,
++    acknowledged: OnceLock<(String, String, Instant)>,
++    ack_reader: OnceLock<Arc<tokio::sync::Notify>>,
+     attempts: AtomicUsize,
+     // connect/receiver-overlap/2: the frozen required track IDs, ASCII-sorted.
+@@ -48,4 +49,5 @@
+                 identity: OnceLock::new(),
+                 acknowledged: OnceLock::new(),
++                ack_reader: OnceLock::new(),
+                 attempts: AtomicUsize::new(0),
+                 presented_tracks: OnceLock::new(),
+@@ -91,4 +93,14 @@
+     pub fn acknowledged(&self) -> bool {
+         self.acknowledged.get().is_some()
++    }
++    /// Bind the single physical delivery reader before dispatching the first frame.
++    pub fn bind_ack_reader(&self, reader: Arc<tokio::sync::Notify>) -> Result<(), DispatchError> {
++        self.ack_reader
++            .set(reader)
++            .map_err(|_| DispatchError::Authority)
++    }
++    /// First verified receipt time, independent of when its reader runs.
++    pub fn acknowledged_at(&self) -> Option<Instant> {
++        self.acknowledged.get().map(|ack| ack.2)
+     }
+     pub fn snapshot(&self) -> Value {
+@@ -241,8 +253,14 @@
+         // The only effect of this signed response is to acknowledge notification custody.
+         // Neither publication nor draining is reachable from this path.
+-        let _ = self
++        if self
+             .custody
+             .acknowledged
+-            .set((self.frame.id().to_owned(), reply.id().to_owned()));
++            .set((self.frame.id().to_owned(), reply.id().to_owned(), Instant::now()))
++            .is_ok()
++        {
++            if let Some(reader) = self.custody.ack_reader.get() {
++                reader.notify_one();
++            }
++        }
+         Ok(())
+     }

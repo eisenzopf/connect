@@ -73,6 +73,11 @@
           "maxLength": 128,
           "pattern": "^[A-Za-z0-9._~-]+$"
         },
+        "painted_frames": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
         "decoded_frames": {
           "type": "integer",
           "minimum": 1,
@@ -96,12 +101,13 @@
       },
       "required": [
         "stream_id",
+        "painted_frames",
         "decoded_frames",
         "decoded_keyframes",
         "decoder_startup"
       ],
       "additionalProperties": false,
-      "description": "Native requires an actual positive decoded-keyframe count no greater than decoded_frames. A browser that omits its keyframe counter may report null only after a fresh decoder outputs an actual frame."
+      "description": "Video requires a successful paint to the exact private staging surface before the switch. The painted count cannot exceed decoded_frames. Native requires an actual positive decoded-keyframe count no greater than decoded_frames. A browser that omits its keyframe counter may report null only after a fresh decoder outputs an actual frame."
     },
     "Observation": {
       "type": "object",

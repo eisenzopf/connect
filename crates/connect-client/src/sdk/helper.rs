@@ -113,6 +113,30 @@ pub enum Action {
     RawRequest {
         envelope: Value,
     },
+    Application {
+        operation: Value,
+    },
+    ApplicationRoute {
+        route: Value,
+        #[serde(default)]
+        body: Option<Value>,
+        #[serde(default)]
+        mutation: Option<Mutation>,
+    },
+    ApplicationBytes {
+        direction: String,
+        conversation_id: Value,
+        artifact_id: Value,
+        #[serde(default)]
+        link: Option<Value>,
+        offset: Value,
+        #[serde(default)]
+        limit: Option<Value>,
+        #[serde(default)]
+        data: Option<Value>,
+        #[serde(default)]
+        request_id: Option<Value>,
+    },
     SessionHandoff {
         conversation_id: ConversationId,
         session_id: SessionId,
@@ -294,6 +318,100 @@ pub async fn execute(client: &Client, request: Request) -> Result<Value> {
             Ok(
                 json!({"requestId":request_id,"envelopes":frames.into_iter().map(|v|json!({"value":v.to_json(),"request":request_descriptor(&v)})).collect::<Vec<_>>() }),
             )
+        }
+        Action::ApplicationRoute { route, body, mutation } => {
+            let bad = || Error::local(ErrorKind::Validation);
+            let out = |v: serde_json::Result<Value>| v.map_err(|_| Error::local(ErrorKind::Protocol));
+            match (route.as_str(), body, mutation) {
+                (Some("task-access.issue"), Some(body), Some(mutation)) => {
+                    if mutation.extensions.is_some() { return Err(bad()); }
+                    let input = serde_json::from_value(body).map_err(|_| bad())?;
+                    out(serde_json::to_value(client.issue_task_access(input, mutation.options(options)).await?))
+                }
+                (Some("task-access.revoke"), Some(body), Some(mutation)) => {
+                    if mutation.extensions.is_some() { return Err(bad()); }
+                    let input = serde_json::from_value(body).map_err(|_| bad())?;
+                    out(serde_json::to_value(client.revoke_task_access(input, mutation.options(options)).await?))
+                }
+                (Some("discovery"), None, None) => out(serde_json::to_value(client.discover_transports(options).await?)),
+                _ => Err(bad()),
+            }
+        }
+        Action::Application { operation } => {
+            let bad = || {
+                let mut e = Error::request(ErrorKind::Validation, None, false);
+                e.certainty = Certainty::NotSubmitted;
+                e
+            };
+            let operation: connect_protocol::Operation =
+                serde_json::from_value(operation).map_err(|_| bad())?;
+            let outcome = client.application_call(operation, options).await?;
+            serde_json::to_value(outcome).map_err(|_| Error::request(ErrorKind::Protocol, None, false))
+        }
+        Action::ApplicationBytes {
+            direction,
+            conversation_id,
+            artifact_id,
+            link,
+            offset,
+            limit,
+            data,
+            request_id,
+        } => {
+            use base64::Engine as _;
+            let bad = || {
+                let mut e = Error::request(ErrorKind::Validation, None, false);
+                e.certainty = Certainty::NotSubmitted;
+                e
+            };
+            let conversation_id: ConversationId =
+                serde_json::from_value(conversation_id).map_err(|_| bad())?;
+            let artifact_id: String = serde_json::from_value(artifact_id).map_err(|_| bad())?;
+            let link: Option<connect_protocol::attachments::ArtifactLink> = match link {
+                Some(v) => Some(serde_json::from_value(v).map_err(|_| bad())?),
+                None => None,
+            };
+            let offset: u64 = serde_json::from_value(offset).map_err(|_| bad())?;
+            match direction.as_str() {
+                "download" if data.is_none() && request_id.is_none() => {
+                    let limit: u32 =
+                        serde_json::from_value(limit.ok_or_else(bad)?).map_err(|_| bad())?;
+                    let got = client
+                        .application_download(
+                            &conversation_id,
+                            &artifact_id,
+                            link.as_ref(),
+                            offset,
+                            limit,
+                            options,
+                        )
+                        .await?;
+                    Ok(json!({"data": base64::engine::general_purpose::STANDARD.encode(&got.data), "offset": got.offset, "eof": got.eof}))
+                }
+                "upload" if limit.is_none() => {
+                    let data: String =
+                        serde_json::from_value(data.ok_or_else(bad)?).map_err(|_| bad())?;
+                    let data = base64::engine::general_purpose::STANDARD
+                        .decode(data)
+                        .map_err(|_| bad())?;
+                    let request_id: OperationId =
+                        serde_json::from_value(request_id.ok_or_else(bad)?).map_err(|_| bad())?;
+                    let outcome = client
+                        .application_upload(
+                            &conversation_id,
+                            &artifact_id,
+                            link.as_ref(),
+                            offset,
+                            data,
+                            &request_id,
+                            options,
+                        )
+                        .await?;
+                    serde_json::to_value(outcome)
+                        .map_err(|_| Error::request(ErrorKind::Protocol, None, false))
+                }
+                _ => Err(bad()),
+            }
         }
 
         Action::SessionHandoff {

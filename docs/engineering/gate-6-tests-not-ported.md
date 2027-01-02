@@ -856,6 +856,33 @@ Total: 381 tests in 112 modules.
 
 ## Test programs of earlier gates
 
-To be filled from the lists of the threads that stop their ports (one line for each program: crate,
-program, how many tests, the interface it entered through). Until a program is listed here it
-counts as owed, not as dropped.
+The December 29 review retained all 128 earlier-gate program targets, including
+all 57 assigned to the confirming inventory. The load program also compiles two tests
+from [listener retirement](../../crates/connect-server/tests/support/listener_retirement.rs).
+Both `retirement::only_connection_refused_proves_a_listener_closed` and
+`retirement::an_accepting_listener_is_observed_as_open` must pass on Linux.
+
+## Linux ARM64 platform decisions
+
+The [owner's decision](gate-6-refocus-decision.md) covers the specific platform
+boundaries below. Historical results keep their original scope. It is not known whether the product still does this
+on Linux until the listed current behavior is verified. None of these exclusions is a pass.
+
+| Program and exact check | Why the Linux guest excludes it | Current obligation |
+| --- | --- | --- |
+| `connect-server` / `gate4_vapi_retirement_load` / `retired_setups_reuse_capacity_through_the_full_session_limit` | The [historical load program](../../crates/connect-server/tests/gate4_vapi_retirement_load.rs) asserts macOS ARM64 and the [driver](../../scripts/check-voice-retirement.py) requires Darwin. | Demonstrate callback expiry, listener reclamation, refusal and reuse through 10,000 retained Sessions, with restart and resource evidence on Linux. Still open. |
+| `connect-server` / `secrets_native` / `isolated_native_keychain` | The [macOS-only function](../../crates/connect-server/tests/secrets_native.rs) uses an isolated Apple Keychain. | Keep the mandatory Linux program and `linux::protected_references_select_only_the_configured_environment`. |
+| `connect-server` / `secrets_native` / `native_keychain_child` | The child exercises the same macOS Keychain with its private vault. | Keep `linux::protected_file_required_and_neither_backend_allows_linux_mutations` and verify restore separately. |
+
+The [paired Mac benchmark](../../scripts/compare-native-session-updates.py) requires
+Darwin and compares broad and selective Session updates with the Rust owner. That comparison
+cannot qualify Linux. Keep the Rust test
+`canonical_native_connections::consultation::groups::handoff::signed_native_session_observe_owner_comparison`
+in `connect-server` / `gate6_canonical_runtime`. Its Rust owner path must still show
+zero SQL at admission and media cut, physical publication, correct audiences, live
+media and fresh SDK recovery. This test has no exclusion.
+
+Independent reviews by version and review_fuzz on December 29 agreed on the three
+platform-specific test identities. The adversarial review distinguished the portable
+Rust handoff path from the historical Mac driver. The ordinary confirming run retains
+all 251 assigned programs, including all 87 mandatory programs.

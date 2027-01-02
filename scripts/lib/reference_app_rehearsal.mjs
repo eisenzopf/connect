@@ -140,7 +140,10 @@ export async function rehearse(format, story) {
         return controls(page, output);
     }
     try {
-        browser = await chromium.launch({ args: ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "--autoplay-policy=no-user-gesture-required"] });
+        const executablePath = process.env.CONNECT_GATE6_CHROME ? resolve(process.env.CONNECT_GATE6_CHROME) : undefined;
+        browser = await chromium.launch({ executablePath, args: ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "--autoplay-policy=no-user-gesture-required"] });
+        report.browser_version = browser.version();
+        report.browser_source = executablePath ? "explicit-owned-chromium-executable" : "playwright";
         await story({ start, person, check, appLines: () => appLines.map(line => ({ ...line })) });
         assert.deepEqual(failures, []); report.passed = true;
     } catch (error) {

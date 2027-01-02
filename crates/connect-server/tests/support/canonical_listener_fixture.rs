@@ -456,6 +456,51 @@ impl Fixture {
         }
     }
 }
+/// Moves the client's signing key to another credential of the same person.
+/// Answers the key's new revision.
+pub(super) fn bind(f: &Fixture, credential: &str, revision: u64, operation: &str) -> u64 {
+    let der = std::fs::read(&f.client.signing_private_key).unwrap();
+    let key = rcgen::KeyPair::try_from(der.as_slice()).unwrap();
+    let admin = f.server.store.authenticate(&f.admin).unwrap();
+    let current = f.server.store.authenticate(&f.client.credential).unwrap();
+    let bound = f
+        .server
+        .store
+        .resolve_peer_signing_key(
+            &current.credential_id,
+            "tnt_default",
+            &f.client.signing_key_id,
+            &f.client.signing_algorithm,
+        )
+        .unwrap();
+    let ProvisioningOutcome::SigningKey { revision, .. } = f
+        .server
+        .store
+        .execute_provisioning(
+            &admin.credential_id,
+            ProvisioningCommand::SigningKey {
+                operation_id: operation.into(),
+                identity_id: f.client.identity_id.clone(),
+                credential_id: credential.into(),
+                device_id: f.client.device_id.clone(),
+                key_id: f.client.signing_key_id.clone(),
+                algorithm: if f.client.signing_algorithm == "ES256" {
+                    SigningAlgorithm::ES256
+                } else {
+                    SigningAlgorithm::EdDSA
+                },
+                public_key: URL_SAFE_NO_PAD.encode(key.public_key_raw()),
+                not_before: bound.not_before,
+                expires_at: bound.expires_at,
+                expected_revision: Some(revision),
+            },
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    revision
+}
 pub(super) fn canonical_http_config(
     f: &Fixture,
 ) -> connect_client::application::ApplicationClientConfig {

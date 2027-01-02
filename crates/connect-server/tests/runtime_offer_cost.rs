@@ -270,6 +270,20 @@ async fn signed_offer_counts_durable_and_store_work_through_retirement() {
         appends.writes
     );
     let report = pilot.report();
+    // The coalesced watcher may run outside this window. Exercise the
+    // exact Store check separately, without adding to the reported cost.
+    check_installed_binding(&r.f, &pilot);
+    let checks = report.scopes.get("peer_watch_check");
+    eprintln!(
+        "offer binding checks={checks:?} Store steps={:?}",
+        report.step_shapes
+    );
+    if let Some(checks) = checks {
+        assert_eq!(
+            checks.inclusive_sql.statements, 0,
+            "resident binding watch used SQLite"
+        );
+    }
     // Elapsed time excludes formatting. SQLite progress includes trigger
     // instructions and can include preparation work. Phase totals cover all
     // activity on this installation, including the signed observer. Only
@@ -353,5 +367,49 @@ async fn signed_offer_counts_durable_and_store_work_through_retirement() {
         report.sql.select, 0,
         "warm offer, retirement or signed snapshot fell back to SQL {:?}",
         report.all_shapes
+    );
+}
+
+fn check_installed_binding(f: &Fixture, pilot: &PilotRun) {
+    use connect_store::{PeerAuthorityRequest, PeerCommand, PeerDeviceClaim};
+    let store = &f.server.store;
+    let client = &f.client;
+    let issuer = store.authenticate(&client.credential).unwrap();
+    let mut request = PeerAuthorityRequest {
+        credentials: vec![issuer.credential_id],
+        device: PeerDeviceClaim {
+            id: client.device_id.clone(),
+            kind: client.device_kind.clone(),
+            platform: client.device_platform.clone(),
+        },
+        key_id: client.signing_key_id.clone(),
+        algorithm: client.signing_algorithm.clone(),
+        command: PeerCommand::Binding,
+    };
+    {
+        let _scope = connect_store::native_handoff_pilot_for_test::enter("resident_binding");
+        store.check_peer_authority(&request).unwrap();
+        request.device.platform.push_str("-wrong");
+        assert_eq!(
+            store.check_peer_authority(&request).unwrap_err().code,
+            "forbidden"
+        );
+        request.device.platform.clone_from(&client.device_platform);
+        request.key_id.push_str("-wrong");
+        assert_eq!(
+            store.check_peer_authority(&request).unwrap_err().code,
+            "forbidden"
+        );
+        request.key_id.clone_from(&client.signing_key_id);
+        request.credentials.push("unknown-second-issuer".into());
+        assert!(store.check_peer_authority(&request).is_err());
+        request.credentials.pop();
+        store.check_peer_authority(&request).unwrap();
+    }
+    let binding = &pilot.report().scopes["resident_binding"];
+    assert_eq!(binding.calls, 1);
+    assert_eq!(
+        binding.inclusive_sql.statements, 0,
+        "binding verification touched SQLite"
     );
 }

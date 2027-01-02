@@ -138,7 +138,11 @@ pub(crate) struct Runtime {
     #[cfg(feature = "test-support")]
     pub(crate) selection_probe: crate::canonical_native_streams::selection_probe::Slot,
     #[cfg(feature = "test-support")]
+    pub(crate) update_probe: crate::canonical_native_streams::update_probe::Slot,
+    #[cfg(feature = "test-support")]
     pub(crate) publisher_probe: crate::canonical_native_subscriptions::publisher_probe::Slot,
+    #[cfg(feature = "test-support")]
+    pub(crate) offer_faults: crate::canonical_native::offer_fault::Slot,
     #[cfg(feature = "test-support")]
     pub(crate) session_update_pilot:
         std::sync::OnceLock<Arc<crate::session_update_pilot::SessionUpdatePilot>>,
@@ -200,6 +204,7 @@ pub(crate) struct Runtime {
     pub(crate) capability_listeners:
         listeners::Listeners<crate::canonical_capability_delivery::Listener>,
     pub(crate) dtmf_listeners: listeners::Listeners<crate::canonical_native_dtmf::Listener>,
+    pub(crate) tone_deliveries: crate::canonical_native_dtmf::order::Deliveries,
     pub(crate) telephone: Mutex<Option<Arc<crate::telephone_replacement::TelephoneRuntime>>>,
     pub(crate) initial_telephone_host:
         std::sync::OnceLock<crate::back_reference::BackRef<crate::initial_telephone::Host>>,
@@ -216,6 +221,8 @@ pub(crate) struct Runtime {
         std::collections::BTreeMap<String, Arc<crate::canonical_replacement::PreparedReplacement>>,
     >,
     pub(crate) consultation_jobs: Mutex<crate::canonical_media::final_post::OperationJobs>,
+    /// The installed Session owner alone can carry a pre-switch party loss.
+    pub(crate) consultation_owner: std::sync::OnceLock<Arc<dyn connect_store::ConsultationOwner>>,
     /// Consultations that wait for a person to answer with their own device.
     pub(crate) private_invitations:
         Mutex<std::collections::BTreeMap<String, crate::canonical_consultation::Invitation>>,
@@ -424,6 +431,10 @@ impl Runtime {
                 vcon_store: Arc::new(crate::canonical_records::Records::new(store.clone())),
                 max_concurrent_setups: limits.connections,
                 max_direct_subscribers: limits.connections,
+                // The membership owner compares open Sessions with
+                // `limits.sessions` before it saves an invitation. A second
+                // bound here could only refuse what is already saved.
+                max_external_sessions: usize::MAX,
                 ..connector_profile.unwrap_or_default()
             },
             guarded_media.handle(),
@@ -544,7 +555,11 @@ impl Runtime {
             #[cfg(feature = "test-support")]
             selection_probe: Default::default(),
             #[cfg(feature = "test-support")]
+            update_probe: Default::default(),
+            #[cfg(feature = "test-support")]
             publisher_probe: Default::default(),
+            #[cfg(feature = "test-support")]
+            offer_faults: Default::default(),
             control_owners,
             media_authorization_watcher: Mutex::new(Some(media_authorization_watcher)),
             native_egress: Mutex::new(Some(native_egress)),
@@ -577,6 +592,7 @@ impl Runtime {
             webtransport_native,
             capability_listeners: Default::default(),
             dtmf_listeners: Default::default(),
+            tone_deliveries: Default::default(),
             telephone: Mutex::new(None),
             initial_telephone_host: std::sync::OnceLock::new(),
             media: crate::canonical_media::Policy::new(store.clone(), limits.connections),
@@ -589,6 +605,7 @@ impl Runtime {
             handoffs: Mutex::new(Default::default()),
             replacements: Mutex::new(Default::default()),
             consultation_jobs: Mutex::new(Default::default()),
+            consultation_owner: Default::default(),
             private_invitations: Mutex::new(Default::default()),
             consultation_initializer: std::sync::OnceLock::new(),
             session_initializers: Mutex::new(Default::default()),
@@ -884,6 +901,10 @@ impl Runtime {
             || crate::canonical_sessions::terminal(&projection.session.state)
             || self.session_fenced(&projection.session.id)?
             || !projection.present
+            // Asked after the fence, which an end drops only once it is
+            // saved. Core forgets a Session some time after its end, and a
+            // command that waited until then must not bring it back.
+            || !self.media.store.session_is_open(&projection.session.id)?
         {
             return Err(Error::forbidden());
         }

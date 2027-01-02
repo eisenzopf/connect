@@ -5,26 +5,8 @@ use connect_protocol::{messages::MessageDraft, Operation, Outcome};
 
 mod charges;
 
-/// Unowned commits elsewhere in this process discard every count. Run the
-/// body alone, so a lost debit cannot be hidden by a rebuild.
 fn isolated(name: &str) -> bool {
-    const ISOLATED: &str = "CONNECT_TEST_ISOLATED_CAPACITY";
-    if std::env::var_os(ISOLATED).is_some() {
-        return true;
-    }
-    let module = module_path!().split_once("::").unwrap().1;
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &format!("{module}::{name}"), "--test-threads=1"])
-        .env(ISOLATED, "1")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
-    false
+    crate::session_control::ending::budget::isolated_capacity(module_path!(), name)
 }
 
 struct Room {
@@ -239,13 +221,21 @@ fn permits_do_not_outlive_the_rows_of_a_call() {
         n
     };
     room.store.limits.journal_events = used + addressed + 5;
+    let remaining = room.store.device_journal_room();
     let limits = Limits::new(&room.store).unwrap();
+    assert_eq!(remaining(), Some(5));
+    {
+        let _updating = limits.book.totals();
+        assert_eq!(remaining(), None, "no wait on the writer");
+    }
     let mut raw = room.raw();
     let tx = raw.transaction_with_behavior(Immediate).unwrap();
     limits.append(&tx, 1, &[], None).unwrap();
     limits.record_deliveries(1).unwrap();
     // A call's joined, started or left facts arrive.
+    assert_eq!(remaining(), Some(4));
     limits.record_session_deliveries(4).unwrap();
+    assert_eq!(remaining(), Some(0));
     assert!(
         matches!(limits.append(&tx, 1, &[], None), Err(durable::Error::Busy)),
         "work accepted at a full journal"

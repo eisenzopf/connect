@@ -266,6 +266,7 @@ pub(super) enum MarkerColor {
     Red,
     Green,
     Blue,
+    Black,
 }
 
 impl MarkerColor {
@@ -276,6 +277,7 @@ impl MarkerColor {
             // decode is [0, 128, 1], with room for small conversion rounding.
             Self::Green => red <= 4 && green.abs_diff(128) <= 4 && blue.abs_diff(1) <= 4,
             Self::Blue => blue > 200 && red < 40 && green < 40,
+            Self::Black => red <= 4 && green <= 4 && blue <= 4,
         }
     }
 }
@@ -287,7 +289,7 @@ pub(super) async fn picture(
     dir: &Path,
     color: MarkerColor,
     cutoff: tokio::time::Instant,
-) {
+) -> u64 {
     let frame = loop {
         let frame = until_phase(Some(cutoff), label, rx.recv())
             .await
@@ -301,7 +303,7 @@ pub(super) async fn picture(
             break frame;
         }
     };
-    decode(frame, expected, label, dir, color, cutoff).await;
+    decode(frame, expected, label, dir, color, cutoff).await
 }
 pub(super) async fn picture_once(
     rx: &mut mpsc::Receiver<MediaFrame>,
@@ -309,9 +311,9 @@ pub(super) async fn picture_once(
     label: &str,
     dir: &Path,
     red: bool,
-) {
+) -> u64 {
     let cutoff = tokio::time::Instant::now() + Duration::from_secs(5);
-    picture_once_before(rx, expected, label, dir, red, cutoff).await;
+    picture_once_before(rx, expected, label, dir, red, cutoff).await
 }
 pub(super) async fn picture_once_before(
     rx: &mut mpsc::Receiver<MediaFrame>,
@@ -320,7 +322,7 @@ pub(super) async fn picture_once_before(
     dir: &Path,
     red: bool,
     cutoff: tokio::time::Instant,
-) {
+) -> u64 {
     let frame = until_phase(Some(cutoff), label, rx.recv())
         .await
         .expect("original RTC video owner");
@@ -335,7 +337,7 @@ pub(super) async fn picture_once_before(
     } else {
         MarkerColor::Blue
     };
-    decode(frame, expected, label, dir, color, cutoff).await;
+    decode(frame, expected, label, dir, color, cutoff).await
 }
 pub(super) async fn decode(
     frame: MediaFrame,
@@ -344,11 +346,16 @@ pub(super) async fn decode(
     dir: &Path,
     color: MarkerColor,
     cutoff: tokio::time::Instant,
-) {
+) -> u64 {
     let packet = rvoip_rtp_core::packet::RtpPacket::parse(&frame.payload).unwrap();
+    assert_eq!(&packet.payload[1..], expected);
+    let (width, height) = match color {
+        MarkerColor::Black => (640u16, 360u16),
+        _ => (64, 64),
+    };
     let mut ivf = Vec::from(&b"DKIF\x00\x00\x20\x00VP80"[..]);
-    ivf.extend_from_slice(&64u16.to_le_bytes());
-    ivf.extend_from_slice(&64u16.to_le_bytes());
+    ivf.extend_from_slice(&width.to_le_bytes());
+    ivf.extend_from_slice(&height.to_le_bytes());
     ivf.extend_from_slice(&90000u32.to_le_bytes());
     ivf.extend_from_slice(&1u32.to_le_bytes());
     ivf.extend_from_slice(&1u32.to_le_bytes());
@@ -398,19 +405,23 @@ pub(super) async fn decode(
     assert!(status.success());
     assert!(tokio::time::Instant::now() < decode_until);
     let pixels = std::fs::read(output).unwrap();
-    assert_eq!(pixels.len(), 64 * 64 * 3);
-    let mean = [0, 1, 2].map(|i| {
-        pixels[i..]
-            .iter()
-            .step_by(3)
-            .map(|v| u64::from(*v))
-            .sum::<u64>()
-            / 4096
-    });
+    let count = usize::from(width) * usize::from(height);
+    assert_eq!(pixels.len(), count * 3);
+    // The Rust receiver uses an offscreen RGBA surface. Paint the decoded
+    // picture and check the visible pixels there before reporting a frame.
+    let mut surface = vec![[0u8; 4]; count];
+    for (dest, rgb) in surface.iter_mut().zip(pixels.chunks_exact(3)) {
+        *dest = [rgb[0], rgb[1], rgb[2], 255];
+    }
+    assert!(surface.iter().all(|pixel| pixel[3] == 255));
+    let mean = [0, 1, 2]
+        .map(|i| surface.iter().map(|pixel| u64::from(pixel[i])).sum::<u64>() / count as u64);
     assert!(
         color.matches(mean),
         "expected {color:?} fixture {label}, actual marker pixels: {mean:?}"
     );
+    assert!(tokio::time::Instant::now() < cutoff);
+    1
 }
 pub(super) async fn originals(
     a: &mut Received,

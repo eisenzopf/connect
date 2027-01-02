@@ -115,6 +115,24 @@ pub const PROBLEMS: &[(&str, u16, &str, &str)] = &[
         "unsupported",
         "unsupported_feature",
     ),
+    (
+        "native-consultation-not-applied",
+        501,
+        "unsupported",
+        "unsupported_feature",
+    ),
+    (
+        "telephone-agent-unsupported",
+        501,
+        "unsupported",
+        "unsupported_feature",
+    ),
+    (
+        "telephone-audience-unsupported",
+        501,
+        "unsupported",
+        "unsupported_feature",
+    ),
     ("resync-required", 409, "state", "resync_required"),
     // The effect may have happened: recover by status or reconcile under the
     // original ID, never by a new one.

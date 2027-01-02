@@ -254,9 +254,16 @@ pub(crate) struct Move {
     /// The plan handed to the adapter while the cut is in flight. Completion
     /// applies exactly this plan, never a recomputed one.
     pub(crate) plan: Option<CutPlan>,
+    /// An authorized cancel crossed the issue of this move's physical cut.
+    /// It can only apply if that exact attempt is proved unpublished.
+    pub(crate) cancel_on_nonpublication: bool,
+    /// Linked consultation. The move original is the durable follower record.
+    pub(crate) linked_transfer: Option<OriginalId>,
     /// Whether the exact issued cut had a successor sender to fence. This
     /// survives uncertainty and is never a current grant.
     pub(crate) issued_sender: bool,
+    /// The target's exact stay, independent of a change of speaking role.
+    pub(crate) target_stay: u64,
     /// A followed Store publication may have projected its revision before
     /// the physical acknowledgement reaches this Session.
     pub(crate) projected_cut: bool,

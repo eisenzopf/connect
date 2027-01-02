@@ -15,7 +15,129 @@ async fn production_native_dtmf_two_initial_sip_recipients_settle_partial_refusa
     }
 }
 
-async fn second_phone(mut configured: ConfiguredInitial) -> (ConfiguredInitial, PeerSip, String) {
+/// Each phone got its answer, so both keys count, however close together.
+#[cfg(feature = "test-support")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_initial_sip_keys_of_two_phones_at_the_same_moment_both_arrive() {
+    let (f, phones, mut client, _room) = answered("EdDSA").await;
+    for round in 0..5 {
+        let service = f.server.service.clone();
+        let (entered, held) = tokio::sync::oneshot::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        // Both wait for this, so both are ready in the same instant.
+        let holder = tokio::task::spawn_blocking(move || {
+            service
+                .with_core_session_held_for_test("native-session", || {
+                    entered.send(()).unwrap();
+                    released.recv_timeout(Duration::from_secs(5)).unwrap();
+                })
+                .unwrap()
+        });
+        held.await.unwrap();
+        for (phone, key) in phones.iter().zip(['1', '2']) {
+            let (packet, _) = received::send_key(phone, key).await;
+            phone.info_response(&packet).await;
+        }
+        release.send(()).unwrap();
+        holder.await.unwrap();
+        let mut keys = Vec::new();
+        while keys.len() < 2 {
+            let frame = tokio::time::timeout(Duration::from_secs(3), client.receive())
+                .await
+                .unwrap_or_else(|_| panic!("round {round}: only {keys:?} arrived"))
+                .unwrap();
+            if frame.kind() == "dtmf.received" {
+                keys.push(
+                    frame.original()["payload"]["digits"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned(),
+                );
+            }
+        }
+        keys.sort();
+        assert_eq!(keys, ["1", "2"], "round {round}");
+    }
+    client.close();
+    f.server.shutdown().await.unwrap();
+}
+
+/// One device and two answered phones in one active call.
+#[cfg(feature = "test-support")]
+async fn answered(algorithm: &str) -> (Fixture, [PeerSip; 2], CanonicalClient, String) {
+    let (configured, second, second_identity) = second_phone(
+        configured_initial_profile(
+            algorithm,
+            Some(0),
+            30,
+            EndpointTransport::Telephone,
+            true,
+            true,
+        )
+        .await,
+    )
+    .await;
+    let ConfiguredInitial { f, peer: first, .. } = configured;
+    let mut client = CanonicalClient::open(f.client.clone()).await.unwrap();
+    let mut input = connect_client::conversations::CreateRequest::persistent(vec![
+        f.peer.identity_id.clone(),
+        second_identity,
+    ]);
+    input.tenant_id = Some("tnt_default".into());
+    let room = client
+        .create_conversation("fanout-room", input)
+        .await
+        .unwrap();
+    let db = rusqlite::Connection::open_with_flags(
+        &f.config.database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    // The second phone rings once the first one is on the call.
+    for (answered, phone) in room
+        .participants
+        .iter()
+        .filter(|p| p.identity_id != f.client.identity_id)
+        .enumerate()
+    {
+        client
+            .session_command(connect_protocol::session_control::Request {
+                operation_id: format!("fanout-invite-{answered}"),
+                conversation_id: room.id.clone(),
+                session_id: "native-session".into(),
+                by_participant: None,
+                expected_revision: (answered > 0).then(|| session_now(&f).topology_revision),
+                action: connect_protocol::session_control::Action::Invite {
+                    participants: vec![phone.participant_id.clone()],
+                    medium: "voice".into(),
+                    intent: "call".into(),
+                    capabilities: json!({"audio":["g.711-mu"]}),
+                },
+            })
+            .await
+            .unwrap();
+        until(|| super::journal::settled(&db) == (answered + 1, 0)).await;
+        let told = client.receive_control().await.unwrap();
+        assert_eq!(told.kind(), "session.accept");
+        assert_eq!(told.original()["payload"]["by"], phone.participant_id);
+    }
+    assert_eq!((first.unique(), second.unique()), (1, 1));
+    ready_endpoint(&f).await;
+    negotiate_named(
+        &mut client,
+        &room.id,
+        "fanout-native-offer",
+        "initial-native",
+        "initial-native-audio",
+    )
+    .await;
+    wait_native_operation(&f, &f.client.credential, &room.id, "fanout-native-offer").await;
+    (f, [first, second], client, room.id)
+}
+
+pub(in super::super) async fn second_phone(
+    mut configured: ConfiguredInitial,
+) -> (ConfiguredInitial, PeerSip, String) {
     let peer = PeerSip::with_audio_for_user(Some(0), "+14155550124").await;
     *peer.ledger.lock().unwrap() = Some(configured.f.config.database.clone());
     let store = &configured.f.server.store;
@@ -121,33 +243,50 @@ async fn exercise(algorithm: &str, partial: bool) {
         .create_conversation("fanout-room", input)
         .await
         .unwrap();
-    client
-        .session_command(connect_protocol::session_control::Request {
-            operation_id: "fanout-invite".into(),
-            conversation_id: room.id.clone(),
-            session_id: "native-session".into(),
-            by_participant: None,
-            expected_revision: None,
-            action: connect_protocol::session_control::Action::Invite {
-                participants: room
-                    .participants
-                    .iter()
-                    .filter(|p| p.identity_id != f.client.identity_id)
-                    .map(|p| p.participant_id.clone())
-                    .collect(),
-                medium: "voice".into(),
-                intent: "call".into(),
-                capabilities: json!({"audio":["g.711-mu"]}),
-            },
-        })
-        .await
-        .unwrap();
+    let invite = connect_protocol::session_control::Request {
+        operation_id: "fanout-invite".into(),
+        conversation_id: room.id.clone(),
+        session_id: "native-session".into(),
+        by_participant: None,
+        expected_revision: None,
+        action: connect_protocol::session_control::Action::Invite {
+            participants: room
+                .participants
+                .iter()
+                .filter(|p| p.identity_id != f.client.identity_id)
+                .map(|p| p.participant_id.clone())
+                .collect(),
+            medium: "voice".into(),
+            intent: "call".into(),
+            capabilities: json!({"audio":["g.711-mu"]}),
+        },
+    };
+    let sent = crate::canonical_native_connections::signed_invite(&mut client, &invite).await;
     let db = rusqlite::Connection::open_with_flags(
         &f.config.database,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
-    until(|| db.query_row("SELECT count(*) FROM initial_telephone_answers WHERE accepted=1 AND connected_at IS NOT NULL AND retired_at IS NULL", [], |r|r.get::<_,u64>(0)).unwrap()==2).await;
+    let begun = tokio::time::Instant::now();
+    while phones_connected(&f) != 2 {
+        assert!(
+            begun.elapsed() < Duration::from_secs(15),
+            "{algorithm}: {} phones connected; first {:?}, second {:?}",
+            phones_connected(&f),
+            first.methods.lock().unwrap(),
+            second.methods.lock().unwrap()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // The caller hears of each phone that accepted, once.
+    let mut accepted = std::collections::BTreeSet::new();
+    for _ in 0..2 {
+        let frame = client.receive_control().await.unwrap();
+        assert_eq!(frame.kind(), "session.accept", "{:?}", frame.original());
+        assert_eq!(frame.original()["in_reply_to"], sent.request);
+        let by = frame.original()["payload"]["by"].as_str().unwrap();
+        assert!(accepted.insert(by.to_owned()), "{by} accepted twice");
+    }
     assert_eq!((first.unique(), second.unique()), (1, 1));
     ready_endpoint(&f).await;
     negotiate_named(
@@ -180,8 +319,7 @@ async fn exercise(algorithm: &str, partial: bool) {
         ("rfc4733", 6000)
     };
     let started = tokio::time::Instant::now();
-    client
-        .send_native_dtmf(scope.clone(), "58", duration, method)
+    tone(&mut client, scope.clone(), "58", duration, method)
         .await
         .unwrap();
     let events = if partial {
@@ -308,15 +446,6 @@ async fn exercise(algorithm: &str, partial: bool) {
     f.server.shutdown().await.unwrap();
     assert!(first.methods.lock().unwrap().contains(&Method::Bye));
     assert!(second.methods.lock().unwrap().contains(&Method::Bye));
-    assert_eq!(
-        db.query_row(
-            "SELECT count(*) FROM initial_telephone_answers WHERE retired_at IS NOT NULL",
-            [],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
-        2
-    );
 }
 fn assert_info(peer: &PeerSip, expected: &[&str]) {
     let mut sequences = std::collections::BTreeMap::new();

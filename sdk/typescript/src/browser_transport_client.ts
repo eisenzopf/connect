@@ -3,6 +3,7 @@ import {
     BrowserClient,
     BrowserClientOpenError,
     browserTransportSupport,
+    conversationReadOptions,
     type BrowserClientOptions,
     type RequestOptions,
 } from "./browser_client.js";
@@ -693,8 +694,8 @@ export class BrowserTransportClient {
         point: BrowserConversationRecoveryPoint,
         options: RequestOptions = {},
     ): Promise<BrowserConversationRecoveryPage> {
-        const { conversationId, cursor, page } = point,
-            limit = point.limit ?? 32;
+        const { conversationId, cursor, page } = point, limit = point.limit ?? 32;
+        const invitation = invitationPages.delete(options) && cursor === undefined;
         if (
             !identifier(conversationId) ||
             !Number.isInteger(limit) ||
@@ -714,10 +715,10 @@ export class BrowserTransportClient {
             epoch = this.epoch;
         const request = async (type: string, payload: JsonObject) => {
             const frames = await client.request(
-                type,
-                payload,
-                { cid: conversationId },
-                { timeoutMs: budget.remaining(), signal },
+                type, payload, { cid: conversationId },
+                conversationReadOptions(
+                    budget.remaining(), signal, invitation ? "invitation" : "shared",
+                ),
             );
             this.observed(client, epoch);
             return frames;
@@ -826,4 +827,14 @@ export class BrowserTransportClient {
             frames: Object.freeze([snapshot]),
         });
     }
+}
+
+// Invitation admission owns its finite physical read. A waiter's shorter
+// deadline never reaches this layer. Preserve the physical owner's normal
+// timeout policy here, including protection for committed media.
+const invitationPages = new WeakSet<RequestOptions>();
+/** @internal Mark only the next recovery page for an incoming invitation. */
+export function invitationPageOptions(options: RequestOptions): RequestOptions {
+    invitationPages.add(options);
+    return options;
 }

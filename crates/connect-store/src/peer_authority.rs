@@ -22,8 +22,8 @@ pub(crate) use connection_media::consultation_sip::SipSnapshot;
 pub(crate) use connection_media::NativeInstalledHandoffSeal;
 pub(crate) use connection_media::OwnerSealFacts;
 pub(crate) use connection_media::{
-    attach_credential_keys, attach_physical_bindings, handed_phone_pair, is_phone, same_origin,
-    EstablishedSipPeer,
+    attach_credential_keys, attach_physical_bindings, handed_phone_pair, is_phone,
+    moved_telephone_stays, same_origin, EstablishedSipPeer,
 };
 pub use connection_media::{
     AnsweredOffer, ControlSlot, NativeSessionOwner, NativeSessionReservation, PreparedControl,
@@ -52,9 +52,9 @@ pub(crate) mod native_data;
 mod native_endpoint;
 mod runtime_replacement;
 pub use runtime_replacement::{
-    RetainedOrigin, RuntimeConnectionCommand, RuntimeController, RuntimeControllerMembership,
-    RuntimeEndRecord, RuntimeOffer, RuntimeOperationGuard, RuntimeReplacement,
-    RuntimeSessionWitness, RuntimeTarget,
+    MoveOrigin, RetainedOrigin, RuntimeConnectionCommand, RuntimeController,
+    RuntimeControllerMembership, RuntimeEndRecord, RuntimeOffer, RuntimeOperationGuard,
+    RuntimeReplacement, RuntimeSessionWitness, RuntimeTarget,
 };
 mod native_streams;
 #[cfg(feature = "test-support")]

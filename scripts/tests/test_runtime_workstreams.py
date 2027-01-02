@@ -2,7 +2,9 @@
 import csv
 import hashlib
 import importlib.util
+import json
 from pathlib import Path
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -13,6 +15,84 @@ sys.path.insert(0, str(SCRIPTS))
 spec = importlib.util.spec_from_file_location("streams", SCRIPTS / "check-runtime-workstreams.py")
 streams = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(streams)
+
+
+class HistoricalSupplemental(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        path = "crates/example/tests/check.rs"
+        self.source = self.root / path
+        self.source.parent.mkdir(parents=True)
+        self.source.write_bytes(b"fn signed_read() {}")
+        self.log = self.root / "proof.log"
+        self.log.write_text("Running tests/check.rs (/local/check-000fab)\n"
+                            "test signed_read ... ok\n\nsuccesses:\n    signed_read\n")
+        group = {"log": self.log.name, "sha256": hashlib.sha256(self.log.read_bytes()).hexdigest(),
+                 "sources": {path: hashlib.sha256(self.source.read_bytes()).hexdigest()},
+                 "checks": [{"stream": "RT-5", "path": path, "symbol": "signed_read",
+                             "result": "Passed", "binary": "check"}]}
+        self.receipt = self.root / streams.SUPPLEMENTAL
+        self.receipt.write_bytes(json.dumps({"example": group}).encode())
+        published = streams.RECEIPT_COMMIT + "^{commit}:docs/developer/"
+        self.published = published + self.receipt.name
+        self.original = streams.SOURCE_COMMIT + "^{commit}:" + path
+        self.objects = {self.published: self.receipt.read_bytes(),
+                        published + "connect-runtime-workstreams.json": b'{"RT-5": {}}',
+                        self.original: self.source.read_bytes()}
+        patches = patch.multiple(streams, ROOT=self.root, DOC=self.root,
+                                 SUPPLEMENTAL_DIGEST=hashlib.sha256(self.receipt.read_bytes()).hexdigest())
+        patches.start()
+        self.addCleanup(patches.stop)
+        git = patch.object(streams.subprocess, "run", self.cat_file)
+        git.start()
+        self.addCleanup(git.stop)
+
+    def cat_file(self, args, *, cwd, capture_output):
+        self.assertEqual(cwd, self.root)
+        self.assertEqual(args[:-1], ["git", "--no-replace-objects", "cat-file", "blob"])
+        blob = self.objects.get(args[-1])
+        return subprocess.CompletedProcess(args, int(blob is None), stdout=blob)
+
+    def test_drift_report_does_not_relax_the_default_check(self):
+        report, drift = streams.historical(self.root)
+        self.assertFalse(drift)
+        self.assertIn("Raw logs verified.", report)
+        self.source.write_bytes(b"fn signed_read() { panic!() }")
+        report, drift = streams.historical(None)
+        self.assertTrue(drift)
+        self.assertIn("changed  crates/example/tests/check.rs", report)
+        self.assertIn("RT-5 (1)", report)
+        self.assertIn("Raw logs not supplied", report)
+        with self.assertRaisesRegex(ValueError, "Changed input"):
+            streams.supplemental(["RT-5"], None)
+        self.source.unlink()
+        self.assertIn("missing or replaced", streams.historical(None)[0])
+
+    def test_receipt_bytes_and_publication_commit_are_both_pinned(self):
+        self.objects[self.published] += b" "
+        with self.assertRaisesRegex(ValueError, "publication commit"):
+            streams.historical(None)
+        self.receipt.write_bytes(self.objects[self.published])
+        with self.assertRaisesRegex(ValueError, "Changed supplemental receipt"):
+            streams.historical(None)
+
+    def test_missing_or_mismatched_history_cannot_fall_back_to_live_inputs(self):
+        self.objects[self.original] = b"fn signed_read() { panic!() }"
+        with self.assertRaisesRegex(ValueError, "Changed input"):
+            streams.historical(None)
+        del self.objects[self.original]
+        with self.assertRaisesRegex(ValueError, "Missing historical input"):
+            streams.historical(None)
+
+    def test_supplied_raw_logs_are_mandatory_and_verified(self):
+        self.log.write_text("test signed_read ... ignored")
+        with self.assertRaisesRegex(ValueError, "Wrong log"):
+            streams.historical(self.root)
+        self.log.unlink()
+        with self.assertRaises(FileNotFoundError):
+            streams.historical(self.root)
 
 
 class Workstreams(unittest.TestCase):

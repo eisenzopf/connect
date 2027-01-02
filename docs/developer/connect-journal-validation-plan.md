@@ -233,9 +233,9 @@ The Session reservation and settlement queues now wait for a command, a committe
 
 | Current path | Required event and failure case |
 | --- | --- |
-| [Initial telephone monitor](../../crates/connect-service/src/initial_telephone.rs#L928) wakes every 25 ms. | Subscribe to retirement of this exact dialog and to controller and input availability before inspecting state. Cover remote BYE, a lost mapping and a closed DTMF source with no further Store events. An event for a replacement call cannot retire the initial leg. |
+| [Initial telephone monitor](../../crates/connect-service/src/initial_telephone.rs#L969) wakes every 25 ms. | Subscribe to retirement of this exact dialog and to controller and input availability before inspecting state. Cover remote BYE, a lost mapping and a closed DTMF source with no further Store events. An event for a replacement call cannot retire the initial leg. |
 | [SIP INFO dispatch](../../patches/rvoip/gate6-dtmf-info-route.patch#L113) and [DTMF routing](../../patches/rvoip/gate6-dtmf-routing.patch#L483) probe at 1 and 5 ms. | Signal route readiness or retirement, keep the original deadline, check the exact generation on wake and permit at most one send. Preserve the upstream patch and source-lock digests together. |
-| [Rust snapshot](../../crates/connect-client/src/sdk/snapshot.rs#L77) retries a signed temporary metadata refusal after 125 ms. | Expose an authenticated readiness event or return the refusal. Keep the same page and budget. A denial, cancellation or uncertain IO must never cause a retry. |
+| [Rust snapshot](../../crates/connect-client/src/sdk/snapshot.rs#L86) retries a signed temporary metadata refusal after 125 ms. | Expose an authenticated readiness event or return the refusal. Keep the same page and budget. A denial, cancellation or uncertain IO must never cause a retry. |
 
 **Record integrity.** The [change tracker](connect-runtime-edit-plan.html#changes) reconciled 468 passing regression references across 42 groups. These references overlap the suites above. The master index passed structural checks, including ten checkpoint counterexamples. Strict qualification still has 121 unbound cases, 27 transaction groups and 19 wire claims. The repository formatting check reports differences in 106 files outside this batch.
 
@@ -245,7 +245,7 @@ The last full Store library build stopped at compilation. The isolated Store res
 
 | Original fixture area | Where to exercise the contract now |
 | --- | --- |
-| Codec queue and settlement | Keep current target eligibility and credential tests in Store. Exercise scheduled attempts, refusal, unknown and restart in the [aggregate](../../crates/connect-service/src/canonical_session_codecs/aggregate.rs) and [membership journal](../../crates/connect-service/src/session_runtime/membership_journal/tests.rs#L949). |
+| Codec queue and settlement | Keep current target eligibility and credential tests in Store. Exercise scheduled attempts, refusal, unknown and restart in the [aggregate](../../crates/connect-service/src/canonical_session_codecs/aggregate.rs) and [membership journal](../../crates/connect-service/src/session_runtime/membership_journal/tests.rs#L951). |
 | Invitation creation, recipients and peer replies | Verify the current credential at Store admission. Exercise original identity, recipient slots, resolution, withdrawal and relay with the [Session writer](../../crates/connect-service/src/session_runtime/membership_journal.rs) and [invitation entry points](../../crates/connect-service/src/canonical_invitations.rs). |
 | Startup and end | Bind fixtures to the runtime journal. Recover joined outcomes from committed evidence, exercise metadata loss and assert that a cold installation has no live sockets. The [operation namespace tests](../../crates/connect-store/src/transitions/tests/operation_namespace.rs) demonstrate registration. |
 
@@ -280,7 +280,7 @@ History and read reporting extend the existing Message actions. Reinvitation is 
 
 | Findings | Change or preserve |
 | --- | --- |
-| ALIGN-011, ALIGN-012, ALIGN-051 | Enforce the [two-table boundary](connect-durable-schema.md) and [operation replay requirements](../../contracts/connect-operations.md#L291). The [device](../../contracts/device-replacement.md#L185) and [ICE](../../contracts/webrtc-ice-restart.md#L109) profiles now require immutable evidence and protected references. Prove recovery of the exact request, baseline and answer under current authority. |
+| ALIGN-011, ALIGN-012, ALIGN-051 | Enforce the [two-table boundary](connect-durable-schema.md) and [operation replay requirements](../../contracts/connect-operations.md#L291). The [device](../../contracts/device-replacement.md#L245) and [ICE](../../contracts/webrtc-ice-restart.md#L109) profiles now require immutable evidence and protected references. Prove recovery of the exact request, baseline and answer under current authority. |
 | ALIGN-003, ALIGN-016, ALIGN-046 | Use the [installation cursor](../../contracts/connect-events.md#L7), retention floors, resync and original digest tombstones. Bind [loss-safe waits](../../contracts/connect-operations.md#L226), reconnect recovery and actual deadlines. Prove progress after a dropped hint. |
 | ALIGN-002, ALIGN-008, ALIGN-010, ALIGN-015 | Specify the aggregate codec operation and child evidence, immediate revocation during a joined end, protected signal correlation, and transient repair versus an explicit ICE restart. A lost result cannot authorize resubmission. |
 | ALIGN-014, ALIGN-042, ALIGN-044, ALIGN-049 | Preserve [HTTP request and reply scopes](../../contracts/openapi-canonical-http.json) and all five departure causes. Verify initial invitations, reinvitations, peer replies and authorized settled-decision refusal without disclosing existence to denied callers. |
@@ -300,7 +300,7 @@ For example, a signed offer ready for dispatch can persist its issue and address
 
 | Findings | Expected selection and counter-test |
 | --- | --- |
-| ALIGN-018, ALIGN-030 | The [empty initial invitation](../../contracts/openapi-canonical-http.json#L638) selects [ORCH-INVITE/solo](../../orchestration/connect.yaml#L9656) in the Rust owner. The issuer is present with accepted intent. No target receives an invitation. Require public readiness before activation. The legacy open-solo selector is excluded. Verify normal server dispatch and race cancellation with acceptance. |
+| ALIGN-018, ALIGN-030 | The [empty initial invitation](../../contracts/openapi-canonical-http.json#L638) selects [ORCH-INVITE/solo](../../orchestration/connect.yaml#L9777) in the Rust owner. The issuer is present with accepted intent. No target receives an invitation. Require public readiness before activation. The legacy open-solo selector is excluded. Verify normal server dispatch and race cancellation with acceptance. |
 | ALIGN-007, ALIGN-019 | Require the correlated applied witness before successful control or movement settlement. Trace all consultation, return, role transfer and preparation variants. Inject refusal, a stale generation, withdrawal and unknown outcomes. Check the retained leg and absence of a second cut. |
 
 Keep [YAML v3](../../orchestration/connect.yaml) as the sole executable transition authority. The review manifest records expected outcomes, representative rule IDs and counterexamples. It cannot select transitions. Test the rule actually selected at each real entry point. A composite action, a read or physical packet flow can have no separate mutation row.
@@ -540,7 +540,7 @@ passed. No result here qualifies the Gate 6 matrix.
 
 ### Live server costs
 
-One HTTP move changed devices in a single established Session with a signed native target and a retained speaker. Private decoding preceded public audio. The last old packet and first public replacement packet were 28.95 ms apart. That result covers this device pair. A transport switch, a failed preparation and revocation require separate evidence. [Handoff requirement](../../contracts/device-replacement.md#L425) · [device test](../../crates/connect-server/tests/runtime_replace_cost.rs) · [offer test](../../crates/connect-server/tests/runtime_offer_cost.rs)
+One HTTP move changed devices in a single established Session with a signed native target and a retained speaker. Private decoding preceded public audio. The last old packet and first public replacement packet were 28.95 ms apart. That result covers this device pair. A transport switch, a failed preparation and revocation require separate evidence. [Handoff requirement](../../contracts/device-replacement.md#L485) · [device test](../../crates/connect-server/tests/runtime_replace_cost.rs) · [offer test](../../crates/connect-server/tests/runtime_offer_cost.rs)
 
 | Single-Session measurement | SQL executed | Legacy append scopes × writes | Other durable DML | Elapsed |
 | --- | ---: | ---: | ---: | ---: |

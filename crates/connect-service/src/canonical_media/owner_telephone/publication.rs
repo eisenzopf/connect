@@ -254,6 +254,41 @@ impl Ready {
             line.retire();
             return false;
         }
+        // Keep the logical member and accepted session media only. The
+        // phone has its own physical binding, no old offer or credential.
+        let state = &receipt.target;
+        let mut session_view = old.session.clone();
+        session_view.session.topology_revision = receipt.topology;
+        let projection = connect_store::PeerConnectionProjection {
+            session_lifetime: Default::default(),
+            session: session_view,
+            connection: connect_protocol::connection_control::PreparedConnection {
+                connection_id: state.connection_id.clone(),
+                conversation_id: previous.conversation_id.clone(),
+                session_id: state.session_id.clone(),
+                participant_id: state.participant_id.clone(),
+                membership_epoch: state.membership_epoch,
+                endpoint_id: state.endpoint_id.clone(),
+                generation: state.generation,
+                revision: state.revision,
+                state: state.state.clone(),
+            },
+            runtime_connection_id: line.connection.as_str().into(),
+            device_id: state.device_id.clone(),
+            endpoint_address: line.endpoint.address.clone(),
+            endpoint_transport: line.endpoint.transport.clone(),
+            endpoint_capabilities: line.endpoint.capabilities.clone(),
+            accepted_capabilities: old.accepted_capabilities.clone(),
+            presence_role: audio.control.prepared.context.role.clone(),
+            offer: serde_json::json!({}),
+            private_consultation: None,
+            handoff_preparation: false,
+            publication_suspended: false,
+        };
+        if line.projection.set(Arc::new(projection)).is_err() {
+            line.retire();
+            return false;
+        }
         owner.project_owner(
             line.attachment.clone(),
             &line.public,

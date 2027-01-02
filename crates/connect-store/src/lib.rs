@@ -70,11 +70,11 @@ pub use transitions::private_execution::sip::custody::refusal as lost_call_refus
 pub use transitions::provider_sessions::{
     ProviderIncomingVoiceResolution, ProviderIncomingVoiceResolutionCapture,
     ProviderIncomingVoiceResolutionPreparation, ProviderIncomingVoiceResolutionResult,
-    ProviderSessionVoiceAction, ProviderSessionVoiceCapture, ProviderSessionVoiceDispatch,
-    ProviderSessionVoiceOrigin, ProviderSessionVoicePolicy, ProviderSessionVoiceView,
-    ProviderSessionVoiceWorker, ProviderVoiceImport, ProviderVoiceIngressPolicy,
-    ProviderVoiceReach, ProviderVoiceScan, ProviderVoiceScanCapture, PROVIDER_VOICE_LAG_MS,
-    PROVIDER_VOICE_LOOK_BACK_MS, PROVIDER_VOICE_SAVE_SPAN_MS,
+    ProviderRoleChange, ProviderSessionVoiceAction, ProviderSessionVoiceCapture,
+    ProviderSessionVoiceDispatch, ProviderSessionVoiceOrigin, ProviderSessionVoicePolicy,
+    ProviderSessionVoiceView, ProviderSessionVoiceWorker, ProviderVoiceImport,
+    ProviderVoiceIngressPolicy, ProviderVoiceReach, ProviderVoiceScan, ProviderVoiceScanCapture,
+    PROVIDER_VOICE_LAG_MS, PROVIDER_VOICE_LOOK_BACK_MS, PROVIDER_VOICE_SAVE_SPAN_MS,
 };
 pub use transitions::{
     CleanupSettlement, ConsultationEndApplied, ConsultationEndAttempt, EvidenceSource,
@@ -84,7 +84,7 @@ pub use transitions::{
     InitialTelephonePolicy, InitialTelephoneRead, InitialTelephoneReadyObservation,
     InitialTelephoneRuntimeObservation, InitialTelephoneSignalDirection,
     InitialTelephoneSignalRead, InitialTelephoneSignaling, InitialTelephoneSource,
-    InstalledTelephone, InstalledTelephoneOrigin, NativeConsultationApplied,
+    InstalledAudienceRead, InstalledTelephone, InstalledTelephoneOrigin, NativeConsultationApplied,
     NativeConsultationAttempt, NativeConsultationLease, NativeConsultationOrigin,
     NativeConsultationPreparation, NativeConsultationReturnApplied,
     NativeConsultationReturnAttempt, NativeConsultationReturnLease, NativeConsultationReturnOrigin,
@@ -148,8 +148,8 @@ mod peer_credentials;
 pub use peer_authority::read_wait::PeerReadWaitProbe;
 mod session_admission;
 pub use session_admission::{
-    RuntimeSessionAdmission, RuntimeSessionDirectory, RuntimeSessionMember,
-    RuntimeSessionProvisioning,
+    RuntimeSessionAdmission, RuntimeSessionDirectory, RuntimeSessionIntervals,
+    RuntimeSessionMember, RuntimeSessionProvisioning,
 };
 mod session_observation;
 mod user_delegation;
@@ -191,9 +191,9 @@ pub use peer_authority::{
 mod control_origin;
 pub use control_origin::{ControlBinding, ControlOrigin};
 pub use peer_authority::{
-    RetainedOrigin, RuntimeConnectionCommand, RuntimeController, RuntimeControllerMembership,
-    RuntimeCredentialWitness, RuntimeEndRecord, RuntimeOffer, RuntimeOperationGuard,
-    RuntimeReplacement, RuntimeSessionWitness, RuntimeTarget,
+    MoveOrigin, RetainedOrigin, RuntimeConnectionCommand, RuntimeController,
+    RuntimeControllerMembership, RuntimeCredentialWitness, RuntimeEndRecord, RuntimeOffer,
+    RuntimeOperationGuard, RuntimeReplacement, RuntimeSessionWitness, RuntimeTarget,
 };
 pub use user_delegation::{IssuedUserDelegation, UserAuthorization};
 mod private_provider;

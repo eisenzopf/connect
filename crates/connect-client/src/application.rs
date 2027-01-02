@@ -6,9 +6,13 @@ use std::{net::SocketAddr, path::Path, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 mod administration;
+mod file_bytes;
+pub use file_bytes::FileBytes;
+pub(crate) use file_bytes::MAX_CHUNK;
 #[path = "application/credential_issuance.rs"]
 mod issuance;
 mod records;
+mod routes;
 mod user_delegation;
 pub use connect_protocol::credential_issuance;
 pub use connect_protocol::record_mutations;
@@ -130,6 +134,15 @@ impl ApplicationClient {
     ) -> Result<Outcome> {
         self.execute_inner(operation, cancellation, false).await
     }
+    /// One named operation sent exactly as given: a task command is not held
+    /// back for discovery first, the server answers it by itself.
+    pub(crate) async fn execute_as_given(
+        &mut self,
+        operation: ApplicationOperation,
+        cancellation: CancellationToken,
+    ) -> Result<Outcome> {
+        self.execute_inner(operation, cancellation, true).await
+    }
     async fn execute_inner(
         &mut self,
         operation: ApplicationOperation,
@@ -220,13 +233,38 @@ impl ApplicationClient {
         max_response: usize,
         decode: impl FnOnce(reqwest::StatusCode, &[u8]) -> Result<T>,
     ) -> Result<T> {
+        self.transact_headers(
+            method,
+            path,
+            body,
+            wait,
+            cancellation,
+            max_response,
+            ("application/json", MAX_INPUT),
+            |status, _, bytes| decode(status, bytes),
+        )
+        .await
+    }
+    /// The same bounded transaction; the decoder also sees the answer's headers.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn transact_headers<T>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Vec<u8>,
+        wait: u32,
+        cancellation: CancellationToken,
+        max_response: usize,
+        (content_type, max_input): (&'static str, usize),
+        decode: impl FnOnce(reqwest::StatusCode, &reqwest::header::HeaderMap, &[u8]) -> Result<T>,
+    ) -> Result<T> {
         if cancellation.is_cancelled() {
             return Err(ClientError::Cancelled);
         }
         if self.config.expires_at <= chrono::Utc::now() {
             return Err(ClientError::Authentication);
         }
-        if body.len() > MAX_INPUT {
+        if body.len() > max_input {
             return Err(ClientError::Application(Error::new(
                 "invalid-request",
                 "Application input exceeds 64 KiB",
@@ -244,12 +282,13 @@ impl ApplicationClient {
                 .client
                 .request(method, format!("http://{}{path}", self.config.endpoint))
                 .bearer_auth(&self.config.credential)
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .header(reqwest::header::CONTENT_TYPE, content_type)
                 .body(body)
                 .send()
                 .await
                 .map_err(|_| ClientError::Transport)?;
             let status = response.status();
+            let headers = response.headers().clone();
             if status.is_redirection() {
                 return Err(ClientError::Protocol);
             }
@@ -272,7 +311,7 @@ impl ApplicationClient {
                 }
                 bytes.extend_from_slice(&chunk);
             }
-            decode(status, &bytes)
+            decode(status, &headers, &bytes)
         };
         let result = tokio::select! {biased;_=cancellation.cancelled()=>Err(ClientError::Cancelled),r=tokio::time::timeout_at(deadline,request)=>r.map_err(|_|ClientError::Timeout)?};
         if cancellation.is_cancelled() {
@@ -388,9 +427,54 @@ fn sanitized_error(error: Error) -> ClientError {
             "transport-uncertain",
             "Application acceptance is unknown; preserve the logical operation ID",
         ),
-        _ => return ClientError::Protocol,
+        // Every other code of the server's public problem table reaches the
+        // caller under its own name. The server's text is never passed on.
+        _ => match connect_protocol::canonical_http::PROBLEMS
+            .iter()
+            .find(|(name, ..)| *name == error.code)
+        {
+            Some((name, ..)) => (*name, "Application operation was refused"),
+            None => return ClientError::Protocol,
+        },
     };
     ClientError::Application(Error::new(code, message))
+}
+
+#[cfg(test)]
+mod public_codes {
+    use super::*;
+    use connect_protocol::canonical_http::{Problem, NEVER_PUBLIC, PROBLEMS};
+
+    #[test]
+    fn every_public_code_of_the_server_reaches_the_caller_under_its_own_name() {
+        assert!(PROBLEMS.len() >= 90);
+        for (name, ..) in PROBLEMS {
+            let ClientError::Application(kept) =
+                sanitized_error(Error::new(name, "the server's own text"))
+            else {
+                panic!("{name} is a public code and was turned into another error")
+            };
+            assert_eq!(kept.code, *name);
+            assert_ne!(kept.message, "the server's own text", "{name}");
+            // The public problem the SDK shows is the server's for this code.
+            let shown = Problem::from_error(&kept);
+            let stated = Problem::from_error(&Error::new(name, ""));
+            assert_eq!(
+                (shown.code, shown.category, shown.reason),
+                (stated.code, stated.category, stated.reason),
+                "{name}"
+            );
+        }
+        for name in NEVER_PUBLIC.iter().chain(&["a-code-nobody-published"]) {
+            assert!(
+                matches!(
+                    sanitized_error(Error::new(name, "text")),
+                    ClientError::Protocol
+                ),
+                "{name} is not public"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

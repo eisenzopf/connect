@@ -15,6 +15,17 @@ pub(super) struct Setup {
 pub(super) async fn configure(f: Fixture, browser: &'static str) -> (Fixture, Setup) {
     assert!(["chrome", "firefox"].contains(&browser));
     let asset = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://127.0.0.1:{}", asset.local_addr().unwrap().port());
+    let f = with_origins(f, vec![origin], false).await;
+    (f, Setup { asset, browser })
+}
+/// Restart the fixture's server with browser contacts for these pages. The
+/// short-lived certificate is one that a page may pin.
+pub(in crate::canonical_native_connections::consultation) async fn with_origins(
+    f: Fixture,
+    origins: Vec<String>,
+    websocket: bool,
+) -> Fixture {
     let Fixture {
         temp,
         mut config,
@@ -37,27 +48,30 @@ pub(super) async fn configure(f: Fixture, browser: &'static str) -> (Fixture, Se
     config.webtransport = Some(
         connect_server::canonical_webtransport::CanonicalWebTransportConfig {
             mount_path: "/connect".into(),
-            allowed_origins: vec![format!(
-                "http://127.0.0.1:{}",
-                asset.local_addr().unwrap().port()
-            )],
+            allowed_origins: origins.clone(),
             advertised_url: None,
         },
     );
+    config.websocket =
+        websocket.then(
+            || connect_server::canonical_websocket::CanonicalWebSocketConfig {
+                bind: "127.0.0.1:0".parse().unwrap(),
+                mount_path: "/connect".into(),
+                allowed_origins: origins,
+                advertised_url: None,
+            },
+        );
     let server = RunningCanonicalServer::start(config.clone()).await.unwrap();
     client.endpoint = server.address;
-    (
-        Fixture {
-            temp,
-            config,
-            server,
-            client,
-            peer,
-            admin,
-            key_revision,
-        },
-        Setup { asset, browser },
-    )
+    Fixture {
+        temp,
+        config,
+        server,
+        client,
+        peer,
+        admin,
+        key_revision,
+    }
 }
 struct OwnedBrowser(Child);
 impl Drop for OwnedBrowser {

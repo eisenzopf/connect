@@ -162,6 +162,7 @@ impl DurableBinding {
                 }
                 Err(_) if reservation.issued.get().is_some() => return Err(DurableError::Unknown),
                 Err(durable::Error::Conflict(_)) => return Ok(Accept::Conflict),
+                Err(durable::Error::Capacity) => return Ok(Accept::Capacity),
                 Err(other) => return Err(error(other)),
             }
         };

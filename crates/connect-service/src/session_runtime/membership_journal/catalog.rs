@@ -572,6 +572,7 @@ impl Address {
                 return Err(invalid);
             }
             if let Some(plan) = body.codec {
+                let plan = plan.read_from(f).ok_or_else(|| invalid.clone())?;
                 if !plan.matches(&body.request, &body.issuer.identity, f) {
                     return Err(invalid);
                 }
@@ -743,6 +744,21 @@ impl Writer {
             })
             .map(|(key, a)| (key.session.clone(), a.session_k))
             .collect())
+    }
+
+    /// A call that was refused before it was saved. It keeps its name for a
+    /// repeat, but it has no roster and nobody is in it. Whatever is done for
+    /// every call of a conversation passes it over.
+    pub(super) fn never_saved(&self, key: &SessionKey) -> Result<bool, Refusal> {
+        if self.views.session(key.session.as_str()).is_some() {
+            return Ok(false);
+        }
+        let Ok(slot) = self.runtime.resolve(key) else {
+            return Ok(false);
+        };
+        self.runtime.read_membership(slot, |roster| {
+            roster.phase() == connect_session_runtime::membership::Phase::Reserved
+        })
     }
 
     pub(super) fn lookup_address(

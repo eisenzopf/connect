@@ -136,19 +136,14 @@ impl Service {
         let mut read_wait = match authority.as_ref().and_then(|a| a.peer_guard()) {
             // A signed read: see `ReadWait::beside_lease` for what it holds.
             // The Store checks the lease again at every try.
-            Some(guard) => {
-                let left = (guard.expires_at() - chrono::Utc::now().timestamp()).max(0) as u64;
-                crate::read_wait::ReadWait::beside_lease(
-                    tokio::time::Instant::now() + std::time::Duration::from_secs(left),
-                )
-            }
+            Some(guard) => crate::read_wait::ReadWait::signed(guard.expires_at()),
             // Every other read holds nothing between two tries.
             None => crate::read_wait::ReadWait::until(
                 tokio::time::Instant::now() + std::time::Duration::from_secs(2),
             ),
         };
         loop {
-            read_wait.before(&self.store);
+            read_wait.before_in(&self.store, &cid);
             let store = self.store.clone();
             let (credential, conversation) = (credential.clone(), cid.clone());
             let (query, authority) = (query.clone(), authority.as_ref().map(|a| a.retained()));

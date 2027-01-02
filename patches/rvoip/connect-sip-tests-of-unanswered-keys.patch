@@ -1,0 +1,53 @@
+--- a/crates/sip/rvoip-sip/tests/dtmf_info_route.rs
++++ b/crates/sip/rvoip-sip/tests/dtmf_info_route.rs
+@@ -629,9 +629,10 @@
+             }
+             _ => unreachable!(),
+         }
+-        let writer = p
+-            .permission
+-            .try_write()
++        // The task that owned the write may still be dropping its permission on
++        // another thread. It has to be free at once, not at this very instant.
++        let writer = timeout(Duration::from_millis(100), p.permission.write())
++            .await
+             .expect("ended transaction retained host permission");
+         drop(writer);
+         r.target_peer.no_info(Duration::from_millis(750)).await;
+--- a/crates/sip/rvoip-sip/tests/simple_api_tests.rs
++++ b/crates/sip/rvoip-sip/tests/simple_api_tests.rs
+@@ -80,11 +80,12 @@
+         .await
+         .unwrap();
+ 
+-    // Send DTMF digits
+-    assert!(coordinator.send_dtmf(&session_id, '1').await.is_ok());
+-    assert!(coordinator.send_dtmf(&session_id, '2').await.is_ok());
+-    assert!(coordinator.send_dtmf(&session_id, '3').await.is_ok());
+-    assert!(coordinator.send_dtmf(&session_id, '#').await.is_ok());
++    // Nobody answered, so no telephone-event payload is agreed. A key would
++    // reach nobody: it is refused instead of reported as sent. Keys of an
++    // answered call are covered by `adapter_dtmf_network`.
++    for digit in ['1', '2', '3', '#'] {
++        assert!(coordinator.send_dtmf(&session_id, digit).await.is_err());
++    }
+ }
+ 
+ // Blind transfer needs a real peer on the wire, not an in-process neighbour —
+--- a/crates/sip/rvoip-sip/tests/unified_api_tests.rs
++++ b/crates/sip/rvoip-sip/tests/unified_api_tests.rs
+@@ -362,10 +362,12 @@
+         .await
+         .unwrap();
+ 
+-    // Send DTMF digits
++    // No key is reported as sent before the call is answered: the far end has
++    // not agreed on telephone events yet. See `adapter_dtmf_network` for keys
++    // of an answered call.
+     for digit in "1234567890*#".chars() {
+         let result = coordinator.send_dtmf(&session_id, digit).await;
+-        assert!(result.is_ok());
++        assert!(result.is_err(), "{digit} went to nobody");
+     }
+     let _ = coordinator.shutdown_gracefully(None).await;
+ }

@@ -491,6 +491,38 @@ impl PrivateTalk {
     }
 }
 
+#[test]
+fn returned_worker_releases_an_unlinked_onward_move_without_prepared_scopes() {
+    let talk = PrivateTalk::new();
+    let (_, before) = talk.taken_by(&talk.colleague);
+    let onward = talk.onward();
+    let store = &talk.f.store;
+    let refused = talk.ask(2, "not-this-time", &onward, false);
+    let plan = talk.onward_plan(&refused, &before);
+    let read = store.try_native_handoff_read(&refused, &onward).unwrap();
+    let lease = store.prepare_native_handoff(read, plan).unwrap().unwrap();
+    assert!(!lease.has_prepared_writer_scopes());
+    assert!(store.refuse_unstarted_native_handoff(&lease).unwrap());
+    // No phantom switch or held reservation prevents the real onward move.
+    talk.pass_on(&before);
+}
+
+#[test]
+fn returned_worker_cannot_settle_a_handoff_linked_to_a_private_talk() {
+    let talk = PrivateTalk::new();
+    let scene = talk.away(&talk.colleague);
+    let handoff = talk.ask(0, "linked-handoff", &scene, true);
+    let lease = handoff_custody::prepare(&talk.f, &scene, &handoff, OutgoingDisposition::Observe);
+    assert!(lease.session_owner_reservation().is_none());
+    assert!(!talk
+        .f
+        .store
+        .refuse_unstarted_native_handoff(&lease)
+        .unwrap());
+    // The consultation's own switch can still Begin on this exact lease.
+    let _attempt = handoff_custody::begin(&talk.f, lease);
+}
+
 /// Each completed handoff moves every port that was there by one revision.
 fn moved_on(
     plan: &mut serde_json::Value,

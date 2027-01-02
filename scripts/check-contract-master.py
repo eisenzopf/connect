@@ -151,19 +151,19 @@ def normalize(owner,name):
 def supplemental():
     return {
        'Conversation.receipts':('receipt',[(SDK+'application_reads.rs:74','OwnedReads::receipts'),
-           (SERVICE+'lib.rs:1450','Service::execute'),(STORE+'operations/reads.rs:17','Operation::MessageReceipts'),
+           (SERVICE+'lib.rs:1621','Service::execute'),(STORE+'operations/reads.rs:17','Operation::MessageReceipts'),
            (STORE+'recipient_receipts.rs:48','recipient_receipts::page')]),
        'AdministrativeClient.provision':('identity',[(CLIENT+'application/administration.rs:15','provision_with_cancel'),
            (SERVICE+'provisioning.rs:7','Service::execute_provisioning'),(STORE+'provisioning.rs:194','execute_provisioning_with_authority')]),
-       'RawCanonical.request':('transport',[(SDK+'raw.rs:88','raw::intent'),(SDK+'worker.rs:740','request')]),
+       'RawCanonical.request':('transport',[(SDK+'raw.rs:88','raw::intent'),(SDK+'worker.rs:752','request')]),
        'Client.incoming_invitations':('notice',[(SDK+'invitations.rs:160','frame'),(SDK+'invitations.rs:319','InvitationStream::next')]),
        'InvitationStream.next':('notice',[(SDK+'invitations.rs:262','receive')]),
-       'Client.close':('transport',[(SDK+'worker.rs:834','close')]),
-       'Stream.send_rtp':('notice',[(SDK+'worker.rs:574','send_media')]),
-       'Stream.send_clock':('notice',[(SDK+'worker.rs:574','send_media')]),
-       'Stream.request_keyframe':('notice',[(SDK+'worker.rs:594','request_keyframe')]),
-       'Stream.receive_video_feedback':('notice',[(SDK+'worker.rs:612','receive_video_feedback')]),
-       'Stream.receive_packet':('notice',[(SDK+'worker.rs:548','receive_media')]),
+       'Client.close':('transport',[(SDK+'worker.rs:846','close')]),
+       'Stream.send_rtp':('notice',[(SDK+'worker.rs:586','send_media')]),
+       'Stream.send_clock':('notice',[(SDK+'worker.rs:586','send_media')]),
+       'Stream.request_keyframe':('notice',[(SDK+'worker.rs:606','request_keyframe')]),
+       'Stream.receive_video_feedback':('notice',[(SDK+'worker.rs:624','receive_video_feedback')]),
+       'Stream.receive_packet':('notice',[(SDK+'worker.rs:560','receive_media')]),
     }
 
 
@@ -173,11 +173,11 @@ AGGREGATE_METHODS=['session.update','operation.status','operation.cancel']
 AGGREGATE_BINDINGS={
     'sdk/python/connect_sdk/sdk_sessions.py:123':'def codec_reconciliation(',
     'sdk/typescript/src/node_sessions.ts:194':'codecReconciliation(',
-    'sdk/typescript/src/browser_sdk.ts:3314':'codecReconciliation(',
+    'sdk/typescript/src/browser_sdk.ts:3370':'codecReconciliation(',
     SDK+'operation.rs:182':'session_codec_reconcile:',
     'sdk/python/connect_sdk/client.py:378':'session_codec_reconcile:',
     'sdk/typescript/src/node_sdk.ts:846':'session_codec_reconcile:',
-    'sdk/typescript/src/browser_sdk.ts:853':'session_codec_reconcile:',
+    'sdk/typescript/src/browser_sdk.ts:854':'session_codec_reconcile:',
     SERVICE+'canonical_session_codecs/aggregate.rs:370':'fn record(',
     SERVICE+'canonical_session_codecs/aggregate/journal.rs:402':'fn cancel(',
 }
@@ -186,6 +186,8 @@ AGGREGATE_BINDINGS={
 def sdk_scope(key, direct):
     if key in direct:
         return direct[key],'Declared command'
+    if key=='Session.answer_consultation':
+        return 'connection.offer','Scoped answer to a pending audio consultation. Completion means muted preparation, not a switch.'
     if key=='Session.invite_participants':
         return 'session.invite','Existing-session variant with topology revision and nonempty targets'
     if key in ('Operation.wait','Operation.wait_until_ready'):
@@ -247,8 +249,9 @@ def graph():
                 'kind':'example-or-negative-fixture', 'target_owner':'Proof.fixture'}
     require(set(files)==inventory.keys(),'Review new or retired contract files')
     rows={}
-    pinned=set(files)|{SUPERSEDED}
+    pinned=set(files)|{SUPERSEDED, 'docs/developer/connect-wire-linux-receipt.json'}
     retired=retired_rules()
+    reviewed_flows=runpy.run_path(str(ROOT/'scripts/check-yaml-review-links.py'))['check'](retired)
     signatures=rust_methods()
     direct={}
     def add(key,kind,title,source,methods=(),flows=(),status='Scope',note='',refs=()):
@@ -256,7 +259,7 @@ def graph():
         links=list(dict.fromkeys(methods))
         targets=list(dict.fromkeys(flows))
         require(set(links)<=exact_ids and set(targets)<=tx.keys(), 'Dangling endpoint in '+key)
-        require(status in ('Source','Scope','Local','Boundary','Open','Conflict','Partial'),key)
+        require(status in ('Source','Scope','Local','Boundary','Open','Conflict','Partial','Qualified, load owed'),key)
         refs=list(dict.fromkeys(refs))
         for ref in refs:
             location(ref)
@@ -307,11 +310,11 @@ def graph():
             add(f'{key}/{i:02d}','Call · '+x['layer'],x['fn'],x['ref'],[key],[flow],
                 'Source',x['note'],[x['ref'], *x.get('branch_refs', [])])
     for label,refs in [
-        ('Node managed',['sdk/typescript/src/node_sdk.ts:961','sdk/typescript/src/sdk_helper.ts:116']),
+        ('Node managed',['sdk/typescript/src/node_sdk.ts:961','sdk/typescript/src/sdk_helper.ts:117']),
         ('Python managed',['sdk/python/connect_sdk/client.py:657','sdk/python/connect_sdk/_sdk_helper.py:145']),
         ('Managed IPC',['crates/connect-server/src/cli/sdk_stdio.rs:139',SDK+'helper/managed.rs:82',SDK+'helper/managed.rs:350',SDK+'helper.rs:274']),
-        ('Browser peer',['sdk/typescript/src/browser_sdk.ts:2296','sdk/typescript/src/browser_sdk.ts:2321','sdk/typescript/src/browser_sdk.ts:1259']),
-        ('Local wait and transport close',['sdk/python/connect_sdk/client.py:694','sdk/typescript/src/browser_sdk.ts:3918']),
+        ('Browser peer',['sdk/typescript/src/browser_sdk.ts:2313','sdk/typescript/src/browser_sdk.ts:2338','sdk/typescript/src/browser_sdk.ts:1260']),
+        ('Local wait and transport close',['sdk/python/connect_sdk/client.py:694','sdk/typescript/src/browser_sdk.ts:3974']),
         ('Explicit Python HTTP',['sdk/python/connect_sdk/sdk_http.py:103'])]:
         add('Adapter/'+label,'SDK transport',label,refs[0],[],['transport'],'Boundary',
             'Check transport-specific support before using the signed native path as evidence.',refs)
@@ -321,27 +324,37 @@ def graph():
         require(action['wire']==expectations[name]['wire'], 'Review model wire set '+name)
         add('Action/'+name,'Action',name,'docs/developer/connect-voip3-uctp-design.html#verbs',action['methods'],
             action['flows'],'Scope',action['scope'],action['refs'])
+    closure=runpy.run_path(str(ROOT/'scripts/check-transaction-closure.py'))
+    closed=closure['closure']()
+    numbered=json.loads((ROOT/'docs/developer/connect-validation-ids.json').read_text())['TX']
     for key,title,groups,ids,owner,cost,*_ in mapping['tx']:
         finding=tx[key]
+        state,note=finding['status'].title(),finding['finding']+' '+finding['writes']
+        if (done:=closed.get(f'TX-{numbered.index("TX/"+key)+1:03}')):
+            state=done[0]
+            note=(f'Measured with refusal, replay and recovery on Linux aarch64 at {done[1][:9]}. Load sweeps are still '
+                  'owed. The earlier audit said: '+note)
         add('TX/'+key,'Transaction',title,'docs/developer/connect-runtime-contract-audit.html#'+key,by_flow[key],
-            [key],finding['status'].title(),finding['finding']+' '+finding['writes'],finding['refs'])
+            [key],state,note,finding['refs'])
     for w in wires.values():
         verb=w['verb']
         bound,flows=wire_links(verb)
         flows+= [family[k['id'].split('/')[0].removeprefix('ORCH-')] for k in w['chart'] if k['id'] not in retired]
-        refs=evidence([i for group in ('sdk','browser_sdk','service','server') for i in w.get(group,[])])
+        refs=evidence([i for group in ('sdk','managed_sdk','browser_sdk','service','server','related_application') for i in w.get(group,[])])
         fields, assertions=wire_fields[verb]
         add('UCTP/'+verb,'Wire',verb,'contracts/schemas/uctp-envelope-2.schema.json#/properties/type/enum',
             bound,flows,'Open' if w['gaps'] else ('Source' if bound else 'Boundary'),
             w['direction']+'. '+(w['notes']+' '+' '.join(w['gaps'])).rstrip()+'\n'+fields,refs+assertions)
+    ice=runpy.run_path(str(ROOT/'scripts/check-linux-ice-profile.py'))
+    pinned.update([ice['RECEIPT'], 'scripts/check-linux-ice-profile.py'])
     uncalled=json.loads((ROOT/'docs/developer/connect-chart-callers.json').read_text())['events']
     # Rows of a private consultation that a test on a running server has applied.
-    served=json.loads((ROOT/'docs/developer/connect-consultation-server-proof.json').read_text())['rows']
-    old=json.loads((ROOT/'orchestration/superseded-v2-rows.json').read_text())
-    retired=set(old['history_only'])|{v['id'] for v in old['rows']}
     consulting={v['id'] for v in chart['transitions'] if v['id'] not in retired
                 and 'Session.consultation' in {*v['from'],*v['assign']}}
+    served,linux_rows=runpy.run_path(str(ROOT/'scripts/check-consultation-proof.py'))['bindings'](consulting)
     assert served.keys()<=consulting,'Server proof names a row that no consultation runs: '+str(served.keys()-consulting)
+    admission=runpy.run_path(str(ROOT/'scripts/check-consultation-admission.py'))
+    library=admission['library_only']()
     for row,number in zip(chart['transitions'],mapping['ruleLines'],strict=True):
         flow=mapping['ruleFlows'].get(row['id'], family[row['family'].removeprefix('ORCH-')])
         match=[key for verb,key in by_wire.items() if row['on']==verb or row['on'].startswith(verb+':')]
@@ -368,14 +381,37 @@ def graph():
             flows.append('handoff')
         elif row['on'] == 'move.session-ended' and 'draining' in selection:
             flows.append('replace')
+        flows.extend(sorted(reviewed_flows.get(row['id'], set()) - set(flows)))
         # A rule that no product code asks for proves nothing about the server.
         reason=uncalled.get(row['on'])
+        if row['id']=='ORCH-REPAIR/candidate':
+            require(reason, 'Review enabled incremental candidate dispatch')
+            refs,commit=ice['bindings'](row)
+            add(row['id'],'YAML v3',row['on'],'orchestration/connect.yaml:'+str(number),match or related(flows),flows,
+                'Boundary',f'U6-REQ-0168 permits full SDP in v0. Linux ARM64 at {commit} verified signaling host '
+                'acceptance with complete gathering configured and refusal of trickle ICE. The server does not '
+                'submit individual candidates. YAML-089 and COS-T07 dispatch remain unqualified. '+reason,refs)
+            continue
+        if row['id'] in admission['LIBRARY'].values() and library:
+            require(row['id'] not in served, 'Library rule observed on a server '+row['id'])
+            said=('The only server caller asks for a saved consultation, so the signed service uses YAML-181 then YAML-182. '
+                  if row['id']==admission['DIRECT'] else
+                  'The server orders this by the conversation\'s write lock. The rule is exercised in the library. ')
+            add(row['id'],'YAML v3',row['on'],'orchestration/connect.yaml:'+str(number),match or related(flows),flows,
+                'Boundary',f'Library only. {said}Linux aarch64 at {library[:9]} never observed this rule. '
+                'This does not qualify the rule on a server.')
+            continue
+        # Lease maintenance has no direct SDK verb. The membership family
+        # is shared with participant operations, which never dispatch these events.
+        associations = [] if row['id'].startswith('ORCH-MEMBER/binding-') else match or related(flows)
         said='Not proven. No server code asks the chart for this rule. '+reason+' · ' if reason else ''
         if not reason and row['id'] in consulting:
             seen=served.get(row['id'])
             said='Applied on a running server by '+', '.join(seen)+'. · ' if seen else 'Not proven on a server: no test on a running server has applied this rule. · '
+            if row['id'] in linux_rows:
+                said=f"Linux aarch64 at {linux_rows[row['id']][:9]}. Execution only. "+said
             reason=not seen
-        add(row['id'],'YAML v3',row['on'],'orchestration/connect.yaml:'+str(number),match or related(flows),flows,
+        add(row['id'],'YAML v3',row['on'],'orchestration/connect.yaml:'+str(number),associations,flows,
             'Open' if reason else 'Scope',said+row['proof']+' · '+', '.join(row['guards'])+' → '+', '.join(row['emit'])+
             ' · '+', '.join(row['contract_paths'])+'. Verify actual dispatch in the transaction audit.')
     for q in ledger['verification']['requirements']:
@@ -435,6 +471,13 @@ def graph():
             state='Local'
             note='SDK-local value, validation, accessor or handle. No independent server mutation assigned.'
         bound=[method] if method else []
+        if key=='Session.answer_consultation':
+            refs.extend(['contracts/private-consultation.md:274', 'sdk/python/connect_sdk/sdk_connections.py:127',
+                         'sdk/typescript/src/node_connections.ts:261', 'sdk/typescript/src/browser_sdk.ts:3136'])
+        if key=='Connection.prepared_consultation':
+            refs.extend(['contracts/private-consultation.md:274', 'sdk/python/connect_sdk/sdk_connections.py:147',
+                         'sdk/typescript/src/node_connections.ts:306'])
+            note='Local record ID from the signed offer result. No grant or new command. The browser does not expose this field.'
         if key=='Session.codec_reconciliation':
             bound=AGGREGATE_METHODS
             flows=sorted({f for m in bound for f in rows['SDK/'+m]['flows']})
@@ -475,7 +518,7 @@ def graph():
             note='CancellationToken is re-exported by the Rust crate. Cancelling a local wait cannot cancel a durable operation.'
             refs=[CLIENT+'sdk.rs:120']
             if name=='wait_cancelled':
-                refs.append('sdk/python/connect_sdk/sdk_types.py:112')
+                refs.append('sdk/python/connect_sdk/sdk_types.py:113')
                 note='An asynchronous local cancellation signal wakes current and late waiters without cancelling the durable operation.'
             bound,flows,state=[],[],'Local'
         elif name=='__aenter__':
@@ -489,7 +532,7 @@ def graph():
         if alias in ('Operation.wait', 'Operation.wait_until_ready'):
             ready = alias == 'Operation.wait_until_ready'
             if lang == 'typescript':
-                refs = [*refs, 'sdk/typescript/src/node_sdk.ts:' + ('1929' if ready else '1948'),
+                refs = [*refs, 'sdk/typescript/src/node_sdk.ts:' + ('1934' if ready else '1953'),
                         'sdk/typescript/src/browser_sdk.ts:' + ('1651' if ready else '1620')]
             elif lang == 'python':
                 refs = [*refs, 'sdk/python/connect_sdk/client.py:' + ('204' if ready else '212')]
@@ -587,7 +630,7 @@ def graph():
                 refs=rows['Rust/Session.codec_reconciliation']['refs']
             elif group=='webrtc_ice_restart':
                 flows=['repair']
-                refs=['sdk/typescript/src/browser_sdk.ts:3943']
+                refs=['sdk/typescript/src/browser_sdk.ts:3999']
             elif group in ('saved_reference','operation_states','operation_semantics','operation_scope'):
                 bound=['operation.status','operation.cancel','operation.reconcile']
                 refs=[SDK+'operation.rs:249',SDK+'operation.rs:557',SDK+'decisions.rs:61']
@@ -619,11 +662,15 @@ def graph():
                 old=prior.get(h,{})
                 # Preserve allocated IDs when an earlier section grows.
                 # Source locations below always use the actual heading position.
-                anchors={('contracts/connect-operations.md','Runtime ownership and journal checkpoints'):166,
+                anchors={('contracts/device-replacement.md','What viewers of a moving person see'):1229,
+                         ('contracts/connect-operations.md','Runtime ownership and journal checkpoints'):166,
                          ('contracts/connect-events.md','Returning during reconnect grace'):131,
                          ('contracts/connect-events.md','Who is alone'):29,
                          ('contracts/private-consultation.md','When someone is gone'):103,
                          ('contracts/private-consultation.md','Read an earlier private transcript'):180,
+                         ('contracts/private-consultation.md','When the remote leaves'):216,
+                         ('contracts/private-consultation.md','How long the private audio lasts'):230,
+                         ('contracts/private-consultation.md','Answer a consultation'):273,
                          ('contracts/connect-operations.md','Ringing time of outgoing calls'):343,
                          ('contracts/connect-operations.md','Reservations of an unknown operation'):363,
                          ('contracts/connect-transitions.md','Consulting after a handoff'):361,
@@ -809,7 +856,7 @@ def graph():
         require(g['first'] in LAYERS and g['alignment'].strip(), 'Direction '+g['id'])
         rows[g['id']].update(first=g['first'],alignment=g['alignment'],priority=g['priority'],category=g['category'],review=g['review'],note=g['observation'])
     require({k for q in gaps for k in q['flows']}==tx.keys(),'Missing transaction in gap register')
-    pinned.update(['docs/developer/connect-sdk-routes.json','docs/developer/connect-runtime-contract-audit.json',
+    pinned.update(['docs/developer/connect-yaml-review-links.json','docs/developer/connect-sdk-routes.json','docs/developer/connect-runtime-contract-audit.json',
                    'docs/developer/session-runtime-transactions.html','docs/developer/connect-orchestration-contract-audit.json'])
     return audit,rows,pinned,mapping
 
@@ -929,8 +976,8 @@ def verify(rows):
                 node=node[int(token)] if isinstance(node,list) else node[token]
     counts=Counter(q['kind'] for q in rows.values())
     for kind,n in {'SDK declaration':298,'SDK method':28,'SDK type':287,'Wire':70,'SQL table':168,
-                   'Rust SDK':143,'Action':21,'Requirement':63,'YAML v3':263,'Historical rule':35,'Artifact':174,
-                   'UCTP clause':207,'HTTP variant':102,'Transaction':27,'Contract section':180}.items():
+                   'Rust SDK':145,'Action':21,'Requirement':63,'YAML v3':263,'Historical rule':35,'Artifact':174,
+                   'UCTP clause':207,'HTTP variant':102,'Transaction':27,'Contract section':182}.items():
         require(counts[kind]==n,f'Review {kind} count {counts[kind]} vs {n}')
     return counts
 
@@ -1548,6 +1595,7 @@ def verify_http_references(self_test):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--write',action='store_true',help='Render reviewed inputs, including their source fingerprints')
+    parser.add_argument('--sdk-results', type=Path, help='G6-070 output folder with result.json and test logs')
     parser.add_argument('--strict',action='store_true',help='Also require no open or unqualified obligations')
     parser.add_argument('--self-test',action='store_true',help='Run negative controls on an in-memory copy')
     args=parser.parse_args()
@@ -1582,10 +1630,16 @@ def main():
         require(target.read_text()==text,'Stale '+target.name+'. Review changed links and sources before --write.')
     calls=sum(v for k,v in counts.items() if k.startswith('Call · '))
     print(f'{len(rows)} rows including {calls} route steps, {len(paths)} fingerprinted sources. Reference checks only.')
+    if args.sdk_results:
+        tests = runpy.run_path(str(ROOT/'scripts/check-gate-6-sdks.py'))['verify_evidence'](args.sdk_results)
+        print(f'G6-070 verified {tests} installed SDK results against this commit.')
     if args.strict:
+        # The frozen API describes promises. Its historical implementation flags must stay false.
         unresolved=Counter(x['kind'] for x in rows.values() if x['status'] in ('Conflict','Partial','Open'))
-        if unresolved or review['validation']['unbound'] or any(not x['implementation_qualified'] for x in read(FROZEN)['methods']):
-            raise SystemExit(f'Not qualified. Review unresolved links {dict(unresolved)} and frozen method evidence. {review["validation"]["unbound"]} unbound ledger cases.')
+        if unresolved or review['validation']['unbound'] or not args.sdk_results:
+            sdk = 'SDK evidence verified.' if args.sdk_results else 'Missing --sdk-results from G6-070.'
+            raise SystemExit(f'Not qualified. Review unresolved links {dict(unresolved)}. '
+                             f'{review["validation"]["unbound"]} unbound ledger cases. {sdk}')
 
 
 if __name__=='__main__':

@@ -230,6 +230,7 @@ pub(super) async fn deliver(
     observed: NativeDtmfObservation,
     target: NativeDtmfGatewayTarget,
     expires_at: i64,
+    place: super::order::Place,
 ) -> bool {
     let deadline = wait::expiry(expires_at);
     let policy = Arc::new(Policy {
@@ -244,15 +245,37 @@ pub(super) async fn deliver(
         touched: Arc::new(AtomicBool::new(false)),
     });
     let cancel = runtime.stop.child_token();
-    let route = runtime
-        .prepare_original_dtmf_route(
-            &observed,
-            ConnectionId::from_string(policy.target.origin().runtime_connection_id()),
-            &cancel,
-            deadline,
-            || policy.leg.cancelled(),
-        )
+    #[cfg(feature = "test-support")]
+    let gate = runtime.tone_gate.lock().unwrap().clone();
+    #[cfg(feature = "test-support")]
+    if let Some(gate) = &gate {
+        gate.stage_phone(&policy.leg);
+    }
+    let turn = place
+        .begins(&runtime.tone_deliveries, [&runtime.stop, &cancel], deadline)
         .await;
+    let route = match &turn {
+        Ok(_) => {
+            runtime
+                .prepare_original_dtmf_route(
+                    &observed,
+                    ConnectionId::from_string(policy.target.origin().runtime_connection_id()),
+                    &cancel,
+                    deadline,
+                    || policy.leg.cancelled(),
+                )
+                .await
+        }
+        Err(error) => Err(*error),
+    };
+    #[cfg(feature = "test-support")]
+    let policy = {
+        let mut policy = policy;
+        if let Some(binding) = gate.and_then(|g| g.take_phone()) {
+            Arc::get_mut(&mut policy).expect("before dispatch").leg = binding;
+        }
+        policy
+    };
     let result = match route {
         Ok(route) => {
             runtime
@@ -272,12 +295,23 @@ pub(super) async fn deliver(
     cancel.cancel();
     policy.flight.close();
     policy.flight.stopped().await;
+    // The phone is free again. Recording the outcome may take longer.
+    drop(turn);
     let disposition = match result {
         Ok(()) => SubmissionDisposition::LocalSubmitted,
         Err(DtmfWriteError::OutcomeUnknown) => SubmissionDisposition::OutcomeUnknown,
         Err(_) if policy.touched.load(Ordering::Acquire) => SubmissionDisposition::OutcomeUnknown,
         Err(_) => SubmissionDisposition::NotStarted,
     };
+    #[cfg(feature = "test-support")]
+    if disposition == SubmissionDisposition::LocalSubmitted {
+        let gate = runtime.tone_gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            if gate.gateway_interrupted().await {
+                return false;
+            }
+        }
+    }
     super::settle(move |wake| {
         runtime
             .media

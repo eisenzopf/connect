@@ -13,10 +13,146 @@ The remaining cells keep all their checks: 16 cells, 216 required checks. See th
 
 ## Status after the Session runtime migration
 
-No matrix run has exercised the migrated runtime, which merged to main on
-December 26, 2026. Every earlier result keeps its original source scope and
-qualifies nothing on the new code. The last run that finished (`98753311`)
-recorded 6 configurations passed, 5 failed and 21 blocked.
+### December 30 Linux qualification
+
+The 22:41 UTC run at `d97c8ea50` finished December 31. It passed
+[38/38 prerequisites](../evidence/gate-6/g6-058-linux-components-d97c8ea50.json)
+and [214/216 transport checks](../evidence/gate-6/g6-058-linux-full-d97c8ea50.json).
+All cells ran. Remote Firefox failed [audio identity and video cadence](../releases/v0.1.1.md#combined-linux-run-at-2241-utc).
+The [48 sender checks](../evidence/gate-6/g6-058-publications-d97c8ea50.json)
+passed independently. G6-058 remains open.
+
+The 19:12 UTC run at `7bd7698c3` passed [37 of 38 prerequisites](../evidence/gate-6/g6-058-linux-components-7bd7698c3.json)
+and [215 of 216 transport checks](../evidence/gate-6/g6-058-linux-full-7bd7698c3.json).
+The [second handoff and local Firefox ES256 video](../releases/v0.1.1.md#integrated-result-at-1912-utc)
+failed. The closed archive audit independently verified [all 48 Firefox sender replacements](../evidence/gate-6/g6-058-publications-7bd7698c3.json).
+
+The 16:02 UTC run at `88a0ddb75` passed [37 of 38 prerequisites](../evidence/gate-6/g6-058-linux-components-88a0ddb75.json).
+The [second handoff](../releases/v0.1.1.md#tx-011-chained-handoff)
+stayed in preparation. [13/16 configurations and 213/216 checks passed](../evidence/gate-6/g6-058-linux-full-88a0ddb75.json).
+Local Firefox EdDSA and both remote WebRTC ES256 browsers failed media
+checks for [three separate reasons](../releases/v0.1.1.md#december-30-transport-evidence-at-1602-utc).
+The full result requires all 38 and 216 checks on the same run.
+
+The [13:34 UTC run](../evidence/gate-6/g6-058-linux-full-24bb47a48.json)
+at `24bb47a48` passed 215/216 checks and 15/16 configurations. The
+[38 system tests](../evidence/gate-6/g6-058-linux-components-24bb47a48.json)
+passed. One repeated picture in remote Chrome WebTransport ES256 failed
+the original media requirement. [Investigation and follow-up](../releases/v0.1.1.md#webtransport-camera-freshness).
+
+
+The [11:10 UTC run](../evidence/gate-6/g6-058-linux-full-4543b6261.json)
+at `4543b6261` passed 214/216 checks and 14/16 configurations after
+[38 system passes](../evidence/gate-6/g6-058-linux-components-4543b6261.json).
+Two remote fixture failures remain in this result. See the
+[roster and audio analysis](../releases/v0.1.1.md#december-30-linux-candidate).
+
+### December 30 full Linux run
+
+On `aa5332e2e`, [38 system checks](../evidence/gate-6/g6-058-linux-components-aa5332e2e.json)
+passed. All 16 configurations ran. The [original reports by check](../evidence/gate-6/g6-058-linux-full-aa5332e2e.json)
+show 213 of 216 passing checks and 13 successful producers. Local Chrome
+and Firefox WebRTC EdDSA failed. The remote fixture native QUIC ES256
+producer failed its process profile despite 12 passing checks.
+[Findings and corrections](../releases/v0.1.1.md#follow-up-to-the-three-failed-configurations)
+preserve all thresholds. A new integrated run is required.
+
+### Paint confirmation on Linux ARM64
+
+The [per-check receipts](../evidence/gate-6/g6-058-linux-focused-98c1f44a3.json)
+bind each completed attempt to its producer report and retained archive on D2. The
+controller and guest both ran `98c1f44a3`. These focused diagnostics predate
+the separate SIP controller and Node shutdown changes.
+
+| Transport | Signing | Checks passed | Run suffix | Longest attributed video interval | Longest attributed audio interval |
+| --- | --- | ---: | --- | ---: | ---: |
+| Firefox WebRTC | ES256 | 14/14 | `f7ba02b9e2` | 121 ms | 58 ms |
+| Chrome WebTransport | ES256 | 14/14 | `7092430b17` | 154.8 ms | 59.1 ms |
+| Chrome WebRTC | ES256 | 14/14 | `1a529f4f83` | 143.1 ms | None attributed |
+| Native QUIC | EdDSA | 12 blocked | `4b48f91123` | — | — |
+| Native QUIC | EdDSA | 12/12 | `938b732537` | — | — |
+
+Each browser completed three cycles with six routes and four moves per
+cycle. Each passed all 1,080 one-second receiver windows and the audio and
+synchronization checks. No concurrent read was refused. The lowest changing
+frame count in any window was 27 for Firefox, 26 for Chrome WebRTC and 25
+for Chrome WebTransport. The Chrome WebRTC observer attributed no audio
+interruption to a cut. This does not establish zero audio loss.
+
+The intervals measure the time between media observations around the public
+cut, including normal sample spacing. They do not measure physical screen
+latency. Firefox measures render callbacks. Chrome WebRTC uses decoded
+pixels from the received track, with the public canvas selection marking the
+cut and separate rendered markers for synchronization. WebTransport uses
+the native public cut and independent decoded observations. The original
+one-second limit and partial-window frame rate calculation still apply.
+Private paints never count toward public continuity. The runs include
+both the paint rule and the earlier timing and concurrency changes, so the
+observed improvement cannot be attributed to any one change alone.
+
+The total time from starting a move command to completion includes private
+preparation. The measured range was 2,195–2,784 ms for Firefox, 1,747–2,351.5 ms
+for Chrome WebRTC and 119.6–172.4 ms for Chrome WebTransport. The [amended programme](../../contracts/gate6-transport-matrix.json#L90)
+requires four device moves per cycle. Each focused browser workload
+contains 12 such commands. [A6-22](../connect-gate-6-implementation.html#L3207)
+separately requires at least 20 successful three-party handoffs per required
+topology. Device moves supply no handoff credit.
+Several receiving routes can observe the same move. Their observations
+cannot be counted as extra moves. The reports exercise a build enforcing
+signed paint. They do not independently count the private draws.
+
+The first native run lost its worker connection. The guest reported the
+year 2122 while the host and virtual hardware clock agreed on 2026. The
+partial guest report recorded a timeout analyzing the first cycle and a
+packet capture failure. The receipt preserves all twelve blocked checks
+and the digest of the partial archive. After restarting the dedicated VM
+and confirming its clock, the original native workload passed independently.
+Browser intervals above do not apply to native QUIC.
+
+### Before paint confirmation
+
+The [focused Linux runs](../evidence/gate-6/g6-058-linux-focused-52de535bc.json) used
+`52de535bc` on both machines. Each row below is one independent attempt.
+The retained ARM64 archives on D2 were checked against the recorded SHA-256
+digests. The receipt links the run, cell, exact check names, evidence sections
+and component digests. These attempts predate the current SIP return changes.
+
+| Transport | Signing | Checks passed | Result | Run suffix |
+| --- | --- | ---: | --- | --- |
+| chrome-webtransport | ES256 | 13/14 | failed | `ae86fc4907` |
+| chrome-wss-webrtc | ES256 | 14/14 | passed | `c2022c6e48` |
+| firefox-wss-webrtc | ES256 | 12/14 | failed | `b33ae2448b` |
+| native-quic | EdDSA | 9/12 | failed | `997c6e340a` |
+| native-quic | EdDSA | 12/12 | passed | `ff5d027c8e` |
+
+**Native QUIC.** The first attempt completed two cycles. The live VP8 encoder
+missed its frame deadline in cycle three before the first move. Movement,
+independent media decoding and the full resource window failed. All three
+cleanup windows completed. Background Rust builds were active during that
+attempt. An isolated repeat with the builds paused passed all 12 checks.
+This does not establish the cause of the original timeout.
+
+**Chrome WebTransport.** The component completed all three cycles but the
+original concurrent workload check failed. Three readers opening the event
+feed received `session_unavailable`. Successful later reads leave the original
+refusals in the count. A concurrent first-page publication can return that
+error. The component report alone cannot identify which internal refusal
+occurred.
+
+**Firefox WebRTC.** Two event readers were initially refused. In cycles
+one and three, receiver 0 watching source 3 had three changing frames where
+four were required in the 42–43 second window. The 902 and 901 ms interruptions
+were within the one-second ceiling. The remaining visible time still needs
+24 changing frames per second, rounded up for the partial interval. Audio
+and synchronization passed across all 18 routes. The collector stopped
+before the independent source comparison, leaving a repeat in cycle two
+unadjudicated.
+
+**Full qualification remains open.** A complete run must check the same
+frozen source across all 16 configurations and all 216 checks. No results
+from separate attempts are combined. The last full historical run
+(`98753311`) exercised the previous runtime and recorded 6 passed, 5 failed
+and 21 blocked under its original platform scope.
 
 The resource check binds the server's thread capacity to exact copies of
 `crates/connect-server/src/main.rs` and `Cargo.lock`. Its reviewed digests are in
@@ -27,6 +163,45 @@ check in every configuration. `scripts/tests/test_matrix_plateau.py` detects it.
 Before a full run, repeat single configurations in the ARM guest for native
 QUIC, both Chrome transports and Firefox with `scripts/run-g6-058-focused.py`.
 The owner approved these runs and the full matrix on December 27, 2026.
+
+### What the WebRTC handover confirms
+
+The [device contract](../../contracts/device-replacement.md#L446) keeps the
+original public audio and video routes active during preparation. A target
+must demonstrate compatible media and sign its readiness. The browser can
+decode a picture before the application is allowed to show it.
+
+| Boundary | What the application can see | Evidence required |
+| --- | --- | --- |
+| Prepare | The original device still plays. The new device warms privately. | [Real duplex media, decoded samples and current authority](../../contracts/device-replacement.md#L449) |
+| Confirm the receiver | The original still plays. The target has decoded and [painted a frame privately](../../sdk/typescript/src/browser_webrtc_public_video_readiness.ts#L214) on the selected receiver. | [Signed proof bound to the requested cut](../../sdk/typescript/src/browser_webrtc_public_video_lifecycle.ts#L343) |
+| Stop the old video writer | The old picture may freeze while the server gets a fresh complete keyframe. | [Record the last old frame](../../crates/connect-service/src/canonical_media/owner_video/public.rs#L251) and [verify the new keyframe is later](../../crates/connect-service/src/canonical_media/owner_video/release.rs#L75) |
+| Publish and display | The SDK draws the first eligible public picture, rechecks the target and only then announces the selection. | [Release on the committed writer](../../crates/connect-service/src/canonical_media/owner_video/release.rs#L96) and [browser presentation checks](../../sdk/typescript/src/browser_sdk_webrtc.ts#L1405) |
+
+The [paint contract](../../contracts/webrtc-public-video.md#paint-before-switching-video)
+was introduced after `52de535bc` and exercised at `98c1f44a3`. The signed count is bound to the
+original challenge. The server can validate this attestation and its own
+writer evidence. It cannot see the physical screen. A browser measurement
+counts the first successful public draw only when the SDK selects the same
+owner in that callback. A gap ending on that exact draw belongs to the
+handover. The following gap is ordinary playback. The private canvas never
+counts for public frame rate, source identity or continuity.
+
+The [video release rule](../../contracts/webrtc-public-video.md#L40)
+prevents replaying a picture older than the last one shown on the old route.
+It creates a window between the last old frame and the first visible new one.
+A signed readiness message alone cannot measure this window. Measure audio
+and video separately under the [media limits](../../contracts/connect-media-v2.md#L61).
+The current ceiling is one second. A stricter seamless handover would need a
+defined playout gap for each medium and evidence at the receiving devices.
+
+At `7690b440c` an opted-in bridge waits out the remaining encoder request
+interval before stopping the old video. Decoding time counts toward that
+interval. If Core skips a recovery request because it already has the
+keyframe, the original clock keeps running. The change keeps the same
+authorization, frame ordering, readiness and expiry checks. The original
+Firefox ES256 workload passed on the combined build at `98c1f44a3`.
+The final candidate still needs full qualification.
 
 ## Status before the migration
 
@@ -74,7 +249,9 @@ transport or signing cohort. Before the guest starts, it checks the lock file of
 every example on the Mac, where dependencies can be resolved. Raw output stays
 under ignored `.local/`. This command accepts no per-cell selection and no
 partial execution stage. `scripts/run-g6-058-focused.py --cell <id>` runs one
-exact Linux cell for diagnosis and never qualifies the matrix.
+exact Linux cell for diagnosis and never qualifies the matrix. For a browser cell
+over WSS and WebRTC, `--rtc-browser-audio-facts` also keeps the samples of refused
+sound; the server and every criterion stay the same.
 
 Native/browser, capture, current-authority and
 ten-second idle producers are integrated. Their focused checks prove harness
@@ -150,6 +327,9 @@ MediaStream capture bridge. It does not revise any retained result. The
 windows, 30fps source clock, 100ms pulse edges, and all decoded media/age/coverage
 limits remain unchanged. Browser source gain is 0.05 low and 0.2 high, the
 separately recorded input-envelope calibration; native source gain is unchanged.
+Since 2027-01-01 the browser source changes its level within 5 ms, centred on
+the marker's time, as the native source already does within 12.5 ms. A hard step
+could miss the unchanged tone identity rule after sound compression alone.
 The graph-input feature and component checks do not qualify a transport cell;
 the complete next 32-cell run must provide current decoded and lifecycle proof.
 
@@ -334,7 +514,9 @@ Run from the selected checkout, using a fresh output directory each time:
 python3 scripts/run-gate6-transport-matrix.py --phase probe \
   --output .local/gate-6/matrix-candidate/host-probe
 
-python3 scripts/run-gate6-transport-matrix.py --phase run \
+python3 scripts/run-gate6-transport-matrix.py --phase run --stage full \
+  --component-av-fixture-dir /workspace/.local/gate-6/fixtures-dim-green/av \
+  --component-ffmpeg /usr/bin/ffmpeg \
   --output .local/gate-6/full-matrix-next
 
 python3 scripts/run-gate6-transport-matrix.py --phase merge \

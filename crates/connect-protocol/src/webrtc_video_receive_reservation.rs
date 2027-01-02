@@ -115,6 +115,7 @@ mod tests {
             "physical_writer_incarnation",
             "ready",
             "decoded_frames",
+            "painted_frames",
             "permission",
             "audience",
             "track_id",

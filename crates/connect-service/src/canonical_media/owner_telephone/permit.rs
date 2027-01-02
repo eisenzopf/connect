@@ -21,6 +21,20 @@ impl Permit {
         &self,
         attempt: Option<&connect_session_runtime::CutAttempt>,
     ) -> Result<Arc<Runtime>> {
+        self.check(attempt, false)
+    }
+
+    /// A new listener or speaker after admission must stop even a queued
+    /// INVITE. Use the same Session read that validates this candidate.
+    pub(super) fn before_invite(&self) -> Result<Arc<Runtime>> {
+        self.check(None, true)
+    }
+
+    fn check(
+        &self,
+        attempt: Option<&connect_session_runtime::CutAttempt>,
+        initial_invite: bool,
+    ) -> Result<Arc<Runtime>> {
         let runtime = self.leg.current()?;
         let pair = &self.leg.pair;
         let id = ConnectionId::new(pair.candidate.as_str()).map_err(|_| Error::forbidden())?;
@@ -35,6 +49,8 @@ impl Permit {
             issued && belongs
                 && candidate.generation == self.generation
                 && candidate.participant.as_str() == pair.source.origin.participant_id()
+                && (!initial_invite
+                    || (pair.phone_moves_alone_in(s).is_ok() && !pair.kept_listens(s)))
         });
         if self.stop.is_cancelled() || issued != Ok(true) {
             return Err(Error::forbidden());

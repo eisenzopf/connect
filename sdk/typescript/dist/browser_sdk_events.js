@@ -3,6 +3,7 @@ import { BrowserDeadline } from "./browser_deadline.js";
 import { fields } from "./browser_sdk_sessions.js";
 import { canonicalJson, MAX_ENVELOPE_BYTES, jsonObject, parseCanonicalJson, } from "./uctp_json.js";
 import { identifier } from "./uctp_wire.js";
+import { conversationReadOptions, takeBusyRead } from "./browser_client.js";
 import { ConnectError } from "./errors.js";
 export function isBrowserCursor(v) {
     return (typeof v === "string" &&
@@ -212,7 +213,7 @@ export class BrowserEventLeases {
     }
     // Renewal replaces the physical registration with a fresh signed request
     // from the same authorized position. Never advance from pushed summaries.
-    subscribe(source) {
+    subscribe(source, retryUntil) {
         if (this.live.get(source.cid) !== source)
             return;
         source.timer = undefined;
@@ -220,13 +221,33 @@ export class BrowserEventLeases {
             const { peer, cid, after } = source;
             if ((peer.authenticationExpiresAt ?? Infinity) <= Date.now())
                 throw new ConnectError("authentication", "Journal credentials expired");
-            const request = peer.begin("conversation.subscribe", { after, live: true, limit: 1, lease_seconds: leaseSeconds }, { cid }, { timeoutMs: 2000 });
+            const until = retryUntil ?? Math.min(performance.now() + 2000, source.leaseUntil ?? Infinity);
+            const timeoutMs = until - performance.now();
+            if (timeoutMs < 1)
+                throw new ConnectError("resync-required", "Journal lease expired");
+            const request = peer.begin("conversation.subscribe", { after, live: true, limit: 1, lease_seconds: leaseSeconds }, { cid }, conversationReadOptions(timeoutMs));
             source.id = request.id;
             source.event = false;
             void request.response.then((frames) => {
+                if (performance.now() >= until) {
+                    this.finish(source, new ConnectError("resync-required", "Journal lease expired"));
+                    return;
+                }
                 for (const frame of frames)
                     this.receive(source, frame);
-            }, (error) => this.finish(source, error));
+            }, (error) => {
+                if (this.live.get(cid) !== source || source.id !== request.id)
+                    return;
+                if (source.leaseUntil === until && error instanceof ConnectError && error.code === "timeout") {
+                    this.finish(source, new ConnectError("resync-required", "Journal lease expired"));
+                    return;
+                }
+                if (retryUntil === undefined && takeBusyRead(error)) {
+                    this.subscribe(source, until);
+                    return;
+                }
+                this.finish(source, error);
+            });
         }
         catch (error) {
             this.finish(source, error);
@@ -303,8 +324,8 @@ export class BrowserEventLeases {
                     source.timer = setTimeout(() => this.finish(source, new ConnectError("authentication", "Journal credentials expired")), authority - Date.now());
                 }
                 else {
-                    const renew = remaining > 1000 ? expiry - 500 : expiry;
-                    source.timer = setTimeout(() => this.subscribe(source), renew - Date.now());
+                    source.leaseUntil = performance.now() + remaining;
+                    source.timer = setTimeout(() => this.subscribe(source), remaining > 1000 ? remaining - 500 : remaining);
                 }
             }
         }
@@ -367,7 +388,7 @@ export function createBrowserEvents(cid, input, options, ctx) {
             throw ctx.error("cancelled");
     };
     const wait = async (budget, work) => budget.run(() => work, signal);
-    async function read(budget, position) {
+    async function read(budget, position, repeated = false) {
         check();
         const previous = flight;
         if (previous) {
@@ -377,7 +398,7 @@ export function createBrowserEvents(cid, input, options, ctx) {
         budget.remaining();
         if (signal.aborted)
             throw ctx.error("cancelled");
-        const work = ctx.read(position);
+        const work = ctx.read(position, repeated ? Math.min(2000, budget.remaining()) : 2000);
         flight = work;
         const done = () => {
             if (flight === work)
@@ -385,7 +406,15 @@ export function createBrowserEvents(cid, input, options, ctx) {
             cleanup();
         };
         void work.then(done, done);
-        const page = await wait(budget, work);
+        let page;
+        try {
+            page = await wait(budget, work);
+        }
+        catch (error) {
+            if (!repeated && takeBusyRead(error))
+                return read(budget, position, true);
+            throw error;
+        }
         check();
         budget.remaining();
         if (signal.aborted)

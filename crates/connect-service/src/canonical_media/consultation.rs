@@ -239,6 +239,25 @@ impl MediaAuthorityLease for HeldAudience {
     }
 }
 impl Policy {
+    /// A line that the running Session moved a call to, once it is on the call.
+    pub(super) fn moved_line(
+        &self,
+        id: &rvoip_core::ids::ConnectionId,
+    ) -> ControlResult<Option<(Arc<owner_telephone::line::Line>, owner_program::Party)>> {
+        Ok(match self.staged_targets.active(id)? {
+            Some(owner_targets::Active::Telephone(line)) => {
+                owner_program::Party::of(&line).map(|party| (line, party))
+            }
+            _ => None,
+        })
+    }
+    fn moved_audience_target(
+        &self,
+        id: &rvoip_core::ids::ConnectionId,
+    ) -> ControlResult<Option<SipAudienceLeg>> {
+        let line = self.moved_line(id)?;
+        Ok(line.map(|(line, party)| SipAudienceLeg::Installed(line, party)))
+    }
     fn sip_audience_target(
         &self,
         id: &rvoip_core::ids::ConnectionId,
@@ -246,10 +265,13 @@ impl Policy {
         if let Some(leg) = self.initial_target(id)? {
             return Ok(Some(SipAudienceLeg::Initial(leg)));
         }
-        Ok(self
+        if let Some(leg) = self
             .telephone_target(id)?
             .filter(|leg| leg.established_origin().is_some())
-            .map(SipAudienceLeg::Established))
+        {
+            return Ok(Some(SipAudienceLeg::Established(leg)));
+        }
+        self.moved_audience_target(id)
     }
     pub(crate) fn observe_sip_audio_audience_commit(
         &self,
@@ -286,6 +308,13 @@ impl Policy {
                 }
                 leg.observe_audience(commit)?;
             }
+            (
+                SipAudienceLeg::Installed(line, _),
+                connect_store::SipAudienceRead::Installed(read),
+            ) => {
+                leg.owner(&connect_store::SipAudienceRead::Installed(read.clone()))?;
+                line.observe_audience(commit, previous)?;
+            }
             _ => return Err(StreamControlError::Authority),
         }
         Ok(Some(()))
@@ -310,6 +339,7 @@ impl Policy {
                 }
                 leg.observe_audience(commit)?;
             }
+            SipAudienceLeg::Installed(line, _) => line.observe_audience(commit, previous)?,
         }
         Ok(Some(()))
     }
@@ -342,6 +372,10 @@ impl Policy {
         };
         if !i.plan.same_intent(plan) {
             return Err(StreamControlError::Authority);
+        }
+        // Every other phone has its own policy, which asks for itself.
+        if let Some(leg) = self.moved_audience_target(scope.connection)? {
+            return i.sip_control(leg, scope, intent);
         }
         let target = self.entry(scope.connection)?;
         self.scope(scope, &target)?;
@@ -449,6 +483,7 @@ impl Policy {
 enum SipAudienceLeg {
     Initial(Arc<crate::initial_telephone::policy::Leg>),
     Established(Arc<crate::telephone_replacement::media::Policy>),
+    Installed(Arc<owner_telephone::line::Line>, owner_program::Party),
 }
 impl SipAudienceLeg {
     fn source_id(&self) -> ControlResult<String> {
@@ -460,6 +495,7 @@ impl SipAudienceLeg {
                 .snapshot()
                 .connection_id
                 .clone()),
+            Self::Installed(line, _) => Ok(line.public().into()),
         }
     }
     fn owner(&self, read: &connect_store::SipAudienceRead) -> ControlResult<MediaOwner> {
@@ -467,6 +503,21 @@ impl SipAudienceLeg {
             (Self::Initial(leg), connect_store::SipAudienceRead::Initial(read)) => leg.owner(read),
             (Self::Established(leg), connect_store::SipAudienceRead::Established(read)) => {
                 leg.established_owner(read)
+            }
+            (Self::Installed(line, party), connect_store::SipAudienceRead::Installed(read)) => {
+                let facts = read.origin().facts();
+                let owner = party.owner();
+                if !read.current()
+                    || !line.published_present()
+                    || facts.runtime_connection_id != line.connection().as_str()
+                    || facts.generation != line.generation
+                    || read.member().participant_id != owner.member.participant().as_str()
+                    || read.member().membership_epoch != owner.member.epoch()
+                    || read.member().identity_id != owner.member.identity().as_str()
+                {
+                    return Err(StreamControlError::Authority);
+                }
+                Ok(owner)
             }
             _ => Err(StreamControlError::Authority),
         }
@@ -484,6 +535,10 @@ impl SipAudienceLeg {
             (Self::Established(leg), connect_store::SipAudienceRead::Established(_)) => {
                 leg.source_matches(source)
             }
+            (Self::Installed(_, party), connect_store::SipAudienceRead::Installed(_)) => party
+                .publishes(source)
+                .then_some(())
+                .ok_or(StreamControlError::Authority),
             _ => Err(StreamControlError::Authority),
         }
     }
@@ -498,6 +553,10 @@ impl SipAudienceLeg {
             }
             (Self::Established(leg), connect_store::SipAudienceRead::Established(read)) => {
                 leg.participant_source_matches(source, read)
+            }
+            (Self::Installed(_, party), connect_store::SipAudienceRead::Installed(_)) => {
+                self.owner(read)?;
+                party.speaks(source)
             }
             _ => Err(StreamControlError::Authority),
         }
@@ -626,6 +685,9 @@ impl AudienceInvocation {
             if read.source() != leg.signal.origin().source() {
                 return Err(StreamControlError::Authority);
             }
+        }
+        if let SipAudienceLeg::Installed(_, party) = &leg {
+            party.scope(scope)?;
         }
         let owner = leg.owner(&read)?;
         let remaining = (self.expires_at() - chrono::Utc::now().timestamp()).max(0) as u64;

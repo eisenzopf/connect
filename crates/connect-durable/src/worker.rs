@@ -940,13 +940,19 @@ impl WriterActivity {
         self.before & 1 != 0 || self.progress.turn() != self.before
     }
 
+    /// Whether the observed writer has already given up its turn. A new
+    /// turn may already own the writer. Neither result proves a commit.
+    pub fn has_released(&self) -> bool {
+        self.progress.turn() != (self.before | 1)
+    }
+
     /// Wait for the competing turn only. If release raced the BUSY response,
     /// or even another writer turn has begun, the observed turn is over.
     pub async fn released(&self) {
         let released = self.progress.released.notified();
         tokio::pin!(released);
         released.as_mut().enable();
-        if self.progress.turn() == (self.before | 1) {
+        if !self.has_released() {
             released.await;
         }
     }
@@ -1019,6 +1025,18 @@ impl WriteProgress {
             changed.await;
         }
     }
+}
+
+#[test]
+fn journal_release_observation_distinguishes_the_next_turn() {
+    let progress = Arc::new(WriteProgress::default());
+    let before = progress.watch_turn();
+    let turn = progress.begin_turn();
+    let inside = progress.watch_turn();
+    assert!(!before.has_released() && !inside.has_released());
+    drop(turn);
+    let _next = progress.begin_turn();
+    assert!(before.has_released() && inside.has_released());
 }
 
 #[cfg(test)]

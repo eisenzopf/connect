@@ -4,6 +4,7 @@ import { canonicalJson, jsonObject, parseCanonicalJson, } from "./uctp_json.js";
 import { identifier } from "./uctp_wire.js";
 import { readReadinessStatus, ReadinessReplay } from "./browser_readiness_replay.js";
 import { OperationWatch } from "./operation_watch.js";
+import { paintPrivateVideo } from "./browser_video_paint.js";
 import { replacementFrame, replacementReceipt, } from "./browser_replacement.js";
 const copy = (v) => parseCanonicalJson(new TextEncoder().encode(canonicalJson(v)));
 const positive = (v) => Number.isSafeInteger(v) && Number(v) > 0;
@@ -41,6 +42,9 @@ export class BrowserNativeReadiness {
     video;
     videoFrames = 0;
     videoKeys = 0;
+    paintedFrames = 0;
+    paintedArrival;
+    paintFailure;
     frozen;
     frozenAudio;
     frozenVideo;
@@ -189,8 +193,8 @@ export class BrowserNativeReadiness {
         this.audioSamples += value.samples;
         this.decoded();
     }
-    videoDecoded(value) {
-        if (!this.observing || !this.videoStreamId)
+    videoDecoded(value, frame) {
+        if (!this.observing || !this.videoStreamId || this.paintFailure)
             return;
         const now = performance.now();
         if (!this.accepts(value.identity, this.videoStreamId) ||
@@ -207,11 +211,32 @@ export class BrowserNativeReadiness {
                     canonicalJson(value.identity))) {
             this.videoFrames = 0;
             this.videoKeys = 0;
+            this.paintedFrames = 0;
+            this.paintedArrival = undefined;
         }
         this.video = { ...value, identity: { ...value.identity } };
         this.videoFrames++;
         if (value.key)
             this.videoKeys++;
+        if (this.videoKeys && (this.paintedArrival === undefined || now - this.paintedArrival >= maxOutputAgeMs)) {
+            // The codec still owns this exact decoded frame. Never retain it,
+            // or let a paint failure retire unrelated routes on the same peer.
+            const observed = this.video;
+            try {
+                paintPrivateVideo(frame, () => {
+                    if (!this.observing || this.video !== observed ||
+                        frame?.displayWidth !== observed.width || frame.displayHeight !== observed.height)
+                        throw new ConnectError("unsupported-media-profile", "Native video paint source changed");
+                });
+                this.paintedFrames++;
+                this.paintedArrival = observed.arrived;
+            }
+            catch (error) {
+                this.paintFailure = error instanceof Error ? error : new ConnectError("media", "Native video paint failed");
+                this.decoder?.notify();
+                return;
+            }
+        }
         this.decoded();
     }
     decoded() {
@@ -252,6 +277,8 @@ export class BrowserNativeReadiness {
                     canonicalJson((this.frozenVideo ?? null))));
     }
     freeze(current) {
+        if (this.paintFailure)
+            throw this.paintFailure;
         if (this.frozen) {
             if (!this.sameCurrent(current))
                 bad("Frozen native readiness physical source changed");
@@ -265,6 +292,8 @@ export class BrowserNativeReadiness {
             (this.videoStreamId &&
                 (!this.video ||
                     !this.videoKeys ||
+                    !positive(this.paintedFrames) || this.paintedFrames > this.videoFrames ||
+                    this.paintedArrival === undefined || now - this.paintedArrival >= maxOutputAgeMs ||
                     now - this.video.arrived >= maxOutputAgeMs)))
             return false;
         this.frozenAudio = { ...this.audio.identity };
@@ -286,6 +315,7 @@ export class BrowserNativeReadiness {
                         ? {
                             stream_id: this.videoStreamId,
                             decoded_frames: this.videoFrames,
+                            painted_frames: this.paintedFrames,
                             decoded_keyframes: this.videoKeys,
                             decoder_startup: "fresh-peer-first-decoded-frame",
                         }
@@ -366,7 +396,7 @@ export class BrowserNativeReadiness {
         }
     }
     /** The original caller supplies one absolute deadline and actual route check. */
-    async finish(client, until, current, signal) {
+    async finish(client, until, current, signal, firstSubmission) {
         let observedCurrent, currentObservedAt;
         const check = () => {
             if (this.stopped || client.closed)
@@ -410,8 +440,10 @@ export class BrowserNativeReadiness {
             }
             // The first proof keeps its full current decoder identity check.
             // Later attempts send identical saved bytes, never a refreshed proof.
-            if (!this.attempted)
+            if (!this.attempted) {
                 this.freeze(physical);
+                firstSubmission?.(performance.now());
+            }
             this.attempted = true;
             replay.sending();
             try {

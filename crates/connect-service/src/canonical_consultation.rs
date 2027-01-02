@@ -118,6 +118,35 @@ impl Drop for Job {
     }
 }
 
+/// Observe one inline publication. Core errors prove non-application. A
+/// panic can instead lose the answer after the switch. Deliver exactly that
+/// uncertainty to the Session before resuming the panic. The durable attempt
+/// keeps its existing deadline and original for reconciliation. Never reissue.
+pub(crate) async fn observe_switch<T, E>(
+    switch: impl std::future::Future<Output = std::result::Result<T, E>>,
+    lost: impl FnOnce(),
+) -> std::result::Result<T, E> {
+    use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+    use std::task::Poll;
+    let mut switch = std::pin::pin!(switch);
+    let result = std::future::poll_fn(|cx| {
+        match catch_unwind(AssertUnwindSafe(|| {
+            std::future::Future::poll(switch.as_mut(), cx)
+        })) {
+            Ok(progress) => progress.map(Ok),
+            Err(panic) => Poll::Ready(Err(panic)),
+        }
+    })
+    .await;
+    match result {
+        Ok(answer) => answer,
+        Err(panic) => {
+            lost();
+            resume_unwind(panic)
+        }
+    }
+}
+
 impl Runtime {
     /// What Core did is a fact. The Session may only have left the step that
     /// waited for it.
@@ -212,10 +241,7 @@ impl Runtime {
             )
         })?;
         let retained = origin.request().intent.retained();
-        let sips = self
-            .media
-            .scene_sip_origins(&origin.request().session_id)
-            .map_err(denied)?;
+        let sips = self.scene_phones(&origin.request().session_id)?;
         let mut candidate = None;
         for entry in &all {
             if self
@@ -371,6 +397,7 @@ impl Runtime {
                 "Configured consultation hold source is not installed",
             ));
         }
+        self.require_answerable(&origin).await?;
         let sip_candidate = if let Some(host) = self
             .initial_telephone_host
             .get()
@@ -539,7 +566,7 @@ impl Runtime {
             NotSwitched::in_use,
             || {
                 let held = first.take();
-                let (attempt, plan, sid) = (&attempt, &plan, &sid);
+                let (attempt, plan, sid, record) = (&attempt, &plan, &sid, &record);
                 async move {
                     let store = &self.media.store;
                     let read = match held {
@@ -565,16 +592,29 @@ impl Runtime {
                     // that nothing changed. In a task of its own a dropped
                     // waiter would prove nothing. A panic records nothing,
                     // and the original then ends `unknown`.
-                    let asked = self
-                        .core
-                        .start_private_consultation_with_held(
-                            sid,
-                            plan.clone(),
-                            until.min(tokio::time::Instant::now() + Duration::from_secs(left)),
-                            invocation.cancel.clone(),
-                            &invocation,
-                        )
-                        .await;
+                    let asked = observe_switch(
+                        async {
+                            let result = self
+                                .core
+                                .start_private_consultation_with_held(
+                                    sid,
+                                    plan.clone(),
+                                    until.min(
+                                        tokio::time::Instant::now() + Duration::from_secs(left),
+                                    ),
+                                    invocation.cancel.clone(),
+                                    &invocation,
+                                )
+                                .await;
+                            #[cfg(feature = "test-support")]
+                            if result.is_ok() {
+                                self.media.switch_faults.answered();
+                            }
+                            result
+                        },
+                        || self.tell_session(sid.as_str(), record, Report::Unknown),
+                    )
+                    .await;
                     match asked {
                         Ok((outcome, handle)) => Ok((outcome, handle, invocation)),
                         // The invocation ends here, with the read, its
@@ -612,8 +652,6 @@ impl Runtime {
             }
         };
         let (outcome, handle, invocation) = applied;
-        #[cfg(feature = "test-support")]
-        self.media.switch_faults.answered();
         let observation = outcome_record(&outcome);
         let receipt =
             crate::canonical_runtime::capture_audience_metadata(handle.audience().commit())
@@ -656,12 +694,15 @@ impl Runtime {
         // answer at once that somebody was lost, so what a restore needs is
         // kept first.
         #[cfg(feature = "test-support")]
-        let told = !self.media.switch_faults.untold();
+        let pending = if self.media.switch_faults.untold() {
+            None
+        } else {
+            self.media.hold_report_for_test(&record, false, || {
+                self.tell_session(sid.as_str(), &record, Report::Applied);
+            })
+        };
         #[cfg(not(feature = "test-support"))]
-        let told = true;
-        if told {
-            self.tell_session(sid.as_str(), &record, Report::Applied);
-        }
+        self.tell_session(sid.as_str(), &record, Report::Applied);
 
         // The sealed Core commit pins the exact unchanged native ports. This
         // carries confirmation; it is not another negotiation/readiness claim.
@@ -676,6 +717,10 @@ impl Runtime {
             applied.confirmation_carried = !carry_failed;
         }
         drop(invocation);
+        #[cfg(feature = "test-support")]
+        if let Some(report) = pending {
+            report.after_readers_drop(&self.stop).await;
+        }
         self.settle_consultation(origin.record_id()).await
     }
     /// Core changed nothing for this attempt. The caller is heard again and the

@@ -3,8 +3,8 @@ mod actions;
 mod initial_telephone;
 mod telephone_signals;
 pub use telephone_signals::{
-    InstalledTelephone, InstalledTelephoneOrigin, SipNativeSignalRead, SipSignalOrigin,
-    SipSignalRead,
+    InstalledAudienceRead, InstalledTelephone, InstalledTelephoneOrigin, SipNativeSignalRead,
+    SipSignalOrigin, SipSignalRead,
 };
 pub(crate) mod provider_sessions;
 pub use initial_telephone::{
@@ -18,6 +18,7 @@ pub use initial_telephone::{
 };
 pub(crate) mod consultation_owner;
 pub(crate) mod consultation_source;
+pub(crate) mod waiting_telephone;
 pub use consultation_source::{
     NativeConsultationOrigin, NativeConsultationTarget, RuntimeConsultationJoin,
 };
@@ -411,12 +412,22 @@ impl Store {
         // Only fresh movement requires active engagement. Original replay
         // above and consultation admission keep their separate authority.
         let engagement = match &request.intent {
-            TransitionIntent::Handoff { .. } | TransitionIntent::Replace { .. } => {
-                Some(crate::runtime_membership::adapters::movement(
+            // Pin the generation before checking the named participants and
+            // devices. Only a caller with every right may learn that the
+            // Session has not started yet.
+            TransitionIntent::Handoff { .. } => {
+                Some(crate::runtime_membership::adapters::handoff_admission(
                     &tx,
                     &request.conversation_id,
                     &request.session_id,
-                )?)
+                ))
+            }
+            TransitionIntent::Replace { .. } => {
+                Some(Ok(crate::runtime_membership::adapters::movement(
+                    &tx,
+                    &request.conversation_id,
+                    &request.session_id,
+                )?))
             }
             _ => None,
         };
@@ -438,6 +449,7 @@ impl Store {
                 "Operation admission authority changed",
             ));
         }
+        let engagement = engagement.transpose()?;
         capacity(&tx, self, 2)?; // record plus a reserved terminal decision
                                  // A movement consumes receipt and journal slots, never message
                                  // storage. The installed owner already accounts for both budgets.

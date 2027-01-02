@@ -16,6 +16,7 @@ mod gate_tests;
 mod publication;
 mod retirement;
 mod selected;
+mod target;
 mod topology;
 use selected::EdgeVersion;
 pub use selected::{DirectedEdgeWitness, ProjectionEpoch};
@@ -283,6 +284,9 @@ pub struct Session {
     // Priority closures can race an in-flight journal result. Until the
     // ordered withdrawal turn runs, even a confirmed grant cannot reopen it.
     pub(crate) closing_epochs: Option<std::collections::BTreeMap<ParticipantId, u64>>,
+    /// Silenced by an end (`None`, everybody) or a leave that still waits for
+    /// the record of an earlier change. No permit comes back meanwhile.
+    pub(crate) hushed: BTreeMap<Option<ParticipantId>, u64>,
     moves: HashMap<OriginalId, Move>,
     busy: HashMap<ConnectionId, OriginalId>,
     consultations: consultation::Consultations,
@@ -354,6 +358,7 @@ impl Session {
             handoff_reservation: None,
             roster: None,
             closing_epochs: None,
+            hushed: BTreeMap::new(),
             moves: HashMap::new(),
             busy: HashMap::new(),
             consultations: consultation::Consultations::default(),
@@ -558,11 +563,36 @@ impl Session {
         participant: &ParticipantId,
         permit: Option<Permit>,
     ) -> Vec<Effect> {
-        self.published.insert(participant.clone());
-        self.apply_permit(participant, permit)
+        self.permit_at(participant, permit, self.topology_revision())
     }
 
-    fn apply_permit(&mut self, participant: &ParticipantId, permit: Option<Permit>) -> Vec<Effect> {
+    pub(crate) fn permit_at(
+        &mut self,
+        participant: &ParticipantId,
+        permit: Option<Permit>,
+        revision: u64,
+    ) -> Vec<Effect> {
+        let Ok(effects) = self.apply_permit(participant, permit, revision) else {
+            return Vec::new();
+        };
+        self.published.insert(participant.clone());
+        effects
+    }
+
+    fn apply_permit(
+        &mut self,
+        participant: &ParticipantId,
+        permit: Option<Permit>,
+        revision: u64,
+    ) -> Result<Vec<Effect>, MoveError> {
+        use connect_orchestration::{
+            typed::session_permit::{step, Event, GuardValues, SessionPermit, State},
+            Effect as RuleEffect,
+        };
+        let hushed = (!self.hushed.is_empty())
+            .then(|| [None, Some(participant.clone())])
+            .and_then(|who| who.iter().filter_map(|w| self.hushed.get(w)).max().copied());
+        let permit = permit.filter(|p| hushed.is_none_or(|epoch| p.epoch > epoch));
         let permit = permit.filter(|p| {
             self.closing_epochs
                 .as_ref()
@@ -570,19 +600,58 @@ impl Session {
                 .is_none_or(|epoch| p.epoch > *epoch)
         });
         let before = self.permits.get(participant).copied();
+        if before == permit {
+            return Ok(Vec::new());
+        }
+        // A permit has its own generation. Losing and regaining a role need
+        // not change the membership epoch carried by an attachment.
+        let previous = self.role_generations.get(participant).copied().unwrap_or(0);
+        let state = State {
+            session_permit: match (before, previous) {
+                (Some(_), _) => SessionPermit::Permitted,
+                (None, 0) => SessionPermit::Absent,
+                (None, _) => SessionPermit::Withdrawn,
+            },
+        };
+        let next = previous.checked_add(1);
+        // At exhaustion even a demotion must remove the previous role.
+        // Refuse fresh grants once the last active role is gone.
+        let permit = if next.is_none() && before.is_some() {
+            None
+        } else {
+            permit
+        };
+        let event = if permit.is_some() {
+            Event::SessionPermit
+        } else {
+            Event::SessionPermitWithdrawn
+        };
+        let guards = GuardValues {
+            event_epoch: next,
+            fact_epoch: Some(previous),
+            event_revision: Some(revision),
+            fact_revision: Some(self.topology_revision()),
+        };
+        match (step(state, event, &guards), permit, next) {
+            (Ok((state, row)), Some(_), Some(_))
+                if state.session_permit == SessionPermit::Permitted
+                    && row.effects == [RuleEffect::AuthorityInstallRoleDelta] => {}
+            (Ok((state, row)), None, Some(_))
+                if state.session_permit == SessionPermit::Withdrawn
+                    && row.effects == [RuleEffect::AuthorityWithdrawSessionPermit] => {}
+            // Exhaustion must never preserve an active grant. A subsequent
+            // grant cannot wrap the generation and revive an old route.
+            (_, None, None) => {}
+            _ => return Err(MoveError::NotPermitted),
+        }
+        self.role_generations
+            .insert(participant.clone(), next.unwrap_or(u64::MAX));
         // A new epoch clears policy withdrawals; a send gate one of them
         // closed reopens below if the new permit allows sending.
         let mut send_reopens = false;
         if permit.map(|p| p.epoch) != before.map(|p| p.epoch) {
             self.forget_appearance(participant);
             send_reopens = self.withdrawn.remove(participant).is_some_and(|w| w.0);
-        }
-        let role = |p: Permit| (p.epoch, p.may_send, p.may_receive);
-        if permit.map(role) != before.map(role) {
-            *self
-                .role_generations
-                .entry(participant.clone())
-                .or_default() += 1;
         }
         match permit {
             Some(p) => self.permits.insert(participant.clone(), p),
@@ -602,7 +671,7 @@ impl Session {
         };
         let mut effects = match withdrawal {
             Some(w) => {
-                let epoch = self.epoch(participant) + 1;
+                let epoch = self.epoch(participant).saturating_add(1);
                 self.withdraw_inner(participant, w, epoch)
             }
             None => Vec::new(),
@@ -610,7 +679,7 @@ impl Session {
         if may_send && (!could_send || send_reopens) {
             effects.extend(self.enable_sending(participant));
         }
-        effects
+        Ok(effects)
     }
 
     /// Boundary exception, feature `store-projection`: connect-service's
@@ -651,15 +720,17 @@ impl Session {
         if epoch <= floor {
             return Err(MoveError::NotPermitted);
         }
-        self.projected.insert(participant.clone(), epoch);
-        Ok(self.apply_permit(
+        let effects = self.apply_permit(
             participant,
             Some(Permit {
                 epoch,
                 may_send: true,
                 may_receive: true,
             }),
-        ))
+            self.topology_revision(),
+        )?;
+        self.projected.insert(participant.clone(), epoch);
+        Ok(effects)
     }
 
     /// Integration-test fixtures only (feature `test-support`, never on in
@@ -703,11 +774,34 @@ impl Session {
             .flatten()
     }
 
-    /// `source` takes over for a device of someone who only listens, and
-    /// `receiver` stays. The mover has no stream, so neither an edge nor a
-    /// right to send can be asked for, as `permits_replacement_receive` does.
-    /// What remains is the receiver's own right to hear the public call.
-    /// This admits no route.
+    /// `source` may only listen, and `receiver` chose to hear them. A listener
+    /// has no stream, so neither an edge nor a right to send can be asked for.
+    /// What remains is the receiver's own right to hear the public call. This
+    /// admits no route.
+    fn silent_choice(&self, source: &ConnectionId, receiver: &ConnectionId) -> bool {
+        source != receiver
+            && self.attachments.get(source).is_some_and(|a| {
+                self.listens_only(source, &a.participant, a.membership_epoch)
+                    .is_some()
+            })
+            && self.may_receive(receiver)
+            && self.floor_admits(source, receiver)
+    }
+
+    /// Both are in the call and `source` only listens. What `receiver` chose to
+    /// hear of them stays chosen while a move is prepared: the mover's own, whose
+    /// old device this is, or somebody else's. `permits_replacement_silence`
+    /// says the same for the device that replaces it. This admits no route.
+    pub fn permits_silence(&self, source: &ConnectionId, receiver: &ConnectionId) -> bool {
+        [source, receiver].into_iter().all(|id| {
+            self.attachments
+                .get(id)
+                .is_some_and(|a| a.state == AttachmentState::Active)
+        }) && self.silent_choice(source, receiver)
+    }
+
+    /// The same when one of the two is the device that takes over and the other
+    /// stays, as `permits_replacement_receive` says it for a speaker.
     pub fn permits_replacement_silence(
         &self,
         original: &OriginalId,
@@ -719,21 +813,23 @@ impl Session {
         else {
             return false;
         };
-        source == new
-            && ![old, new].contains(&receiver)
+        let (kept, before) = if source == new {
+            (receiver, (old, receiver))
+        } else if receiver == new {
+            (source, (source, old))
+        } else {
+            return false;
+        };
+        ![old, new].contains(&kept)
             && matches!(
                 self.phase(original),
                 Some(MovePhase::Preparing | MovePhase::CutInFlight { .. })
             )
-            && self.attachments.get(new).is_some_and(|a| {
-                matches!(&a.state, AttachmentState::Candidate(id) if id == original)
-                    && self
-                        .listens_only(new, &a.participant, a.membership_epoch)
-                        .is_some()
-            })
-            && self.may_receive(receiver)
-            && self.floor_admits(old, receiver)
-            && self.floor_admits(new, receiver)
+            && self.attachments.get(new).is_some_and(
+                |a| matches!(&a.state, AttachmentState::Candidate(id) if id == original),
+            )
+            && self.floor_admits(before.0, before.1)
+            && self.silent_choice(source, receiver)
     }
 
     pub fn permit_of(&self, participant: &ParticipantId) -> Option<Permit> {
@@ -845,12 +941,19 @@ impl Session {
         if !self.attachments.contains_key(connection) {
             return Vec::new();
         }
-        if !self.cut_in_flight(connection) {
-            return self.detach(connection);
+        // Membership must see the last public device disappear in this turn.
+        // A later physical disconnect can only observe an already closed flow.
+        let in_flight = self.cut_in_flight(connection);
+        let mut effects = self.detach_device(connection);
+        if in_flight {
+            effects.extend(self.fence_receive_in_cut(connection));
         }
-        let mut effects = self.detach(connection);
-        effects.extend(self.fence_receive_in_cut(connection));
         effects
+    }
+
+    // Permanent fences only grow for this Session incarnation.
+    pub(crate) fn fence_count(&self) -> usize {
+        self.fenced.len()
     }
 
     /// Whether `connection` was fenced by its credential binding.

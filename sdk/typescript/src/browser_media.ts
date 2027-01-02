@@ -1,6 +1,7 @@
 import {
     videoPublication,
     completeVideoPublication,
+    refreshVideoPublication,
     closeVideoPublication,
     publicationLookup,
     publicationConnection,
@@ -1674,7 +1675,7 @@ export class BrowserMediaPeer {
                             key: frame.key,
                             width: decoded.displayWidth,
                             height: decoded.displayHeight,
-                        });
+                        }, decoded);
                 })
             ) {
                 if (frame.key)
@@ -2367,6 +2368,14 @@ export class BrowserMediaPeer {
                             return current;
                         },
                         options.signal,
+                        (at) => {
+                            for (const route of state.routes.values())
+                                if (route.publication)
+                                    route.publication = refreshVideoPublication(
+                                        route.publication,
+                                        at,
+                                    );
+                        },
                     );
                     awaitingNativeReadiness = false;
                     const receipt = replacementReceipt(

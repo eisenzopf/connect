@@ -136,3 +136,65 @@ test('ordinary publishers and untagged ordinary queued packets keep existing beh
  const publication=p.videoPublication(),privateInput=accepted(publication);assert.equal(privateInput.epoch,0);assert.equal(publication.needed,false);assert.equal(p.currentPublicationOutput(publication,privateInput,100000,true),true,'private readiness still submits under its original route authority');
  p.closeVideoPublication(publication);assert.equal(p.currentPublicationOutput(publication,privateInput,100000,true),false);
 }));
+
+test('readiness retires stale video and keeps sending while the save is blocked',()=>clock(async set=>{
+ const prepared=p.videoPublication(),queue=new MediaSendQueue(),sent=[];
+ const peer=peerFor(prepared,queue,async bytes=>{sent.push(bytes);});
+ const old=accepted(prepared);
+ assert.equal(p.currentPublicationOutput(prepared,old,100000,true),true);
+ queue.push(packets(old),false);
+ set(101);const current=p.refreshVideoPublication(prepared,101);
+ peer.routes.get(1).publication=current;
+ await peer.drain();assert.equal(sent.length,0);
+ assert.equal(p.currentPublicationOutput(prepared,old,100000,true),false);
+ assert.throws(()=>p.refreshVideoPublication(current,101));
+ assert.equal(current.epoch,0);
+ for(let i=0;i<26;i++){
+  const us=133333+33333*i;set(us/1000);
+  const input=accepted(current,us);
+  assert.equal(p.currentPublicationOutput(current,input,us,false),i>0);
+  assert.equal(p.currentPublicationOutput(current,input,us,i===0),true);
+  queue.push(packets(input,i===0),false);await peer.drain();
+  assert.equal(current.needed,false);
+ }
+ assert.equal(sent.length,52);assert.equal(current.epoch,0);
+ const late=accepted(current,1000000);
+ p.completeVideoPublication(current);assert.equal(current.needed,true);
+ assert.equal(p.currentPublicationOutput(current,late,1000000,true),false);
+ p.closeVideoPublication(current);
+}));
+
+test('a started private write can join but its next fragment cannot cross submission',()=>clock(async()=>{
+ const prepared=p.videoPublication(),queue=new MediaSendQueue();queue.push(packets(accepted(prepared)),false);
+ let release,writes=0;
+ const peer=peerFor(prepared,queue,()=>++writes===1?new Promise(resolve=>release=resolve):Promise.resolve());
+ const drain=peer.drain();assert.equal(writes,1);
+ const fresh=p.refreshVideoPublication(prepared,100);peer.routes.get(1).publication=fresh;
+ release();await drain;
+ assert.equal(writes,1);assert.equal(peer.counters.sent,1);assert.equal(fresh.needed,true);
+ p.closeVideoPublication(fresh);
+}));
+
+test('a new callback cannot publish older mapped media from a privately anchored camera',()=>clock(async set=>{
+ const publication=p.videoPublication(),peer={},connection={},callbacks=[],seen=[];
+ p.publicationLookup(peer,()=>publication);p.publicationConnection(connection,peer,'connection');
+ connection.encodeVideo=(_,input)=>{const value=p.publicationInput(publication,input);seen.push({value,timestamp:input.timestamp});input.close();return !!value;};
+ const video={play:()=>Promise.resolve(),requestVideoFrameCallback(callback){callbacks.push(callback);return callbacks.length;}};
+ await globals({MediaStream:class{},VideoFrame:class{constructor(_,options){this.timestamp=options.timestamp;}close(){}},document:{createElement:kind=>kind==='video'?video:{getContext:()=>({drawImage(){}})}}},async()=>{
+  const capture=Object.create(BrowserMediaCapture.prototype);
+  Object.assign(capture,{connection,options:{videoStreamId:'video'},stopped:false,paused:false,bound:value=>value});
+  try {
+   await capture.camera({kind:'video'});
+   callbacks[0](100,{presentationTime:100,mediaTime:0});
+   assert.equal(seen[0].value.epoch,0);
+   set(175);p.completeVideoPublication(publication);
+   set(180);callbacks[1](180,{presentationTime:180,mediaTime:.033});
+   assert.equal(seen[1].value,false,'old registration');
+   set(210);callbacks[2](210,{presentationTime:210,mediaTime:.066});
+   assert.equal(seen[2].timestamp,166000);assert.equal(seen[2].value,false,'new registration with stale media');
+   assert.equal(publication.needed,true);
+   set(245);callbacks[3](245,{presentationTime:245,mediaTime:.100});
+   assert.equal(seen[3].value.epoch,1);assert.equal(seen[3].value.timestampUs,200000);
+  } finally {capture.stopped=true;p.closeVideoPublication(publication);}
+ });
+}));

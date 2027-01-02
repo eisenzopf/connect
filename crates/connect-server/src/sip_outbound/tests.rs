@@ -132,6 +132,28 @@ fn a_late_worker_outcome_cannot_replace_an_observed_terminal_connection() {
     }
 }
 
+/// What is known only after the claim and before the INVITE: a Session that the
+/// server cannot read is its own failure. It ends the worker and is never told
+/// as an answer of the other side.
+#[test]
+fn session_projection_storage_failure_is_not_a_remote_rejection() {
+    use rvoip_uctp::state::ResourceBindingError;
+    for error in [
+        anyhow::Error::from(ResourceBindingError::unavailable(
+            "connect-session-authority-unavailable",
+        )),
+        connect_protocol::Error::storage().into(),
+    ] {
+        let f = Fixture::new();
+        finish_origination(&f.store, &f.job, Err(error)).unwrap_err();
+        assert_eq!(f.state(), "starting");
+    }
+    let f = Fixture::new();
+    let refused = ResourceBindingError::forbidden("connect-session-authority-required");
+    finish_origination(&f.store, &f.job, Err(refused.into())).unwrap();
+    assert_eq!(f.state(), "failed");
+}
+
 #[tokio::test]
 async fn failed_cancellation_cleanup_is_uncertain_and_cannot_be_redispatched() {
     let f = Fixture::new();

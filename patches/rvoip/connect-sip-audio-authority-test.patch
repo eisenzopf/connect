@@ -1,0 +1,85 @@
+diff --git a/crates/sip/rvoip-sip/tests/single_authority_architecture.rs b/crates/sip/rvoip-sip/tests/single_authority_architecture.rs
+index 5a447caed..6e0fbe079 100644
+--- a/crates/sip/rvoip-sip/tests/single_authority_architecture.rs
++++ b/crates/sip/rvoip-sip/tests/single_authority_architecture.rs
+@@ -1393,8 +1393,21 @@ fn session_handle_audio_keeps_exact_generation_authority_off_the_raw_hot_path()
+         audio.contains(".try_operation_exact(lifecycle_handle.key(),SessionOperationKind::Media)")
+     );
+     assert!(audio.contains(".subscribe_to_audio_exact(&lifecycle_handle)"));
+-    assert!(audio.contains("coordinator.send_audio_exact(&send_handle,frame)"));
+-    assert!(audio.matches("cancellation.changed()").count() >= 2);
++    // Bind the exact writer once, outside both audio pumps. Neither pump
++    // may resolve a raw call id or fall back to per-frame registry lookup.
++    let (setup, pumps) = audio
++        .split_once("letwriter=self.coordinator.bind_audio_writer(&lifecycle_handle)?;")
++        .expect("missing exact audio writer binding");
++    assert!(!setup.contains("tokio::spawn("));
++    assert!(!pumps.contains("bind_audio_writer("));
++    assert!(pumps.contains("delivery.generation()!=accepted_generation"));
++    assert!(pumps.contains("send_generation.changed()"));
++    assert!(pumps.contains("result=writer.send_delivery(delivery)=>"));
++    assert!(!pumps.contains("mark_submitted("));
++    assert!(!audio.contains(".send_audio_exact("));
++    assert!(!audio.contains(".send_audio("));
++    assert!(audio.contains("receive_cancellation.changed()"));
++    assert_eq!(audio.matches("send_cancellation.changed()").count(), 2);
+     assert!(!audio.contains("subscribe_to_audio(&self.call_id)"));
+     assert!(!audio.contains("send_audio(&call_id"));
+     let exact_handle = compact(function_source(
+@@ -1407,6 +1420,56 @@ fn session_handle_audio_keeps_exact_generation_authority_off_the_raw_hot_path()
+     let media_path = manifest.join("src/adapters/media_adapter.rs");
+     let media = fs::read_to_string(&media_path)
+         .unwrap_or_else(|error| panic!("read {}: {error}", media_path.display()));
++    let coordinator = fs::read_to_string(manifest.join("src/api/unified.rs")).unwrap();
++    let forward = compact(function_source(
++        &coordinator,
++        "pub(crate) fn bind_audio_writer",
++    ));
++    assert!(forward.contains("self.media_adapter.bind_audio_writer(handle)"));
++    let bind = compact(function_source(&media, "pub(crate) fn bind_audio_writer"));
++    assert!(bind.contains("self.store.registry().audio_route(handle)"));
++    assert!(bind.contains(".filter(|entry|entry.matches(handle,&route.id))"));
++    assert!(bind.contains("entry.resource.upgrade()"));
++    assert!(bind.contains("ifresource.closing.load(Ordering::Acquire)||!route.is_current()"));
++    assert!(bind.contains("resource.controller.bind_rtp_audio(&route.id)"));
++    assert!(compact(function_source(&media, "impl MediaSessionBinding"))
++        .contains("self.handle==*handle&&self.dialog_id==*dialog_id"));
++
++    let registry = fs::read_to_string(manifest.join("src/session_registry.rs")).unwrap();
++    let route = compact(function_source(&registry, "pub(crate) fn audio_route"));
++    assert!(route.contains("self.authority.media_lifetime(handle.key())?"));
++    assert!(route.contains("Self::validate_entry(&state,handle.key(),handle.slot_revision())"));
++    assert!(route.contains("!Self::owner_matches(owner,handle.key(),handle.slot_revision())"));
++    assert!(route.contains("slot:entry.published_media.clone()"));
++    let current = compact(function_source(&registry, "impl PublishedAudioRoute"));
++    assert!(current.contains("self.lifetime.is_current()&&!self.registry.is_poisoned()"));
++    assert!(current.contains("self.slot.load().as_ref().is_some_and(|id|Arc::ptr_eq(id,&self.id))"));
++    let lifecycle = fs::read_to_string(manifest.join("src/session_lifecycle.rs")).unwrap();
++    assert!(compact(function_source(&lifecycle, "fn leave_active("))
++        .contains("self.media_active.store(false,Ordering::Release)"));
++    assert!(compact(function_source(&lifecycle, "impl MediaLifetime"))
++        .contains("self.active.load(Ordering::Acquire)"));
++
++    let writer = function_source(&media, "impl BoundAudioWriter");
++    let delivery = compact(function_source(writer, "pub(crate) async fn send_delivery"));
++    assert!(delivery
++        .contains("ifself.send_if_current(delivery.take()).await?{delivery.mark_submitted();}"));
++    assert_eq!(delivery.matches("mark_submitted(").count(), 1);
++    let hot = compact(writer);
++    assert!(hot.contains("!self.resource.closing.load(Ordering::Acquire)&&self.route.is_current()"));
++    assert!(hot.contains("if!self.is_current(){returnErr("));
++    assert!(hot.contains(".send_bound_rtp_audio(&self.media,frame,&||self.is_current())"));
++    for lookup in [
++        "current_media(",
++        "media_for_handle_exact(",
++        "session_id(",
++        ".registry(",
++        ".bind_rtp_audio(",
++    ] {
++        assert!(!hot.contains(lookup), "audio writer regained {lookup}");
++    }
++
++    // Keep guarding the independent exact one-frame API and receive path.
+     let send = compact(function_source(
+         &media,
+         "pub(crate) async fn send_audio_frame_exact",

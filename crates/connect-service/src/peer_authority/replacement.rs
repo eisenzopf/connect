@@ -228,6 +228,14 @@ pub(super) fn admit(
                     Some(_) => return Err(Error::forbidden()),
                     None => None,
                 };
+                // A different verb cannot replay the original. Authenticate the
+                // refusal directly, without taking a replay grant first.
+                if let Some(original) =
+                    prior.filter(|prior| prior.command.name() != intent.command.name())
+                {
+                    let denial = store.admit_session_control_conflict(request, wait, original)?;
+                    return Ok((denial, None));
+                }
                 match store.admit_session_control_peer(request, wait, prior) {
                     Ok(Some(proof)) => {
                         return Ok((

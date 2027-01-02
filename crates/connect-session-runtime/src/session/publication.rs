@@ -83,6 +83,7 @@ impl Session {
                 MoveVariant::TransferResponsibility { .. }
             );
         let m = self.moves.get_mut(original).expect("original held");
+        let selection_before = m.flow.state();
         let correlated = guards.event_custody_matches_fact_custody;
         let drain_until = data.drain_until;
         let step = m.flow.advance(event, guards, data).map_err(|_| {
@@ -102,7 +103,13 @@ impl Session {
         };
         let mut effects = match step.effects {
             [Command::AuthorityFenceCandidate, Command::JournalSettleOriginal] => {
-                self.publish_revoked(original)
+                let link = m.linked_transfer.take();
+                let decision = link.and_then(|consultation| {
+                    self.revoked_transfer(&consultation, original, selection_before)
+                });
+                let mut effects = self.publish_revoked(original);
+                effects.extend(decision);
+                effects
             }
             [Command::NotifyOriginalPublication, Command::JournalSettleOriginalCut] => {
                 self.install_published(original, route_generation)
@@ -293,7 +300,12 @@ impl Session {
         };
         let g_inc = self.generation();
         let g_suc = self.generation();
+        let had_public = self.public_participants() != 0;
+        let retired = incumbent_state == AttachmentState::Retired;
         self.set_attachment(&incumbent, g_inc, false, incumbent_state);
+        if retired {
+            self.retired_by_revoked_cut(&incumbent, had_public);
+        }
         let successor_state = if self.ended {
             AttachmentState::Retired
         } else {

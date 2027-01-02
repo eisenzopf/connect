@@ -185,6 +185,30 @@ struct Direction {
     retained: crate::back_reference::BackRef<Connection>,
     successor: Successor,
     expires: chrono::DateTime<chrono::Utc>,
+    /// The same person's sound to the device that replaces `to`. It is staged
+    /// with that move and says nothing before the switch.
+    next: arc_swap::ArcSwapOption<Direction>,
+}
+
+/// The epoch of sound that somebody sent under one direction.
+///
+/// When the person at the other end moves once more, this direction ends with
+/// their old device. A packet that came in just before still waits for the
+/// mixer then. Its sender kept every right of their own and goes on sending to
+/// the new device, so the packet stays valid while both hold. It grants no
+/// listener anything: each one is decided anew when the packet is mixed.
+struct Sent(Arc<Direction>);
+
+impl PacketEpoch for Sent {
+    fn current(&self) -> bool {
+        self.0.current()
+            || self
+                .0
+                .next
+                .load()
+                .as_ref()
+                .is_some_and(|next| self.0.sender_current() && next.current())
+    }
 }
 
 #[derive(Clone)]
@@ -222,6 +246,33 @@ impl Successor {
 }
 
 impl Direction {
+    /// It was selected once and is not any more. It never comes back.
+    fn ended(&self) -> bool {
+        matches!(self.granted.get(), Some(edge) if !edge.current())
+    }
+
+    /// What is left of `authorized` when the device at the other end is gone:
+    /// the sender's own sign-in, role and presence. The sender is either the
+    /// person who stayed at this switch or the one who moved.
+    fn sender_current(&self) -> bool {
+        let moved = matches!(&self.successor, Successor::Native { origin, .. }
+            if origin.runtime_connection_id() == self.from.as_str());
+        chrono::Utc::now() < self.expires
+            && self.private.is_none()
+            && self
+                .source_role
+                .as_ref()
+                .is_none_or(|g| g.publication_direction_current())
+            && if moved {
+                self.credential.current()
+                    && self
+                        .successor
+                        .current(&self.from, &self.to, self.telephone_role.as_ref())
+            } else {
+                self.retained_current()
+            }
+    }
+
     fn authorized(&self) -> bool {
         chrono::Utc::now() < self.expires
             && self.private.as_ref().is_none_or(|p| {
@@ -289,6 +340,40 @@ impl Direction {
         })
     }
 
+    // The owner seals the exact edge inside Runtime::turn, which publishes
+    // current routes on return and only then withdraws the pending table.
+    // Packet readers can see a witness before the matching current table.
+    // Keep enrollment and credential rotation on their stricter selected()
+    // path. Neither a witness alone nor a different cut can admit media.
+    fn packet_selected(&self) -> bool {
+        let current = || self.view.admits(&self.from, &self.to, &self.track);
+        if let Some(edge) = self.granted.get() {
+            if current() {
+                return edge.current();
+            }
+        }
+        if let Some(routes) = self.view.pending(&self.attempt) {
+            let admits = |table: &connect_session_runtime::RouteTable| {
+                table.admits(&self.from, &self.to, &self.track)
+            };
+            // A turn may republish the same attempt with fewer edges.
+            // Presence of its key alone cannot confirm this selection.
+            if admits(&routes)
+                && self
+                    .view
+                    .pending(&self.attempt)
+                    .is_some_and(|latest| Arc::ptr_eq(&latest, &routes) || admits(&latest))
+            {
+                return self.granted.get().is_none_or(DirectedEdgeWitness::current);
+            }
+        }
+        // Publication may have crossed either load. Only a live sealed edge
+        // and the current route can authorize this final observation.
+        self.granted
+            .get()
+            .is_some_and(|edge| current() && edge.current())
+    }
+
     fn selected(&self) -> bool {
         if let Some(edge) = self.granted.get() {
             return edge.current() && self.view.admits(&self.from, &self.to, &self.track);
@@ -301,7 +386,7 @@ impl Direction {
 
 impl PacketEpoch for Direction {
     fn current(&self) -> bool {
-        self.publication.is_published() && self.selected() && self.authorized()
+        self.publication.is_published() && self.packet_selected() && self.authorized()
     }
 }
 
@@ -397,6 +482,7 @@ impl Program {
                 .map(|other| {
                     Arc::new(Lease {
                         program: self.clone(),
+                        sends: false,
                         epoch: other.epoch.clone(),
                     }) as Arc<dyn MediaAuthorityLease + Sync>
                 })
@@ -414,19 +500,13 @@ impl Program {
     }
 
     fn unmapped_native_video(&self, scope: &MediaScope<'_>, transport: Transport) -> bool {
-        let Some(send) = self.send.get() else {
-            return false;
-        };
+        let send = self.send.get();
         if !matches!(transport, Transport::Quic | Transport::WebTransport)
             || self.epoch.video.is_some()
-            || send.video.is_some()
+            || send.is_some_and(|send| send.video.is_some())
             || self.sip.is_some()
-            || self.incoming.is_empty()
-            || self.outgoing.is_empty()
-            || self.epoch.audio.granted.get().is_none()
-            || send.audio.granted.get().is_none()
-            || !self.epoch.audio.current()
-            || !send.audio.current()
+            || !self.leaves_cameras(&self.incoming, Some(&*self.epoch.audio))
+            || !self.leaves_cameras(&self.outgoing, send.map(|send| &*send.audio))
             || self.epoch.audio.private.is_some()
             || !matches!(
                 &self.epoch.audio.successor,
@@ -457,48 +537,66 @@ impl Program {
         }
     }
 
-    /// The switch has no audio left for this purpose. A changed role or a new
-    /// choice ended the direction it selected, or the mover only listened and
-    /// got none. A direction never comes back, so once the move is saved the
-    /// ordinary route decides, with every check that an ordinary route makes.
-    fn audio_ended(&self, scope: &MediaScope<'_>, medium: Medium) -> bool {
-        let Successor::Native {
-            origin,
-            private_membership: None,
-            ..
-        } = &self.epoch.audio.successor
-        else {
-            return false;
-        };
-        if medium != Medium::Audio || self.sip.is_some() || self.epoch.audio.private.is_some() {
-            return false;
+    /// The move is saved, and this is what it selected for two devices. A
+    /// changed role or a new choice ends such a direction, and it never comes
+    /// back, so from then on the ordinary route or the live selection decides,
+    /// with every check of its own.
+    fn saved_public_move(&self) -> bool {
+        matches!(
+            &self.epoch.audio.successor,
+            Successor::Native {
+                origin,
+                private_membership: None,
+                ..
+            } if origin.successor_stream_revision().is_some()
+        ) && self.sip.is_none()
+            && self.epoch.audio.private.is_none()
+    }
+
+    /// The camera that the switch left out follows the live selection while the
+    /// voice beside it is current, or once a changed role ended that voice.
+    fn still_decides_or_ended(&self, voice: &Direction) -> bool {
+        voice.current() || (voice.ended() && self.saved_public_move())
+    }
+
+    /// Somebody who only listened at the switch gave it no voice. Once the move
+    /// is saved, their camera follows the live selection like any other.
+    fn leaves_cameras<T>(&self, selected: &[T], voice: Option<&Direction>) -> bool {
+        if selected.is_empty() {
+            return self.saved_public_move();
         }
-        let ended =
-            |tracks: &Tracks| matches!(tracks.audio.granted.get(), Some(edge) if !edge.current());
+        voice.is_some_and(|voice| {
+            voice.granted.get().is_some() && self.still_decides_or_ended(voice)
+        })
+    }
+
+    /// The switch has nothing left of this medium for this purpose. A changed
+    /// role or a new choice ended the direction it selected, or the one who
+    /// would send only listened at the switch and got none.
+    fn direction_ended(&self, scope: &MediaScope<'_>, medium: Medium) -> bool {
+        let none_left = |tracks: &Tracks| match medium {
+            Medium::Audio => tracks.audio.ended(),
+            Medium::Video => tracks.video.as_ref().is_some_and(|picture| picture.ended()),
+            _ => false,
+        };
+        let sent = matches!(medium, Medium::Audio | Medium::Video);
         let ended = match scope.purpose {
-            MediaPurpose::Publish => self.send.get().is_none_or(ended),
+            MediaPurpose::Publish => self.send.get().map_or(sent, none_left),
             MediaPurpose::Receive { source } => {
                 source.connection == *self.peer.connection.connection()
-                    && (self.incoming.is_empty() || ended(&self.epoch))
+                    && ((sent && self.incoming.is_empty()) || none_left(&self.epoch))
             }
             MediaPurpose::Control => false,
         };
-        ended && origin.successor_stream_revision().is_some()
+        ended && self.saved_public_move()
     }
 
-    fn admit(
-        self: &Arc<Self>,
+    fn matches_packet(
+        &self,
         scope: &MediaScope<'_>,
         transport: Transport,
         binding: &ReadyMediaBinding,
-    ) -> ControlResult<Arc<dyn MediaAuthorityLease + Sync>> {
-        let publishing = matches!(scope.purpose, MediaPurpose::Publish);
-        let epoch = if publishing {
-            self.send.get().ok_or(StreamControlError::Authority)?
-        } else {
-            &self.epoch
-        }
-        .for_port(binding.negotiated.requested.medium)?;
+    ) -> bool {
         let matching = match scope.purpose {
             MediaPurpose::Publish => self.outgoing.iter().any(|p| p.matches(transport, binding)),
             MediaPurpose::Receive { source } => {
@@ -515,12 +613,68 @@ impl Program {
             }
             MediaPurpose::Control => false,
         };
-        if !matching
-            || scope.connection != self.owner.connection.connection()
-            || scope.conversation != self.owner.member.conversation()
-            || scope.session != self.owner.presence.session()
-            || !same_credential(scope.principal, &self.principal)
+        matching
+            && scope.connection == self.owner.connection.connection()
+            && scope.conversation == self.owner.member.conversation()
+            && scope.session == self.owner.presence.session()
+            && same_credential(scope.principal, &self.principal)
+    }
+
+    // Core adopts the exact public B floor before it releases the compound
+    // route cut. During that interval the warm grant no longer applies, and
+    // the private preview A can never authorize B. Defer only this receiver
+    // to Core's original FIFO. No lease survives or is granted by this check.
+    fn pending_video_refusal(
+        &self,
+        scope: &MediaScope<'_>,
+        transport: Transport,
+        binding: &ReadyMediaBinding,
+        eligible: impl FnOnce(&Direction) -> bool,
+    ) -> Option<StreamControlError> {
+        let MediaPurpose::Receive { source } = scope.purpose else {
+            return None;
+        };
+        let video = self.epoch.video.as_ref()?;
+        if transport != Transport::WebRtc
+            || binding.negotiated.requested.medium != Medium::Video
+            || video.publication.is_published()
+            || video.private.is_some()
+            || video.granted.get().is_some()
+            || self.sip.is_some()
+            || !self.matches_packet(scope, transport, binding)
+            || video.from.as_str() != source.connection.as_str()
+            || video.to.as_str() != scope.connection.as_str()
+            || video.track.as_str() != "video"
         {
+            return None;
+        }
+        let allowed = eligible(video);
+        // Publication may have won during the live direction checks. The
+        // ordinary programme must decide then, including any revocation.
+        if video.publication.is_published() {
+            return None;
+        }
+        Some(if allowed {
+            StreamControlError::NotReady
+        } else {
+            StreamControlError::Authority
+        })
+    }
+
+    fn admit(
+        self: &Arc<Self>,
+        scope: &MediaScope<'_>,
+        transport: Transport,
+        binding: &ReadyMediaBinding,
+    ) -> ControlResult<Arc<dyn MediaAuthorityLease + Sync>> {
+        let publishing = matches!(scope.purpose, MediaPurpose::Publish);
+        let epoch = if publishing {
+            self.send.get().ok_or(StreamControlError::Authority)?
+        } else {
+            &self.epoch
+        }
+        .for_port(binding.negotiated.requested.medium)?;
+        if !self.matches_packet(scope, transport, binding) {
             return Err(StreamControlError::Authority);
         }
         if !epoch.current() {
@@ -533,6 +687,7 @@ impl Program {
         }
         Ok(Arc::new(Lease {
             program: self.clone(),
+            sends: publishing && binding.negotiated.requested.medium == Medium::Audio,
             epoch,
         }))
     }
@@ -540,6 +695,8 @@ impl Program {
 
 struct Lease {
     program: Arc<Program>,
+    /// This lease admits sound from the device that owns the programme.
+    sends: bool,
     epoch: Arc<Direction>,
 }
 
@@ -551,6 +708,9 @@ impl MediaAuthorityLease for Lease {
         Some(self.epoch.expires)
     }
     fn packet_epoch(&self) -> Option<Arc<dyn PacketEpoch>> {
+        if self.sends {
+            return Some(Arc::new(Sent(self.epoch.clone())));
+        }
         Some(self.epoch.clone())
     }
 }
@@ -650,8 +810,38 @@ impl Routes {
         transport: Transport,
         binding: &ReadyMediaBinding,
     ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
+        let slots = match self.0.snapshot() {
+            Ok(slots) => slots,
+            Err(_) => return Some(Err(StreamControlError::Authority)),
+        };
+        if transport == Transport::WebRtc && binding.negotiated.requested.medium == Medium::Video {
+            if let Some(program) = slots
+                .prepared
+                .as_ref()
+                .filter(|_| slots.active.is_none() && slots.beside_phone.is_none())
+            {
+                if let Some(error) =
+                    program.pending_video_refusal(scope, transport, binding, |video| {
+                        let Successor::Native {
+                            origin,
+                            private_membership: None,
+                            ..
+                        } = &video.successor
+                        else {
+                            return false;
+                        };
+                        origin.runtime_connection_id() == scope.connection.as_str()
+                            && origin.generation() == binding.connection_generation
+                            && video.selected()
+                            && video.authorized()
+                    })
+                {
+                    return Some(Err(error));
+                }
+            }
+        }
         let none = &|| None;
-        self.admit_installed(scope, transport, binding, none, || {
+        Self::admit_snapshot(Ok(slots), scope, transport, binding, none, || {
             Err(StreamControlError::Authority)
         })
     }
@@ -664,7 +854,25 @@ impl Routes {
         ordinary: Ordinary<'_>,
         camera: impl FnOnce() -> ControlResult<Arc<dyn MediaAuthorityLease + Sync>>,
     ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
-        match self.0.snapshot() {
+        Self::admit_snapshot(
+            self.0.snapshot(),
+            scope,
+            transport,
+            binding,
+            ordinary,
+            camera,
+        )
+    }
+
+    fn admit_snapshot(
+        snapshot: Result<Arc<Slots>, ()>,
+        scope: &MediaScope<'_>,
+        transport: Transport,
+        binding: &ReadyMediaBinding,
+        ordinary: Ordinary<'_>,
+        camera: impl FnOnce() -> ControlResult<Arc<dyn MediaAuthorityLease + Sync>>,
+    ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
+        match snapshot {
             Ok(slots) => {
                 if let Some(result) = slots
                     .beside_phone()
@@ -729,7 +937,7 @@ impl Routes {
                 if let Some(decided) = program.to_others(scope, transport, binding) {
                     return decided;
                 }
-                if program.audio_ended(scope, binding.negotiated.requested.medium) {
+                if program.direction_ended(scope, binding.negotiated.requested.medium) {
                     return None;
                 }
                 // Whatever is left concerns the two people of the switch.
@@ -782,6 +990,28 @@ impl Routes {
         slots.prepared = Some(program);
         Ok(())
     }
+    /// The person who owns these routes stays while the one they talk to moves
+    /// from `replaced`. Their sound already on the way follows the switch. An
+    /// attempt that never switches stays unpublished and changes nothing.
+    fn keep_sending(&self, replaced: &str, next: &Arc<Direction>) {
+        let Ok(slots) = self.0.snapshot() else {
+            return;
+        };
+        let sent = slots
+            .active
+            .as_ref()
+            .and_then(|program| program.send.get())
+            .and_then(|send| send.for_port(Medium::Audio).ok());
+        if let Some(sent) = sent.filter(|sent| {
+            sent.private.is_none()
+                && next.private.is_none()
+                && sent.from == next.from
+                && sent.track == next.track
+                && sent.to.as_str() == replaced
+        }) {
+            sent.next.store(Some(next.clone()));
+        }
+    }
     fn withdraw(&self, program: &Arc<Program>) {
         if let Ok(mut slots) = self.0.lock() {
             if slots
@@ -798,9 +1028,12 @@ impl Routes {
 /// A staged pair is invisible to both peers until the one Core release.
 mod beside_phone;
 use beside_phone::Ordinary;
+pub(super) mod listening;
 mod pair;
 pub(super) mod renewal;
 pub(super) use pair::Pair;
+mod party;
+pub(super) use party::Party;
 
 impl Routes {
     /// Select from the programme Core actually published. The warm ports
@@ -817,12 +1050,80 @@ impl Routes {
         let deny = || StreamControlError::Authority;
         let slots = self.0.snapshot().map_err(|_| deny())?;
         let program = slots.visible().ok_or_else(deny)?;
-        let epoch = program
-            .epoch
-            .video
-            .as_ref()
-            .filter(|p| p.current())
-            .ok_or_else(deny)?;
+        let (binding, epoch) = Self::video_binding(program, target, source)?;
+        if !epoch.current() {
+            return Err(deny());
+        }
+        Ok((binding.clone(), epoch.clone(), epoch.expires))
+    }
+
+    /// A queued public receiver can follow its own publication only. Even
+    /// another move of the same device and track has a different original.
+    pub(super) fn receiver_generation(
+        &self,
+        original: &connect_session_runtime::OriginalId,
+        scope: &rvoip_core::staged_streams::direct_subscriptions::PostCutPublicVideoScope,
+        pending: bool,
+    ) -> bool {
+        self.original_receiver(original, scope, pending).is_some()
+    }
+
+    fn original_receiver(
+        &self,
+        original: &connect_session_runtime::OriginalId,
+        scope: &rvoip_core::staged_streams::direct_subscriptions::PostCutPublicVideoScope,
+        pending: bool,
+    ) -> Option<()> {
+        let slots = self.0.snapshot().ok()?;
+        let program = if pending {
+            slots
+                .prepared
+                .as_ref()
+                .filter(|_| slots.active.is_none() && slots.beside_phone.is_none())?
+        } else {
+            slots.visible()?
+        };
+        let (_, epoch) = Self::video_binding(program, scope.target(), scope.source()).ok()?;
+        if &epoch.attempt.original != original
+            || epoch.private.is_some()
+            || program.sip.is_some()
+            || epoch.from.as_str() != scope.source().connection.as_str()
+            || epoch.to.as_str() != scope.frontier().target_connection().as_str()
+            || epoch.track.as_str() != "video"
+        {
+            return None;
+        }
+        let Successor::Native {
+            origin,
+            private_membership: None,
+            ..
+        } = &epoch.successor
+        else {
+            return None;
+        };
+        if origin.runtime_connection_id() != epoch.to.as_str()
+            || origin.generation() != scope.target().connection_generation
+        {
+            return None;
+        }
+        if pending {
+            (epoch.granted.get().is_none()
+                && epoch.selected()
+                && epoch.authorized()
+                && !epoch.publication.is_published())
+            .then_some(())
+        } else {
+            epoch.current().then_some(())
+        }
+    }
+
+    fn video_binding<'a>(
+        program: &'a Program,
+        target: &rvoip_core::staged_streams::direct_subscriptions::PublicVideoWarmTarget,
+        source: &MediaSource,
+    ) -> ControlResult<(&'a ReadyMediaBinding, &'a Arc<Direction>)> {
+        let deny = || StreamControlError::Authority;
+        let epoch = program.epoch.video.as_ref().ok_or_else(deny)?;
         let mut matches = program.incoming.iter().filter(|edge| {
             let b = &edge.target.binding;
             edge.target.transport == Transport::WebRtc
@@ -833,16 +1134,38 @@ impl Routes {
                 && b.generation == target.stream_generation
                 && b.connection_generation == target.connection_generation
         });
-        let binding = matches.next().ok_or_else(deny)?.target.binding.clone();
+        let binding = &matches.next().ok_or_else(deny)?.target.binding;
         if matches.next().is_some() {
             return Err(deny());
         }
-        Ok((binding, epoch.clone(), epoch.expires))
+        Ok((binding, epoch))
     }
 }
 
 #[cfg(feature = "test-support")]
 impl Routes {
+    /// The epoch of sound that the owner of these routes sends right now,
+    /// admitted as its next packet would be.
+    fn sound_on_the_way(&self) -> Option<Arc<dyn PacketEpoch>> {
+        let slots = self.0.snapshot().ok()?;
+        let program = slots.active.as_ref()?;
+        let port = program
+            .outgoing
+            .iter()
+            .find(|port| port.binding.negotiated.requested.medium == Medium::Audio)?;
+        let scope = MediaScope {
+            connection: program.owner.connection.connection(),
+            conversation: program.owner.member.conversation(),
+            session: program.owner.presence.session(),
+            principal: &program.principal,
+            purpose: MediaPurpose::Publish,
+        };
+        program
+            .admit(&scope, port.transport, &port.binding)
+            .ok()?
+            .packet_epoch()
+    }
+
     pub(super) fn private_directions(&self, target: &str, peer: &str) -> Option<(bool, bool)> {
         let slots = self.0.snapshot().ok()?;
         let route = slots.visible()?;

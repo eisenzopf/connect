@@ -99,12 +99,17 @@ impl NativeMove {
             return None;
         };
         let slot = self.slot;
-        if self
-            .source
-            .owner_attachment
-            .get()
-            .is_none_or(|bound| bound.slot != slot)
-        {
+        let device = self.source.device().ok().cloned();
+        let phone = self.source.phone().cloned();
+        if let Some(source) = &device {
+            if source
+                .owner_attachment
+                .get()
+                .is_none_or(|bound| bound.slot != slot)
+            {
+                return None;
+            }
+        } else if phone.is_none() {
             return None;
         }
         let committed = self.prepared.get().is_some_and(|h| h.is_committed());
@@ -117,11 +122,27 @@ impl NativeMove {
         }).await else {
             return None;
         };
-        let source = self.source.clone();
         let host = runtime.clone();
         // The issuing control worker has already joined any negotiated
         // physical drain before releasing this owner's source attachment.
         let work = async move {
+            let Some(source) = device else {
+                let Some(line) = phone else {
+                    return;
+                };
+                // Join the same hangup, even if its first watcher ran between
+                // Core retiring the route and the adapter starting cleanup.
+                // Only the final, exact adapter witness decides absence.
+                let _ = line.end().await;
+                if !line.confirmed_absent().await {
+                    host.retirement_failed.store(true, Ordering::Release);
+                    return;
+                }
+                if let Target::Retired(generation) = target {
+                    let _ = owner.project_disconnect(slot, &old, generation);
+                }
+                return;
+            };
             let current = match host.media.entries.snapshot() {
                 Ok(entries) => entries.get(&id).cloned(),
                 Err(_) => {

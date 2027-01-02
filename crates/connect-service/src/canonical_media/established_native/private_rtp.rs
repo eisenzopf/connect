@@ -19,6 +19,8 @@ enum Physical {
     Signed(Arc<credential_refresh::SignedMember>),
     InitialSip(Weak<crate::initial_telephone::policy::Leg>),
     EstablishedSip(Weak<crate::telephone_replacement::media::Policy>),
+    /// A phone that the running Session moved a call to.
+    InstalledSip(Weak<owner_telephone::line::Line>),
 }
 
 #[derive(Clone)]
@@ -55,6 +57,11 @@ impl Member {
                 .ok()
                 .flatten()
                 .is_some_and(|live| leg.ptr_eq(&Arc::downgrade(&live))),
+            Physical::InstalledSip(line) => matches!(
+                policy.staged_targets.active(id),
+                Ok(Some(owner_targets::Active::Telephone(live)))
+                    if line.ptr_eq(&Arc::downgrade(&live))
+            ),
         }
     }
 
@@ -77,6 +84,11 @@ impl Member {
             {
                 Ok(())
             }
+            Physical::InstalledSip(line) if transport == Transport::Sip => line
+                .upgrade()
+                .filter(|line| line.published_present())
+                .map(drop)
+                .ok_or(StreamControlError::Authority),
             _ => Err(StreamControlError::Authority),
         }
     }

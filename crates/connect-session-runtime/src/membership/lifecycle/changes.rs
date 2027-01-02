@@ -5,10 +5,49 @@ use connect_orchestration::{
         connection_selection::{
             step, Event, GuardValues, SessionEngagement as Engagement, SessionUpdate, State,
         },
-        Refusal as ChartRefusal,
+        participant_appearance as appearance, Refusal as ChartRefusal,
     },
     Effect as ChartEffect,
 };
+
+/// Membership survives the loss of a last device. An offline accepted
+/// member can still explicitly leave or have its grant revoked.
+fn appearance_transition(
+    member: &Presence,
+    event: appearance::Event,
+    guards: appearance::GuardValues,
+) -> Result<(), Refusal> {
+    use appearance::{Event, ParticipantAppearance as A};
+    let participant_appearance = match member.state {
+        PresenceState::Invited => A::Invited,
+        PresenceState::Accepted if member.appearance == Some(AppearanceChange::Joined) => {
+            A::Connected
+        }
+        PresenceState::Accepted => A::Accepted,
+        _ => return Err(Refusal::WrongState),
+    };
+    let (next, row) = appearance::step(
+        appearance::State {
+            participant_appearance,
+        },
+        event,
+        &guards,
+    )
+    .map_err(|_| Refusal::WrongState)?;
+    match (event, next.participant_appearance, row.effects) {
+        (
+            Event::SessionLeave,
+            A::Left,
+            [ChartEffect::AuthorityWithdrawAppearance, ChartEffect::JournalRecordLeft],
+        )
+        | (
+            Event::SessionParticipantRevoked,
+            A::Removed,
+            [ChartEffect::AuthorityWithdrawAppearance, ChartEffect::JournalRecordRemoved],
+        ) => Ok(()),
+        _ => Err(Refusal::WrongState),
+    }
+}
 
 /// One reversible authority delta. Only the roster changes before the
 /// applied row. A preview never uses physical routes as an applied witness.
@@ -161,6 +200,20 @@ impl SessionMembership {
         if state.session_update != SessionUpdate::Preparing || row.effects != [effect] {
             return Err(Refusal::WrongState);
         }
+        if command.verb == Verb::Leave {
+            // Both regions use the same admission snapshot. One membership
+            // intent carries the departure, including the authority cut.
+            appearance_transition(
+                p,
+                appearance::Event::SessionLeave,
+                appearance::GuardValues {
+                    fact_current_authority: authorized,
+                    event_revision: expected,
+                    fact_revision: Some(base),
+                    ..Default::default()
+                },
+            )?;
+        }
         Ok(Update {
             state,
             routes: self.routes.clone(),
@@ -261,29 +314,49 @@ impl SessionMembership {
         if self.phase != Phase::Reserved {
             self.require_routes(session)?;
         }
-        Ok(self.revoke_current(session, revocation))
+        self.revoke_current(session, revocation)
     }
 
-    fn revoke_current(&mut self, session: &mut Session, revocation: &Revocation) -> Decision {
+    fn revoke_current(
+        &mut self,
+        session: &mut Session,
+        revocation: &Revocation,
+    ) -> Result<Decision, Refusal> {
         let participant = &revocation.participant;
         if revocation.conversation != self.conversation
             || revocation.epoch <= self.closed_epoch(participant)
         {
-            return Decision {
+            return Ok(Decision {
                 revision: self.revision(),
                 ..Decision::default()
-            };
+            });
         }
-        self.closed.insert(participant.clone(), revocation.epoch);
-        let affected = self
+        let member = self
             .presence
             .get(participant)
-            .is_some_and(|p| p.state.live() && p.epoch <= revocation.epoch);
-        if !affected {
-            return Decision {
+            .filter(|p| p.state.live() && p.epoch <= revocation.epoch);
+        if let Some(member) = member {
+            // Epochs here name closed grants. The first closure of epoch N
+            // must fence a still-live grant at N, not just older grants.
+            appearance_transition(
+                member,
+                appearance::Event::SessionParticipantRevoked,
+                appearance::GuardValues {
+                    event_custody_matches_fact_custody: revocation.conversation
+                        == self.conversation
+                        && member.epoch <= revocation.epoch,
+                    fact_epoch: Some(self.closed_epoch(participant)),
+                    event_epoch: Some(revocation.epoch),
+                    ..Default::default()
+                },
+            )?;
+        }
+        self.closed.insert(participant.clone(), revocation.epoch);
+        if member.is_none() {
+            return Ok(Decision {
                 revision: self.revision(),
                 ..Decision::default()
-            };
+            });
         }
         self.set_state(participant, PresenceState::Removed);
         // The conversation already dropped this dependency.
@@ -308,13 +381,13 @@ impl SessionMembership {
                 ending,
             },
         );
-        Decision {
+        Ok(Decision {
             revision: self.revision(),
             intent: Some(intent),
             effects,
             revocations: Vec::new(),
             releases,
-        }
+        })
     }
 }
 

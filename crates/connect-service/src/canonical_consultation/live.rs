@@ -46,6 +46,19 @@ impl LiveConsultations {
     }
 }
 
+/// A consultant who has not answered yet has no private attachment to
+/// lose. Their departure advances the membership epoch, so the chart
+/// withdraws the invitation without waiting for its preparation deadline.
+fn lost_before_switch(row: &str) -> bool {
+    matches!(
+        row,
+        "ORCH-CONSULT/anyone-gone-reserving"
+            | "ORCH-CONSULT/anyone-gone-preparing"
+            | "ORCH-CONSULT/withdrawn-reserving"
+            | "ORCH-CONSULT/withdrawn-preparing"
+    )
+}
+
 fn refusal(refused: RowRefusal) -> Error {
     match refused {
         RowRefusal::GuardRejected("currentRevision") => {
@@ -80,10 +93,14 @@ struct Owner {
 impl Runtime {
     pub(crate) fn install_consultation_owner_of_store(self: &Arc<Self>) -> Result<()> {
         let store = &self.media.store;
-        store.install_consultation_owner(Arc::new(Owner {
+        let owner: Arc<dyn connect_store::ConsultationOwner> = Arc::new(Owner {
             runtime: Arc::downgrade(self).into(),
             installation: store.installation_id()?,
-        }))
+        });
+        self.consultation_owner
+            .set(owner.clone())
+            .map_err(|_| Error::forbidden())?;
+        store.install_consultation_owner(owner)
     }
 
     fn live_session(&self) -> Result<Arc<SessionRuntime>> {
@@ -250,15 +267,15 @@ impl Runtime {
         if !answering::keeps_open(decided.effects) {
             self.close_invitation(&record);
         }
-        if decided.effects.contains(&Command::JournalSettleOriginal) {
-            self.settle_expired_consultation(record);
+        if settle_here(decided.effects) {
+            // The original may still be committing. No invitation or caller
+            // is required for the Session to record its own decision.
+            self.settle_consultation_row(record, lost_before_switch(decided.row));
         }
         self.run_consultation_row(&decided);
     }
 
-    /// Every other end is in the journal already. Only the Session's own
-    /// timer comes first, and then the record has to follow.
-    fn settle_expired_consultation(self: &Arc<Self>, record: String) {
+    fn settle_consultation_row(self: &Arc<Self>, record: String, party_gone: bool) {
         let runtime = self.clone();
         let Ok(mut work) = self.work.lock() else {
             return;
@@ -266,19 +283,35 @@ impl Runtime {
         work.spawn(async move {
             let settled = retry_metadata(&runtime.media.store, &runtime.stop, || {
                 let (store, record) = (runtime.media.store.clone(), record.clone());
-                store_call(move || store.settle_expired_consultation(&record))
+                let owner = runtime.consultation_owner.get().cloned();
+                store_call(move || {
+                    if party_gone {
+                        store.settle_departed_consultation(
+                            owner.as_ref().ok_or_else(Error::forbidden)?,
+                            &record,
+                        )
+                    } else {
+                        store.settle_expired_consultation(&record)
+                    }
+                })
             })
             .await;
             if let Err(error) = settled {
                 tracing::warn!(target: "connect_service::canonical_consultation",
                     original = %record, code = %error.code,
-                    "The end of an expired consultation is not recorded yet");
+                    "The end of a consultation is not recorded yet");
             }
         });
     }
 }
 
 pub(super) fn call_leg(call: &connect_store::SipAudienceOrigin) -> Result<Leg> {
+    if matches!(call, connect_store::SipAudienceOrigin::Installed(_)) {
+        // The Session itself moved the call there, so it is attached.
+        return Ok(Leg::Attached(
+            LiveId::new(call.runtime_connection_id()).map_err(denied)?,
+        ));
+    }
     Ok(Leg::Call {
         connection: LiveId::new(call.runtime_connection_id()).map_err(denied)?,
         participant: ParticipantId::new(call.participant_id()).map_err(denied)?,
@@ -504,6 +537,135 @@ impl connect_store::ConsultationOwner for Owner {
             .filter(|r| !r.stop.is_cancelled())?
             .invitation_for(session, consultation, person)
     }
+
+    fn moved_telephone(
+        &self,
+        session: &str,
+        connection: &str,
+    ) -> Result<Option<Arc<connect_store::InstalledTelephoneOrigin>>> {
+        self.runtime
+            .upgrade()
+            .filter(|r| !r.stop.is_cancelled())
+            .ok_or_else(Error::forbidden)?
+            .moved_telephone(session, connection)
+    }
+
+    fn moved_telephones(
+        &self,
+        session: &str,
+    ) -> Result<Vec<Arc<connect_store::InstalledTelephoneOrigin>>> {
+        self.runtime
+            .upgrade()
+            .filter(|r| !r.stop.is_cancelled())
+            .ok_or_else(Error::forbidden)?
+            .moved_telephones_named(session, None)
+    }
+}
+
+impl Runtime {
+    /// The one published line under this name, as the Session has it now.
+    fn moved_telephone(
+        &self,
+        session: &str,
+        connection: &str,
+    ) -> Result<Option<Arc<connect_store::InstalledTelephoneOrigin>>> {
+        Ok(self
+            .moved_telephones_named(session, Some(connection))?
+            .pop())
+    }
+
+    fn moved_telephones_named(
+        &self,
+        session: &str,
+        connection: Option<&str>,
+    ) -> Result<Vec<Arc<connect_store::InstalledTelephoneOrigin>>> {
+        let lines = self
+            .live_session()?
+            .published_telephones(session)?
+            .into_iter()
+            .filter(|line| connection.is_none_or(|id| line.target.connection_id == id))
+            // It ended for good. Its entry goes when the end is recorded.
+            .filter(|line| !line.line.ended().is_cancelled())
+            .collect::<Vec<_>>();
+        let names = lines
+            .iter()
+            .map(|line| line.target.connection_id.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        // Right after a move a person can have two lines. Never pick one. It
+        // passes, so the answer is the one that is worth asking again.
+        if names.len() != lines.len() {
+            return Err(Error::new(
+                "authority-busy",
+                "The telephone is being replaced",
+            ));
+        }
+        lines
+            .iter()
+            .map(|line| {
+                let route = line.line.route_reference().ok_or_else(Error::forbidden)?;
+                let (_, account) = self.telephone_account(route)?;
+                line.line.signal_origin(
+                    &self.media.store,
+                    &line.conversation,
+                    &line.identity,
+                    &line.target,
+                    &account.route.credential_id,
+                )
+            })
+            .collect()
+    }
+
+    /// Everybody on a phone in this Session, however the phone got there.
+    pub(crate) fn scene_phones(
+        &self,
+        session: &str,
+    ) -> Result<Vec<connect_store::SipAudienceOrigin>> {
+        let mut phones = self.media.scene_sip_origins(session).map_err(denied)?;
+        phones.extend(
+            self.moved_telephones_named(session, None)?
+                .into_iter()
+                .map(connect_store::SipAudienceOrigin::Installed),
+        );
+        Ok(phones)
+    }
+
+    /// A consultant whom the server itself would call or start is not reached
+    /// while somebody's call is on a telephone that they moved it to. Neither a
+    /// talk with both kinds of telephone nor one between such a telephone and a
+    /// hosted assistant is supported yet.
+    pub(super) async fn require_answerable(
+        &self,
+        origin: &connect_store::NativeConsultationOrigin,
+    ) -> Result<()> {
+        let session = &origin.request().session_id;
+        let moved = super::retry_metadata(&self.media.store, &self.stop, || {
+            std::future::ready(self.moved_telephones_named(session, None))
+        })
+        .await?;
+        if moved.is_empty() {
+            return Ok(());
+        }
+        let target = super::retry_metadata(&self.media.store, &self.stop, || {
+            let store = self.media.store.clone();
+            let origin = origin.clone();
+            super::store_call(move || store.native_consultation_target(&origin))
+        })
+        .await?;
+        let started = target.kind == "ai" && self.consultation_initializer.get().is_some();
+        let called = target.candidate_kind.as_deref() != Some("native")
+            && self
+                .initial_telephone_host
+                .get()
+                .and_then(crate::back_reference::BackRef::upgrade)
+                .is_some_and(|host| host.calls(&target.identity_id));
+        if started || called {
+            return Err(Error::new(
+                "native-consultation-not-applied",
+                "Nobody is called or started for a private talk beside a telephone that a call moved to",
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl Owner {
@@ -515,4 +677,116 @@ impl Owner {
             _ => Report::ReturnRefused(id),
         })
     }
+}
+
+/// Seed 8. The public device is still attached when the invited consultant
+/// leaves. Both sides of the admission commit need the unexpired original.
+#[test]
+fn leaving_before_answer_settles_the_withdrawn_original_once() {
+    use connect_session_runtime::Permit;
+
+    for (reserved, expected) in [
+        (false, "ORCH-CONSULT/withdrawn-reserving"),
+        (true, "ORCH-CONSULT/withdrawn-preparing"),
+    ] {
+        let mut session = Session::new(16);
+        let participant = |name: &str| ParticipantId::new(name).unwrap();
+        let connection = |name: &str| LiveId::new(name).unwrap();
+        for name in ["remote", "agent", "consultant"] {
+            let who = participant(name);
+            let _ = session.permit_for_test(
+                &who,
+                Some(Permit {
+                    epoch: 1,
+                    may_send: true,
+                    may_receive: true,
+                }),
+            );
+            session.attach(connection(name), who).unwrap();
+        }
+        let id = original("unanswered").unwrap();
+        let consultant = participant("consultant");
+        let _ = session
+            .begin_consultation(Consult {
+                original: id.clone(),
+                remote: Leg::Attached(connection("remote")),
+                agent: Leg::Attached(connection("agent")),
+                consultant: consultant.clone(),
+                revision: session.topology_revision(),
+                deadline: 100,
+                durable: true,
+                authorized: true,
+                capacity: true,
+            })
+            .unwrap();
+        if reserved {
+            let _ = session.report_consultation(&id, Report::Reserved).unwrap();
+        }
+        assert!(session.consultations_changed().is_empty());
+        let _ = session.permit_for_test(&consultant, None);
+        let work = session.consultations_changed();
+        let [Effect::Consultation {
+            original,
+            row,
+            effects,
+            ..
+        }] = work.as_slice()
+        else {
+            panic!("expected one consultation decision")
+        };
+        assert_eq!(original, &id);
+        assert_eq!(*row, expected);
+        assert!(effects.contains(&Command::JournalSettleOriginal));
+        assert!(lost_before_switch(row));
+        assert!(session.consultations_changed().is_empty());
+    }
+    for other in [
+        "ORCH-CONSULT/prepare-deadline-preparing",
+        "ORCH-CONSULT/cancel-reserving",
+        "ORCH-CONSULT/handoff-revoked-at-cut",
+    ] {
+        assert!(!lost_before_switch(other));
+    }
+}
+
+/// The physical handoff owner settles a revoked publication. A refused
+/// return still needs its original settled here even when it fences a party.
+fn settle_here(effects: &[Command]) -> bool {
+    use Command::{AuthorityFenceCandidate, JournalSettleOriginal, NotifyRemoteAlone};
+    effects.contains(&JournalSettleOriginal)
+        && !matches!(
+            effects,
+            [AuthorityFenceCandidate, JournalSettleOriginal]
+                | [
+                    AuthorityFenceCandidate,
+                    JournalSettleOriginal,
+                    NotifyRemoteAlone
+                ]
+        )
+}
+
+#[test]
+fn a_refused_return_settles_here_but_a_fenced_publication_has_one_physical_owner() {
+    use Command::{
+        AdapterDiscardCandidate, AuthorityFenceCandidate, JournalSettleOriginal, NotifyRemoteAlone,
+    };
+    assert!(settle_here(&[
+        JournalSettleOriginal,
+        AuthorityFenceCandidate,
+        AdapterDiscardCandidate
+    ]));
+    assert!(settle_here(&[JournalSettleOriginal]));
+    assert!(!settle_here(&[
+        AuthorityFenceCandidate,
+        JournalSettleOriginal
+    ]));
+    assert!(!settle_here(&[
+        AuthorityFenceCandidate,
+        JournalSettleOriginal,
+        NotifyRemoteAlone
+    ]));
+    assert!(!settle_here(&[
+        AuthorityFenceCandidate,
+        AdapterDiscardCandidate
+    ]));
 }

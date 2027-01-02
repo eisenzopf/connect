@@ -54,7 +54,7 @@ def source_identity(root):
 CASES_LOG = '.local/gate-6/system-components/cases.log'
 
 
-def write_cases_log(root, source, summary):
+def write_cases_log(root, source, summary, *, guest_folder=None):
     """One file that names the commit and its tree and holds this run's verdict on each case, in the
     words of a test run: a line for a case appears only once the case has run, "ok" only if it passed.
     The check of the named evidence reads it for the cases that the source marks as ignored."""
@@ -64,6 +64,15 @@ def write_cases_log(root, source, summary):
         for case in record['cases']:
             lines.append(f'test {case["test"]} ... {"ok" if case["passed"] else "FAILED"}')
             lines.append(f'# {target} log sha256 {case["archive_log_sha256"]}')
+            if guest_folder is not None:
+                lines.append(f'# {target} receipt sha256 {case["receipt_sha256"]}')
+    if guest_folder is not None:
+        lines[0] += f' listed binary sha256 {summary["listed_binary_sha256"]} run {guest_folder.name}'
+        path = guest_folder / CASES_LOG
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open('x') as handle:
+            handle.write('\n'.join(lines) + '\n')
+        return path
     path = root / CASES_LOG
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix('.tmp')

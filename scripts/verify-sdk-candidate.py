@@ -91,6 +91,8 @@ def verify_components(files, documents, proofs, revision, target, runtime_verifi
     if not (manifest['source_revision'] == publication['source_revision'] == revision
             and manifest['target'] == publication['target'] == runtime['target'] == installed['target'] == target
             and manifest['version'] == publication['version'] == runtime['version'] == node['version']
+            and runtime['version'] == python['consumer']['distribution_version']
+            and runtime['version'] == documents['sdk/rust/manifest.json']['version'] == publication['cargo']['version']
             and manifest['candidate_installation_verified'] and not manifest['publication_authorized']
             and not manifest['release_ready'] and not manifest['task_complete'] and not manifest['whole_gate_qualified']
             and not publication['publication_authorized'] and not publication['release_ready']

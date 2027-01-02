@@ -76,10 +76,10 @@ impl Runtime {
             .private_invitations
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        open.insert(record.into(), invitation);
-        // A row that closed it has removed it before or finds it now.
-        if !self.awaits_consultant(&command.session_id, record) {
-            open.remove(record);
+        // A close either finds this invitation or the Session has already
+        // moved on. The chart settles the original independently of this map.
+        if self.awaits_consultant(&command.session_id, record) {
+            open.insert(record.into(), invitation);
         }
     }
 

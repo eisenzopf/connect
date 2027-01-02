@@ -9,7 +9,9 @@ use crate::session_runtime::{
 use connect_durable as durable;
 use connect_session_runtime::connection::OfferOutcome;
 use connect_store::{PeerAuthorityGuard, PeerOperationClaim, PreparedOffer, SessionOfferLease};
-pub(crate) use settlement::finish as finish_journal;
+pub(crate) use settlement::{
+    answered as answered_save, attempt as attempt_journal, finish as finish_journal, Owed, Saving,
+};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio_util::sync::CancellationToken;
 
@@ -33,6 +35,7 @@ fn rejected(error: durable::Error) -> Error {
         durable::Error::Gone => Error::new("gone", "The original operation result expired"),
         durable::Error::Conflict(_) => Error::new("conflict", "Original offer conflicts"),
         durable::Error::Busy => Error::new("authority-busy", "Offer writer is busy"),
+        durable::Error::Capacity => Error::new("capacity-exceeded", "Offer journal is full"),
         durable::Error::Forbidden(_) => Error::forbidden(),
         _ => Error::storage(),
     }
@@ -244,7 +247,7 @@ impl Running {
         &self,
         runtime: &Runtime,
         fact: Option<&connect_session_runtime::connection::ConnectionFact>,
-        command: Option<Instant>,
+        command: Option<crate::canonical_native_streams::end::Waiting>,
     ) -> Result<()> {
         self.lease.retire();
         if self.done.load(Ordering::Acquire) {
@@ -311,4 +314,14 @@ impl Running {
         }
         retry(runtime, &key, row)
     }
+}
+
+#[test]
+fn no_offer_room_is_distinct_from_contention_and_authority_loss() {
+    assert_eq!(rejected(durable::Error::Capacity).code, "capacity-exceeded");
+    assert_eq!(rejected(durable::Error::Busy).code, "authority-busy");
+    assert_eq!(
+        rejected(durable::Error::Forbidden("withdrawn")).code,
+        "forbidden"
+    );
 }

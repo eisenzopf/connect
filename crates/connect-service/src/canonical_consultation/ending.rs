@@ -30,6 +30,10 @@ impl Runtime {
     /// Shut the private device off, give the call back, record it or end the
     /// Session, as the chart row says. Only starts the work.
     pub(super) fn run_consultation_row(self: &Arc<Self>, decided: &Decided<'_>) {
+        #[cfg(feature = "test-support")]
+        self.media
+            .switch_faults
+            .consultation_decided(decided.original.as_str(), decided.row);
         let Decided {
             slot,
             effects,
@@ -68,6 +72,8 @@ impl Runtime {
             // Only the Session's own request restores the call here. A person's
             // return has its own worker.
             if let Some(request) = request {
+                #[cfg(feature = "test-support")]
+                runtime.media.switch_faults.before_give_back().await;
                 let done = runtime.end_hold(record).await;
                 let answer = ConsultationReport::HoldEnded(request);
                 runtime.report_consultation_step(slot, &original, request, (done, answer));
@@ -306,10 +312,7 @@ impl Runtime {
         let present = |id: &str| planned.contains(id);
         let mut sources = self.media.scene_origins(session.as_str()).map_err(denied)?;
         sources.retain(|source| present(source.runtime_connection_id()));
-        let mut phones = self
-            .media
-            .scene_sip_origins(session.as_str())
-            .map_err(denied)?;
+        let mut phones = self.scene_phones(session.as_str())?;
         phones.retain(|source| present(source.runtime_connection_id()));
         if sources.len() + phones.len() != planned.len() {
             return Err(Error::new(

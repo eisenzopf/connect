@@ -58,9 +58,8 @@ fn page(
     Ok((messages.into_iter().map(|m| m.id).collect(), next))
 }
 
-#[test]
-fn mixed_history_cursor_crosses_restart_without_replaying_a_withdrawn_epoch() {
-    let mut room = Room::seeded(1);
+fn addressed_room() -> (Room, String) {
+    let room = Room::seeded(1);
     let peer = room
         .store
         .issue(
@@ -90,6 +89,90 @@ fn mixed_history_cursor_crosses_restart_without_replaying_a_withdrawn_epoch() {
         ).unwrap(), 2);
         tx.commit().unwrap();
     }
+    (room, peer)
+}
+
+#[test]
+fn imported_receipt_uses_the_mounted_addresses_and_refuses_a_new_epoch() {
+    if !crate::session_control::ending::budget::isolated_capacity(
+        module_path!(),
+        "imported_receipt_uses_the_mounted_addresses_and_refuses_a_new_epoch",
+    ) {
+        return;
+    }
+    let (mut room, peer) = addressed_room();
+    let writer = crate::artifacts::bind_test_writer(&room.store, &[&room.alice, &room.bob]);
+    let read = Operation::MessageReceipt {
+        request_id: "read-import".into(),
+        conversation_id: room.cid.clone(),
+        message_id: "source".into(),
+        state: connect_protocol::receipts::ClientReceiptState::Read,
+    };
+    thread_local! { static LEGACY: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+    LEGACY.set(0);
+    {
+        let mut c = room.store.connection().unwrap();
+        assert!(crate::messages::journal::index(&c).is_some());
+        let owner = crate::authority_facts::active_owner(&c).unwrap();
+        assert!(owner
+            .facts()
+            .session_budget()
+            .occupancy()
+            .unwrap()
+            .is_some());
+        let actor = crate::identity::actor_from_connection(&c, &peer).unwrap();
+        c.trace(Some(|sql| {
+            let sql = sql.to_ascii_lowercase();
+            if sql.contains("message_audiences")
+                || sql.contains("from messages")
+                || sql.contains("join messages")
+                || sql.contains("main.messages")
+            {
+                LEGACY.set(LEGACY.get() + 1);
+            }
+        }));
+        let admit =
+            |id| crate::recipient_receipts::acknowledge_authority(&c, &actor, &room.cid, id);
+        assert_eq!(
+            admit("source").unwrap(),
+            [room.bob.clone(), room.alice.clone()]
+        );
+        assert_eq!(admit("missing").unwrap_err().code, "forbidden");
+    }
+    assert_eq!(
+        room.store.execute(&room.key, &read).unwrap_err().code,
+        "forbidden"
+    );
+    let original = room.store.execute(&peer, &read).unwrap();
+    assert!(matches!(&original, Outcome::ReceiptAcknowledged(report)
+        if report.message_id == "source" && report.conversation_id == room.cid));
+    assert_eq!(room.store.execute(&peer, &read).unwrap(), original);
+    room.store.connection().unwrap().trace(None);
+    assert_eq!(LEGACY.get(), 0);
+    drop(writer);
+    room.store = room.store.reopened_for_test();
+    assert_eq!(room.store.execute(&peer, &read).unwrap(), original);
+    let count: i64 = room
+        .store
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM durable_journal_facts WHERE mutation_id='read-import'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 1);
+    room.readmit_bob();
+    assert_eq!(
+        room.store.execute(&peer, &read).unwrap_err().code,
+        "forbidden"
+    );
+}
+
+#[test]
+fn mixed_history_cursor_crosses_restart_without_replaying_a_withdrawn_epoch() {
+    let (mut room, peer) = addressed_room();
     let writer = crate::artifacts::bind_test_writer(&room.store, &[&room.alice, &room.bob]);
     // Send names deliberately sort in reverse chronological order.
     send(&room, "z-first");

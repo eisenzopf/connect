@@ -217,7 +217,15 @@ impl Service {
             .get()
             .and_then(|runtime| runtime.session_owner.get())
         {
-            owner.shadow_status(&observation.record.operation_id, observation.record.state);
+            // Both physical move kinds use durable records. Equal client
+            // operation IDs from other principals never select a receipt.
+            let record = &observation.record;
+            if matches!(
+                record.command_type.as_str(),
+                "session.handoff" | "connection.replace"
+            ) {
+                owner.shadow_status(&record.record_id, record.state);
+            }
         }
         if !observation.record.state.terminal() {
             if let Some(runtime) = self.canonical_runtime.get() {

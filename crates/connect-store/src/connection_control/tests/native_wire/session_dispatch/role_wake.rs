@@ -44,7 +44,7 @@ pub(super) async fn activate_offering(
 }
 
 impl Fixture {
-    fn bind_principal(&self, principal: durable::PrincipalKey, idx: usize) {
+    pub(super) fn bind_principal(&self, principal: durable::PrincipalKey, idx: usize) {
         let identity = self.store.revalidate(&self.keys[idx]).unwrap().identity_id;
         self.store
             .record_identity_durable_keys(&identity, principal.tenant().get(), principal.get())
@@ -82,6 +82,18 @@ pub(super) async fn activate_request(
     idx: usize,
     request: &crate::PeerAuthorityRequest,
 ) -> crate::SessionOfferLease {
+    activate_with(f, writer, principal, idx, request, None).await
+}
+
+/// Publish readiness together with the streams that were negotiated.
+pub(super) async fn activate_with(
+    f: &Fixture,
+    writer: &durable::Durable,
+    principal: durable::PrincipalKey,
+    idx: usize,
+    request: &crate::PeerAuthorityRequest,
+    bindings: Option<&[connect_protocol::native_streams::CodecBinding]>,
+) -> crate::SessionOfferLease {
     let proof = f
         .store
         .admit_session_offer_peer(request, &crate::AuthorityWait::new(Duration::from_secs(1)))
@@ -110,7 +122,7 @@ pub(super) async fn activate_request(
         .await
         .unwrap()
         .value;
-    lease.publish_ready(&result).unwrap();
+    lease.publish_ready_with(&result, bindings).unwrap();
     lease
 }
 

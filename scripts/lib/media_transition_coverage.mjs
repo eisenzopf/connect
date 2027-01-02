@@ -2,7 +2,7 @@
 // the media contract's one-second handoff allowance. Preparation time is kept.
 export const TRANSITION_PROFILE='connect/media-transition-coverage/1';
 
-export function transitionCoverage(times,cuts,{startMs,endMs,frameMs,minimumGapMs}) {
+export function transitionCoverage(times,cuts,{startMs,endMs,frameMs,minimumGapMs,paintOwners}) {
     if(!Array.isArray(times)||times.length>16000||!Array.isArray(cuts)||cuts.length>2||
         ![startMs,endMs,frameMs,minimumGapMs].every(Number.isFinite)||
         startMs>=endMs||frameMs<=0||minimumGapMs<=frameMs)throw Error('Invalid transition coverage bounds');
@@ -12,11 +12,18 @@ export function transitionCoverage(times,cuts,{startMs,endMs,frameMs,minimumGapM
         typeof cut.id!=='string'||!cut.id||!Number.isFinite(cut.atMs)||
         cut.atMs<=startMs||cut.atMs>=endMs||(i&&cut.atMs<=cuts[i-1].atMs)))
         throw Error('Original public ownership cuts must be unique and ordered');
+    // Only a measured first public paint of the new owner can be both
+    // the cut and the resumed sample. Never also attribute the next gap.
+    // Ordinary cuts, audio and native packet clocks retain [left, right).
+    if(paintOwners!==undefined&&(!Array.isArray(paintOwners)||paintOwners.length!==times.length))
+        throw Error('Missing public paint ownership');
+    const resumed=cuts.map(cut=>paintOwners?.findIndex((owner,i)=>owner===cut.id&&times[i]===cut.atMs)??-1);
     const boundaries=[startMs,...times,endMs],used=new Set(),transitions=[];
     let maximumCleanGapMs=0;
     for(let i=1;i<boundaries.length;i++){
         const left=boundaries[i-1],right=boundaries[i],span=right-left;
-        const matching=cuts.filter(cut=>left<=cut.atMs&&cut.atMs<right);
+        const matching=cuts.filter((cut,index)=>resumed[index]>=0
+            ? resumed[index]===i-1 : left<=cut.atMs&&cut.atMs<right);
         // A boundary at the start/end of the measured window cannot stand in
         // for an identified pre-switch sample and an actual resumed sample.
         if(i>1&&i<boundaries.length-1&&span>minimumGapMs&&matching.length===1&&

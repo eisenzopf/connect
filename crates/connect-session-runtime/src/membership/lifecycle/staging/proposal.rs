@@ -22,6 +22,18 @@ impl SessionMembership {
 }
 
 impl MembershipRequest {
+    /// The record of a handoff that already happened. It takes nobody's
+    /// consent and gives nobody a right, so a later removal can't undo it.
+    pub(crate) fn confirms_handoff(&self) -> bool {
+        matches!(
+            self.action,
+            MembershipAction::ConfirmTopology {
+                handoff: Some(_),
+                ..
+            }
+        )
+    }
+
     /// The published handoff cut whose reservation this exact confirmation
     /// commits: same move, same attempt, base `expected`.
     pub(super) fn reserved(&self, session: &Session) -> Option<crate::CutAttempt> {
@@ -144,25 +156,35 @@ impl MembershipRequest {
                 })
             }
             MembershipAction::Parameters { codec } => {
-                let command = Command::new(original, actor, Verb::Parameters);
+                let mut command = Command::new(original, actor, Verb::Parameters);
+                // A present member adds media for everybody. The service has
+                // already asked for that member's own acceptance of it.
+                let present = roster
+                    .actor(actor)
+                    .is_some_and(|id| roster.state_of(id) == Some(PresenceState::Accepted));
+                command.requires_manager = *codec || !present;
                 if let Some(revision) = roster.begin(command, expected, false)? {
                     return Ok(Answer::Replay { revision });
                 }
                 let by = roster.actor(actor).cloned().ok_or(Refusal::Forbidden)?;
-                if !roster.is_manager(actor) {
-                    return Err(Refusal::Forbidden);
-                }
                 use connect_orchestration::typed::connection_selection::{
-                    step, Event, GuardValues, State,
+                    step, Event, GuardValues, SessionEngagement, State,
                 };
                 use connect_orchestration::Effect;
+                // Before media starts, in grace and for a codec only a manager.
+                let authority = roster.is_manager(actor)
+                    || (!command.requires_manager
+                        && roster.chart_engagement() == SessionEngagement::Active);
+                if !authority {
+                    return Err(Refusal::Forbidden);
+                }
                 let event = if *codec {
                     Event::SessionUpdateRenegotiate
                 } else {
                     Event::SessionUpdateUpgrade
                 };
                 let inputs = GuardValues {
-                    fact_current_authority: roster.is_manager(actor),
+                    fact_current_authority: authority,
                     event_revision: expected,
                     fact_revision: Some(roster.revision()),
                     fact_compatible: roster.phase == Phase::Accepted,
@@ -375,6 +397,9 @@ impl Proposal {
             Fact::ParticipantsInvited { .. } => {
                 candidate.confirm_invitation_delivery(Some(current), intent, true)?;
             }
+            Fact::InvitationAccepted { .. } => {
+                candidate.confirm_acceptance(current, intent, true)?;
+            }
             _ => {}
         }
         // A start may have committed after this preview. Never roll it back.
@@ -414,6 +439,8 @@ impl Proposal {
             departed: Some(participant),
         } = &intent.fact
         {
+            // An invitation to come back may keep the membership epoch.
+            session.hushed.remove(&Some(participant.clone()));
             if let Some(before) = current.presence(participant) {
                 for id in &before.connections {
                     effects.extend(session.detach(id));
@@ -432,5 +459,62 @@ impl Proposal {
         effects.extend(session.install_topology_revision(intent.revision));
         *current = self.roster;
         Ok(*self.decision)
+    }
+}
+
+impl Proposal {
+    /// The private roster may have simulated an applied role or leave to
+    /// construct the intent. The live owner is still preparing until the
+    /// writer commits. Only definitive non-application may retire its update.
+    pub(super) fn refuse_update(
+        &self,
+        stamp: &MembershipStamp,
+        evidence: Disposal,
+    ) -> Result<(), Refusal> {
+        use connect_orchestration::typed::connection_selection::{
+            step, Event, GuardValues, SessionUpdate, State,
+        };
+        let not_applied = match evidence {
+            Disposal::NeverSubmitted => !self.submitted,
+            Disposal::Writer(result) => self.submitted && result == MembershipWrite::RolledBack,
+        };
+        if !not_applied {
+            return Err(Refusal::WrongState);
+        }
+        let intent = self.decision.intent.as_ref().ok_or(Refusal::Unavailable)?;
+        if !matches!(
+            intent.fact,
+            Fact::SessionPolicyChanged { .. }
+                | Fact::SessionRoleChanged { .. }
+                | Fact::ParticipantLeft { ending: None, .. }
+        ) {
+            return Ok(());
+        }
+        let (next, row) = step(
+            State {
+                session_update: SessionUpdate::Preparing,
+                ..Default::default()
+            },
+            Event::SessionUpdateRefused,
+            &GuardValues {
+                event_custody_matches_fact_custody: Arc::ptr_eq(&self.stamp.0, &stamp.0)
+                    && intent.original == stamp.original().id
+                    && intent.session.as_ref() == Some(&self.roster.session)
+                    && intent.conversation == self.roster.conversation
+                    && intent.revision == self.roster.revision,
+                event_definitely_not_applied: not_applied,
+                ..Default::default()
+            },
+        )
+        .map_err(|_| Refusal::WrongState)?;
+        if next.session_update != SessionUpdate::Idle
+            || !row.effects.is_empty()
+            || row.id != "ORCH-SESSION-UPDATE/failed"
+        {
+            return Err(Refusal::WrongState);
+        }
+        #[cfg(test)]
+        stamp.0.refusal_row.set(row.id).unwrap();
+        Ok(())
     }
 }

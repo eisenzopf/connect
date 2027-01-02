@@ -198,6 +198,13 @@ fn attachment(id: &ConnectionId) -> Result<Attachment> {
     Attachment::new(id.as_str()).map_err(|_| Error::forbidden())
 }
 
+fn beside_a_listener() -> Error {
+    Error::new(
+        "unsupported-operation",
+        "A phone cannot take over, or be left, while the person who stays may only listen",
+    )
+}
+
 impl NativeMove {
     /// Audio and mapped pictures in the ordinary call, to a device that is not
     /// a telephone. Every other kind of move still refuses a further listener
@@ -210,7 +217,7 @@ impl NativeMove {
             EndpointTransport::Webrtc => false,
             _ => return false,
         };
-        self.private.is_none()
+        self.source.phone().is_none() && self.private.is_none()
             // Beside a called phone only sound comes along, and only native.
             && (self.sip.is_none()
                 || (self.retained.is_phone() && native && self.video.is_none()))
@@ -239,24 +246,44 @@ impl NativeMove {
     /// because somebody may begin to listen or to speak while it rings.
     pub(super) fn phone_moves_alone(&self, runtime: &Runtime) -> Result<()> {
         use connect_protocol::provisioning::EndpointTransport;
-        if self.endpoint.transport != EndpointTransport::Telephone {
+        if self.source.phone().is_none() && self.endpoint.transport != EndpointTransport::Telephone
+        {
             return Ok(());
         }
-        let [old, retained, _] = self.ends()?;
+        // A phone is no part of a move beside somebody without a voice, and the
+        // switch refuses it. Say so before anybody's phone rings.
+        if self.edges.remote_silent() {
+            return Err(beside_a_listener());
+        }
         let owner = runtime.session_owner.get().ok_or_else(Error::forbidden)?;
+        owner
+            .read(self.slot, |s| self.phone_moves_alone_in(s))
+            .map_err(|_| Error::forbidden())?
+    }
+
+    /// The initial INVITE checks the same directions inside its existing
+    /// candidate read. Other listeners of the retained party do not move.
+    pub(super) fn phone_moves_alone_in(&self, s: &Session) -> Result<()> {
+        let [old, retained, _] = self.ends()?;
         // Pictures count too, although the command maps none for a phone.
-        let others = owner
-            .read(self.slot, |s| {
-                touching(s, &old, &retained, true).next().is_some()
-            })
-            .map_err(|_| Error::forbidden())?;
-        if others {
+        if touching(s, &old, &retained, true).next().is_some() {
             return Err(Error::new(
                 "unsupported-operation",
                 "A phone cannot take over while somebody else hears or sees this person, or is heard or seen by them",
             ));
         }
         Ok(())
+    }
+
+    /// The person who stays may only listen by now. The INVITE asks it once more,
+    /// because their role may have changed since the move was admitted.
+    pub(super) fn kept_listens(&self, s: &Session) -> bool {
+        self.ends().is_ok_and(|[_, kept, _]| {
+            s.attachment(&kept).is_some_and(|a| {
+                s.listens_only(&kept, &a.participant, a.membership_epoch)
+                    .is_some()
+            })
+        })
     }
 
     fn ends(&self) -> Result<[Attachment; 3]> {
@@ -881,7 +908,7 @@ impl NativeMove {
                 let mut wake = NativeRecoveryWait::default();
                 let read = wake.recording(|| {
                     runtime.media.store.try_prepared_successor_read(
-                        &self.source.origin,
+                        self.source.origin.device().ok_or_else(Error::forbidden)?,
                         target,
                         source,
                     )
@@ -963,7 +990,8 @@ impl NativeMove {
 
     /// Close the issued attempt as not made and let the Session decide again.
     /// Its owner issues a new plan, or refuses at the original deadline.
-    pub(super) fn plan_again(&self, owner: &SessionRuntime, plan: &CutPlan) -> bool {
+    /// Some(false) means a terminal event settled this attempt in the same turn.
+    pub(super) fn plan_again(&self, owner: &SessionRuntime, plan: &CutPlan) -> Option<bool> {
         let now = owner.now();
         owner
             .turn(self.slot, |s| {
@@ -972,11 +1000,18 @@ impl NativeMove {
                     connect_session_runtime::CutOutcome::Unpublished,
                     now,
                 ) {
-                    Ok(effects) => (true, effects),
-                    Err(_) => (false, Vec::new()),
+                    Ok(effects) => (
+                        Some(matches!(
+                            s.phase(&plan.attempt.original),
+                            Some(connect_session_runtime::MovePhase::Preparing)
+                        )),
+                        effects,
+                    ),
+                    Err(_) => (None, Vec::new()),
                 }
             })
-            .unwrap_or(false)
+            .ok()
+            .flatten()
     }
 
     /// The Session holds this move as preparing again. End it as refused.

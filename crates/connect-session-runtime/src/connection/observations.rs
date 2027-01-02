@@ -149,6 +149,37 @@ impl<B> ConnectionBook<B> {
         })])
     }
 
+    /// A spontaneous driver completion fences just the exact Ready offer.
+    /// Keep the lifetime bound until its owner reports the physical join.
+    pub(crate) fn remote_end(
+        &mut self,
+        runtime: &RuntimeConnectionId,
+        attempt: AttemptId,
+        original: &OriginalId,
+        confirmed: bool,
+    ) -> Result<(), ConnectionError> {
+        let id = self
+            .bound(runtime, attempt)
+            .ok_or(ConnectionError::UnknownConnection)?;
+        let e = self.entries.get_mut(&id).expect("indexed");
+        if e.state != ConnectionState::Ready || e.retire.is_some() || e.releasing {
+            return Err(ConnectionError::WrongState);
+        }
+        let correlated = e.offer.as_ref().is_some_and(|o| {
+            &o.original == original
+                && matches!(o.phase, OfferPhase::Finished(OfferOutcome::Completed))
+        });
+        let binding = e.spec.runtime_connection == *runtime
+            && e.spec.connection == id
+            && e.generation == e.spec.generation
+            && e.readiness.is_some();
+        e.transport.remote_end(correlated, binding, confirmed)?;
+        e.state = ConnectionState::Retiring;
+        e.retire = Some(RetireCause::Lost);
+        e.releasing = true;
+        Ok(())
+    }
+
     /// The adapter released this attempt's physical binding, asked or not.
     pub fn released(&mut self, runtime: &RuntimeConnectionId, attempt: AttemptId) -> Observed {
         let Some(id) = self.bound(runtime, attempt) else {
@@ -165,6 +196,16 @@ impl<B> ConnectionBook<B> {
                 Observed::Applied(self.unestablished(&id, outcome))
             }
             ConnectionState::Ready | ConnectionState::Retiring | ConnectionState::Unknown => {
+                if matches!(e.retire, Some(RetireCause::Lost))
+                    && e.transport
+                        .remote_joined(
+                            e.attempt == Some(attempt),
+                            e.releasing && &e.spec.runtime_connection == runtime,
+                        )
+                        .is_err()
+                {
+                    return Observed::Invalid;
+                }
                 let cause = e.retire.unwrap_or(RetireCause::Lost);
                 let (fact, was_bound) = e.retire_now(cause);
                 let recipients = e.spec.recipients.clone();

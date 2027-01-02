@@ -228,6 +228,26 @@ impl Session {
         }
     }
 
+    /// Deliver a previously authorized cancellation of this exact move.
+    pub fn request_cancel(&mut self, original: &OriginalId) -> Result<Vec<Effect>, MoveError> {
+        let m = self
+            .moves
+            .get_mut(original)
+            .ok_or(MoveError::UnknownOriginal)?;
+        if m.plan.is_some()
+            && matches!(
+                m.flow.selection(),
+                Selection::PublishPending | Selection::Uncertain
+            )
+        {
+            // A request is not a physical outcome. Leave the issued attempt
+            // intact, including reconciliation if the outcome is uncertain.
+            m.cancel_on_nonpublication = true;
+            return Ok(Vec::new());
+        }
+        self.cancel(original)
+    }
+
     /// Cancel before the cut. A cut in flight or published cannot be cancelled.
     pub fn cancel(&mut self, original: &OriginalId) -> Result<Vec<Effect>, MoveError> {
         let m = self.moves.get(original).ok_or(MoveError::UnknownOriginal)?;

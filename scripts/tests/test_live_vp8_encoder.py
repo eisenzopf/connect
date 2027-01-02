@@ -201,7 +201,7 @@ class LiveVp8Encoder(unittest.TestCase):
                 magic, actual, count, actual_key, width, height, luma, pixels = struct.unpack(
                     "<4sIIIIIII", decoded.stdout[position*32:(position+1)*32])
                 self.assertEqual((magic, actual, count, actual_key, width, height, pixels),
-                                 (b"V8D1", index, 1, key, 640, 360, 256))
+                                 (b"V8P1", index, 1, key, 640, 360, 256))
                 self.assertLessEqual(abs(luma / pixels - (60 + 3 * index)), 3)
                 retained_luma_sums.append(luma)
             # A valid interframe is not startup readiness; malformed, duplicate

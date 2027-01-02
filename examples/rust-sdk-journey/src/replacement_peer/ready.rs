@@ -294,13 +294,15 @@ impl Observer {
             .preparation
             .video()
             .map(|_| NativeDecodedVideoReadiness {
+                // Every accepted V8P1 reply names a complete I420 paint.
+                painted_frames: self.decoded_frames,
                 decoded_frames: self.decoded_frames,
                 decoded_keyframes: self.decoded_keys,
             });
         let proof = self.preparation.with_decoded(self.audio.samples, video)?;
         self.frozen_observations = Some(json!({"audio_decoded_samples":self.audio.samples,
             "audio_ssrc":self.audio.identity.map(|v|v.0),"audio_last_sequence":self.audio.identity.map(|v|v.1),"audio_last_timestamp":self.audio.identity.map(|v|v.2),
-            "video_decoded_frames":self.decoded_frames,"video_decoded_keyframes":self.decoded_keys,"video_epoch":self.epoch}));
+            "video_painted_frames":self.decoded_frames,"video_decoded_frames":self.decoded_frames,"video_decoded_keyframes":self.decoded_keys,"video_epoch":self.epoch}));
         self.frozen = Some(proof.clone());
         self.frozen_epoch = self.epoch.clone();
         Ok(Some(proof))
@@ -343,7 +345,7 @@ impl Observer {
     pub fn summary(&self, start: Option<u128>) -> Value {
         json!({"profile":"connect/native-private-decoded-readiness/1","audio_decoder":"rust-opus-0.3.1-48k-mono-no-PLC-no-FEC",
             "audio_decoded_samples":self.audio.samples,"audio_samples_required":REQUIRED_AUDIO_SAMPLES,
-            "video_decoder":self.decoder.as_ref().map(|_|"owned-libvpx-vp8"),"video_decoded_frames":self.decoded_frames,
+            "video_decoder":self.decoder.as_ref().map(|_|"owned-libvpx-vp8"),"video_painted_frames":self.decoded_frames,"video_decoded_frames":self.decoded_frames,
             "video_decoded_keyframes":self.decoded_keys,"actual_video_decode_outputs":self.actual_decode_outputs,
             "stale_decode_observations":self.stale_packets,"waiting_for_keyframe":self.incomplete_or_waiting_frames,
             "native_activation":self.activation,"readiness_frozen":self.frozen.is_some(),"frozen_private_observations":self.frozen_observations,"decoder_reset_on_root_completion":false,

@@ -1,9 +1,9 @@
 //! Retry only a failed journal boundary. Every wait joins the original
 //! queued job. There is no retry of an adapter, admission or activation.
 use super::*;
-use crate::session_runtime::offer_journal::Pending;
+use crate::{canonical_native_streams::end::Waiting, session_runtime::offer_journal::Pending};
 use connect_session_runtime::connection::ConnectionFact;
-use std::future::Future;
+use std::{future::Future, pin::Pin};
 
 /// A sibling's denial or a passing fault rolls a whole group back without a
 /// later commit to wait for. Repeat that many attempts at once, then park.
@@ -22,6 +22,8 @@ struct Recovery {
     /// The attempt that the last deadline earned is running or was refused.
     expired: bool,
     stopping: Option<Instant>,
+    /// Somebody was refused because this result is still owed.
+    wanted: Option<Arc<tokio::sync::Notify>>,
 }
 impl Recovery {
     fn new(
@@ -38,6 +40,7 @@ impl Recovery {
             deadlines,
             expired: false,
             stopping: None,
+            wanted: None,
         }
     }
 
@@ -46,16 +49,17 @@ impl Recovery {
         self.before = self.writes.generation();
     }
 
-    /// `released` was armed before the attempt that this error refused.
-    async fn after(
-        &mut self,
-        runtime: &Runtime,
-        error: durable::Error,
-        released: impl Future<Output = ()>,
-    ) -> Result<()> {
+    /// The immediate repeats are used up, or cannot help. Only an event of
+    /// unknown date can save this result now, so nobody may wait for it.
+    fn parks(&self, error: &durable::Error) -> bool {
+        *error == durable::Error::Contended || self.refused > PROMPT
+    }
+
+    /// Count one refused attempt. Fails when no repeat can save the result.
+    fn refused(&mut self, runtime: &Runtime, error: &durable::Error) -> Result<()> {
         use durable::Error::{Busy, Contended, Storage};
         if !matches!(error, Busy | Contended | Storage) {
-            return Err(rejected(error));
+            return Err(rejected(error.clone()));
         }
         runtime.check_custodian_stop_deadline(&mut self.stopping)?;
         self.refused += 1;
@@ -67,7 +71,17 @@ impl Recovery {
             // settles it; until then its recorded outcome is uncertain.
             tracing::error!("Native offer journal settlement uncertain after its last deadline");
         }
-        let released = (error == Contended).then_some(released);
+        Ok(())
+    }
+
+    /// `released` was armed before the attempt that this error refused.
+    async fn after(
+        &mut self,
+        runtime: &Runtime,
+        error: durable::Error,
+        released: impl Future<Output = ()>,
+    ) -> Result<()> {
+        let released = (error == durable::Error::Contended).then_some(released);
         self.wait(&runtime.stop, released).await;
         runtime.check_custodian_stop_deadline(&mut self.stopping)
     }
@@ -82,6 +96,15 @@ impl Recovery {
                 None => std::future::pending().await,
             }
         };
+        // A held database has its own event, and an attempt before it would
+        // take the whole busy timeout again.
+        let wanted = self.wanted.clone().filter(|_| released.is_none());
+        let wanted = async {
+            match wanted {
+                Some(wanted) => wanted.notified().await,
+                None => std::future::pending().await,
+            }
+        };
         let released = async {
             match released {
                 Some(released) => released.await,
@@ -91,6 +114,7 @@ impl Recovery {
         tokio::select! {
             _ = self.writes.after(self.before) => {},
             _ = released => {},
+            _ = wanted => {},
             _ = at(self.deadlines.last().copied()) => {
                 self.deadlines.pop();
                 self.expired = true;
@@ -106,41 +130,131 @@ fn expiry(open: &Open) -> Option<Instant> {
     Instant::now().checked_add(Duration::from_millis(u64::try_from(left).ok()?))
 }
 
-pub(crate) async fn finish(
+/// What the immediate attempts of one save came to.
+pub(crate) enum Saving {
+    Saved(durable::OperationRecord),
+    Owed(Owed),
+}
+
+/// A selected result that could not be saved at once. It waits for the event
+/// that can change the answer, and holds nothing of the connection.
+pub(crate) struct Owed {
+    recovery: Recovery,
+    error: durable::Error,
+    released: Pin<Box<dyn Future<Output = ()> + Send>>,
+}
+
+/// Try at once, a fixed number of times. Never waits for anything but the
+/// writer's own answer, so a caller can be told what is still owed.
+pub(crate) async fn attempt(
     runtime: &Runtime,
     open: &Open,
     mut pending: Pending<durable::OperationRecord>,
-) -> Result<durable::OperationRecord> {
+) -> Result<Saving> {
     let mut recovery = Recovery::new(runtime.durable.write_progress(), expiry(open));
     loop {
         recovery.attempt();
         let released = runtime.media.store.connection_released();
-        match pending.wait().await {
-            Ok(committed) => return Ok(committed.value),
-            Err(error) => recovery.after(runtime, error, released).await?,
+        let error = match pending.wait().await {
+            Ok(committed) => return Ok(Saving::Saved(committed.value)),
+            Err(error) => error,
+        };
+        recovery.refused(runtime, &error)?;
+        if recovery.parks(&error) {
+            return Ok(Saving::Owed(Owed {
+                recovery,
+                error,
+                released: Box::pin(released),
+            }));
         }
+        recovery.after(runtime, error, released).await?;
         pending = open.retry_selected(runtime.media.store.clone())?;
     }
 }
 
-/// `command` is the deadline of the explicit end that waits for this fact.
+impl Owed {
+    /// Keep the original until a later save records it, or shutdown. Each
+    /// `wanted` earns one attempt.
+    pub(crate) async fn save(
+        self,
+        wanted: Option<Arc<tokio::sync::Notify>>,
+        runtime: &Runtime,
+        open: &Open,
+    ) -> Result<durable::OperationRecord> {
+        let Self {
+            mut recovery,
+            error,
+            released,
+        } = self;
+        recovery.wanted = wanted;
+        recovery.after(runtime, error, released).await?;
+        loop {
+            let mut pending = open.retry_selected(runtime.media.store.clone())?;
+            recovery.attempt();
+            let released = runtime.media.store.connection_released();
+            match pending.wait().await {
+                Ok(committed) => return Ok(committed.value),
+                Err(error) => {
+                    recovery.refused(runtime, &error)?;
+                    recovery.after(runtime, error, released).await?;
+                }
+            }
+        }
+    }
+}
+
+/// The command of this save has its answer already, so only the shutdown can
+/// still be told that the result was lost.
+pub(crate) async fn answered<T>(
+    failed: &std::sync::atomic::AtomicBool,
+    save: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    save.await.inspect_err(|error| {
+        failed.store(true, std::sync::atomic::Ordering::Release);
+        tracing::error!(code = %error.code, "A command's result was never saved");
+    })
+}
+
+/// For a save that no command waits for.
+pub(crate) async fn finish(
+    runtime: &Runtime,
+    open: &Open,
+    pending: Pending<durable::OperationRecord>,
+) -> Result<durable::OperationRecord> {
+    match attempt(runtime, open, pending).await? {
+        Saving::Saved(row) => Ok(row),
+        Saving::Owed(owed) => owed.save(None, runtime, open).await,
+    }
+}
+
+/// `command` is the explicit end that waits for this fact, if there is one.
 pub(super) async fn retire(
     runtime: &Runtime,
     open: &Open,
     fact: &ConnectionFact,
     ended: &[durable::device_ledger::EndedStream],
-    command: Option<Instant>,
+    command: Option<Waiting>,
 ) -> Result<()> {
-    let deadlines = expiry(open).into_iter().chain(command);
+    let (deadline, mut unsaved) = command
+        .map(|command| (command.deadline, command.unsaved))
+        .unzip();
+    let deadlines = expiry(open).into_iter().chain(deadline);
     let mut recovery = Recovery::new(runtime.durable.write_progress(), deadlines);
     loop {
         recovery.attempt();
         let released = runtime.media.store.connection_released();
         let mut pending = open.retire_with(runtime.media.store.clone(), fact, ended)?;
-        match pending.wait().await {
+        let error = match pending.wait().await {
             Ok(_) => return Ok(()),
-            Err(error) => recovery.after(runtime, error, released).await?,
+            Err(error) => error,
+        };
+        recovery.refused(runtime, &error)?;
+        if recovery.parks(&error) {
+            if let Some(unsaved) = unsaved.take() {
+                unsaved();
+            }
         }
+        recovery.after(runtime, error, released).await?;
     }
 }
 
@@ -211,6 +325,37 @@ mod tests {
         assert!(quiet.is_err(), "the expiry was repeated");
         writes.signal_commit_for_test();
         parked.wait(&stop, none()).await;
+    }
+
+    #[tokio::test]
+    async fn only_a_lost_result_of_an_answered_command_fails_the_shutdown() {
+        let failed = std::sync::atomic::AtomicBool::new(false);
+        let reported = || failed.load(std::sync::atomic::Ordering::Acquire);
+        assert_eq!(answered(&failed, async { Ok(1) }).await.unwrap(), 1);
+        assert!(!reported());
+        let lost = async { Err::<(), _>(Error::storage()) };
+        assert!(answered(&failed, lost).await.is_err());
+        assert!(reported());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refusal_because_of_an_owed_result_earns_it_one_attempt() {
+        let writes = Arc::new(durable::WriteProgress::default());
+        let stop = CancellationToken::new();
+        let wanted = Arc::new(tokio::sync::Notify::new());
+        let mut parked = refused(&writes, PROMPT + 1);
+        parked.wanted = Some(wanted.clone());
+        // It may come while the attempt before is still running.
+        wanted.notify_one();
+        parked.wait(&stop, none()).await;
+        let hour = Duration::from_secs(3600);
+        let quiet = tokio::time::timeout(hour, parked.wait(&stop, none())).await;
+        assert!(quiet.is_err(), "one refusal was answered twice");
+
+        // While another process holds the database only its release helps.
+        wanted.notify_one();
+        let held = parked.wait(&stop, Some(std::future::pending()));
+        assert!(tokio::time::timeout(hour, held).await.is_err());
     }
 
     #[tokio::test(start_paused = true)]

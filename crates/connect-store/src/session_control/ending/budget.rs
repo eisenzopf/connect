@@ -424,6 +424,31 @@ impl durable::TransitionCapacity for Limits {
             .expect("owned delivery debit");
     }
 
+    fn reserve_connection_end(
+        &self,
+        op: durable::OpKey,
+        accepted_revision: u64,
+    ) -> durable::Result<()> {
+        let _owner = self.owner()?;
+        let mut t = self.book.lock()?;
+        if t.reserved(op) {
+            return Err(durable::Error::Conflict("duplicate connection reservation"));
+        }
+        // One owner finish, no new physical lifetime. Its acceptance row
+        // is counted by the same device fold as an ordinary control. Any
+        // unused ordinary permits must be recalculated after this charge.
+        t.charged = t.charged.checked_add(1).ok_or(durable::Error::Storage)?;
+        t.ordinary = Default::default();
+        t.offers.insert(
+            op,
+            offers::Offer::Pending {
+                accepted_revision,
+                reserve: 1,
+            },
+        );
+        Ok(())
+    }
+
     fn reserve_offer(
         &self,
         c: &Connection,
@@ -547,4 +572,27 @@ impl durable::TransitionCapacity for Limits {
             t.cancel_retirement(op);
         }
     }
+}
+
+/// Unowned commits elsewhere in this process discard every count. Run the
+/// body alone, so a lost debit cannot be hidden by a rebuild.
+#[cfg(test)]
+pub(crate) fn isolated_capacity(module: &str, name: &str) -> bool {
+    const ISOLATED: &str = "CONNECT_TEST_ISOLATED_CAPACITY";
+    if std::env::var_os(ISOLATED).is_some() {
+        return true;
+    }
+    let module = module.split_once("::").unwrap().1;
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("{module}::{name}"), "--test-threads=1"])
+        .env(ISOLATED, "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    false
 }

@@ -4,8 +4,11 @@ use super::*;
 use connect_service::{ToneGate, ToneStop};
 use rvoip_core::staged_streams::{metadata_release::ReleaseRwLock, DtmfSourceLockForTest as Lock};
 
+#[path = "telephone_moved_authority.rs"]
+mod moved_authority;
+
 /// The moved call, with the third person now also listening on their device.
-async fn device_and_phone() -> Moved {
+pub(super) async fn device_and_phone() -> Moved {
     let mut m = Moved::new().await;
     let person = &mut m.person;
     join_audio(
@@ -27,7 +30,7 @@ async fn device_and_phone() -> Moved {
 }
 
 /// Wait for the next tone at the person's device.
-async fn next_tone(client: &mut CanonicalClient) {
+pub(super) async fn next_tone(client: &mut CanonicalClient) {
     tokio::time::timeout(Duration::from_secs(5), async {
         while receive_control(client).await.unwrap().kind() != "dtmf.received" {}
     })
@@ -137,6 +140,39 @@ const SOURCE_LOCKS: [Option<Lock>; 4] = [
 ];
 fn stop_tones(m: &Moved, stop: ToneStop) -> std::sync::Arc<ToneGate> {
     m.host.server().service.stop_tones_for_test(stop).unwrap()
+}
+
+/// Core's record of the call's people is held when the server takes a key in.
+/// The key waits for the release instead of being refused, and arrives once. A
+/// record that stays held refuses the key in the end, and the next one works.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_key_waits_for_a_held_record_of_the_people_instead_of_being_refused() {
+    let mut m = device_and_phone().await;
+    let gate = stop_tones(&m, ToneStop::Capturing);
+    let release = async {
+        tokio::time::timeout(Duration::from_secs(5), gate.met(1))
+            .await
+            .expect("the key met the held record");
+        gate.release();
+    };
+    let (sent, ()) = tokio::join!(tone(&m.host, &mut m.call, "tone-waits"), release);
+    assert_eq!(sent, Ok(()));
+    next_tone(&mut m.person.client).await;
+    assert_eq!(m.route.phone.count(Method::Info), 1);
+
+    let gate = stop_tones(&m, ToneStop::Capturing);
+    let started = Instant::now();
+    let refused = tone(&m.host, &mut m.call, "tone-refused").await;
+    let waited = started.elapsed();
+    gate.release();
+    let refused = refused.unwrap_err();
+    assert!(refused.contains("authority-busy"), "{refused}");
+    assert!(waited < Duration::from_secs(1), "{waited:?}");
+
+    assert_eq!(tone(&m.host, &mut m.call, "tone-after").await, Ok(()));
+    assert_eq!(tones_received(&mut m.person.client).await, 1, "device");
+    assert_eq!(m.route.phone.count(Method::Info), 2, "phone");
+    m.finish().await;
 }
 
 /// Both deliveries are refused by the same held lock while they prepare. After

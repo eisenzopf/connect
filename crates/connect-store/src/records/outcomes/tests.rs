@@ -337,3 +337,29 @@ fn readiness_failure_rolls_back_record_audience_journal_and_snapshot_release_the
     assert_eq!(f.records().len(), 1);
     assert_eq!(f.store.record_ready_notices(0).unwrap().len(), 1);
 }
+
+#[test]
+fn batch_distinguishes_contention_from_mixed_failure_without_record_data() {
+    let mut batch = RecordIntentBatch::default();
+    batch.observe(Ok(true));
+    batch.observe(Ok(false));
+    assert!(!batch.only_authority_busy());
+    for _ in 0..2 {
+        batch.observe(Err(Error::new("authority-busy", "private record name")));
+    }
+    assert!(batch.only_authority_busy());
+    batch.observe(Err(Error::storage()));
+    assert!(!batch.only_authority_busy());
+    batch.observe(Err(Error::new("private-record-id", "private record body")));
+    batch.observe(Err(Error::new("authority-busy-extra", "private metadata")));
+    assert_eq!((batch.examined, batch.stored, batch.failed), (7, 1, 5));
+    assert_eq!(
+        batch.refusal_codes,
+        std::collections::BTreeMap::from([
+            ("authority-busy", 2),
+            ("storage-unavailable", 1),
+            ("other", 2),
+        ])
+    );
+    assert!(!format!("{batch:?}").contains("private"));
+}

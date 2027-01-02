@@ -273,6 +273,29 @@ def check_locked_patches(hashes, patches):
         require(matches == [digest], 'Missing, duplicate or stale dependency patch ' + path)
 
 
+def route_successor(index, rust_ids):
+    """Keep CHANGE-55 on its original ID. Check live scope through the documented rename."""
+    path = 'crates/connect-store/src/runtime_membership/bindings.rs'
+    former = index.get('RS-1472', {})
+    current = index.get('RS-1618', {})
+    require(former.get('kind') == 'Former function name' and former.get('status') == 'Historical'
+            and former.get('title') == 'Index::reserve_route'
+            and former.get('links', {}).get('Replacement') == ['RS-1618']
+            and current.get('kind') == 'Rust function' and current.get('title') == 'Index::claim_route'
+            and current.get('links', {}).get('Former name') == ['RS-1472']
+            and 'TX-025' in current['links'].get('Transaction', [])
+            and 'RS-1618' in index.get('TX-025', {}).get('links', {}).get('Source function', [])
+            and len(rust_ids) >= 1618 and rust_ids[1471] == path + '#' + former['title']
+            and rust_ids[1617] == path + '#' + current['title'],
+            'CHANGE-55 requires the numbered RS-1472 to RS-1618 rename')
+    file, _, line = current.get('source', '').partition(':')
+    require(file == path and former.get('source') == current['source']
+            and line.isdecimal() and 0 < int(line) <= length(path)
+            and re.search(r'\bfn claim_route\(', (ROOT / path).read_text().splitlines()[int(line) - 1]),
+            'CHANGE-55 stale route successor declaration')
+    return current
+
+
 def check_changes(index, changes, changed=None):
     """Validate reviewed content and reverse applicability. Never infer behavior from an anchor."""
     baseline = changes['baseline']
@@ -283,7 +306,8 @@ def check_changes(index, changes, changed=None):
     require(not unchanged.keys() & changes['sha256'].keys(), 'A changed input cannot be historical')
     hashes = changes['sha256'] | unchanged
     check_locked_patches(hashes, json.loads((ROOT / 'dependencies/source-lock.json').read_text())['patches'])
-    outcomes = validate_receipts(changes, read('validation-ids'))
+    ids = read('validation-ids')
+    outcomes = validate_receipts(changes, ids)
     for case, (status, scope) in outcomes.items():
         require(index.get(case, {}).get('status') == status and index[case]['note'].startswith(scope + '.'),
                 'Stale or inconsistent test outcome ' + case)
@@ -495,8 +519,12 @@ def check_changes(index, changes, changed=None):
         paths = set(item['files'])
         require(paths and len(paths) == len(item['files']), code + ' duplicate or absent source')
         require(item['functions'] and item['checks'], code + ' missing function or behavioral case')
+        if code == 'CHANGE-55':
+            require('RS-1472' in item['functions'] and 'TX-025' in tx, 'CHANGE-55 missing original route review')
         for key in item['functions']:
             fn = index.get(key, {})
+            if (code, key) == ('CHANGE-55', 'RS-1472'):
+                fn = route_successor(index, ids['RS'])
             require(fn.get('kind') in {'Rust function', 'TypeScript function', 'Python function'}
                     and fn['source'].split(':')[0] in paths, f'{code} wrong function or file {key}')
             for edge, scope in [('Transaction', 'transactions'), ('SDK method', 'methods')]:
@@ -1250,6 +1278,11 @@ def self_test(data):
         lambda d: d['changes']['reviews']['CHANGE-34']['functions'].remove('RS-958'),
         lambda d: d['index']['CHANGE-35']['links']['Regression references'].remove('RTEST-314'),
         lambda d: d['index']['CHANGE-36']['links']['Regression references'].remove('RTEST-042'),
+        lambda d: d['index']['RS-1472']['links'].update(Replacement=['RS-1471']),
+        lambda d: d['index']['RS-1618']['links']['Former name'].clear(),
+        lambda d: d['index']['RS-1618']['links']['Transaction'].remove('TX-025'),
+        lambda d: d['index']['TX-025']['links']['Source function'].remove('RS-1618'),
+        lambda d: d['index']['RS-1618'].update(source=d['index']['RS-1471']['source']),
         lambda d: d['changes']['reviews']['CHANGE-21']['requirements'].remove('CO-R040'),
         lambda d: d['index']['TX-009']['links']['YAML v3'].remove('YAML-057'),
         lambda d: d['index']['TX-011']['links']['YAML v3'].remove('YAML-199'),

@@ -305,7 +305,7 @@ mod tests {
             "public_video_readiness":{"reservation_id":"original-reservation","source_cut_id":"original-cut","nonce":"public-nonce",
                 "binding":{"stream_id":"public-b","preview_stream_id":"preview-a","mid":"2","stream_generation":1,
                     "physical_writer_incarnation":"original-writer","connection_generation":1,"primary_ssrc":0,"payload_type":96,"clock_rate_hz":90000,"codec":"vp8"},
-                "decoded_frames":1,"decoded_keyframes":null,"decoder_startup":"fresh-receiver-first-decoded-frame"}});
+                "decoded_frames":1,"painted_frames":1,"decoded_keyframes":null,"decoder_startup":"fresh-receiver-first-decoded-frame"}});
         let original = wire.clone();
         wire.normalize().unwrap();
         assert!(wire == original);
@@ -314,6 +314,12 @@ mod tests {
             native.offer["substrate"] = json!(substrate);
             assert!(native.normalize().is_err());
         }
+        let mut unpainted = original.clone();
+        unpainted.offer["replacement_preparation"]["public_video_readiness"]
+            .as_object_mut()
+            .unwrap()
+            .remove("painted_frames");
+        assert!(unpainted.normalize().is_err());
         let mut forged = original;
         forged.offer["replacement_preparation"]["public_video_readiness"]["ready"] = json!(true);
         assert!(forged.normalize().is_err());

@@ -51,6 +51,7 @@ pub enum NativeReplacementPublicVideoRuntimeMetadata {
         source_cut_id: String,
         public_readiness_nonce: String,
         decoded_frames: u64,
+        painted_frames: u64,
         decoded_keyframes: Option<u64>,
     },
 }
@@ -277,6 +278,7 @@ fn derive_phase(
             source_cut_id,
             public_readiness_nonce,
             decoded_frames,
+            painted_frames,
             decoded_keyframes,
         } => (
             S::DecodedReady,
@@ -284,7 +286,7 @@ fn derive_phase(
             private_readiness_nonce,
             Some(source_cut_id),
             Some(public_readiness_nonce),
-            Some((decoded_frames, decoded_keyframes)),
+            Some((decoded_frames, painted_frames, decoded_keyframes)),
         ),
     };
     if stage != expected.stage
@@ -329,7 +331,7 @@ fn derive_phase(
         completed: false,
     };
     next.validate(&context)?;
-    if let Some((frames, keyframes)) = decoded {
+    if let Some((frames, painted_frames, keyframes)) = decoded {
         let marker = wire::ReadyMarker {
             profile: wire::READY_PROFILE.into(),
             operation_record_id: r.original.record.clone(),
@@ -342,6 +344,7 @@ fn derive_phase(
                     .into(),
                 binding,
                 decoded_frames: frames,
+                painted_frames,
                 decoded_keyframes: keyframes,
                 decoder_startup: wire::DECODER_STARTUP.into(),
             },

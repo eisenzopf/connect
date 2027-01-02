@@ -255,6 +255,7 @@ impl Session {
                 .collect(),
         };
         let candidate_generation = suc.generation;
+        let target_stay = suc.stay;
         let original = request.original.clone();
         let mut effects = Vec::with_capacity(step.effects.len() + 1);
         for command in step.effects {
@@ -309,8 +310,11 @@ impl Session {
                 expected,
                 plan: None,
                 issued_sender: false,
+                target_stay,
                 projected_cut: false,
                 public_claim: None,
+                cancel_on_nonpublication: false,
+                linked_transfer: None,
                 deferred: Vec::new(),
             },
         );
@@ -396,9 +400,22 @@ impl Session {
         self.abandon(original, Event::MoveReserveRefused)
     }
 
-    /// The adapter definitely refused to prepare the successor.
+    /// The adapter definitely refused to prepare the successor. The worker
+    /// that prepares stops at the deadline of the move, which its timer
+    /// reports too, and either may be first. From that tick on both mean that
+    /// time ran out.
     pub fn prepare_refused(&mut self, original: &OriginalId) -> Vec<Effect> {
-        self.abandon(original, Event::MovePreparationRefused)
+        let late = self.moves.get(original).is_some_and(|m| {
+            m.flow.phase() == &MovePhase::Preparing && self.now >= m.request.deadline
+        });
+        self.abandon(
+            original,
+            if late {
+                Event::MovePreparationExpired
+            } else {
+                Event::MovePreparationRefused
+            },
+        )
     }
 
     /// The call changed under a move still being prepared, so what was

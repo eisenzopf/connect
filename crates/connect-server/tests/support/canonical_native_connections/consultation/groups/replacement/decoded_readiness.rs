@@ -407,7 +407,7 @@ pub(super) async fn confirm_with_video_tail(
         let output = video::decode(&frame, prepared.cutoff)
             .await
             .expect("original private VP8 keyframe must produce actual pixels");
-        assert_eq!(output.pixels, 384);
+        assert_eq!(output.pixels, 640 * 360 * 3 / 2);
         eprintln!(
             "native private decoder: pid={} joined=true forced={} output_pixels={} luma_sum={} received_encoded_bytes={}",
             output.pid,
@@ -418,6 +418,7 @@ pub(super) async fn confirm_with_video_tail(
         );
         Some(NativeDecodedVideoReadiness {
             decoded_frames: 1,
+            painted_frames: output.painted_frames,
             decoded_keyframes: 1,
         })
     } else {

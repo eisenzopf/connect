@@ -19,9 +19,21 @@
     "evidence": "Read by the adversarial validator on 2026-12-26. Reverse-applying only this patch's exchange.rs hunk reproduces the previous SHA-256. The behaviour is covered by production_replacement_bad_signed_parameters_retire_uncertain_native_start_without_retry, which was not run for this review.",
     "independent_review": {"exchange.rs hunk": "accepted by the adversarial validator, 2026-12-26, by reading (project files adversarial-validation/batch/EXCHANGE-REVIEW-83a7ea2b1.md), and by the independent validator without a finding (validator-reports/batch/rvoip-replacement-answer-refusal-hunk-review.md)"}
   },
+  "receipt_review": {
+    "previous_sha256": "40bf3db04c576a001024cd98aa0376b2565cbf089065d311af7abe953181fe2f",
+    "patches": ["patches/rvoip/connect-publication-receipt-reader.patch", "patches/rvoip/connect-publication-receipt-write-fence.patch"],
+    "behaviour": "The first verified handoff.received before the exclusive deadline records the publication frame ID, reply ID and verification time and wakes the bound reader. It settles notification custody only. Acknowledgement suppresses a queued retry but does not interrupt an in-flight frame. Authority and deadline checks still apply. The publication and presentation bindings and the signed correlation checks remain unchanged.",
+    "evidence": "Removing the write-fence hunk from a private copy of publication_receipt.rs yielded 3e034f5f67ef9b618e0b14907defea4f05af8d8f402c5fab65a1df8707d0b8d8. Removing the reader hunk next reproduced the previous digest. The Linux guest and D2 prepared source matched."
+  },
+  "presentation_review": {
+    "previous_sha256": "feadb4f6148eb8ccba787d9ecb4a74f7c1eb1d39c2e5115d516bd5e16a5c8975",
+    "patch": "patches/rvoip/connect-presented-sent-alias.patch",
+    "behaviour": "Select only a submitted publication attempt for handoff.presented. A queued retry shares the publication ID and may never be submitted. Presentation still requires current authority, the original identity, exact presented tracks and signature. Receipt alone does not end the drain.",
+    "regression": "suppressed_retry_cannot_hide_the_sent_publication_at_takeover"
+  },
   "sources": {
     "auth_peer/exchange.rs": "0fff739f5f009c3e946f4150949b82301e98821b28061fa9f65f64e76c042323",
-    "auth_dispatch/receiver_video_release/publication_receipt.rs": "40bf3db04c576a001024cd98aa0376b2565cbf089065d311af7abe953181fe2f"
+    "auth_dispatch/receiver_video_release/publication_receipt.rs": "f38e7116635fe1964b930dca7345f715fc5ebc37f6abc8270192b69281feae98"
   },
   "installed": {
     "handoff.published": {

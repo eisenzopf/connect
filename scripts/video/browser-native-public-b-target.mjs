@@ -208,14 +208,28 @@ try{
    }finally{arming=null;}
   };
   HTMLVideoElement.prototype.requestVideoFrameCallback=function(callback){const element=this;return nativeFrame.call(element,function(now,metadata){try{const tracks=element.srcObject instanceof MediaStream?element.srcObject.getVideoTracks():[];if(tracks.length===1){const track=tracks[0],found=peer?.getTransceivers().filter(t=>t.receiver.track===track)??[];check(found.length===1,'actual original receiver per decoded element');let old=decoded.get(track);if(!old){old={element,track,transceiver:found[0],count:0};decoded.set(track,old);}check(old.element===element&&old.transceiver===found[0],'same original decoder element');old.count++;old.displayedRtp=metadata.rtpTimestamp;callbacks++;}}catch(e){failures.push(String(e.message));}return callback.call(element,now,metadata);});};
-  CanvasRenderingContext2D.prototype.drawImage=function(source,...args){if(this.canvas===publicCanvas){try{check(warmed&&source===warmed.element&&warmed.transceiver.receiver.track===warmed.track,'SAME warmed B native element is publicly adopted');if(publicRelease){
-       const timestamp=warmed.displayedRtp;
-       check(Number.isInteger(timestamp)&&timestamp>=0&&timestamp<=0xffffffff,'actual public renderer presented RTP coordinate');
-       check(((timestamp-publicRelease.floor.first_public_rtp_timestamp)>>>0)<0x80000000,'public decoder output obeys signed final RTP floor');
-       if(lastDisplayedRtp!==undefined)check(((timestamp-lastDisplayedRtp)>>>0)>0&&((timestamp-lastDisplayedRtp)>>>0)<0x80000000,'actual public RTP coordinates advance');
-       firstDisplayedRtp??=timestamp;lastDisplayedRtp=timestamp;firstPublicVideoAt??=performance.now();
-     }
-     publicDraws++;}catch(e){failures.push(String(e.message));}}return nativeDraw.call(this,source,...args);};
+  let firstPendingPaint;
+  function recordPublicPaint(timestamp,at){
+   check(Number.isInteger(timestamp)&&timestamp>=0&&timestamp<=0xffffffff,'actual public renderer presented RTP coordinate');
+   check(((timestamp-publicRelease.floor.first_public_rtp_timestamp)>>>0)<0x80000000,'public decoder output obeys signed final RTP floor');
+   if(lastDisplayedRtp!==undefined)check(((timestamp-lastDisplayedRtp)>>>0)>0&&((timestamp-lastDisplayedRtp)>>>0)<0x80000000,'actual public RTP coordinates advance');
+   firstDisplayedRtp??=timestamp;lastDisplayedRtp=timestamp;firstPublicVideoAt??=at;
+  }
+  CanvasRenderingContext2D.prototype.drawImage=function(source,...args){
+   const result=nativeDraw.call(this,source,...args);
+   if(this.canvas===publicCanvas)try{
+    check(warmed&&source===warmed.element&&warmed.transceiver.receiver.track===warmed.track,'SAME warmed B native element is publicly adopted');
+    const at=performance.now(),timestamp=warmed.displayedRtp;
+    publicDraws++;
+    if(publicRelease)recordPublicPaint(timestamp,at);
+    else if(spec.holdFirstCompletion){
+     check(publicDraws===1&&!firstPendingPaint,'single paint at release');
+     firstPendingPaint={timestamp,at};
+     queueMicrotask(()=>{if(firstPendingPaint)failures.push('paint without signed selection');});
+    }
+   }catch(e){failures.push(String(e.message));}
+   return result;
+  };
   // Keep the same public phase assertions. A refused or unphased Get
   // must also be visible to the whitelisted failure diagnostic.
   let latestReply;
@@ -252,6 +266,7 @@ try{
    const found=peer.getTransceivers().filter(t=>t.mid===phase.binding.mid);check(found.length===1,'actual B MID binding');const t=found[0],value=decoded.get(t.receiver.track);
    check(t.direction==='recvonly'&&t.currentDirection==='recvonly'&&t.sender.track===null&&value?.count>0,'actual B decoded before Ready');
    check(peer.getTransceivers().filter(other=>other!==t).every(other=>other.direction==='sendrecv'&&other.currentDirection==='sendrecv'&&other.sender.track?.readyState==='live'),'original camera/A and audio duplex remain live');
+   check(Number.isSafeInteger(marker.public_video_readiness.painted_frames)&&marker.public_video_readiness.painted_frames>0&&marker.public_video_readiness.painted_frames<=marker.public_video_readiness.decoded_frames,'signed private paint on B');
    check(JSON.stringify(marker.public_video_readiness.binding)===JSON.stringify(phase.binding),'exact native B readiness tuple');warmed=value;frozenPublicMarker=bytes;
    const beforePublicReady=async()=>{
     const decoderProof=decoderHold?await decoderHold.proof():undefined;
@@ -544,7 +559,7 @@ try{
    };
    const output={audio:true,video:[{stream:prepared.connection.streams.byId('mixed-target-incoming'),canvas:publicCanvas}]};
    if(spec.holdFirstCompletion)output.onReplacementVideo=selection=>{
-    check(!publicRelease&&publicDraws===0&&warmed,'one exact publication before first public draw');
+    check(!publicRelease&&publicDraws===1&&warmed&&firstPendingPaint,'select only after the first successful public paint');
     check(!withholdReleases,'public video stayed private for the whole controlled notice exclusion');
     check(selection.operationId===spec.operationId&&selection.sourceConnectionId===input.source&&selection.targetConnectionId===prepared.connection.id&&selection.targetGeneration===2,'signed early renderer identity');
     if(spec.dropFirstRelease&&!spec.withholdReleases){
@@ -556,6 +571,8 @@ try{
     }
     if(spec.dropReceiverAck||spec.revokePendingAck)earlyPublications++;
     selectPublicRelease(selection.receiverVideoRelease,latest?.webrtc_public_video_phase,input.source,prepared.connection.id);
+    recordPublicPaint(firstPendingPaint.timestamp,firstPendingPaint.at);
+    firstPendingPaint=undefined;
    };
    try{
     const rendering=prepared.connection.render(output,opts());

@@ -59,6 +59,29 @@ impl ServiceReplacer {
             .flatten()
     }
 
+    /// The destination already belongs to this original before its
+    /// reservation reply supplies a public record ID.
+    pub(crate) fn holds_native_binding(
+        &self,
+        plan: &Arc<crate::canonical_media::owner_move::NativeMove>,
+    ) -> bool {
+        self.carriers
+            .lock()
+            .get(&plan.original)
+            .is_some_and(|entry| {
+                entry.slot == plan.slot
+                    && entry.new.as_str() == plan.candidate.as_str()
+                    && entry.accept_refused.is_none()
+                    && entry.replayed.is_none()
+                    && !entry.cancel_requested
+                    && entry
+                        .scope
+                        .native
+                        .as_ref()
+                        .is_some_and(|current| Arc::ptr_eq(current, plan))
+            })
+    }
+
     pub(crate) fn native_plan(
         &self,
         record: &str,
@@ -272,7 +295,7 @@ impl ServiceMedia {
                         &record,
                         connect_protocol::transitions::OperationState::Preparing,
                     );
-                    plan.watch_authority();
+                    plan.authority_prepared();
                     return;
                 }
             }

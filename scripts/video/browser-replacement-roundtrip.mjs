@@ -357,9 +357,9 @@ try{
      }
      const evidence=ready.get(streams.audio),publicMarker=publicReady.get(operationId);
      const readyVideo=publicMarker?.public_video_readiness;
-     check(evidence?.audio.decoded_samples>=960&&evidence.video?.stream_id===(readyVideo?streams.send:streams.receive)&&evidence.video.decoded_frames>0&&evidence.video.decoder_startup==='fresh-peer-first-decoded-frame','actual SDK fresh candidate decoded audio and preview');
+     check(evidence?.audio.decoded_samples>=960&&evidence.video?.stream_id===(readyVideo?streams.send:streams.receive)&&Number.isSafeInteger(evidence.video.painted_frames)&&evidence.video.painted_frames>0&&evidence.video.painted_frames<=evidence.video.decoded_frames&&evidence.video.decoder_startup==='fresh-peer-first-decoded-frame','actual SDK fresh candidate decoded audio and preview');
      if(readyVideo){
-      check(readyVideo.binding.stream_id===streams.receive&&readyVideo.decoded_frames>0&&readyVideo.decoded_keyframes>0&&readyVideo.decoder_startup==='fresh-receiver-first-decoded-frame','actual SDK public receiver decoded keyframe');
+      check(readyVideo.binding.stream_id===streams.receive&&Number.isSafeInteger(readyVideo.painted_frames)&&readyVideo.painted_frames>0&&readyVideo.painted_frames<=readyVideo.decoded_frames&&readyVideo.decoded_keyframes>0&&readyVideo.decoder_startup==='fresh-receiver-first-decoded-frame','actual SDK public receiver decoded keyframe');
      }else check(evidence.video.decoded_keyframes>0,'actual SDK original receiver decoded keyframe');
      check(captures.find(value=>value.id===before.connection.id)?.owner.closed===true,'exact original capture retired by actual SDK receipt');
      check(capture.closed===false,'actual candidate capture remains live');

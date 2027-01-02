@@ -42,6 +42,24 @@ impl Phone {
                 },
             });
         }
+        if let Some((line, party)) = policy.moved_line(&port.connection)? {
+            let read = read
+                .sip(line.public())
+                .ok_or(StreamControlError::Authority)?;
+            let SipAudienceRead::Installed(observed) = read.as_ref() else {
+                return Err(StreamControlError::Authority);
+            };
+            return Ok(Self {
+                origin: SipCutPeer::Installed(observed.origin().clone()),
+                principal: party.principal().clone(),
+                owner: party.owner(),
+                stop: line.ended(),
+                member: Member {
+                    physical: Physical::InstalledSip(Arc::downgrade(&line)),
+                    retired: Arc::default(),
+                },
+            });
+        }
         let leg = policy
             .telephone_target(&port.connection)?
             .ok_or(StreamControlError::Authority)?;

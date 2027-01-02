@@ -269,7 +269,7 @@ async fn decode_original_public_video(
         Some(track.clone()),
     );
     let mut video = stream.try_frames_in().unwrap();
-    private_marker::picture_once_before(
+    let painted = private_marker::picture_once_before(
         &mut video,
         blue,
         "original-public-B-first-decoded-keyframe",
@@ -299,6 +299,7 @@ async fn decode_original_public_video(
             "nonce":readiness.nonce,
             "binding":binding,
             "decoded_frames":1,
+            "painted_frames":painted,
             "decoded_keyframes":1,
             "decoder_startup":DECODER_STARTUP
         }
@@ -1119,9 +1120,9 @@ async fn full_replacement_case(
         // must independently decode before this original eight-second cutoff.
         drain(&mut c);
     }
-    let decoded_samples = if delay_after_admit {
+    let (decoded_samples, painted) = if delay_after_admit {
         let decoded_samples = private_marker::audio(&mut c.audio, original_target_until).await;
-        private_marker::picture(
+        let painted = private_marker::picture(
             &mut c.video,
             green.as_ref().unwrap(),
             "private-target-post-boundary-green",
@@ -1133,7 +1134,7 @@ async fn full_replacement_case(
         // Restore the SAME original publisher before proving both ordinary
         // original routes still deliver their original tone/color below.
         retained_marker.as_ref().unwrap().select(880.0, &blue);
-        decoded_samples
+        (decoded_samples, painted)
     } else {
         // Original peers continue ordinary playout while this SAME private
         // audio-then-video observation owns its existing bounds and decoder.
@@ -1142,7 +1143,7 @@ async fn full_replacement_case(
             [&mut a.audio, &mut a.video, &mut b.audio, &mut b.video],
             async {
                 let decoded_samples = decoded_private_audio(&mut c.audio).await;
-                private_marker::picture_once(
+                let painted = private_marker::picture_once(
                     &mut c.video,
                     &blue,
                     "private-target-first-blue-keyframe",
@@ -1150,7 +1151,7 @@ async fn full_replacement_case(
                     false,
                 )
                 .await;
-                decoded_samples
+                (decoded_samples, painted)
             },
         )
         .await
@@ -1161,7 +1162,7 @@ async fn full_replacement_case(
         json!({"stream_id":"replacement-audio","decoded_samples":decoded_samples});
     // The preceding independent VP8 decode consumed exactly one actual source
     // keyframe on this new receiver. No RTP-only readiness is substituted.
-    observation["video"] = json!({"stream_id":public_intent.preview_stream_id,"decoded_frames":1,"decoded_keyframes":1,"decoder_startup":"fresh-peer-first-decoded-frame"});
+    observation["video"] = json!({"stream_id":public_intent.preview_stream_id,"decoded_frames":1,"painted_frames":painted,"decoded_keyframes":1,"decoder_startup":"fresh-peer-first-decoded-frame"});
     let mut ready = renew(media);
     ready["payload"]["replacement_preparation"]["profile"] = json!("connect-replacement-ready-v1");
     ready["payload"]["replacement_preparation"]["readiness"] = observation;

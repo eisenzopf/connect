@@ -4,6 +4,9 @@ use super::*;
 pub(in crate::canonical) enum Mode {
     Initial,
     Page,
+    Busy,
+    BusyPage,
+    BusyRepeated,
     Forbidden,
     Other503,
     Deadline,
@@ -19,7 +22,7 @@ pub(super) async fn emit(
 ) {
     assert_eq!(request.kind(), "conversation.get");
     assert!(request.original()["payload"].get("page").is_none());
-    if matches!(mode, Mode::Page) {
+    if matches!(mode, Mode::Page | Mode::BusyPage) {
         write(
             writer,
             signer,
@@ -47,9 +50,37 @@ pub(super) async fn emit(
         Mode::Other503 => json!({"code":503,"category":"server","reason":"unrelated-failure"}),
         _ => json!({"code":503,"category":"authorization","reason":"authority_unavailable"}),
     };
-    write(writer, signer, &request, "error", problem).await;
-    // No matching snapshot wake exists. Reject any follow-up request,
-    // including a same-page poll or a silent restart of the first page.
+    if matches!(mode, Mode::Initial | Mode::Page) {
+        // A partial batch followed by a refusal is not a refused read.
+        write(
+            writer,
+            signer,
+            &request,
+            "conversation.snapshot",
+            snapshot(1, "partial", false),
+        )
+        .await;
+    }
+    write(writer, signer, &request, "error", problem.clone()).await;
+    if matches!(mode, Mode::Busy | Mode::BusyPage | Mode::BusyRepeated) {
+        let fresh = read(reader).await.unwrap();
+        assert_ne!(request.id(), fresh.id());
+        assert_eq!(request.kind(), fresh.kind());
+        assert_eq!(request.original()["cid"], fresh.original()["cid"]);
+        assert_eq!(request.original()["payload"], fresh.original()["payload"]);
+        assert!(fresh.scope(Scope::Operation).is_none());
+        if matches!(mode, Mode::BusyRepeated) {
+            write(writer, signer, &fresh, "error", problem).await;
+        } else {
+            let mut answer = snapshot(1, "fresh", false);
+            if matches!(mode, Mode::BusyPage) {
+                answer["items"].as_array_mut().unwrap().remove(0);
+            }
+            write(writer, signer, &fresh, "conversation.snapshot", answer).await;
+            write(writer, signer, &fresh, "ack", json!({})).await;
+        }
+    }
+    // No second retry, silent restart or retry of a partial reply.
     assert!(read(reader).await.is_none());
 }
 #[tokio::test]
@@ -105,4 +136,21 @@ async fn metadata_recovery_preserves_original_deadline_and_cancellation() {
         .await
         .unwrap()
         .unwrap();
+}
+
+#[tokio::test]
+async fn busy_metadata_read_repeats_only_the_refused_page_once() {
+    for mode in [Mode::Busy, Mode::BusyPage] {
+        let (result, _, _) = refresh(Case::Metadata(mode), Duration::from_secs(3)).await;
+        let snapshot = result.unwrap();
+        assert_eq!(
+            snapshot.participants.len(),
+            if matches!(mode, Mode::BusyPage) { 2 } else { 1 }
+        );
+    }
+    let (result, _, _) = refresh(Case::Metadata(Mode::BusyRepeated), Duration::from_secs(3)).await;
+    assert_eq!(
+        result.unwrap_err().problem.unwrap().reason,
+        "authority_unavailable"
+    );
 }

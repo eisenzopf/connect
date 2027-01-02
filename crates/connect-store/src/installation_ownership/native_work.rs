@@ -415,6 +415,49 @@ impl Store {
     }
 }
 
+impl super::ConnectionGuard<'_> {
+    /// Reserve no new writer. Watch the existing worker before the single
+    /// BEGIN so its release cannot fall between a busy response and parking.
+    pub(crate) fn try_handoff_transaction(
+        &mut self,
+        nonblocking: bool,
+    ) -> Result<Option<rusqlite::Transaction<'_>>> {
+        let observed = nonblocking
+            .then(crate::ReleaseScope::current)
+            .flatten()
+            .and_then(|scope| {
+                // Reuse this connection's pinned installation. No new
+                // ownership check, connection or transaction for the watch.
+                let writer = self
+                    ._owner
+                    .as_ref()?
+                    .session_writer
+                    .get()?
+                    .durable
+                    .upgrade()?;
+                Some((scope, writer.write_progress().watch_turn()))
+            });
+        match self.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate) {
+            Ok(tx) => Ok(Some(tx)),
+            Err(error)
+                if nonblocking
+                    && matches!(
+                        error.sqlite_error_code(),
+                        Some(
+                            rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                        )
+                    ) =>
+            {
+                if let Some((scope, turn)) = observed {
+                    scope.journal_busy(turn);
+                }
+                Ok(None)
+            }
+            Err(_) => Err(connect_protocol::Error::storage()),
+        }
+    }
+}
+
 impl NativeRecoveryWait {
     /// Run one synchronous Store attempt. If it ends authority-busy at an
     /// exact lock or a changed read, keep that release; otherwise keep none.
@@ -757,6 +800,73 @@ mod tests {
         assert!(store.try_connection().is_err());
         assert!(!recording());
         drop(held);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn handoff_begin_waits_for_its_exact_journal_turn_including_release_before_arm() {
+        use std::time::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            Store::initialize(&dir.path().join("state.sqlite3"), Default::default()).unwrap();
+        let writer = Arc::new(
+            connect_durable::Durable::open(
+                store.path(),
+                connect_durable::Config {
+                    installation_id: [3; 16],
+                    id_secret: [7; 32],
+                    transition_journal: Some(crate::runtime_transition_journal()),
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+        );
+        store.bind_session_writer(&writer).unwrap();
+        let try_begin = |scope: &crate::ReleaseScope| {
+            scope.enter(|| {
+                let mut c = store.try_connection().unwrap();
+                let tx = c.try_handoff_transaction(true).unwrap();
+                tx.is_some()
+            })
+        };
+        let (entered, running) = tokio::sync::oneshot::channel();
+        let (release, hold) = std::sync::mpsc::channel();
+        let job = writer
+            .try_write(move |_| {
+                entered.send(()).unwrap();
+                hold.recv_timeout(Duration::from_secs(5)).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        running.await.unwrap();
+        let before = store.release_scope();
+        let after = store.release_scope();
+        assert!(!try_begin(&before) && before.refused());
+        assert!(!try_begin(&after) && after.refused());
+        let mut armed = before.busy();
+        let pending = |wait: &mut crate::release_wait::StoreReleaseWait| {
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            std::future::Future::poll(std::pin::Pin::new(wait), &mut cx).is_pending()
+        };
+        assert!(pending(&mut armed));
+        drop(store.try_connection().unwrap());
+        assert!(pending(&mut armed), "unrelated connection release");
+        release.send(()).unwrap();
+        job.wait().await.unwrap();
+        assert!(!pending(&mut armed));
+        let mut late = after.busy();
+        assert!(late.already_released());
+        assert!(!pending(&mut late), "missed release before arm");
+        let next = store.release_scope();
+        assert!(try_begin(&next) && !next.refused());
+        let other = rusqlite::Connection::open(store.path()).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let outside = store.release_scope();
+        assert!(!try_begin(&outside));
+        assert!(
+            !outside.refused(),
+            "an external writer has no local release"
+        );
+        other.execute_batch("ROLLBACK").unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]

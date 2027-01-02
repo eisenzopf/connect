@@ -94,6 +94,7 @@ ed25519-dalek = "2"
 p256 = { workspace = true, features = ["ecdsa"] }
 wiremock = "0.6"
 rusqlite.workspace = true
+connect-fuzz.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
 nix = { version = "=0.26.4", default-features = false, features = ["fs", "net"] }
@@ -110,4 +111,9 @@ required-features = ["cli"]
 [[test]]
 name = "gate6_canonical_webtransport"
 path = "tests/gate6_canonical_webtransport.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "fuzz_commands"
+path = "tests/fuzz_commands.rs"
 required-features = ["test-support"]

@@ -193,12 +193,46 @@ class RtcAudioFactsFixture(unittest.TestCase):
         for stage, network, transport in [('admission', 'local', 'firefox-wss-webrtc'),
                                           ('quality', 'remote-profile-fixture', 'firefox-wss-webrtc'),
                                           ('quality', 'local', 'chrome-webtransport')]:
-            for browser_requested, outbound_requested in [(True, False), (False, True)]:
+            for browser_requested, outbound_requested in [(True, False), (False, True), (True, True)]:
                 args = SimpleNamespace(rtc_browser_audio_facts=browser_requested,
                                        rtc_outbound_audio_facts=outbound_requested,
                                        stage=stage, network=network, transport=transport)
+                if network != 'local' and not outbound_requested:
+                    # Only the browser keeps samples, and the server's log stays as it is.
+                    env = dict(RUST_LOG='standard')
+                    args.rtc_audio_facts = False
+                    state = execute([server_assignment, browser_check, browser_assignment,
+                                     outbound_assignment, server_logging],
+                                    dict(args=args, env=env, parser=parser))
+                    self.assertTrue(state['rtc_browser_audio_facts'])
+                    self.assertFalse(state['rtc_outbound_audio_facts'])
+                    self.assertEqual(env['RUST_LOG'], 'standard')
+                    continue
                 with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                     execute([browser_check], dict(args=args, parser=parser))
+
+    def test_browser_facts_reach_the_rehearsal_only_when_asked(self):
+        coordinator = next(n for n in tree('scripts/lib/transport_matrix_coordinator.py').body
+                           if isinstance(n, ast.FunctionDef) and n.name == 'run')
+        declaration = next(n for n in coordinator.body if isinstance(n, ast.Assign)
+                           and any(isinstance(t, ast.Name) and t.id == 'worker' for t in n.targets))
+        enabled = next(n for n in coordinator.body if isinstance(n, ast.If)
+                       and 'rtc_browser_audio_facts' in ast.unparse(n.test))
+        build = next(n for n in tree('scripts/run-gate6-transport-matrix.py').body
+                     if isinstance(n, ast.FunctionDef) and n.name == 'browser_fixture_arguments')
+        arguments = execute([build], dict(browser_runtime_arguments=lambda cell, args: []))['browser_fixture_arguments']
+        for value in (False, True):
+            args = SimpleNamespace(rtc_audio_facts=False, rtc_browser_audio_facts=value, stage='quality', browser_image=None)
+            state = execute([declaration, enabled], dict(args=args, revision='original-source'))
+            self.assertEqual(state['worker'].count('--rtc-browser-audio-facts'), int(value))
+            for transport in ('chrome-webtransport', 'firefox-wss-webrtc'):
+                for stage in ('quality', 'programme'):
+                    cell = dict(id='original', transport=transport, signing='ES256', network='remote',
+                                execution=dict(stage=stage))
+                    argv = arguments(cell, args, Path('/original'), None)
+                    self.assertEqual(argv.count('--rtc-browser-audio-facts'),
+                                     int(value and transport.endswith('wss-webrtc') and stage == 'quality'))
+                    self.assertNotIn('--rtc-audio-facts', argv)
 
 
     def test_managed_cut_trace_stays_in_explicit_local_wss_audio_workload(self):

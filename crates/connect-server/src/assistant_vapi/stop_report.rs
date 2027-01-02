@@ -36,6 +36,10 @@ impl Step {
     }
 }
 
+/// Somebody is in the call and this assistant cannot hear them. A person who
+/// joins after a move to a phone is refused that phone's sound with this word.
+pub(crate) const UNHEARD: &str = "incompatible-capabilities";
+
 /// Every reason a line may name. A code outside this list is told as `other`,
 /// so that no text of a provider or a peer can reach the log through a code.
 const REASONS: &[&str] = &[
@@ -53,6 +57,7 @@ const REASONS: &[&str] = &[
     "expired",
     "forbidden",
     "gone",
+    UNHEARD,
     "invalid-request",
     "not-found",
     "not-ready",
@@ -116,6 +121,19 @@ pub(crate) fn paused(conversation: &str, session: &str, code: &str) {
         session = %session,
         reason = reason(code),
         "Hosted assistant paused"
+    );
+}
+
+/// The assistant talks with its group and cannot hear everybody in the call.
+/// The line says how many, never who.
+pub(crate) fn hears_partly(conversation: &str, session: &str, unheard: usize) {
+    tracing::warn!(
+        target: TARGET,
+        conversation = %conversation,
+        session = %session,
+        reason = reason(UNHEARD),
+        unheard,
+        "Hosted assistant cannot hear somebody in the call"
     );
 }
 
@@ -210,6 +228,20 @@ mod tests {
             "conversation=room-1",
             "session=call-1",
             "reason=\"forbidden\"",
+        ] {
+            assert!(text.contains(part), "{part} missing in {text}");
+        }
+    }
+
+    #[test]
+    fn somebody_who_cannot_be_heard_is_one_warning_with_the_refusal_word() {
+        let text = logged(|| hears_partly("room-1", "call-1", 1));
+        assert_eq!(text.lines().count(), 1, "{text}");
+        for part in [
+            "WARN",
+            "Hosted assistant cannot hear somebody in the call",
+            "reason=\"incompatible-capabilities\"",
+            "unheard=1",
         ] {
             assert!(text.contains(part), "{part} missing in {text}");
         }

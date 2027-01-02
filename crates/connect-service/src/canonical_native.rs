@@ -4,13 +4,18 @@ mod custody;
 mod running;
 use attempt::Attempt;
 pub(crate) use attempt::{Attempt as OfferAttempt, Decision as OfferDecision};
-pub(crate) use running::finish_journal;
 pub(crate) use running::Running;
+pub(crate) use running::{answered_save, attempt_journal, finish_journal, Owed, Saving};
 pub(crate) use transport::{deadline as offer_deadline, Transport as OfferTransport};
 mod negotiation;
+#[cfg(feature = "test-support")]
+pub(crate) mod offer_fault;
+mod reason;
 mod refusal;
 mod retirement;
 mod target;
+mod target_preparation;
+pub(crate) use target_preparation::TargetPreparation;
 mod transport;
 mod worker;
 pub(crate) mod workers;
@@ -360,8 +365,11 @@ async fn preflight<T>(
 ) -> Result<T> {
     use rvoip_core::staged_streams::metadata_release;
     loop {
-        if stop.is_cancelled() || invocation.is_cancelled() || Instant::now() >= deadline {
+        if stop.is_cancelled() || invocation.is_cancelled() {
             return Err(Error::forbidden());
+        }
+        if Instant::now() >= deadline {
+            return Err(reason::expired());
         }
         // A Core stream lock can refuse publication after durable readiness.
         // Its release does not signal Store waiters. Arm both sources during
@@ -377,7 +385,7 @@ async fn preflight<T>(
             biased;
             _ = stop.cancelled() => return Err(Error::forbidden()),
             _ = invocation.cancelled() => return Err(Error::forbidden()),
-            _ = tokio::time::sleep_until(deadline) => return Err(Error::forbidden()),
+            _ = tokio::time::sleep_until(deadline) => return Err(reason::expired()),
             _ = core.released(), if !wait_store => {},
             _ = released, if wait_store => {},
         }

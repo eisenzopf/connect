@@ -1,0 +1,145 @@
+{
+  "revision": "0e95362155e64e696806b1ff0d34bb49c57b129a",
+  "tree": "9cfd034d38800b97312746d43a9e638b4e0f486a",
+  "platform": "Linux aarch64",
+  "scope": "Supplemental component tests only. No timing baseline or gate verdict.",
+  "runs": {
+    "store": {
+      "file": "current-supp-store.log",
+      "sha256": "6da5ec64e626f49e251ae57b59c0158a1af8c99487ea483eecf0a1aba4fba342",
+      "programs": {
+        "discovery": 1,
+        "gate6_messages": 17,
+        "identity": 3,
+        "connect_store": 67,
+        "runtime": 3,
+        "contact_pairing": 7,
+        "mixed_runtime": 1,
+        "setup_snapshot": 1
+      }
+    },
+    "durable": {
+      "file": "current-supp-durable.log",
+      "sha256": "03d91b1857df5765936aa4187b5b1068e21c52f8186d8fcc30794c579bd09830",
+      "programs": {
+        "pages": 2,
+        "wall_time": 1
+      }
+    },
+    "handoff": {
+      "file": "current-supp-handoff.log",
+      "sha256": "82546651ffe52fa62a65d3ddcfae214a347af3ff71ecb6ed728bd5abfc8d0e88",
+      "programs": {
+        "orchestration_qualification": 4
+      }
+    },
+    "server": {
+      "file": "current-supp-server.log",
+      "sha256": "a289480a109ccad4c406d7bd1b566be469c64ed7eff9e016d28d95deae5a1e45",
+      "programs": {
+        "gate6_video_feedback": 1
+      }
+    }
+  },
+  "groups": {
+    "Mounted Store": {
+      "run": "store",
+      "passed": 21,
+      "changed_inputs": []
+    },
+    "Signed history": {
+      "run": "store",
+      "passed": 1,
+      "changed_inputs": [
+        "crates/connect-store/src/peer_authority/tests.rs"
+      ]
+    },
+    "Video retirement": {
+      "run": "store",
+      "passed": 2,
+      "changed_inputs": [
+        "crates/connect-session-runtime/src/session/admission.rs",
+        "crates/connect-session-runtime/src/session/cut.rs",
+        "crates/connect-session-runtime/src/session/publication.rs",
+        "crates/connect-session-runtime/src/session/retirement.rs"
+      ]
+    },
+    "Resident Sessions": {
+      "run": "store",
+      "passed": 1,
+      "changed_inputs": [
+        "crates/connect-session-runtime/src/moves.rs"
+      ]
+    },
+    "Resident events and observations": {
+      "run": "store",
+      "passed": 19,
+      "changed_inputs": []
+    },
+    "Consultation authority": {
+      "run": "store",
+      "passed": 12,
+      "changed_inputs": [
+        "crates/connect-store/src/connection_control/tests/consultation_audiences.rs"
+      ]
+    },
+    "Captured WebRTC selection": {
+      "run": "store",
+      "passed": 1,
+      "changed_inputs": []
+    },
+    "Contact pairing and snapshot": {
+      "run": "store",
+      "passed": 9,
+      "changed_inputs": [
+        "contracts/contact-pairing-v1.md",
+        "crates/connect-store/src/artifacts/command.rs"
+      ]
+    },
+    "Committed roles and retained signers": {
+      "run": "store",
+      "passed": 5,
+      "changed_inputs": [
+        "crates/connect-store/src/peer_authority/tests/runtime_replacement/membership.rs",
+        "crates/connect-store/src/runtime_membership.rs",
+        "crates/connect-store/src/runtime_membership/load.rs",
+        "crates/connect-store/src/runtime_membership/writer.rs"
+      ]
+    },
+    "Handoff recovery, rollback and return admission": {
+      "run": "store",
+      "passed": 27,
+      "changed_inputs": [
+        "crates/connect-store/src/connection_control/tests/consultation_audiences/session_owner/successive.rs"
+      ]
+    },
+    "Pairing authority": {
+      "run": "store",
+      "passed": 2,
+      "changed_inputs": []
+    },
+    "Journal release measurements": {
+      "run": "durable",
+      "passed": 3,
+      "changed_inputs": [
+        "crates/connect-durable/tests/pages.rs"
+      ]
+    },
+    "Signed speaker and device handoff": {
+      "run": "handoff",
+      "passed": 4,
+      "changed_inputs": [
+        "contracts/device-replacement.md",
+        "crates/connect-installation-conformance/tests/orchestration_qualification.rs",
+        "crates/connect-installation-conformance/tests/orchestration_qualification/audio.rs",
+        "crates/connect-service/src/canonical_media/owner_cut.rs",
+        "crates/connect-session-runtime/src/session/cut.rs"
+      ]
+    },
+    "In-flight file verification": {
+      "run": "server",
+      "passed": 1,
+      "changed_inputs": []
+    }
+  }
+}

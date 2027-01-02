@@ -725,8 +725,9 @@ async fn competing_invitation_decisions_observe_commit_or_rollback_before_stagin
             assert_eq!(w.views.operation("id1", "cancel").is_some(), cancelled);
             assert_eq!(w.views.operation("id2", "accept").is_some(), !cancelled);
             if cancelled {
-                // A late HTTP reply may reach the same conflict only while
-                // it still covers the exact cancelled target and inviter.
+                // A late HTTP reply may reach the same conflict, whichever
+                // revision it names, only while it still covers the exact
+                // cancelled target and inviter.
                 let mut actor = connect_store::Actor {
                     credential_id: "guest".into(),
                     identity_id: "id2".into(),
@@ -738,11 +739,31 @@ async fn competing_invitation_decisions_observe_commit_or_rollback_before_stagin
                 };
                 let late = req("late", Some(0), accept());
                 assert!(w.views.allows(&d, 101, &actor, &late));
-                assert!(!w
-                    .views
-                    .allows(&d, 101, &actor, &req("late", Some(1), accept())));
+                let later = req("late", Some(1), accept());
+                assert!(w.views.allows(&d, 101, &actor, &later));
+                for reply in [&late, &later] {
+                    let answered = w.execute(
+                        admission(&d, 2, false),
+                        reply.clone(),
+                        || true,
+                        |_, _| panic!("a late reply reached publication"),
+                    );
+                    assert_eq!(answered.await.unwrap_err().code(), "conflict");
+                    assert!(w.views.operation("id2", "late").is_none());
+                }
                 actor.scope.recipients = vec!["id2".into()];
-                assert!(!w.views.allows(&d, 101, &actor, &late));
+                for reply in [&late, &later] {
+                    assert!(!w.views.allows(&d, 101, &actor, reply));
+                }
+                // Somebody of the conversation who was never invited.
+                let wider = active((1..=5).map(member).collect());
+                actor.scope.recipients = vec!["id1".into(), "id2".into()];
+                assert!(w.views.allows(&wider, 101, &actor, &later));
+                actor.identity_id = "id5".into();
+                actor.scope.recipients.push("id5".into());
+                for reply in [&late, &later] {
+                    assert!(!w.views.allows(&wider, 101, &actor, reply));
+                }
             }
         }
     }

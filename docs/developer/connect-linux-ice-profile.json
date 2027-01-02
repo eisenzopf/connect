@@ -1,0 +1,17 @@
+{
+  "profile": "0.1.1 full SDP",
+  "platform": "Linux aarch64",
+  "revision": "9a45a1c7f302b2a198a7781e146af3677b383396",
+  "binary_sha256": "1f70893848c670eb320d990ddabd002d11c3f5a1df92ea1433dc4b6a1398f779",
+  "selector": "canonical_webrtc::tests::signaling_host_refuses_unimplemented_trickle_and_unbounded_or_ambiguous_profiles",
+  "result": "1 passed, 0 failed, 0 ignored",
+  "log_sha256": "90b92eddfac2f1377f9cbc425ed6e029176a808d5232426ad21402f2254d9583",
+  "files": {
+    "crates/connect-server/src/canonical_webrtc/signaling.rs": "ef51cadba0efe171d2c137fb7a956c8fa44fc47bc65ada0894806f5f0de61a8c",
+    "crates/connect-server/src/canonical_webrtc.rs": "a25f48a157763053d6ce2d687986ca1d7033cba5fcabf2f6a21e86afddd9450b",
+    "crates/connect-server/src/canonical_webrtc/replacement.rs": "b49d7443a6e672fa19145301aedd76a0192feb7c57781ed63c1a1503475d9013",
+    "crates/connect-server/src/canonical_webrtc/tests.rs": "92232f19559e9918dbc5a95862595c5a2d9783d08aa90b87ccdcdace3f4de780",
+    "sdk/typescript/src/browser_webrtc_signaling.ts": "26a7765be3df43d805d302d2e20bc35cca6da9b536f1d1673130e23403c13a76",
+    "sdk/typescript/src/browser_webrtc_restart.ts": "d283d59b7751ff77fb6b8e9ded09c3895d8488b348ab0121456232ef09d751c4"
+  }
+}

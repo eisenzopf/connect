@@ -29,7 +29,7 @@ pub(crate) async fn released(
     wake.blocked() && before_deadline(wake.released(), stop, deadline).await
 }
 
-async fn before_deadline(
+pub(crate) async fn before_deadline(
     release: impl std::future::Future<Output = ()>,
     stop: &CancellationToken,
     deadline: Instant,
@@ -42,6 +42,55 @@ async fn before_deadline(
         _ = stop.cancelled() => false,
         _ = tokio::time::sleep_until(deadline) => false,
         _ = release => !stop.is_cancelled() && Instant::now() < deadline,
+    }
+}
+
+/// Read what one tone needs before anything of it is recorded. A key press
+/// meets other work at the Store and in Core all the time; the lock that
+/// refused is free again within moments, so wait for exactly that release.
+/// Every other refusal, and one that names no holder, is final.
+pub(crate) async fn read<T>(
+    stops: [&CancellationToken; 2],
+    deadline: Instant,
+    mut lookup: impl FnMut() -> Result<T>,
+) -> Result<T> {
+    loop {
+        if stops.iter().any(|stop| stop.is_cancelled()) || Instant::now() >= deadline {
+            return Err(connect_protocol::Error::forbidden());
+        }
+        let ((result, mut store), metadata) =
+            metadata_release::recording(|| connect_store::Store::contended_attempt(&mut lookup));
+        let busy = match result {
+            Err(e) if e.code == "authority-busy" && (store.blocked() || !metadata.is_empty()) => e,
+            result => return result,
+        };
+        tokio::select! {
+            biased;
+            _ = stops[0].cancelled() => return Err(connect_protocol::Error::forbidden()),
+            _ = stops[1].cancelled() => return Err(connect_protocol::Error::forbidden()),
+            _ = tokio::time::sleep_until(deadline) => return Err(busy),
+            _ = store.released(), if store.blocked() => {}
+            _ = metadata.released(), if !metadata.is_empty() => {}
+        }
+    }
+}
+
+/// Wait until the locks that refused a source capture are free. `false` when
+/// none was named, and when the tone may not be tried again.
+pub(crate) async fn freed(
+    stops: [&CancellationToken; 2],
+    deadline: Instant,
+    refused: metadata_release::Refused,
+) -> bool {
+    if refused.is_empty() {
+        return false;
+    }
+    tokio::select! {
+        biased;
+        _ = stops[0].cancelled() => false,
+        _ = stops[1].cancelled() => false,
+        _ = tokio::time::sleep_until(deadline) => false,
+        _ = refused.released() => Instant::now() < deadline,
     }
 }
 
@@ -151,6 +200,96 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(calls, 4);
+        assert_eq!(Instant::now(), started);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_tone_reads_again_only_after_the_lock_that_refused_it_is_released() {
+        let busy = || connect_protocol::Error::new("authority-busy", "held");
+        let [stop, caller] = [CancellationToken::new(), CancellationToken::new()];
+        let lock = metadata_release::ReleaseMutex::new(());
+        let calls = std::cell::Cell::new(0);
+        let lookup = || {
+            calls.set(calls.get() + 1);
+            lock.try_lock().map(drop).map_err(|_| busy())
+        };
+        let within = |ms| Instant::now() + Duration::from_millis(ms);
+
+        let held = lock.lock().unwrap();
+        let waiting = read([&stop, &caller], within(2000), lookup);
+        tokio::pin!(waiting);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(900), &mut waiting)
+                .await
+                .is_err()
+        );
+        assert_eq!(calls.get(), 1, "no timer asks again");
+        drop(held);
+        assert_eq!(waiting.await, Ok(()));
+        assert_eq!(calls.get(), 2);
+
+        // Still held at the deadline, or given up by the caller.
+        let held = lock.lock().unwrap();
+        assert_eq!(
+            read([&stop, &caller], within(50), lookup).await,
+            Err(busy())
+        );
+        let waiting = read([&stop, &caller], within(2000), lookup);
+        tokio::pin!(waiting);
+        assert!(tokio::time::timeout(Duration::from_millis(5), &mut waiting)
+            .await
+            .is_err());
+        caller.cancel();
+        assert_eq!(waiting.await, Err(connect_protocol::Error::forbidden()));
+        drop(held);
+
+        // A final refusal, and a busy one that names nobody to wait for.
+        let caller = CancellationToken::new();
+        for refusal in [connect_protocol::Error::forbidden(), busy()] {
+            let started = Instant::now();
+            let mut calls = 0;
+            let result: Result<()> = read([&stop, &caller], within(2000), || {
+                calls += 1;
+                Err(refusal.clone())
+            })
+            .await;
+            assert_eq!((result, calls), (Err(refusal), 1));
+            assert_eq!(Instant::now(), started);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_source_is_captured_again_only_after_the_refusing_lock_is_released() {
+        let [stop, caller] = [CancellationToken::new(), CancellationToken::new()];
+        let lock = metadata_release::ReleaseMutex::new(());
+        let refusal = || metadata_release::recording(|| lock.try_lock().is_ok());
+        let within = |ms| Instant::now() + Duration::from_millis(ms);
+
+        let held = lock.lock().unwrap();
+        let (taken, refused) = refusal();
+        assert!(!taken);
+        let waiting = freed([&stop, &caller], within(250), refused);
+        tokio::pin!(waiting);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut waiting)
+                .await
+                .is_err()
+        );
+        drop(held);
+        assert!(waiting.await);
+
+        // Still held at the limit, given up by the caller, or nobody to wait for.
+        let held = lock.lock().unwrap();
+        let until = within(250);
+        assert!(!freed([&stop, &caller], until, refusal().1).await);
+        assert!(Instant::now() >= until);
+        caller.cancel();
+        let started = Instant::now();
+        assert!(!freed([&stop, &caller], within(250), refusal().1).await);
+        drop(held);
+        let (taken, nobody) = refusal();
+        assert!(taken);
+        assert!(!freed([&stop, &CancellationToken::new()], within(250), nobody).await);
         assert_eq!(Instant::now(), started);
     }
 

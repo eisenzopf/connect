@@ -14,6 +14,7 @@ async fn production_moved_sip_received_info_and_rfc4733_preserve_actual_source_a
     for algorithm in ["EdDSA", "ES256"] {
         telephone_case_profile(Stop::DtmfReceive, true, algorithm).await;
     }
+    telephone_case_profile(Stop::DtmfFromSilentKeys, true, "EdDSA").await;
 }
 async fn signal(client: &mut CanonicalClient) -> rvoip_uctp::v2::Envelope {
     for _ in 0..128 {
@@ -45,21 +46,6 @@ fn observe(value: serde_json::Value) {
             .write_all(&bytes)
             .unwrap();
     }
-}
-async fn accepted_capabilities(
-    f: &Fixture,
-    cid: &str,
-    participant: &str,
-    value: serde_json::Value,
-) {
-    let store = f.server.store.clone();
-    let cid = cid.to_owned();
-    let participant = participant.to_owned();
-    let path = f.config.database.clone();
-    tokio::task::spawn_blocking(move || {
-        let _writer=store.acquire_authority(&[connect_store::AuthorityScope::conversation(&cid,connect_store::AuthorityMode::Write).unwrap()],&connect_store::AuthorityWait::new(Duration::from_secs(2))).unwrap();
-        assert_eq!(rusqlite::Connection::open(path).unwrap().execute("UPDATE session_presence_capabilities SET capabilities_json=?3 WHERE session_id='native-session' AND participant_id=?2 AND EXISTS(SELECT 1 FROM sessions WHERE id='native-session' AND conversation_id=?1)",rusqlite::params![cid,participant,value.to_string()]).unwrap(),1);
-    }).await.unwrap();
 }
 pub(super) async fn exercise(
     f: &Fixture,
@@ -96,84 +82,16 @@ pub(super) async fn exercise(
     let logical = moved.result.as_ref().unwrap()["connection_id"]
         .as_str()
         .unwrap();
-    let participant = peers[1].participant.clone();
-    let original_caps:String=db.query_row("SELECT capabilities_json FROM session_presence_capabilities WHERE session_id='native-session' AND participant_id=?1",[&participant],|r|r.get(0)).unwrap();
-    accepted_capabilities(f, cid, &participant, json!({"audio":["g.711-a"]})).await;
-    // Drain bounded previously admitted media before testing independent signal.
-    let drain_until = tokio::time::Instant::now() + Duration::from_millis(250);
-    let sip_drain = async {
-        let mut bytes = [0; 4096];
-        while let Ok(Ok(_)) =
-            tokio::time::timeout_at(drain_until, phone.media.recv_from(&mut bytes)).await
-        {}
-    };
-    let native_drain = async {
-        while let Ok(Ok(_)) =
-            tokio::time::timeout_at(drain_until, peers[0].client.receive_native_media_datagram())
-                .await
-        {}
-    };
-    tokio::join!(sip_drain, native_drain);
-    tokio::join!(phone.rtp(payload), private_input_isolation(peers));
-    let (_, marked) = tokio::join!(
-        probe(peers, 0, &[], "moved-signal-only-native-input"),
-        sip_audio(phone, payload, Duration::from_millis(2600))
-    );
-    assert_eq!(marked, 0, "named signal permission granted RTP output");
-    // One pending receive spans quiet, refusal, retransmission and recovery.
-    // Cancelling a reliable client receive would retire that physical reader.
     let first = {
         let receive = signal(&mut peers[0].client);
         tokio::pin!(receive);
+        // One pending receive spans quiet and delivery. Cancelling a reliable
+        // client receive would retire that physical reader.
         assert!(
             tokio::time::timeout(Duration::from_millis(200), &mut receive)
                 .await
                 .is_err(),
             "private confirmation leaked into the committed source"
-        );
-        let original: String = db
-            .query_row(
-                "SELECT operations FROM credentials WHERE id=?1",
-                [route],
-                |r| r.get(0),
-            )
-            .unwrap();
-        dtmf::route_permissions(
-            f,
-            route,
-            json!(["sip_dial", "stream.subscribe", "dtmf.receive"]),
-        )
-        .await;
-        let (denied, address) = send_info(phone).await;
-        assert!(
-            tokio::time::timeout(Duration::from_millis(250), &mut receive)
-                .await
-                .is_err(),
-            "missing source dtmf.send borrowed another right"
-        );
-        assert_eq!(
-            db.query_row(
-                signal_evidence!("SELECT count(*) FROM received_signals WHERE parent_record_id=?1"),
-                [&moved.record_id],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
-            0
-        );
-        dtmf::route_permissions(f, route, serde_json::from_str(&original).unwrap()).await;
-        phone
-            .socket
-            .send_to(denied.as_bytes(), address)
-            .await
-            .unwrap();
-        assert!(
-            tokio::time::timeout(Duration::from_millis(200), &mut receive)
-                .await
-                .is_err(),
-            "refused original input revived after restoring permission"
-        );
-        observe(
-            json!({"algorithm":algorithm,"phase":"source-scope-refusal","source_rows":0,"sip_calls":phone.unique(),"media_denied":true}),
         );
         let packet = send_info(phone).await;
         (
@@ -299,7 +217,7 @@ pub(super) async fn exercise(
             serde_json::to_value(&status).unwrap()
         );
         observe(
-            json!({"algorithm":algorithm,"phase":"delivered","source":source,"source_parent":parent,"operation":status,"native_frame":frame.original(),"sip_calls":phone.unique(),"media_denied":true}),
+            json!({"algorithm":algorithm,"phase":"delivered","source":source,"source_parent":parent,"operation":status,"native_frame":frame.original(),"sip_calls":phone.unique()}),
         );
     }
     assert_eq!(
@@ -321,13 +239,6 @@ pub(super) async fn exercise(
         0
     );
     assert_eq!(phone.unique(), 1);
-    accepted_capabilities(
-        f,
-        cid,
-        &participant,
-        serde_json::from_str(&original_caps).unwrap(),
-    )
-    .await;
     sip_native_duplex(
         phone,
         peers,
@@ -335,6 +246,43 @@ pub(super) async fn exercise(
         "moved-received-after-original-replay",
     )
     .await;
+}
+/// The call lives, and the phone's account may not send tones: its keys reach
+/// nobody and nothing is saved of them, while the sound goes on.
+pub(super) async fn refused(
+    f: &Fixture,
+    peers: &mut [Peer],
+    phone: &PeerSip,
+    payload: u8,
+    moved: &OperationRecord,
+) {
+    sip_native_duplex(phone, peers, payload, "moved-phone-without-dtmf-send").await;
+    {
+        let receive = signal(&mut peers[0].client);
+        tokio::pin!(receive);
+        for kind in ["sip-info", "rfc4733"] {
+            if kind == "rfc4733" {
+                send_rfc(phone).await;
+            } else {
+                send_info(phone).await;
+            }
+            assert!(
+                tokio::time::timeout(Duration::from_millis(700), &mut receive)
+                    .await
+                    .is_err(),
+                "{kind}: a key of a phone without dtmf.send was delivered"
+            );
+        }
+    }
+    let saved: u64 = saved(f)
+        .query_row(
+            signal_evidence!("SELECT count(*) FROM received_signals WHERE parent_record_id=?1"),
+            [&moved.record_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(saved, 0);
+    assert!(!phone.methods.lock().unwrap().contains(&Method::Bye));
 }
 pub(super) async fn send_info(peer: &PeerSip) -> (String, std::net::SocketAddr) {
     let dialog = peer.dialog.lock().unwrap().clone().unwrap();

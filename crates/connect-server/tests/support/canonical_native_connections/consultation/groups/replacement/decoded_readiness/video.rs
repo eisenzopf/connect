@@ -4,11 +4,13 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     time::{timeout_at, Instant},
 };
+const SURFACE_BYTES: usize = 640 * 360 * 3 / 2;
 pub(super) struct Decoded {
     pub pid: u32,
     pub forced: bool,
     pub pixels: usize,
     pub luma_sum: u64,
+    pub painted_frames: u64,
 }
 pub(super) async fn decode(frame: &NativeVideoFrame, cutoff: Instant) -> Result<Decoded, String> {
     if Instant::now() >= cutoff {
@@ -38,8 +40,6 @@ pub(super) async fn decode(frame: &NativeVideoFrame, cutoff: Instant) -> Result<
             "ivf",
             "-i",
             "pipe:0",
-            "-vf",
-            "crop=16:16:0:0",
             "-pix_fmt",
             "yuv420p",
             "-frames:v",
@@ -73,7 +73,7 @@ pub(super) async fn decode(frame: &NativeVideoFrame, cutoff: Instant) -> Result<
             return Err("actual decoder process/pipe custody missing".into());
         }
     };
-    let mut output = output.take(385);
+    let mut output = output.take((SURFACE_BYTES + 1) as u64);
     let mut errors = errors.take(4097);
     let mut pcm = Vec::new();
     let mut stderr = Vec::new();
@@ -118,23 +118,36 @@ pub(super) async fn decode(frame: &NativeVideoFrame, cutoff: Instant) -> Result<
         pcm.len(),
         stderr.len()
     );
-    if !status.success() || pcm.len() != 384 || stderr.len() > 4096 {
+    if !status.success() || pcm.len() != SURFACE_BYTES || stderr.len() > 4096 {
         return Err(format!(
             "actual received VP8 decode refused: status={status}, pixels={}, stderr={}",
             pcm.len(),
             String::from_utf8_lossy(&stderr)
         ));
     }
-    let luma_sum = pcm[..256].iter().map(|v| u64::from(*v)).sum::<u64>();
+    // Paint the entire received I420 frame to a separate offscreen surface.
+    // Check the same top-left 16x16 marker on that surface, after the blit.
+    let mut surface = vec![0u8; SURFACE_BYTES];
+    surface.copy_from_slice(&pcm);
+    let luma_sum = surface
+        .chunks_exact(640)
+        .take(16)
+        .flat_map(|row| &row[..16])
+        .map(|v| u64::from(*v))
+        .sum::<u64>();
     // The selected source is the retained black synthetic programme. Its real
     // output pixels, not the uncompressed frame tag, establish fresh decoding.
     if !(15 * 256..=17 * 256).contains(&luma_sum) {
         return Err(format!("actual decoded source marker mismatch: {luma_sum}"));
     }
+    if Instant::now() >= cutoff {
+        return Err("private paint exceeded the original replacement deadline".into());
+    }
     Ok(Decoded {
         pid,
         forced,
-        pixels: pcm.len(),
+        pixels: surface.len(),
+        painted_frames: 1,
         luma_sum,
     })
 }

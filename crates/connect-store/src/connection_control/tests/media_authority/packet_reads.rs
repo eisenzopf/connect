@@ -262,13 +262,18 @@ fn native_packet_source_custody_rederives_mutated_facts_and_refuses_retirement()
     let source = f.origin(1, "publisher");
     let held = f.store.try_native_media_read(&source, None).unwrap();
     let previous_role = held.target().presence_role.clone();
-    let sql = "UPDATE session_participants SET role='observer' WHERE participant_id=?1";
-    assert!(f
-        .store
-        .connection()
-        .unwrap()
-        .execute(sql, [&f.pids[1]])
-        .is_err());
+    // The Session owner changes the role; no table of this Store holds it.
+    let observe = || {
+        f.session_control(
+            0,
+            "observe",
+            f.runtime_session().session.topology_revision,
+            connect_protocol::session_control::Action::Role {
+                participant_id: f.pids[1].clone(),
+                role: "observer".into(),
+            },
+        )
+    };
     assert_eq!(
         f.store
             .try_acquire_authority(&[
@@ -281,7 +286,7 @@ fn native_packet_source_custody_rederives_mutated_facts_and_refuses_retirement()
     );
     assert_eq!(held.target().presence_role, previous_role);
     drop(held);
-    f.change_fixture().execute(sql, [&f.pids[1]]).unwrap();
+    observe().unwrap();
     let held = f.store.try_native_media_read(&source, None).unwrap();
     let changed = f
         .store

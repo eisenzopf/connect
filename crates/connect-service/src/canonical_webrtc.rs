@@ -92,6 +92,12 @@ pub trait Attempt: Send + Sync {
     async fn answer(&self, deadline: Instant) -> Result<ConnectionAnswer>;
     /// Joins the original worker; a cancelled observer must not detach cleanup.
     async fn shutdown(&self) -> Result<()>;
+    /// A positively attributed peer failure. Cleanup and local cancellation
+    /// alone do not qualify, including on drivers without a loss observer.
+    async fn retirement_was_transport_loss(&self) -> bool {
+        let _ = self.closed().await;
+        false
+    }
     /// Observes spontaneous transport retirement without requesting a new close.
     async fn closed(&self) -> Result<()>;
 }
@@ -233,6 +239,7 @@ impl ReplacementSource for InitialResourceSource {
 struct Owned {
     lease: Option<OfferAttempt>,
     transport: Option<OfferTransport>,
+    target_preparation: Option<crate::canonical_native::TargetPreparation>,
     attempt: Option<Arc<dyn Attempt>>,
     binding: Option<Arc<WebRtcPhysicalBinding>>,
     id: Option<ConnectionId>,
@@ -323,7 +330,7 @@ impl Runtime {
                                 tokio::select! { biased;
                                     claim=self.await_browser_end(
                                         id, &physical, &operation_stop, entry, attempt.as_ref(),
-                                        ends.as_ref(), &observe,
+                                        ends.as_ref(), owned.transport.as_ref(), &observe,
                                     )=>explicit_end=claim,
                                     never=self.follow_rtc_flow(
                                         id, &entry.physical_retirement, &physical.lifetime
@@ -352,13 +359,30 @@ impl Runtime {
         entry: &crate::canonical_media::Connection,
         attempt: &dyn Attempt,
         ends: Option<&crate::canonical_native_streams::end::Custody>,
+        transport: Option<&OfferTransport>,
         live: &(dyn Fn() -> Result<bool> + Sync),
     ) -> Option<Box<dyn crate::canonical_native_streams::end::Claim>> {
+        let mut locally_issued = false;
         loop {
             // Only the idle wait can lose to the driver closing by itself.
             // Our own end also closes the driver, before Core has answered.
             tokio::select! { biased;
-                _ = attempt.closed() => return None,
+                lost = attempt.retirement_was_transport_loss() => {
+                    // Even a stale worker joins only its own adapter below.
+                    if lost && !locally_issued && !self.stop.is_cancelled()
+                        && !stop.is_cancelled() && !physical.lifetime.is_cancelled()
+                        && !entry.physical_retirement.end.pending()
+                        && self.media.entry(id).is_ok_and(|current|
+                            Arc::ptr_eq(&entry.physical_retirement, &current.physical_retirement))
+                    {
+                        if let Some(transport) = transport {
+                            if let Err(error) = transport.remote_ended(self,entry) {
+                                tracing::debug!(code=%error.code, "Original RTC offer no longer owns the remote loss");
+                            }
+                        }
+                    }
+                    return None;
+                },
                 _ = self.follow_live_offer(
                     id, physical, Some(stop), &entry.physical_retirement, None, live
                 ) => {},
@@ -371,6 +395,7 @@ impl Runtime {
             {
                 continue;
             }
+            locally_issued = true;
             if self
                 .core
                 .end_connection(id.clone(), EndReason::Normal)
@@ -468,7 +493,7 @@ impl Runtime {
         entry.physical_retirement.bind(&physical.lifetime);
         owned.entry = Some(entry.clone());
         owned.peer = Some(peer.clone());
-        owned.register_offer(self, physical, prepared_offer)?;
+        owned.register_offer(self, physical, prepared_offer, &read)?;
         if operation_stop.is_cancelled() {
             return Err(Error::forbidden());
         }

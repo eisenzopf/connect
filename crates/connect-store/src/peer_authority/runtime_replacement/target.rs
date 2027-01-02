@@ -4,6 +4,9 @@ use super::*;
 use connect_protocol::provisioning::EndpointTransport;
 
 pub struct RuntimeTarget {
+    /// Pinned by the owner of the published SIP line, never reconstructed
+    /// from the retired device or from the move's public identifiers.
+    pub source_phone: Option<Arc<crate::InstalledTelephoneOrigin>>,
     /// The Session owner's reserved Core connection, distinct from the
     /// public connection ID authenticated in the signed offer.
     pub runtime_connection_id: String,
@@ -51,6 +54,12 @@ impl RuntimeTarget {
             crate::endpoint_directory::route_account(&self.transport, &self.route_owner)
         {
             scopes.push(AuthorityScope::identity(account, AuthorityMode::Read)?);
+        }
+        if let Some(phone) = &self.source_phone {
+            scopes.push(AuthorityScope::identity(
+                &phone.move_endpoint().route_owner,
+                AuthorityMode::Read,
+            )?);
         }
         if original.candidate.is_none() {
             scopes.push(AuthorityScope::connection(
@@ -112,6 +121,9 @@ impl RuntimeTarget {
         if store.observes_after_handoff(original)? {
             meta.actor.require("session.observation")?;
         }
+        if self.source_phone.is_some() && standalone.is_some() {
+            return Err(Error::forbidden());
+        }
         let controller = match standalone {
             Some(c) => crate::peer_credentials::credential_metadata(c, &self.controller)?,
             None => {
@@ -126,9 +138,35 @@ impl RuntimeTarget {
             }
         };
         controller.actor.require("connection.replace")?;
-        let until =
+        let mut until =
             sources.include_controller(store, &controller, self.controller_witness.as_ref())?;
         original.original(store, &controller)?;
+        if let Some(phone) = &self.source_phone {
+            let f = phone.facts();
+            if !matches!(
+                self.transport,
+                EndpointTransport::Quic | EndpointTransport::Webtransport
+            ) || original.candidate.is_some()
+                || original.source != f.connection_id
+                || original.session != f.session_id
+                || original.conversation != f.conversation_id
+                || original.participant != f.participant_id
+                || original.epoch != f.membership_epoch
+                || original.retained == f.connection_id
+                || f.runtime_connection_id == self.runtime_connection_id
+                || self.endpoint == phone.move_endpoint().id
+            {
+                return Err(Error::forbidden());
+            }
+            until = until.min(sources.installed_route(
+                store,
+                phone,
+                &original.tenant,
+                &original.owner,
+                &original.retained_owner,
+                &original.retained,
+            )?);
+        }
         if !membership.current() {
             return Err(Error::forbidden());
         }

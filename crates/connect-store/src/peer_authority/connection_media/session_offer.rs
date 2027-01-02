@@ -65,6 +65,10 @@ pub(super) struct Active {
     phase_changed: Arc<event_listener::Event>,
     credential_epoch: u64,
     credential_phase: AtomicU8,
+    // The original physical registration may still be reporting a cut after
+    // a signer refresh and even after removal from the connection registry.
+    // Only a committed renewal replaces its negative liveness witness.
+    renewed_physical: Arc<std::sync::Mutex<Option<RuntimeCredentialWitness>>>,
     admission: crate::runtime_membership::Generation,
     // The consultation controller can veto a pending negotiation. Once the
     // slot is confirmed the current pair or handoff authorizes media.
@@ -217,6 +221,13 @@ impl Active {
                 view.session.session.topology_revision =
                     view.session.session.topology_revision.max(*floor);
             }
+        } else {
+            // It is completed as it was offered. A medium or a codec chosen
+            // for the call since then is for later offers.
+            let offered = &self.view.session.session;
+            let now = &mut view.session.session;
+            now.media.clone_from(&offered.media);
+            now.codec_preferences.clone_from(&offered.codec_preferences);
         }
         Ok(view)
     }
@@ -233,7 +244,17 @@ impl Active {
         )
     }
 
+    /// Facts for media. Its signer must hold the right to media now: a renewal
+    /// or a step-up may have left the connection a credential for signals only.
     pub(super) fn facts(
+        self: &Arc<Self>,
+    ) -> Result<(PeerConnectionProjection, Vec<AuthorityScope>, i64)> {
+        self.actor.require("connection.offer")?;
+        self.presence_facts()
+    }
+
+    /// Facts of the connection itself, never a grant for media.
+    pub(super) fn presence_facts(
         self: &Arc<Self>,
     ) -> Result<(PeerConnectionProjection, Vec<AuthorityScope>, i64)> {
         let view = self.view()?;
@@ -502,6 +523,7 @@ impl Store {
             phase_changed: Arc::new(event_listener::Event::new()),
             credential_epoch: 0,
             credential_phase: AtomicU8::new(READY),
+            renewed_physical: Default::default(),
             admission: plan.generation.clone(),
             pending_controller: plan.controller.clone(),
             stream_revision: Default::default(),
@@ -591,6 +613,26 @@ impl NativeMediaOrigin {
     pub fn session_offer_fenced(&self) -> bool {
         self.session_active().is_some_and(|active| active.fenced())
     }
+    /// Negative evidence only, for a handoff whose physical switch has
+    /// already happened. A transport close or membership change alone is
+    /// not a withdrawal of this device's signing authority.
+    pub fn handoff_credential_fenced(&self) -> bool {
+        let Some(active) = self.session_active() else {
+            return false;
+        };
+        if self.rtp_credential_projection.is_some() {
+            return false;
+        }
+        let renewed = active
+            .renewed_physical
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let physical = renewed
+            .as_ref()
+            .unwrap_or_else(|| active.custody_credential(READY));
+        !physical.current() || active.endpoint.withdrawn()
+    }
+
     pub(super) fn session_lifetime(&self) -> SessionLifetime {
         SessionLifetime(self.session_active().map(Arc::downgrade), None)
     }

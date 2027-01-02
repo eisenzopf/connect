@@ -1,7 +1,7 @@
 // CDP client for an isolated Chrome process owned by the Rust fixture.
 import {readFile,writeFile,mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
-import {createPrivateKey} from 'node:crypto';
+import {fixtureBrowserSigning} from '../../../../../scripts/lib/browser_matrix_keys.mjs';
 const config=JSON.parse(await readFile(process.argv[2],'utf8'));
 if(process.env.CONNECT_GATE6_BROWSER_CLEAN60==='1'&&config.run.capture===true)config.run.clean60=true;
 if(process.env.CONNECT_GATE6_PACKET_TRACE==='control'&&config.run.native===true)config.run.presentationDiagnostics=true;
@@ -15,7 +15,10 @@ if(captureBoundary!==undefined){
 
 // Normalize the existing enrolled private key into WebCrypto's JWK input;
 // ring-generated Ed25519 PKCS8 v2 is not accepted by Chrome's DER importer.
-for(const actor of config.run.actors.filter(actor=>actor.private_pkcs8)){actor.private_jwk=createPrivateKey({key:Buffer.from(actor.private_pkcs8,'base64url'),format:'der',type:'pkcs8'}).export({format:'jwk'});delete actor.private_pkcs8;}
+for(const actor of config.run.actors.filter(actor=>actor.private_pkcs8)){
+  actor.private_jwk=fixtureBrowserSigning({key:actor.private_pkcs8,algorithm:actor.algorithm,key_id:actor.keyid}).jwk;
+  delete actor.private_pkcs8;
+}
 const versionResponse=await fetch(`http://127.0.0.1:${config.debug_port}/json/version`);
 if(!versionResponse.ok)throw Error('owned Chrome debugger unavailable');
 const version=await versionResponse.json();const socket=new WebSocket(version.webSocketDebuggerUrl);

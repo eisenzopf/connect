@@ -582,8 +582,10 @@ impl Store {
         if native_control::decision(&tx, &row.record.record_id)?.is_some() {
             return Err(invalid());
         }
+        let application_target = !installed_target
+            && crate::operations::application::get(&tx, &row.record.record_id)?.is_some();
         let decision: bool = !installed_target
-            && crate::operations::application::get(&tx, &row.record.record_id)?.is_none()
+            && !application_target
             && tx
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM operation_decisions WHERE operation_record_id=?1)",
@@ -606,8 +608,10 @@ impl Store {
                 if row.record.state != outcome.state() {
                     return Err(conflict());
                 }
-                // A command has no externally attributable terminal observations.
-                if installed_command.is_some() {
+                // Like native commands, mounted application receipts cannot
+                // acquire external evidence (record_transition_evidence).
+                // Never consult historical SQL for these exact originals.
+                if installed_command.is_some() || application_target {
                     return Err(Error::forbidden());
                 }
                 let attributed: bool = if installed_target {

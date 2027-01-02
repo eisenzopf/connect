@@ -186,10 +186,20 @@ async fn an_agent_who_got_the_call_directly_renews_their_login_and_keeps_the_cal
     // The old login is withdrawn, and the call goes on without it.
     let admin = store.revalidate(&f.admin).unwrap();
     store.revoke(&admin, &request.credentials[0]).unwrap();
+    assert!(
+        !agent.handoff_credential_fenced(),
+        "captured before renewal"
+    );
+    assert!(!renewed.handoff_credential_fenced());
     assert!(!isolated(store, &renewed) && speaks(store, &renewed));
     assert!(hears(store, &renewed, caller) && hears(store, caller, &renewed));
     assert!(!hears(store, &renewed, bystander) && !hears(store, bystander, &renewed));
     store.revoke(&admin, &next).unwrap();
+    assert!(
+        agent.handoff_credential_fenced(),
+        "late cut sees the current signer"
+    );
+    assert!(renewed.handoff_credential_fenced());
     assert!(!hears(store, caller, &renewed), "the new login ended too");
 }
 

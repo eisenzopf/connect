@@ -7,7 +7,7 @@ use rvoip_core::{
     ids::*,
     orchestrator::{peer_native::*, peer_sessions::*},
     participant::{ParticipantKind, ParticipantRole},
-    peer_admission::PeerAdmissionOwner,
+    peer_admission::{PeerAdmission, PeerAdmissionOwner},
     relationships::*,
     session::SessionMedium,
     Orchestrator,
@@ -35,7 +35,7 @@ pub(in crate::canonical_webrtc) struct Reservation {
     id: ConnectionId,
 }
 impl Reservation {
-    fn new(
+    pub(super) fn new(
         physical: &CancellationToken,
         permit: OwnedSemaphorePermit,
         id: ConnectionId,
@@ -710,72 +710,109 @@ async fn original_binding_cleanup_last_observer_drop_leaves_only_owned_core_term
     assert!(core_weak.upgrade().is_none());
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn original_binding_cleanup_retires_adapter_after_core_peer_owner_is_gone() {
-    let physical = CancellationToken::new();
-    let slots = Arc::new(tokio::sync::Semaphore::new(1));
-    let (reservation, binding) = Reservation::new(
-        &physical,
-        slots.clone().acquire_owned().await.unwrap(),
-        ConnectionId::new(),
-    );
-    binding
-        .start_peer(WebRtcConfig::loopback(), PeerRole::Answerer)
-        .unwrap();
-    let rtc = binding
-        .peer(Instant::now() + Duration::from_secs(3))
-        .await
-        .unwrap();
-    let Reservation {
-        adapter,
-        _core: core,
-        _peer: owner,
-        id,
-    } = reservation;
-    let admitted_peer = owner.peer();
-    // This is an actual production shutdown ordering, not an injected map
-    // deletion. Owner Drop retires Core synchronously. After ordinary workers
-    // stop, its deferred adapter cleanup cannot spawn, so original quarantine
-    // and adapter resource ownership must remain until the custodian joins them.
-    core.drain_connection_lifecycle_tasks().await.unwrap();
-    drop(owner);
-    assert!(core.connection_transport(&id).is_err());
-    assert_eq!(core.adapter_cleanup_quarantine_count(), 1);
-    assert_eq!(admitted_peer.snapshot().connections, 1);
-    assert!(adapter.is_connection_live(&id));
-    binding.shutdown().await.unwrap();
-    assert_eq!(adapter.route_count(), 1);
-    assert_eq!(
-        slots.available_permits(),
-        0,
-        "physical closure cannot refund a retained adapter route"
-    );
-    // The old service guard skips its Core end call in exactly this state and
-    // immediately reports cleanup-unconfirmed because the adapter stays live.
-    if core.connection_transport(&id).is_ok() {
-        core.end_connection(id.clone(), EndReason::Normal)
+/// A route whose peer owner went away after Core's ordinary work had ended.
+/// Owner Drop retires Core at once and hands the adapter cleanup to a task that
+/// Core still accepts at that point. The callers use one thread, so that task
+/// cannot run before the caller waits for the first time.
+struct Orphan {
+    adapter: Arc<CanonicalWebRtcAdapter>,
+    core: Arc<Orchestrator>,
+    binding: Arc<WebRtcPhysicalBinding>,
+    rtc: Arc<RvoipPeerConnection>,
+    peer: Arc<PeerAdmission>,
+    slots: Arc<tokio::sync::Semaphore>,
+    id: ConnectionId,
+}
+impl Orphan {
+    async fn new() -> Self {
+        let physical = CancellationToken::new();
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let (reservation, binding) = Reservation::new(
+            &physical,
+            slots.clone().acquire_owned().await.unwrap(),
+            ConnectionId::new(),
+        );
+        binding
+            .start_peer(WebRtcConfig::loopback(), PeerRole::Answerer)
+            .unwrap();
+        let rtc = binding
+            .peer(Instant::now() + Duration::from_secs(3))
+            .await
+            .unwrap();
+        let Reservation {
+            adapter,
+            _core: core,
+            _peer: owner,
+            id,
+        } = reservation;
+        let peer = owner.peer();
+        // This is an actual production shutdown ordering, not an injected map
+        // deletion.
+        core.drain_connection_lifecycle_tasks().await.unwrap();
+        drop(owner);
+        // Until the cleanup has run, the original stays quarantined and owned.
+        assert!(core.connection_transport(&id).is_err());
+        assert_eq!(core.adapter_cleanup_quarantine_count(), 1);
+        assert_eq!(peer.snapshot().connections, 1);
+        assert!(adapter.is_connection_live(&id));
+        assert_eq!(slots.available_permits(), 0);
+        Self {
+            adapter,
+            core,
+            binding,
+            rtc,
+            peer,
+            slots,
+            id,
+        }
+    }
+    fn assert_retired(&self) {
+        assert!(!self.adapter.is_connection_live(&self.id));
+        assert!(self.core.connection_transport(&self.id).is_err());
+        assert_eq!(self.core.adapter_cleanup_quarantine_count(), 0);
+        assert_eq!(self.peer.snapshot().connections, 0);
+        assert_eq!(self.adapter.total_allocations(), 1);
+        assert_eq!(self.slots.available_permits(), 1);
+    }
+    /// The original binding stays the cleanup capability after its Core
+    /// relationship and peer authority retired. It opens no new connection.
+    async fn end_by_binding(&self) {
+        self.adapter
+            .end_original_binding(self.id.clone(), &self.binding, EndReason::Normal)
             .await
             .unwrap();
     }
-    assert!(
-        adapter.is_connection_live(&id),
-        "old guarded cleanup leaves the original route owned"
-    );
-    // The historical original binding remains the cleanup capability after
-    // its Core relationship and peer authority retired. This publishes no new
-    // connection or movement: its terminal receipt resolves original quarantine.
-    adapter
-        .end_original_binding(id.clone(), &binding, EndReason::Normal)
+    async fn close(self) {
+        self.rtc.close().await.unwrap();
+        self.core.drain_prepared_outbound_connections().await;
+        self.core.drain_connection_lifecycle_tasks().await.unwrap();
+        assert_eq!(self.core.connection_lifecycle_task_count(), 0);
+        self.assert_retired();
+    }
+}
+
+#[tokio::test]
+async fn core_retires_an_original_route_after_its_peer_owner_is_gone() {
+    let orphan = Orphan::new().await;
+    // Nobody but Core cleans up here. Its next drain joins that cleanup.
+    orphan
+        .core
+        .drain_connection_lifecycle_tasks()
         .await
         .unwrap();
-    assert!(!adapter.is_connection_live(&id));
-    assert!(core.connection_transport(&id).is_err());
-    assert_eq!(core.adapter_cleanup_quarantine_count(), 0);
-    assert_eq!(admitted_peer.snapshot().connections, 0);
-    assert_eq!(adapter.total_allocations(), 1);
-    assert_eq!(slots.available_permits(), 1);
-    rtc.close().await.unwrap();
-    core.drain_prepared_outbound_connections().await;
-    core.drain_connection_lifecycle_tasks().await.unwrap();
-    assert_eq!(core.connection_lifecycle_task_count(), 0);
+    orphan.assert_retired();
+    // A custodian that comes later joins the finished end and changes nothing.
+    orphan.end_by_binding().await;
+    orphan.assert_retired();
+    orphan.close().await;
+}
+
+#[tokio::test]
+async fn original_binding_cleanup_retires_adapter_after_core_peer_owner_is_gone() {
+    let orphan = Orphan::new().await;
+    // The custodian starts before Core's own cleanup has run. Both end the same
+    // original once.
+    orphan.end_by_binding().await;
+    orphan.assert_retired();
+    orphan.close().await;
 }

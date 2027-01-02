@@ -164,12 +164,12 @@ import {
 } from "./browser_sdk_webrtc.js";
 import { browserIceConfiguration } from "./browser_ice.js";
 import {
-    BrowserTransportClient,
+    BrowserTransportClient, invitationPageOptions,
     type BrowserTransportState,
     type BrowserTransportClientOptions,
     type BrowserOperationReference,
 } from "./browser_transport_client.js";
-import { BrowserAuthorityRetired, BrowserClient, type RequestOptions } from "./browser_client.js";
+import { BrowserAuthorityRetired, BrowserClient, takeBusyRead, type RequestOptions } from "./browser_client.js";
 import {
     CanonicalError,
     type CanonicalErrorKind,
@@ -726,6 +726,12 @@ function handoffResult(
         ...(observed.roleChange === undefined
             ? {}
             : { roleChange: observed.roleChange }),
+        ...(observed.conversationRolesNotApplied === undefined
+            ? {}
+            : {
+                  conversationRolesNotApplied:
+                      observed.conversationRolesNotApplied,
+              }),
     });
 }
 function moveResult(
@@ -1265,8 +1271,8 @@ class State {
         }
     }
     async snapshot(
-        cid: ConversationId,
-        options: BrowserSdkRequestOptions,
+        cid: ConversationId, options: BrowserSdkRequestOptions,
+        purpose: "shared" | "invitation" = "shared",
     ): Promise<Snapshot> {
         const budget = new Budget(options),
             peer = this.peer,
@@ -1280,17 +1286,22 @@ class State {
         // A snapshot refused because a change is still being saved is asked
         // again at most this often in all. The server waits for the save
         // inside each read, so no timer runs here.
-        let unsettled = 3;
+        let unsettled = 3, retriedBusy = false;
         for (let i = 0; i < 256; i++) {
             let batch;
             for (;;) {
                 try {
                     batch = await this.owner.recoverConversation(
                         { conversationId: cid, page, limit: 63 },
-                        budget.options(),
+                        purpose === "invitation" ? invitationPageOptions(budget.options()) : budget.options(),
                     );
                     break;
                 } catch (e) {
+                    if (!retriedBusy && takeBusyRead(e)) {
+                        this.observe(peer, epoch);
+                        retriedBusy = true;
+                        continue;
+                    }
                     if (unsettled > 0 && unsettledReadRefusal(e)) {
                         unsettled--;
                         continue;
@@ -2801,14 +2812,14 @@ export class BrowserConversation {
         return createBrowserEvents(this.id, input, options, {
             check: () => s.observe(peer, epoch),
             arm: () => s.eventLeases.arm(peer, this.id),
-            read: (after) =>
+            read: (after, timeoutMs) =>
                 s.owner.recoverConversation(
                     {
                         conversationId: this.id,
                         ...(after === undefined ? {} : { cursor: after }),
                         limit: 1,
                     },
-                    { timeoutMs: 2000 },
+                    { timeoutMs },
                 ),
             reserve: (retire) => {
                 s.observe(peer, epoch);
@@ -3722,9 +3733,9 @@ function incoming(
                         if (s.invitationFailure) throw s.invitationFailure;
                         if (s.inbox.peek() !== queued) continue;
                     }
-                    const work = s.snapshot(f.cid as ConversationId, {
-                        timeoutMs: 2000,
-                    });
+                    const work = s.snapshot(
+                        f.cid as ConversationId, { timeoutMs: 2000 }, "invitation",
+                    );
                     s.invitationRead = work;
                     const release = () => {
                         if (s.invitationRead === work)
@@ -4366,8 +4377,8 @@ export class BrowserConnection {
             /** For a prepared WebRTC bridge target. Called when its original
              * decoded audio output starts, before the SDK submits public Ready. */
             onReplacementAudio?: (selection: WebRtcAudioHandoffSelection) => void | Promise<void>;
-            /** Synchronous selection of this exact public B output after its
-             * signed physical cut, independently of terminal operation settlement. */
+            /** Called synchronously after the first eligible public B paint
+             * following the signed cut, independently of terminal settlement. */
             onReplacementVideo?: (selection: WebRtcVideoHandoffSelection) => void;
         },
         options: BrowserSdkRequestOptions,

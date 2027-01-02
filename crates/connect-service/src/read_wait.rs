@@ -11,12 +11,32 @@
 use crate::canonical_runtime::Runtime;
 use crate::session_runtime::membership_journal::host::ReadState;
 use connect_store::ReadRefusal;
+use std::future::Future;
+use std::task::Poll;
 use tokio::time::Instant;
 
 /// New plans of a read whose sources changed in a quiet conversation.
 const PLANS: u8 = 3;
 /// The whole wait of a signed read in its handler.
 const BESIDE_LEASE: std::time::Duration = std::time::Duration::from_millis(250);
+
+// A grant expires at the start of the named UTC second. Rounding down
+// the clock could retain a signed admission for the entire 250 ms after
+// expiry. Bound the interval before adding it to the monotonic clock.
+fn lease_budget(expires_at: i64, now: chrono::DateTime<chrono::Utc>) -> std::time::Duration {
+    use std::time::Duration;
+    let seconds = expires_at.saturating_sub(now.timestamp()).max(0) as u64;
+    Duration::from_secs(seconds)
+        .saturating_sub(Duration::from_nanos(now.timestamp_subsec_nanos().into()))
+        .min(BESIDE_LEASE)
+}
+
+// Tokio polls the inner future first. When release and expiry are ready
+// together, the original deadline must still win.
+async fn before_limit<F: std::future::Future>(limit: Instant, event: F) -> Option<F::Output> {
+    let value = tokio::time::timeout_at(limit, event).await.ok()?;
+    (Instant::now() < limit).then_some(value)
+}
 
 /// Who knows when a conversation's change ends.
 pub(crate) trait Settles: Sync {
@@ -72,15 +92,17 @@ impl Publication {
     }
 }
 
-pub(crate) struct ReadWait {
+pub(crate) struct ReadWait<'a> {
     began: Instant,
     limit: Instant,
     plans: u8,
     tries: u32,
+    store: Option<&'a connect_store::Store>,
     reader: Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>,
+    listing: Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>,
 }
 
-impl ReadWait {
+impl<'a> ReadWait<'a> {
     /// At most two seconds from the first try, or the request's own
     /// deadline if that is earlier.
     pub(crate) fn until(deadline: Instant) -> Self {
@@ -90,8 +112,15 @@ impl ReadWait {
             limit: deadline.min(began + std::time::Duration::from_secs(2)),
             plans: 0,
             tries: 0,
+            store: None,
             reader: None,
+            listing: None,
         }
+    }
+
+    pub(crate) fn signed(expires_at: i64) -> Self {
+        let began = Instant::now();
+        Self::beside_lease(began + lease_budget(expires_at, chrono::Utc::now()))
     }
 
     /// For a signed read in its handler. The caller's admission cannot be
@@ -110,14 +139,24 @@ impl ReadWait {
             limit: lease_ends.min(began + BESIDE_LEASE),
             plans: 0,
             tries: 0,
+            store: None,
             reader: None,
+            listing: None,
         }
     }
 
     /// Call before every try: a metadata reader returned from now on is
     /// noticed, also when it comes back before the try is refused.
-    pub(crate) fn before(&mut self, store: &connect_store::Store) {
+    pub(crate) fn before(&mut self, store: &'a connect_store::Store) {
+        self.store = Some(store);
         self.reader = Some(Box::pin(store.snapshot_reader_returned()));
+    }
+
+    /// The same for a read of one conversation: an offer of it that is
+    /// listed or ends from now on is noticed too.
+    pub(crate) fn before_in(&mut self, store: &'a connect_store::Store, conversation: &str) {
+        self.before(store);
+        self.listing = Some(Box::pin(store.offer_listing_changes(conversation)));
     }
 
     /// Whether to take the refused read again. Returns once the reason of
@@ -164,12 +203,63 @@ impl ReadWait {
             self.stays(refusal);
             return false;
         }
+        // A roster of the conversation was being changed when the read began.
+        // The Store knows when that ends, so no new plan is made before.
+        if refusal == ReadRefusal::RosterChanging {
+            let Some(store) = self.store.take() else {
+                return false;
+            };
+            self.tries += 1;
+            let mut settles = std::pin::pin!(store.rosters_settle(conversation));
+            let look = std::future::poll_fn(|cx| Poll::Ready(settles.as_mut().poll(cx))).await;
+            let again = match look {
+                // The change ended before this look. Nothing was waited for,
+                // so this happens a fixed number of times only.
+                Poll::Ready(settled) => {
+                    self.plans += 1;
+                    settled && self.plans <= PLANS
+                }
+                Poll::Pending => before_limit(self.limit, settles).await == Some(true),
+            };
+            if !again {
+                self.stays(refusal);
+            }
+            return again;
+        }
+        // A completed offer was not listed yet. Its listing, or its end, is
+        // the event; the conversation's own state does not show it.
+        if refusal == ReadRefusal::OfferUnlisted {
+            let Some(listed) = self.listing.take() else {
+                return false;
+            };
+            self.tries += 1;
+            let again = before_limit(self.limit, listed).await.is_some();
+            if !again {
+                self.stays(refusal);
+            }
+            return again;
+        }
         let runtime = match (refusal, runtime, self.reader.take()) {
+            // Returning this read's own metadata reader cannot tell us
+            // whether the competing continuation publisher is finished.
+            (ReadRefusal::ContinuationInUse, _, _) => {
+                let Some(store) = self.store.take() else {
+                    return false;
+                };
+                self.tries += 1;
+                let again = before_limit(self.limit, store.snapshot_slots_available())
+                    .await
+                    .unwrap_or(false);
+                if !again {
+                    self.stays(refusal);
+                }
+                return again;
+            }
             // Every metadata reader was in use by other reads. One that is
             // returned is enough for the next try.
             (ReadRefusal::ReadersInUse, _, Some(returned)) => {
                 self.tries += 1;
-                let again = tokio::time::timeout_at(self.limit, returned).await.is_ok();
+                let again = before_limit(self.limit, returned).await.is_some();
                 if !again {
                     self.stays(refusal);
                 }
@@ -180,7 +270,10 @@ impl ReadWait {
         };
         self.tries += 1;
         let again = match refusal {
-            ReadRefusal::ReadersInUse => false,
+            ReadRefusal::ReadersInUse
+            | ReadRefusal::ContinuationInUse
+            | ReadRefusal::RosterChanging
+            | ReadRefusal::OfferUnlisted => false,
             // The plan was made from sources that changed before the
             // transaction, and a new plan is fresh. While the conversation
             // is being changed the next plan waits for the end of that.
@@ -216,7 +309,7 @@ impl ReadWait {
             None => false,
             Some(runtime) => {
                 let settled = runtime.publications_settle(conversation);
-                tokio::time::timeout_at(self.limit, settled).await.is_ok() && {
+                before_limit(self.limit, settled).await.is_some() && {
                     self.plans += u8::from(met == Publication::Changed);
                     self.plans <= PLANS
                 }
@@ -250,10 +343,10 @@ impl ReadWait {
     /// conversation answers at once.
     async fn settled<S: Settles>(limit: Instant, runtime: &S, conversation: &str) -> bool {
         loop {
-            match tokio::time::timeout_at(limit, runtime.read_settles(conversation)).await {
-                Ok(ReadState::Ready) => break true,
-                Ok(ReadState::Changing) => {}
-                Ok(ReadState::Unready) | Err(_) => break false,
+            match before_limit(limit, runtime.read_settles(conversation)).await {
+                Some(ReadState::Ready) => break true,
+                Some(ReadState::Changing) => {}
+                Some(ReadState::Unready) | None => break false,
             }
         }
     }
@@ -282,10 +375,65 @@ mod tests {
         )
     }
 
-    fn with_a_returned_reader(limit: Instant) -> ReadWait {
+    #[test]
+    fn a_signed_wait_stops_at_the_first_instant_of_the_expiry_second() {
+        use std::time::Duration;
+        let now = chrono::DateTime::from_timestamp(100, 999_000_000).unwrap();
+        assert_eq!(lease_budget(101, now), Duration::from_millis(1));
+        assert_eq!(lease_budget(100, now), Duration::ZERO);
+        assert_eq!(lease_budget(i64::MIN, now), Duration::ZERO);
+        assert_eq!(lease_budget(i64::MAX, now), BESIDE_LEASE);
+    }
+
+    fn with_a_returned_reader(limit: Instant) -> ReadWait<'static> {
         let mut wait = ReadWait::beside_lease(limit);
         wait.reader = Some(Box::pin(std::future::ready(())));
         wait
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn continuation_wait_uses_the_slot_unlock_and_rechecks_the_lease_on_wake() {
+        use std::future::Future;
+        use std::task::{Context, Waker};
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = connect_store::Store::initialize(
+            &dir.path().join("state.sqlite3"),
+            connect_protocol::Limits::default(),
+        )
+        .unwrap();
+        let message = "Snapshot continuation slots are in use";
+        let error = connect_protocol::Error::new("unavailable", message);
+        for expired in [false, true] {
+            let lease = Instant::now() + Duration::from_millis(50);
+            let mut wait = ReadWait::beside_lease(lease);
+            wait.before(&store);
+            // This wake is already ready, but cannot grant a retry for a
+            // different resource held by a continuation reader.
+            wait.reader = Some(Box::pin(std::future::ready(())));
+            let mut retry = std::pin::pin!(wait.again(None, "conversation", &error));
+            store
+                .with_snapshot_slots_held_for_test(|| {
+                    let mut cx = Context::from_waker(Waker::noop());
+                    assert!(retry.as_mut().poll(&mut cx).is_pending());
+                })
+                .unwrap();
+            if expired {
+                // Both the unlock and the deadline will be ready on resumption.
+                tokio::time::advance(Duration::from_millis(50)).await;
+            }
+            assert_eq!(retry.await, !expired);
+        }
+        let mut wait = ReadWait::beside_lease(Instant::now() + BESIDE_LEASE);
+        for unrelated in [
+            connect_protocol::Error::new("recovery-required", message),
+            connect_protocol::Error::new("unavailable", "Nested event read"),
+        ] {
+            wait.before(&store);
+            assert!(!wait.again(None, "conversation", &unrelated).await);
+        }
+        assert_eq!(wait.tries, 0);
     }
 
     /// A reader that is already returned earns another try before the limit
@@ -305,6 +453,15 @@ mod tests {
         wait.reader = Some(Box::pin(std::future::ready(())));
         assert!(!wait.again(None, "conversation", &error).await);
         assert_eq!(wait.tries, 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reader_released_exactly_at_expiry_cannot_start_another_read() {
+        let lease = Instant::now() + BESIDE_LEASE;
+        let mut wait = ReadWait::beside_lease(lease);
+        wait.reader = Some(Box::pin(tokio::time::sleep_until(lease)));
+        assert!(!wait.again(None, "conversation", &readers_in_use()).await);
+        assert!(Instant::now() >= lease);
     }
 
     fn sources_changed() -> connect_protocol::Error {
@@ -422,6 +579,54 @@ mod tests {
         let (again, waited) = read.await.unwrap();
         assert!(again);
         assert_eq!(waited, std::time::Duration::from_millis(700));
+    }
+
+    /// A read that met a completed offer which is not listed yet waits for
+    /// the listing it began to watch before its try, and stops at its limit
+    /// when no listing comes. One that watched nothing is not taken again.
+    #[tokio::test(start_paused = true)]
+    async fn a_read_that_met_an_unlisted_offer_waits_for_the_listing() {
+        let error = connect_protocol::Error::new(
+            "authority-busy",
+            "A completed offer is not listed yet; retry the same read",
+        );
+        assert_eq!(ReadRefusal::of(&error), Some(ReadRefusal::OfferUnlisted));
+        let listed = std::sync::Arc::new(tokio::sync::Notify::new());
+        let (seen, refused) = (listed.clone(), error.clone());
+        let read = tokio::spawn(async move {
+            let limit = Instant::now() + std::time::Duration::from_secs(30);
+            let mut wait = ReadWait::until(limit);
+            wait.listing = Some(Box::pin(async move { seen.notified().await }));
+            let again = wait
+                .again_beside(Some(&Quiet), "conversation", &refused)
+                .await;
+            (again, wait.began.elapsed())
+        });
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(std::time::Duration::from_millis(300)).await;
+        assert!(!read.is_finished(), "taken again before the listing");
+        listed.notify_one();
+        let (again, waited) = read.await.unwrap();
+        assert!(again);
+        assert_eq!(waited, std::time::Duration::from_millis(300));
+
+        let lease = Instant::now() + std::time::Duration::from_secs(30);
+        let mut wait = ReadWait::beside_lease(lease);
+        wait.listing = Some(Box::pin(std::future::pending()));
+        assert!(
+            !wait
+                .again_beside(Some(&Quiet), "conversation", &error)
+                .await
+        );
+        assert_eq!(wait.began.elapsed(), BESIDE_LEASE);
+        let mut unwatched = ReadWait::beside_lease(lease);
+        assert!(
+            !unwatched
+                .again_beside(Some(&Quiet), "conversation", &error)
+                .await
+        );
     }
 
     /// Beside a move that is never settled it stops at the read's limit,

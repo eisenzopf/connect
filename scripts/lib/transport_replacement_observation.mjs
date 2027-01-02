@@ -36,6 +36,8 @@ export function physicalAvSegment(observed, expected) {
     assert.ok(uint(frozen.audio_ssrc, 0xffffffff));
     assert.ok(uint(frozen.video_decoded_keyframes, Number.MAX_SAFE_INTEGER) && frozen.video_decoded_keyframes > 0 &&
         uint(frozen.video_decoded_frames, Number.MAX_SAFE_INTEGER) && frozen.video_decoded_keyframes <= frozen.video_decoded_frames);
+    assert.ok(uint(frozen.video_painted_frames, frozen.video_decoded_frames) && frozen.video_painted_frames > 0,
+        "private video must have reached the receiver surface before the switch");
     const decoderStartedUs = observed.private_decoder_started_programme_us;
     assert.ok(uint(decoderStartedUs, rootObservedUs), "original private decoder starts before public ownership");
     assert.equal(readiness.decoder_process?.joined, true);

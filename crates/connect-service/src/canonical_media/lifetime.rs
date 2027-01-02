@@ -25,6 +25,9 @@ fn observe_selected_entry<T, R>(
 pub(crate) struct PhysicalRetirement {
     pub(crate) end: crate::canonical_native_streams::end::Mailbox,
     projection: projection::Projection,
+    // Serialized with credential installation by the media registry writer.
+    // This is a retirement reservation, never proof of a physical join.
+    retiring_successor: AtomicBool,
     /// Same physical endpoint, including a credential successor.
     pub(crate) changed: tokio::sync::Notify,
     physical: std::sync::OnceLock<tokio_util::sync::CancellationToken>,
@@ -34,6 +37,18 @@ pub(crate) struct PhysicalRetirement {
 }
 
 impl PhysicalRetirement {
+    pub(super) fn can_install_credential<T>(&self, prior: &Arc<T>, live: Option<&Arc<T>>) -> bool {
+        !self
+            .retiring_successor
+            .load(std::sync::atomic::Ordering::Acquire)
+            && live.is_some_and(|installed| Arc::ptr_eq(installed, prior))
+    }
+
+    pub(super) fn reserve_successor_retirement(&self) {
+        self.retiring_successor
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
     pub(crate) fn before_projection(&self) -> Option<tokio_util::sync::DropGuard> {
         self.projection.reserve()
     }
@@ -55,6 +70,10 @@ impl PhysicalRetirement {
         self.physical
             .get()
             .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
+    }
+
+    fn same_ended_peer(self: &Arc<Self>, current: &Arc<Self>) -> bool {
+        Arc::ptr_eq(self, current) && self.peer_ended()
     }
 
     pub(super) fn detach(&self) {
@@ -88,6 +107,11 @@ impl PhysicalRetirement {
 }
 
 impl Connection {
+    pub(crate) fn registered_attachment(
+        &self,
+    ) -> Option<&Arc<crate::session_runtime::NativeAttachment>> {
+        self.owner_attachment.get()
+    }
     pub(crate) fn session_attachment(&self) -> Option<(connect_session_runtime::SlotRef, u64)> {
         self.owner_attachment.get().map(|a| a.snapshot())
     }
@@ -174,6 +198,26 @@ impl Connection {
     }
 }
 impl Policy {
+    /// The native custodian has joined the route and released its exact
+    /// negotiation. Project the device loss without releasing registry or
+    /// journal custody. A later disconnect of the same registration is inert.
+    pub(crate) fn project_released_peer(
+        &self,
+        id: &ConnectionId,
+        original: &Arc<PhysicalRetirement>,
+    ) {
+        let entry = self
+            .entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(id)
+            .filter(|entry| original.same_ended_peer(&entry.physical_retirement))
+            .cloned();
+        if let Some(entry) = entry {
+            self.project_detach(&entry);
+        }
+    }
+
     /// No SQL and no IO grant. Exact current physical binding is independently
     /// retained by the original custodian; a credential successor cannot borrow
     /// a different runtime/generation or revive an expired original lifetime.
@@ -257,10 +301,26 @@ impl Policy {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use std::{sync::mpsc, thread, time::Duration};
+
+    #[test]
+    fn projecting_a_joined_route_requires_its_own_physical_end() {
+        let peer = tokio_util::sync::CancellationToken::new();
+        let original = Arc::new(PhysicalRetirement::default());
+        original.bind(&peer);
+        let refreshed = original.clone();
+        let successor = Arc::new(PhysicalRetirement::default());
+        successor.bind(&peer);
+        assert!(!original.same_ended_peer(&refreshed));
+        peer.cancel();
+        assert!(original.same_ended_peer(&refreshed));
+        assert!(!original.same_ended_peer(&successor));
+        assert!(!original.notice().unwrap().is_cancelled());
+    }
+
     #[test]
     fn physical_retirement_is_latched_in_both_orders_and_scoped_to_one_transport() {
-        use super::PhysicalRetirement;
-        use std::sync::Arc;
         use tokio_util::sync::CancellationToken;
 
         let peer = CancellationToken::new();
@@ -289,8 +349,6 @@ mod tests {
         );
     }
 
-    use super::*;
-    use std::{sync::mpsc, thread, time::Duration};
     #[test]
     fn replaced_selected_lifetime_refusal_is_retryable_and_next_successor_is_observed() {
         let original = Arc::new(1u64);

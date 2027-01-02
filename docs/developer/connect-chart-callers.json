@@ -18,29 +18,6 @@
     "Loading": "Only its own tests run it. The server loads all memberships at start."
   },
   "events": {
-    "invite.accept-committed": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
-    "session.acceptance-recorded": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
-    "session-leave": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
-    "target-owned-preparation": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
-    "prepared-resources": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
-    "notice.retry": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
-    "publication-receipt": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
-    "notification-expiry": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
-    "connection.ice-candidate": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
-    "shutdown": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
-    "remote-end": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
-    "effect-completion:applied": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
-    "session.update.refused": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
-    "move.target-withdrawn": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
-    "membership.rollback:absent": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
-    "membership.rollback:active": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
-    "membership.rollback:removed": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
-    "provider.submitted": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
-    "provider.uncertain": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
-    "provider.no-delivery": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
-    "session.participant-revoked": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
-    "membership.identity-revoked": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
-    "session.permit": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart.",
-    "session.permit-withdrawn": "Found by name search on 2026-12-23. Not examined one by one: the server may decide this case in other code, but it doesn't ask the chart."
+    "connection.ice-candidate": "COS-T07. Server canonical_webrtc/signaling requires complete SDP and refuses trickle ICE. Store::ice_candidate looks up an operation. Individual ICE submission needs an explicit supported adapter profile and scoped dispatch evidence."
   }
 }

@@ -10,8 +10,12 @@ mod evidence;
 mod record_erasure;
 #[path = "consultation/record_links.rs"]
 mod record_links;
+#[path = "consultation/refusals.rs"]
+mod refusals;
 #[path = "consultation/sdk_controls.rs"]
 mod sdk_controls;
+#[path = "consultation/views.rs"]
+mod views;
 use connect_protocol::transitions::{HoldTreatment, TransitionCommand, TransitionIntent};
 use groups::operation_watch::{observe as observe_control, Need as ControlNeed};
 #[tokio::test]
@@ -325,6 +329,8 @@ enum Auxiliary {
     Dtmf(&'static str),
     Sdk(&'static str),
     Node(&'static str),
+    /// Every SDK reads the views of two participants before the switch.
+    Views,
     Mcp(&'static str),
 }
 #[tokio::test]
@@ -481,6 +487,13 @@ async fn private_candidate_case_with_auxiliary_checks(
             12,
         )
         .await
+    };
+    let f = if matches!(auxiliary, Some(Auxiliary::Node(_))) {
+        sdk_controls::contacts(f).await
+    } else if matches!(auxiliary, Some(Auxiliary::Views)) {
+        sdk_controls::browser_contacts(f).await
+    } else {
+        f
     };
     // The original target must be able to select the consultant by Participant
     // and membership epoch. A later join cannot widen a signed offer's audience.
@@ -668,6 +681,14 @@ async fn private_candidate_case_with_auxiliary_checks(
         },
         payload_extensions: Default::default(),
     };
+    let plain = return_to_public && auxiliary.is_none() && !recording_outage && !verify_records;
+    let mut hidden = if plain || provider == Some(provider::Case::Return) {
+        let caller = &f.peer.identity_id;
+        let watch = provider::hidden_receipt::HiddenReceipt::watch(&f, caller, &cid);
+        Some(Box::pin(watch).await)
+    } else {
+        None
+    };
     let mcp_probe = if mcp_algorithm.is_some() {
         Some(crate::canonical_mcp::TransitionProbe::submit(&f, &command, &credential.token).await)
     } else {
@@ -725,6 +746,7 @@ async fn private_candidate_case_with_auxiliary_checks(
             command,
             admitted,
             provider_case,
+            hidden,
         ))
         .await;
         return;
@@ -878,6 +900,9 @@ async fn private_candidate_case_with_auxiliary_checks(
             visible
         );
     }
+    if matches!(auxiliary, Some(Auxiliary::Views)) {
+        views::every_sdk_shows_only_its_own_view(&f, &cid, &participant.participant_id).await;
+    }
     let ph = answer.original()["payload"]["substrate_setup"]["streams"][0]["stream_local_id"]
         .as_u64()
         .unwrap() as u16;
@@ -906,6 +931,9 @@ async fn private_candidate_case_with_auxiliary_checks(
                  AND json_type(CAST(NEW.body AS TEXT),'$.data.change.applied')='text'
                  BEGIN SELECT RAISE(ABORT,'fixture captured recording unavailable'); END;"
             )).unwrap();
+        }
+        if dtmf_algorithm.is_some() {
+            super::dtmf::before_switch(&f, &mut probes, &cid).await;
         }
         controller.transition(command.clone()).await.unwrap();
         if recording_outage {
@@ -1195,6 +1223,10 @@ async fn private_candidate_case_with_auxiliary_checks(
                 mcp_algorithm.is_some(),
             )
             .await;
+            if let Some(hidden) = &mut hidden {
+                let secrets = [origin.record_id(), "private-consultant"];
+                Box::pin(hidden.public_notices(&f, 2, &secrets, "after a person's return")).await;
+            }
             wait_slots(&f, 2).await;
             // Current order is remote, primary, retired candidate, retired public context.
             if let Some(algorithm) = capability_algorithm {
@@ -1307,7 +1339,7 @@ async fn private_candidate_case_with_auxiliary_checks(
     for client in probes {
         client.shutdown().await.unwrap();
     }
-    if matches!(auxiliary, Some(Auxiliary::Node(_))) {
+    if matches!(auxiliary, Some(Auxiliary::Node(_) | Auxiliary::Views)) {
         sdk_controls::node_drained(&f).await;
     }
     f.server.shutdown().await.unwrap();

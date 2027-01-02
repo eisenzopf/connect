@@ -31,6 +31,72 @@ function renderHandle(){
     return {finished,retirement,finish,retire};
 }
 
+test('matrix reports only fixed rejection stages on the two original RTC promises',async()=>{
+    const f=environment(),invalid=[];
+    const owner=rtcDecodedVideoOwners({observe(){},invalid:(...args)=>invalid.push(args)});
+    const reason=(message,code='unsupported-media-profile')=>Object.assign(Error(message),
+        {name:'ConnectError',code,problem:{detail:'secret-problem'},stack:'secret-stack'});
+    const code='WebRTC private readiness stats-binding';
+    let reads=0;
+    const getter=reason(code);
+    Object.defineProperty(getter,'message',{get(){reads++;throw Error('secret-getter');}});
+    const cases=[
+        [reason(code),'stats-binding'],
+        [reason('WebRTC private readiness element-state'),'element-state'],
+        [reason('WebRTC private readiness audio-mid'),'audio-mid'],
+        [reason('WebRTC private readiness public-input'),'public-input'],
+        [reason('Private replacement video paint unavailable'),'paint-unavailable'],
+        [reason('Private replacement video paint failed','media'),'paint-failed'],
+        [reason(code+' secret-tail'),'other'],
+        [reason(code,'secret-code'),'other'],
+        [getter,'other'],
+        ['secret-data','other'],
+    ];
+    try{
+        const expected=cases.map(([,stage])=>({replacement:stage,render:'other'}));
+        const originals=cases.map(([error],index)=>{
+            const peer=f.peer(index);
+            const original=peer.replacementCompletion=Promise.reject(error);
+            const entry=owner.begin(peer,{video:{['receive-'+index]:{}}});
+            owner.bind(entry,Promise.reject(Error('secret-render')));
+            assert.equal(peer.replacementCompletion,original);
+            return original;
+        });
+        const results=await Promise.allSettled(originals);
+        assert.ok(results.every((row,index)=>row.status==='rejected'&&row.reason===cases[index][0]));
+        await flush();
+        const live=owner.report();
+        const closed=await owner.close();
+        assert.equal(closed.joined,true);
+        assert.equal(closed.passed,false);
+        assert.equal(invalid.length,cases.length);
+        for(const report of [live,closed]){
+            assert.deepEqual(report.owners.map(row=>row.rejection_stages),expected);
+            assert.ok(report.owners.every(row=>row.failed));
+        }
+        assert.equal(JSON.stringify([live,closed,invalid]).includes('secret'),false);
+        assert.equal(reads,0);
+    }finally{await owner.close();f.restore();}
+});
+
+test('matrix observes render rejection even without a replacement completion promise',async()=>{
+    const f=environment(),invalid=[];
+    const owner=rtcDecodedVideoOwners({observe(){},invalid:(...args)=>invalid.push(args)});
+    try{
+        const peer=f.peer(0);
+        const entry=owner.begin(peer,{video:{'receive-0':{}}});
+        const error=Object.assign(Error('WebRTC private readiness presentation'),
+            {name:'ConnectError',code:'unsupported-media-profile'});
+        owner.bind(entry,Promise.reject(error));
+        await flush();
+        const closed=await owner.close();
+        assert.deepEqual(closed.owners[0].rejection_stages,{render:'presentation'});
+        assert.deepEqual(invalid,[['connection-0','Original native decoded-video render startup failed']]);
+        assert.equal(closed.joined,true);
+        assert.equal(closed.passed,false);
+    }finally{await owner.close();f.restore();}
+});
+
 test('native matrix clone owns exact received track and joins only after both original render futures',async()=>{
     const f=environment(),observed=[],invalid=[];
     const owner=rtcDecodedVideoOwners({observe:(...args)=>observed.push(args),invalid:(...args)=>invalid.push(args)});
@@ -44,6 +110,7 @@ test('native matrix clone owns exact received track and joins only after both or
         handle.finish();await flush();assert.equal(f.clones[0].stops,0,'finished alone is not original retirement');
         handle.retire();await flush();assert.equal(f.clones[0].stops,1);
         const closed=await owner.close();assert.equal(closed.joined,true);assert.equal(closed.retained_owners,0);
+        assert.equal('rejection_stages' in closed.owners[0],false);
         assert.equal(closed.owners[0].frames,1);assert.equal(closed.owners[0].failed,false);
         assert.deepEqual(await owner.close(),closed);assert.equal(f.originals[0].stops,0);assert.equal(invalid.length,0);
     }finally{handle.finish();handle.retire();await owner.close();f.restore();}

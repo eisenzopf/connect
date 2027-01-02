@@ -195,6 +195,10 @@ pub enum Error {
     /// longer the conversation's current one. The owner fences and reloads.
     #[error("durable conversation revision is stale (current {current})")]
     Stale { current: u64 },
+    /// Admission did not fit the installation's journal or receipt budget.
+    /// No acceptance was written. Retrying a busy writer cannot make room.
+    #[error("insufficient journal or receipt capacity")]
+    Capacity,
     /// Transient contention. The job was refused or its group provably
     /// rolled back after a sibling lost authority. No receipt was committed.
     #[error("durable writer is busy")]

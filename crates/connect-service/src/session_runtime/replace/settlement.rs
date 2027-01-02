@@ -3,6 +3,18 @@ use super::*;
 use tokio::sync::oneshot;
 
 impl Live {
+    // The journal and local projection are final. Release the Session turn
+    // before exposing that fact, even if the observer has yet to start.
+    // The live result and settlement ticket still belong to publish_finish.
+    pub(super) fn record_completed_cut(&mut self) {
+        if let Some(call) = self.telephone.as_mut() {
+            call.turn = None;
+        }
+        self.owed = None;
+        self.finish_hint = None;
+        self.saved.store(true, std::sync::atomic::Ordering::Release);
+    }
+
     pub(super) fn resume_finish(&mut self) {
         if let Some(tx) = self.finish_hint.take() {
             let _ = tx.send(());
@@ -55,6 +67,40 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                 // Media callbacks cannot bypass the owner's settlement gate.
                 return DurableOutcome::Deferred;
             }
+            // The signed cancel and candidate fence are already effective.
+            // Do not close the original ahead of its in-flight Start receipt:
+            // the ledger correctly treats an unobserved attempt as Unknown.
+            if outcome == Finish::Cancelled && entry.cancel_requested && !entry.cut_issued {
+                if let Some(observation) = entry
+                    .scope
+                    .native
+                    .as_ref()
+                    .and_then(|plan| plan.pending_cancelled_start())
+                {
+                    let Some(owner) = self.owner() else {
+                        return DurableOutcome::Refused;
+                    };
+                    entry.owed = Some(outcome);
+                    drop(live);
+                    // Keep the exact settlement ticket in the index. Free the
+                    // ordered writer for other Sessions and resume it once.
+                    let original = original.clone();
+                    let stop = owner.stop.clone();
+                    let owner = Arc::downgrade(&owner);
+                    self.runtime.spawn(async move {
+                        tokio::select! {
+                            biased;
+                            _ = stop.cancelled() => {}
+                            _ = observation => {
+                                if let Some(owner) = owner.upgrade() {
+                                    owner.resume_finish(original, accepted);
+                                }
+                            }
+                        }
+                    });
+                    return DurableOutcome::Deferred;
+                }
+            }
             // A grant can arrive before the write returns. Install the next
             // listener in the same critical section on every attempt.
             let (wake, resume) = oneshot::channel();
@@ -103,6 +149,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             let before = writer.generation();
             (writer, before)
         });
+        let mut telephone = None;
         let written = match pin.clone() {
             Some(pin) if matches!(outcome, Finish::Completed { .. }) => self
                 .sink
@@ -139,7 +186,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                         // Release this record even when local projection failed.
                         // The signed finish is final. Its cut remains visible
                         // here and is replayed on cold membership activation.
-                        owner.publications.committed(sid, id);
+                        telephone = owner.publications.committed(sid, id);
                     } else {
                         owner.publications.discard(sid, id);
                     }
@@ -160,37 +207,42 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                         pin.abandon();
                     }
                 }
-                let state = crate::session_runtime::replace_submit::state_of(&record.state);
-                // An unresolved physical outcome is observable immediately. It
-                // keeps its reservation and may still be reconciled later.
-                let announce = record.accepted == accepted
-                    && (state.terminal() || record.state == DurableState::Unknown);
-                // The terminal facts are written: an unknown outcome keeps its
-                // reduced reservation until reconciliation, others release.
-                if record.state == DurableState::Unknown {
-                    let _ = self.capacity().uncertain(original);
-                } else {
-                    self.capacity().release(original);
-                }
-                if let Some(entry) = entry {
-                    entry.finishing = false;
-                    entry.owed = None;
-                    entry.finish_hint = None;
-                    if record.accepted == accepted && record.state == DurableState::Completed {
-                        entry
-                            .saved
-                            .store(true, std::sync::atomic::Ordering::Release);
+                if record.accepted == accepted && record.state == DurableState::Completed {
+                    if let Some(entry) = entry {
+                        entry.record_completed_cut();
                     }
-                    entry.finished = Some(record);
-                    // Release the original settlement ticket only after commit.
-                    entry.telephone = None;
-                    entry.settlement_ticket = None;
                 }
-                drop(live);
-                if announce {
-                    self.sink.announce_replacement(&accepted, state);
+                if let Some(starting) = telephone.filter(|t| !t.is_cancelled()) {
+                    drop(live);
+                    // The append and physical handoff are final. Keep only this
+                    // live original in Committing until its source is listening,
+                    // refused, retired, or out of time. Never block the writer.
+                    let original = original.clone();
+                    let carriers = self.me.clone();
+                    // The observer's own metadata budget is two seconds.
+                    // Allow a scheduling margin if the route has yet to run.
+                    let until = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+                    self.runtime.spawn(async move {
+                        if tokio::time::timeout_at(until, starting.cancelled())
+                            .await
+                            .is_err()
+                        {
+                            tracing::warn!(
+                                "Moved telephone signal registration reached its deadline"
+                            );
+                        }
+                        if let Some(carriers) = carriers.upgrade() {
+                            let live = carriers.lock();
+                            if live.get(&original).is_some_and(|entry| {
+                                entry.finishing && entry.accepted.as_ref() == Some(&accepted)
+                            }) {
+                                carriers.publish_finish(live, &original, accepted, record);
+                            }
+                        }
+                    });
+                } else {
+                    self.publish_finish(live, original, accepted, record);
                 }
-                self.release_terminal(original);
                 DurableOutcome::Committed
             }
             Err(error) => {
@@ -271,6 +323,38 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                 DurableOutcome::Deferred
             }
         }
+    }
+
+    /// Only the live acceptance that wrote this result may become visible.
+    fn publish_finish(
+        &self,
+        mut live: std::sync::MutexGuard<'_, index::Index>,
+        original: &OriginalId,
+        accepted: AcceptedRef,
+        record: DurableRecord,
+    ) {
+        let entry = live.get_mut(original);
+        let state = crate::session_runtime::replace_submit::state_of(&record.state);
+        let announce = record.accepted == accepted
+            && (state.terminal() || record.state == DurableState::Unknown);
+        if record.state == DurableState::Unknown {
+            let _ = self.capacity().uncertain(original);
+        } else {
+            self.capacity().release(original);
+        }
+        if let Some(entry) = entry {
+            entry.finishing = false;
+            entry.owed = None;
+            entry.finish_hint = None;
+            entry.finished = Some(record);
+            entry.telephone = None;
+            entry.settlement_ticket = None;
+        }
+        drop(live);
+        if announce {
+            self.sink.announce_replacement(&accepted, state);
+        }
+        self.release_terminal(original);
     }
 }
 

@@ -68,17 +68,23 @@ impl Active {
         })
     }
 
-    pub(super) fn still_observed(&self, expected: OperationState, revision: u64) -> bool {
+    pub(super) fn still_observed(&self, expected: OperationState, revision: u64) -> Option<bool> {
         // A contended worker invalidates this preview. The writer rolls back
-        // and reports busy rather than waiting with earlier guards approved.
-        self.state.try_lock().is_ok_and(|current| {
+        // rather than waiting with earlier guards approved; whoever decides
+        // looks again, which waits for the worker, and tries again.
+        let current = match self.state.try_lock() {
+            Ok(current) => current,
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+            Err(std::sync::TryLockError::Poisoned(_)) => return Some(false),
+        };
+        Some(
             current.state == expected
                 && current.revision == revision
                 && (!self.released.load(std::sync::atomic::Ordering::Acquire)
                     || current.state.terminal()
                     || (current.state == OperationState::Unknown
-                        && self.open.committed.get().is_some()))
-        })
+                        && self.open.committed.get().is_some())),
+        )
     }
 
     pub(super) fn respond(

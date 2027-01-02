@@ -4,7 +4,7 @@ use super::{line::Line, permit::Permit};
 use rvoip_sip::adapter::SipReplacementDialog;
 use rvoip_sip_core::{Message, Method, Uri};
 use rvoip_sip_dialog::transaction::egress::{
-    ClientRequestWriteAuthority, ClientRequestWriteFuture, ClientRequestWriteScope,
+    ClientRequestWriteAuthority, ClientRequestWriteFuture, ClientRequestWriteScope, InviteFinal,
 };
 use rvoip_sip_transport::{Error, Result, TransportRoute};
 use std::sync::{Arc, OnceLock, Weak};
@@ -15,8 +15,69 @@ pub(super) struct Invite {
     destination: Uri,
     recorded: OnceLock<String>,
     from: OnceLock<String>,
+    wire: std::sync::Mutex<Wire>,
     confirmed: OnceLock<SipReplacementDialog>,
     established: OnceLock<crate::back_reference::BackRef<Line>>,
+}
+
+/// Only the actual initial INVITE send observes a transaction. A generated
+/// ACK is handled by the SIP stack. A CANCEL has its own distinct result.
+#[derive(Default)]
+enum Wire {
+    #[default]
+    Dormant,
+    Issued {
+        current: InviteFinal,
+        earlier: Vec<InviteFinal>,
+    },
+    Uncertain,
+    Closed,
+}
+
+impl Wire {
+    fn sending(&mut self, attempt: Option<InviteFinal>) -> Result<()> {
+        match (&mut *self, attempt) {
+            (Self::Closed, _) => return Err(denied()),
+            (Self::Dormant, Some(current)) => {
+                *self = Self::Issued {
+                    current,
+                    earlier: Vec::new(),
+                }
+            }
+            (Self::Issued { current, .. }, Some(next)) if current.same_attempt(&next) => {}
+            // A challenge, redirect or negotiation can only resolve its own
+            // attempt. Keep those witnesses until close in case a fork answers
+            // late. Bound retained evidence without changing SIP retry policy.
+            (Self::Issued { current, earlier }, Some(next))
+                if matches!(current.status(), Some(300..=699)) && earlier.len() < 16 =>
+            {
+                earlier.push(std::mem::replace(current, next));
+            }
+            _ => *self = Self::Uncertain,
+        }
+        Ok(())
+    }
+
+    fn close(&mut self, confirmed_bye: bool) -> bool {
+        match std::mem::replace(self, Self::Closed) {
+            Self::Dormant => true,
+            Self::Issued { current, earlier } => {
+                Self::resolved(current.status(), confirmed_bye)
+                    && earlier
+                        .iter()
+                        .all(|old| matches!(old.status(), Some(300..=699)))
+            }
+            Self::Uncertain | Self::Closed => false,
+        }
+    }
+
+    fn resolved(status: Option<u16>, confirmed_bye: bool) -> bool {
+        match status {
+            Some(300..=699) => true, // the refusal ACK completed
+            Some(200..=299) => confirmed_bye,
+            _ => false,
+        }
+    }
 }
 
 fn denied() -> Error {
@@ -31,10 +92,17 @@ impl Invite {
             destination: destination.parse::<Uri>().map_err(|_| denied())?,
             recorded: OnceLock::new(),
             from: OnceLock::new(),
+            wire: Default::default(),
             confirmed: OnceLock::new(),
             established: OnceLock::new(),
         }))
     }
+    pub(super) fn close(&self, confirmed_bye: bool) -> bool {
+        self.wire
+            .lock()
+            .is_ok_and(|mut wire| wire.close(confirmed_bye))
+    }
+
     pub(super) fn authorize(&self, call_id: &str) -> Result<()> {
         if call_id.is_empty() {
             return Err(denied());
@@ -155,6 +223,7 @@ impl ClientRequestWriteAuthority for Invite {
         self.headers(scope.message)?;
         let permit = self.permit.upgrade().ok_or_else(denied)?;
         let pair = &permit.leg.pair;
+        let mut issued = false;
         // The adapter can queue a send. Recheck at the actual transport poll
         // and wake a pending send on withdrawal, expiry or cancellation.
         tokio::select! {
@@ -167,8 +236,12 @@ impl ClientRequestWriteAuthority for Invite {
                 let lost = pair.prepared.get().is_none_or(|handle| {
                     handle.is_committed() || handle.cancellation().is_cancelled()
                 });
-                if lost || permit.current().is_err() {
+                if lost || permit.before_invite().is_err() {
                     return std::task::Poll::Ready(Err(denied()));
+                }
+                if !issued {
+                    self.wire.lock().map_err(|_| denied())?.sending(scope.invite_final())?;
+                    issued = true;
                 }
                 io.as_mut().poll(cx)
             }) => result,
@@ -183,6 +256,27 @@ impl ClientRequestWriteAuthority for Invite {
 mod tests {
     use super::*;
     use rvoip_sip_core::parser::parse_message;
+
+    #[test]
+    fn closing_an_unsent_invite_is_definitive_but_a_lost_observer_is_not() {
+        let mut dormant = Wire::default();
+        assert!(dormant.close(false));
+        assert!(dormant.sending(None).is_err());
+        let mut lost = Wire::default();
+        lost.sending(None).unwrap();
+        assert!(!lost.close(true));
+    }
+
+    #[test]
+    fn an_answer_crossing_cancel_needs_its_confirmed_bye() {
+        assert!(!Wire::resolved(Some(200), false));
+        assert!(Wire::resolved(Some(200), true));
+        assert!(Wire::resolved(Some(487), false));
+        // Neither a missing final nor a conflicting fork can be resolved
+        // by a confirmed BYE on just one dialog.
+        assert!(!Wire::resolved(None, false));
+        assert!(!Wire::resolved(None, true));
+    }
 
     fn request(method: &str, target: &str, call_id: &str, from: &str, to: &str) -> Message {
         // Parsed locally with the same SIP parser as the adapter.
@@ -207,6 +301,7 @@ mod tests {
             destination: "sip:101@example.invalid".parse().unwrap(),
             recorded: OnceLock::new(),
             from: OnceLock::new(),
+            wire: Default::default(),
             confirmed: OnceLock::new(),
             established: OnceLock::new(),
         };
@@ -251,6 +346,7 @@ mod tests {
             destination: "sip:101@example.invalid".parse().unwrap(),
             recorded: OnceLock::new(),
             from: OnceLock::new(),
+            wire: Default::default(),
             confirmed: OnceLock::new(),
             established: OnceLock::new(),
         };

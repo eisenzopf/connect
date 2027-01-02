@@ -25,7 +25,7 @@ pub(crate) fn emit(
     operation: &str,
     phase: Phase,
 ) {
-    // Disabled mode does not allocate or inspect bindings. The two callers are
+    // Disabled mode does not allocate or inspect bindings. The callers are
     // original successful publication boundaries, not repeated observations.
     if !enabled() {
         return;

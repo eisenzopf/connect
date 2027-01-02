@@ -34,7 +34,7 @@ credentials on the backend. Application recovery state remains separate from
 Connect's journal and database. Only installed public SDK packages perform
 Connect operations.
 
-With Node 22.16 or later, the ordinary `@rudeless/connect` 0.1.0 package installed
+With Node 22.16 or later, the ordinary `@rudeless/connect` 0.1.1 package installed
 here, and the matching candidate's `connect` executable on PATH, run:
 
 ```sh

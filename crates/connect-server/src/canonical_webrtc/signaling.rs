@@ -109,6 +109,10 @@ impl Drop for SignalingHost {
     }
 }
 struct Owned(Peer, bool);
+#[cfg(test)]
+pub(super) fn owned_for_test(peer: Peer) -> impl Attempt {
+    Owned(peer, false)
+}
 impl Host for SignalingHost {
     fn adapter(&self) -> Arc<rvoip_webrtc::canonical::CanonicalWebRtcAdapter> {
         self.adapter.clone()
@@ -201,6 +205,14 @@ impl Attempt for Owned {
     }
     async fn shutdown(&self) -> Result<()> {
         self.0.shutdown().await
+    }
+    async fn retirement_was_transport_loss(&self) -> bool {
+        // Completion can race the notification between the two polls. The
+        // driver always latches its evidence before completing the worker.
+        tokio::select! {
+            _ = self.0.transport_loss.cancelled() => true,
+            _ = self.closed() => self.0.transport_loss.is_cancelled(),
+        }
     }
     async fn closed(&self) -> Result<()> {
         self.0.completion.clone().await

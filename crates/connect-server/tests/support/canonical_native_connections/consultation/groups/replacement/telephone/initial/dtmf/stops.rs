@@ -39,7 +39,8 @@ pub(super) async fn signal_only(
     peer: &PeerSip,
     native: &mut [Peer],
     credential: &str,
-) {
+) -> Vec<String> {
+    let original = f.server.store.revalidate(credential).unwrap();
     set_credential_operations(
         f,
         &f.peer.identity_id,
@@ -66,7 +67,37 @@ pub(super) async fn signal_only(
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
-    assert_eq!(db.query_row("SELECT count(*) FROM initial_telephone_answers WHERE connected_at IS NOT NULL AND retired_at IS NULL",[],|r|r.get::<_,u64>(0)).unwrap(),1);
+    // The one call the journal recorded was answered, became ready and
+    // was not retired.
+    let call = super::super::journal::attempt(&db).expect("the call was recorded");
+    assert!(
+        call.accepted && call.ready && call.retired.is_none(),
+        "the call no longer stands: {}",
+        call.state
+    );
+    assert!(!peer.methods.lock().unwrap().contains(&Method::Bye));
+    assert_eq!(peer.unique(), 1);
+    original.scope.operations
+}
+
+/// The same phone is heard and hears again as soon as it may, on the same call.
+pub(in super::super) async fn media_returns(
+    f: &Fixture,
+    peer: &PeerSip,
+    native: &mut [Peer],
+    credential: &str,
+    operations: Vec<String>,
+) {
+    set_credential_operations(f, &f.peer.identity_id, credential, operations).await;
+    let (_, marked) = tokio::join!(
+        probe(native, 0, &[], "initial-media-returned"),
+        sip_audio(peer, 0, Duration::from_millis(2600))
+    );
+    assert!(
+        marked >= 11,
+        "the phone heard {marked} frames after its right returned"
+    );
+    first_sip_markers(peer, &mut native[0], 8, 32).await;
     assert!(!peer.methods.lock().unwrap().contains(&Method::Bye));
     assert_eq!(peer.unique(), 1);
 }

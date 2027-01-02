@@ -150,6 +150,25 @@ impl Sources {
     pub(super) fn include_telephone_route(&mut self, meta: &CredentialMetadata) {
         self.include_with(meta, Key::telephone_credential(&meta.actor.credential_id));
     }
+    /// The old phone can veto preparation only. Its original route epoch
+    /// must match the account just checked, even after a revoke/regrant.
+    pub(super) fn installed_route(
+        &mut self,
+        store: &Store,
+        phone: &crate::InstalledTelephoneOrigin,
+        tenant: &str,
+        identity: &str,
+        retained: &str,
+        retained_connection: &str,
+    ) -> Result<i64> {
+        let prior = phone.move_authority(store, tenant, identity, retained, retained_connection)?;
+        let expected = Key::telephone_credential(&phone.facts().route_credential_id);
+        if !prior.dependencies().any(|key| key == &expected) {
+            return Err(Error::forbidden());
+        }
+        self.0.extend(prior.dependencies().cloned());
+        Ok(prior.deadline())
+    }
     fn include_with(&mut self, meta: &CredentialMetadata, direct: Key) {
         self.add("identity", &meta.actor.identity_id);
         self.0.insert(direct);
@@ -248,7 +267,7 @@ impl Sources {
             } => {
                 self.add("credential", &endpoint_credential_id);
             }
-            SipSnapshot::EstablishedSip { .. } => {}
+            SipSnapshot::EstablishedSip { .. } | SipSnapshot::InstalledSip { .. } => {}
         }
         let field = |key: &str| {
             selected[key]

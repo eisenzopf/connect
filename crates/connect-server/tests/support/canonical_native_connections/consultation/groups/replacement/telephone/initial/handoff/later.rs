@@ -9,6 +9,8 @@ pub(in super::super) enum Later {
     PassesItOnAndLeaves,
     AsksAColleague,
     RenewsTheLogin,
+    LosesTheRenewedLogin,
+    RenewsWithFewerRights,
     ConnectsAgain,
 }
 
@@ -18,6 +20,8 @@ pub(super) fn case(signal: &str) -> Option<Later> {
         "later-passes-on-and-leaves" => Later::PassesItOnAndLeaves,
         "later-asks-a-colleague" => Later::AsksAColleague,
         "later-renews-the-login" => Later::RenewsTheLogin,
+        "later-loses-the-renewed-login" => Later::LosesTheRenewedLogin,
+        "later-renews-with-fewer-rights" => Later::RenewsWithFewerRights,
         "later-connects-again" => Later::ConnectsAgain,
         _ => return None,
     })
@@ -36,8 +40,17 @@ async fn production_new_agent_of_a_phone_caller_keeps_the_call_when_a_private_ta
     run("later-asks-a-colleague").await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn production_new_agent_of_a_phone_caller_keeps_the_call_when_a_new_login_is_refused() {
+async fn production_new_agent_of_a_phone_caller_keeps_the_call_when_they_renew_the_login() {
     run("later-renews-the-login").await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_new_agent_of_a_phone_caller_loses_the_call_when_the_renewed_login_is_revoked() {
+    run("later-loses-the-renewed-login").await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_new_agent_of_a_phone_caller_keeps_the_old_login_when_the_new_one_may_not_take_calls(
+) {
+    run("later-renews-with-fewer-rights").await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_new_agent_of_a_phone_caller_is_refused_on_another_connection() {
@@ -45,6 +58,15 @@ async fn production_new_agent_of_a_phone_caller_is_refused_on_another_connection
 }
 
 const COLLEAGUE: usize = 2;
+
+/// Whether the Session still holds this connection. A live one has no row in
+/// the database, so a table can't tell.
+fn is_live(f: &Fixture, connection: &str) -> bool {
+    let store = &f.server.store;
+    store
+        .held_origin_for_test("native-session", connection)
+        .is_ok()
+}
 
 /// What each person hears of the phone, and which of them the phone hears.
 /// `also` are the people who hear each speaker besides the phone.
@@ -70,6 +92,9 @@ pub(super) async fn exercise(
     cid: &str,
     later: Later,
 ) {
+    // The first agent listens to the new one, so they were told of the key that
+    // the new one has just sent to the phone. Only keys from here on count.
+    keys::arrive(peers, cid).await;
     accept(f, &mut colleague, cid).await;
     peers.push(colleague);
     match later {
@@ -153,14 +178,60 @@ pub(super) async fn exercise(
                 ["57", "57", ""]
             );
         }
-        Later::RenewsTheLogin => {
-            // A device that was prepared for a handoff can't do this yet, also
-            // beside a caller on a device. The old login and the call go on.
-            assert!(!renews_the_login(f, &mut peers[TAKES]).await);
+        Later::RenewsTheLogin | Later::LosesTheRenewedLogin => {
+            // The old login is revoked as soon as the new one is taken, so
+            // everything below rests on the new one.
+            let agent = &mut peers[TAKES];
+            let config = agent.config.as_mut().unwrap();
+            renews_the_sign_in(f, &mut agent.client, config)
+                .await
+                .expect("the new agent renews the login");
             assert_eq!(
                 heard(phone, peers, [&[], &[GIVES], &[]]).await,
                 (vec![true, true, false], vec![false, true, false]),
-                "a refused login change disturbs the call"
+                "the renewed login changed who hears whom"
+            );
+            assert_eq!(
+                keys::pressed(phone, peers, cid, &[GIVES, TAKES]).await,
+                ["57", "57", ""]
+            );
+            if later == Later::LosesTheRenewedLogin {
+                let agent = peers[TAKES].id.clone();
+                assert!(is_live(f, &agent));
+                stopped::happens(f, phone, peers, stopped::What::NewAgent).await;
+                let ended = until(|| !is_live(f, &agent));
+                with_live_media(peers, Some(TAKES), ended).await;
+                hears_nothing(phone, &mut peers[TAKES]).await;
+                the_phone_does_not_hear(phone, 0, &mut peers[TAKES]).await;
+                peers[TAKES].live = false;
+            }
+        }
+        // The call rests on the right to take it over, so a login without that
+        // right can't carry it on. The old login still can.
+        Later::RenewsWithFewerRights => {
+            let agent = &mut peers[TAKES];
+            let config = agent.config.as_ref().unwrap();
+            let old = f.server.store.authenticate(&config.credential).unwrap();
+            let mut fewer = old.scope.clone();
+            fewer.operations.retain(|right| right != "session.handoff");
+            assert_eq!(fewer.operations.len() + 1, old.scope.operations.len());
+            let until = chrono::Utc::now().timestamp() + 600;
+            let store = &f.server.store;
+            let next = store.issue(&old.identity_id, fewer, until).unwrap();
+            crate::canonical_native_connections::dtmf::bind_fixture_successor(
+                f,
+                config,
+                &next.id,
+                "renews-with-fewer-rights",
+            );
+            let refused = agent.client.refresh_credential(next.token).await;
+            let refused = format!("{:?}", refused.unwrap_err());
+            assert!(refused.contains("forbidden"), "{refused}");
+            assert!(is_live(f, &peers[TAKES].id));
+            assert_eq!(
+                heard(phone, peers, [&[], &[GIVES], &[]]).await,
+                (vec![true, true, false], vec![false, true, false]),
+                "a refused login disturbs the call"
             );
             assert_eq!(
                 keys::pressed(phone, peers, cid, &[GIVES, TAKES]).await,
@@ -171,7 +242,7 @@ pub(super) async fn exercise(
             let config = peers[TAKES].config.clone().unwrap();
             peers[TAKES].client.close();
             peers[TAKES].live = false;
-            let ended = until(|| stopped::connection_ended(f, &peers[TAKES].id));
+            let ended = until(|| !is_live(f, &peers[TAKES].id));
             ended.await;
             peers[TAKES].client = CanonicalClient::open(config).await.unwrap();
             peers[TAKES].id = format!("{}-again", peers[TAKES].id);
@@ -195,14 +266,21 @@ async fn hears_the_phone_anew(f: &Fixture, peer: &mut Peer, cid: &str, phone: &s
     assert_eq!(asks_for_the_phone(f, peer, cid, phone).await, may);
 }
 
-/// The same person and device go on with a new credential, and the old one ends.
-async fn renews_the_login(f: &Fixture, peer: &mut Peer) -> bool {
-    let config = peer.config.as_mut().unwrap();
-    match renews_the_sign_in(f, &mut peer.client, config).await {
-        Ok(()) => true,
-        Err(refused) => {
-            assert!(refused.contains("forbidden"), "{refused}");
-            false
-        }
-    }
+/// The phone speaks on, and nothing of it reaches a device that lost the call.
+async fn hears_nothing(phone: &PeerSip, peer: &mut Peer) {
+    let old = Duration::from_millis(200);
+    let line = &mut peer.client;
+    while tokio::time::timeout(old, line.receive_native_media_datagram())
+        .await
+        .is_ok_and(|packet| packet.is_ok())
+    {}
+    let listen = tokio::time::timeout(
+        Duration::from_millis(900),
+        line.receive_native_media_datagram(),
+    );
+    let (_, packet) = tokio::join!(phone.rtp(0), listen);
+    assert!(
+        !packet.is_ok_and(|packet| packet.is_ok()),
+        "the phone is heard with a revoked login"
+    );
 }

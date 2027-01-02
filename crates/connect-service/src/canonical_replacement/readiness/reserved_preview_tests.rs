@@ -53,7 +53,7 @@ fn reserved_private_gate_uses_actual_constructor_selects_audio_preview_a_and_rej
     let gate = ReadyGate::from_reserved_selection(1, 2, &streams, until, &profile()).unwrap();
     assert_eq!(gate.audio, "audio");
     assert_eq!(gate.video.as_deref(), Some("preview-a"));
-    let observation = serde_json::json!({"nonce":gate.nonce,"source_generation":1,"target_generation":2,"stream_revision":2,"audio":{"stream_id":"audio","decoded_samples":160},"video":{"stream_id":"preview-a","decoded_frames":1,"decoded_keyframes":1,"decoder_startup":"fresh-peer-first-decoded-frame"}});
+    let observation = serde_json::json!({"nonce":gate.nonce,"source_generation":1,"target_generation":2,"stream_revision":2,"audio":{"stream_id":"audio","decoded_samples":160},"video":{"stream_id":"preview-a","decoded_frames":1,"painted_frames":1,"decoded_keyframes":1,"decoder_startup":"fresh-peer-first-decoded-frame"}});
     assert!(gate.parse(&observation).is_ok());
     assert!(
         !gate.observed(),

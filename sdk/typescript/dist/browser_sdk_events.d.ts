@@ -1,6 +1,6 @@
 import { type Json } from "./uctp_json.js";
 import { type Envelope } from "./uctp_wire.js";
-import type { BrowserClient } from "./browser_client.js";
+import { type BrowserClient } from "./browser_client.js";
 import type { BrowserConversationRecoveryPage } from "./browser_transport_client.js";
 import type { ConversationId, SessionId, ConnectionId, ParticipantId, OperationId, SdkId } from "./sdk_identity.js";
 import type { BrowserSdkRequestOptions } from "./browser_sdk.js";
@@ -34,7 +34,7 @@ export interface BrowserEventStream extends AsyncIterableIterator<BrowserJournal
 }
 interface Context {
     check(): void;
-    read(after?: BrowserCursor): Promise<BrowserConversationRecoveryPage>;
+    read(after: BrowserCursor | undefined, timeoutMs: number): Promise<BrowserConversationRecoveryPage>;
     reserve(retire: () => void): () => void;
     arm(): (cursor: BrowserCursor, signal: AbortSignal) => Promise<void>;
     error(kind: "validation" | "cancelled" | "conflict" | "resync-required"): Error;

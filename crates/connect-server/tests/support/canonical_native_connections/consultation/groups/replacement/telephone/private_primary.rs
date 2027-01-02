@@ -25,30 +25,14 @@ pub(super) async fn exercise(
         RetainedCall::Established(moved) => {
             let id=moved.result.as_ref().unwrap()["connection_id"].as_str().unwrap();
             assert_ne!(Some(id),moved.connection_id.as_deref());
-            (id.into(),"established-sip",2)
+            (id.into(),"installed-sip",2)
         }
     };
-    let prior_move = if let RetainedCall::Established(moved) = call {
-        let (controller_revoked,expires):(bool,i64)=db.query_row("SELECT k.revoked,n.expires_at FROM native_replacements n JOIN credentials k ON k.id=n.credential_id WHERE n.operation_record_id=?1",[&moved.record_id],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-        let source_credential_refused = matches!(f.server.store.authenticate(&f.client.credential),Err(e) if e.code=="unauthorized");
-        let preparation_expired = chrono::Utc::now().timestamp() > expires;
-        let lifetime_current:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM telephone_connection_lifetimes l JOIN connections c ON c.id=l.connection_id AND c.generation=l.generation AND c.observed_runtime_id=l.runtime_epoch WHERE l.operation_record_id=?1 AND l.connection_id=?2 AND l.generation=2 AND l.retired=0 AND c.state IN ('ready','active'))",rusqlite::params![moved.record_id,phone],|r|r.get(0)).unwrap();
-        assert!(
-            controller_revoked
-                && source_credential_refused
-                && preparation_expired
-                && lifetime_current
-        );
-        json!({"record_id":moved.record_id,"controller_revoked":controller_revoked,"source_credential_refused":source_credential_refused,"preparation_expired":preparation_expired,"lifetime_current":lifetime_current})
-    } else {
-        Value::Null
+    let prior_move = match call {
+        RetainedCall::Initial => Value::Null,
+        RetainedCall::Established(moved) => super::retained::prior_move(f, moved, &phone),
     };
-    let (identity, participant): (String, String) = live_row(
-        f,
-        "SELECT identity_id,participant_id FROM current_native_connections WHERE id=?1",
-        [&phone],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    );
+    let (identity, participant) = super::retained::person_on(f, call, &phone);
     let key = f
         .server
         .store
@@ -347,7 +331,8 @@ pub(super) async fn exercise(
         )
         .unwrap();
     assert_eq!(
-        source_operation_count, 6,
+        source_operation_count,
+        if kind == "installed-sip" { 5 } else { 6 },
         "replayed private SIP input created a new logical operation"
     );
     assert_eq!(peer.unique(), 1);

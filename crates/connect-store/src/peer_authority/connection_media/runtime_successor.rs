@@ -2,6 +2,7 @@
 //! admission captures these inputs. Core activation and physical media
 //! custody stay with the Session owner.
 use super::*;
+use crate::InstalledTelephoneOrigin;
 mod private;
 use connect_protocol::connection_control::PreparedConnection;
 pub use private::NativePrivateReplacement;
@@ -12,6 +13,9 @@ pub use private::NativePrivateReplacement;
 pub(in crate::peer_authority) struct SignedSuccessor {
     record: String,
     source: String,
+    /// Correlate the signed target with the physical predecessor used by
+    /// the owner. Never extend that line's lifetime or its authority.
+    source_phone: Option<Weak<InstalledTelephoneOrigin>>,
     grant: session_offer::SignedRole,
     claimed_candidate: bool,
     participant: String,
@@ -72,6 +76,7 @@ impl SignedSuccessor {
         Ok(Some(Arc::new(Self {
             record: original.record.clone(),
             source: original.source.clone(),
+            source_phone: target.source_phone.as_ref().map(Arc::downgrade),
             grant: session_offer::SignedRole::capture(original, meta, guard),
             claimed_candidate: original.candidate.as_ref() == Some(&intent.connection_id),
             participant: original.participant.clone(),
@@ -92,13 +97,14 @@ impl SignedSuccessor {
         })))
     }
 
-    fn matches(
+    fn matches_device(
         &self,
         previous: &NativeMediaOrigin,
         connection: &PreparedConnection,
         runtime_connection_id: &str,
     ) -> bool {
-        previous.connection_id() == self.source
+        self.source_phone.is_none()
+            && previous.connection_id() == self.source
             && previous.session_id() == self.intent.session_id
             && previous.conversation_id() == self.intent.conversation_id
             && previous.participant_id() == self.participant
@@ -106,7 +112,32 @@ impl SignedSuccessor {
             && previous.generation().checked_add(1) == Some(connection.generation)
             && previous.endpoint_id != self.endpoint.id
             && previous.runtime_connection_id() != runtime_connection_id
-            && self.runtime_connection == runtime_connection_id
+    }
+
+    fn matches_phone(
+        &self,
+        previous: &InstalledTelephoneOrigin,
+        connection: &PreparedConnection,
+        runtime_connection_id: &str,
+    ) -> bool {
+        let f = previous.facts();
+        self.source_phone
+            .as_ref()
+            .is_some_and(|line| std::ptr::eq(line.as_ptr(), previous))
+            && !self.claimed_candidate
+            && f.connection_id == self.source
+            && f.session_id == self.intent.session_id
+            && f.conversation_id == self.intent.conversation_id
+            && f.participant_id == self.participant
+            && f.membership_epoch == self.epoch
+            && f.generation.checked_add(1) == Some(connection.generation)
+            && f.identity_id == self.endpoint.identity
+            && f.runtime_connection_id != runtime_connection_id
+            && previous.current()
+    }
+
+    fn matches_target(&self, connection: &PreparedConnection, runtime_connection_id: &str) -> bool {
+        self.runtime_connection == runtime_connection_id
             && self.intent.connection_id == connection.connection_id
             && self.intent.session_id == connection.session_id
             && self.intent.conversation_id == connection.conversation_id
@@ -146,7 +177,22 @@ impl ActiveSuccessor {
     }
 }
 
+impl RuntimeSessionWitness {
+    /// The target signer's own negative fence. The combined admission
+    /// witness also depends on its controller and cannot identify this loss.
+    pub fn signed_target_credential(&self) -> RuntimeCredentialWitness {
+        self.successor.installed.clone()
+    }
+}
+
 impl NativeMediaOrigin {
+    /// A physical disconnect, membership change or a stale controller does
+    /// not prove withdrawal of the installed target's own credential.
+    pub fn runtime_target_withdrawn(&self) -> bool {
+        matches!(&self.attempt, NativeMediaAdmission::Runtime(active)
+            if active.endpoint.withdrawn() || !active.credentials.current())
+    }
+
     /// Match the public observation to the immutable signed endpoint.
     /// This does not confer a routing or publication grant.
     pub fn runtime_successor_endpoint(&self, identity: &str, endpoint: &str, device: &str) -> bool {
@@ -202,6 +248,37 @@ impl Store {
         )
     }
 
+    /// The telephone is still installed throughout preparation. Its exact
+    /// admission was checked with the signed offer. Only the target's own
+    /// credential and role will govern the native connection after the cut.
+    pub fn runtime_successor_from_installed(
+        &self,
+        previous: &InstalledTelephoneOrigin,
+        credentials: &RuntimeCredentialWitness,
+        session: &RuntimeSessionWitness,
+        connection: &PreparedConnection,
+        runtime_connection_id: &str,
+    ) -> Result<Arc<NativeMediaOrigin>> {
+        if !session
+            .successor
+            .matches_phone(previous, connection, runtime_connection_id)
+        {
+            return Err(Error::forbidden());
+        }
+        let origin = self.prepare_runtime_successor(
+            self.require_runtime_owner()?,
+            credentials,
+            session,
+            connection,
+            runtime_connection_id,
+            None,
+        )?;
+        if !previous.current() {
+            return Err(Error::forbidden());
+        }
+        Ok(origin)
+    }
+
     pub fn runtime_successor_with_scope(
         &self,
         previous: &NativeMediaOrigin,
@@ -212,17 +289,40 @@ impl Store {
         private: Option<Arc<NativePrivateReplacement>>,
     ) -> Result<Arc<NativeMediaOrigin>> {
         let target = &session.successor;
-        if !credentials.same_admission(&target.combined)
-            || !credentials.current_in(self)
-            || !session.current()
-            || !target.matches(previous, connection, runtime_connection_id)
-        {
+        if !target.matches_device(previous, connection, runtime_connection_id) {
             return Err(Error::forbidden());
         }
         let owner = current_owner(self, previous)?;
         if private.as_ref().is_some_and(|p| {
             target.claimed_candidate || !p.matches(&owner, previous, target.grant.retained())
         }) {
+            return Err(Error::forbidden());
+        }
+        self.prepare_runtime_successor(
+            owner,
+            credentials,
+            session,
+            connection,
+            runtime_connection_id,
+            private,
+        )
+    }
+
+    fn prepare_runtime_successor(
+        &self,
+        owner: Arc<InstallationOwnership>,
+        credentials: &RuntimeCredentialWitness,
+        session: &RuntimeSessionWitness,
+        connection: &PreparedConnection,
+        runtime_connection_id: &str,
+        private: Option<Arc<NativePrivateReplacement>>,
+    ) -> Result<Arc<NativeMediaOrigin>> {
+        let target = &session.successor;
+        if !credentials.same_admission(&target.combined)
+            || !credentials.current_in(self)
+            || !session.current()
+            || !target.matches_target(connection, runtime_connection_id)
+        {
             return Err(Error::forbidden());
         }
         let mut intent = target.intent.clone();

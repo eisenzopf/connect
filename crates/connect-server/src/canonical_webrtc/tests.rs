@@ -336,6 +336,96 @@ async fn store_bound_peer_completes_actual_dtls_and_original_close_releases_capa
     assert!(record.result.is_none());
     f.drain().await;
 }
+
+/// An early observer can see the driver loss before cleanup. A delayed
+/// observer must get the same answer after both futures are ready. A local
+/// shutdown of a connected peer never manufactures that transport edge.
+#[cfg(feature = "test-support")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn peer_retirement_distinguishes_driver_loss_from_local_shutdown_through_join() {
+    use connect_service::canonical_webrtc::Attempt;
+    use rvoip_core::ids::ConnectionId;
+    for failed in [false, true] {
+        let caller = offerer().await;
+        let mut f = Fixture::new(caller.create_offer_and_gather().await.unwrap()).await;
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let physical = CancellationToken::new();
+        let (reservation, binding) = reservation::Reservation::new(
+            &physical,
+            slots.clone().acquire_owned().await.unwrap(),
+            ConnectionId::from_string(f.origin.runtime_connection_id().to_owned()),
+        );
+        let lease = f.attempt.take().unwrap();
+        let witness = OfferWitness::for_test(&f.origin, &binding, &lease).unwrap();
+        let peer = Peer::start_scoped(
+            f.store.clone(),
+            f.origin.clone(),
+            witness,
+            WebRtcConfig::loopback(),
+            &physical,
+            binding.clone(),
+            Instant::now() + Duration::from_secs(10),
+            ReadContext::new(None),
+            Some(reservation),
+        );
+        let answer = peer
+            .answer_sdp(Instant::now() + Duration::from_secs(5))
+            .await
+            .unwrap();
+        caller.set_remote_answer(&answer).await.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let (a, b) = tokio::join!(
+            caller.wait_connected(Duration::from_secs(5)),
+            peer.wait_connected(deadline),
+        );
+        a.unwrap();
+        b.unwrap();
+        let driver = binding
+            .peer(Instant::now() + Duration::from_secs(1))
+            .await
+            .unwrap();
+        assert!(driver.is_connected());
+        let gate = Arc::new(CloseGate::default());
+        *peer.close_gate.lock().unwrap() = Some(gate.clone());
+        let attempt = signaling::owned_for_test(peer);
+        let mut delayed = attempt.retirement_was_transport_loss();
+        assert!(futures_util::poll!(delayed.as_mut()).is_pending());
+        if failed {
+            driver.inject_failure_for_test();
+        } else {
+            let mut close = attempt.shutdown();
+            assert!(futures_util::poll!(close.as_mut()).is_pending());
+        }
+        tokio::time::timeout(Duration::from_secs(3), gate.entered.notified())
+            .await
+            .unwrap();
+        assert_eq!(slots.available_permits(), 0);
+        let mut joined = attempt.closed();
+        assert!(futures_util::poll!(joined.as_mut()).is_pending());
+        let mut early = attempt.retirement_was_transport_loss();
+        if failed {
+            assert!(tokio::time::timeout(Duration::from_secs(1), early)
+                .await
+                .unwrap());
+        } else {
+            assert!(futures_util::poll!(early.as_mut()).is_pending());
+        }
+        gate.release.notify_one();
+        tokio::time::timeout(Duration::from_secs(3), joined)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(delayed.await, failed);
+        assert_eq!(attempt.retirement_was_transport_loss().await, failed);
+        attempt.shutdown().await.unwrap();
+        assert_eq!(attempt.retirement_was_transport_loss().await, failed);
+        assert!(!physical.is_cancelled());
+        available(&slots).await;
+        caller.close().await.unwrap();
+        f.drain().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn current_endpoint_revocation_retires_idle_dtls_owner_without_retaining_a_reader() {
     let caller = offerer().await;

@@ -139,6 +139,67 @@ class ProcessBoundary(unittest.TestCase):
         return module.ProcessResources(dict(server=100, helper=200), self.proc, 100, 4096,
             roles=("server", "helper"), open_resources=True, max_samples=40)
 
+    def test_initial_stat_esrch_needs_independent_original_retirement(self):
+        for mode in ("missing", "reused", "terminal", "live", "esrch", "denied",
+                     "malformed", "live-thread", "unconfirmed-terminal"):
+            with self.subTest(mode=mode):
+                sampler = self._fd_sampler()
+                original = sampler._stat
+                reads = 0
+
+                def stat(pid):
+                    nonlocal reads
+                    if pid != 200:
+                        return original(pid)
+                    reads += 1
+                    if reads == 1 or mode == "esrch":
+                        raise ProcessLookupError(errno.ESRCH, "private path")
+                    if mode == "missing":
+                        raise FileNotFoundError(errno.ENOENT, "private path")
+                    if mode == "denied":
+                        raise PermissionError(errno.EACCES, "private path")
+                    if mode == "malformed":
+                        raise ValueError("private stat")
+                    value = original(pid)
+                    if mode == "reused":
+                        value.update(start_ticks=99, cpu_ticks=999, rss_pages=999)
+                    if mode == "terminal" or (mode == "unconfirmed-terminal" and reads == 2):
+                        value.update(state="Z", threads=1)
+                    if mode == "live-thread":
+                        value.update(state="Z", threads=2)
+                    return value
+
+                with mock.patch.object(sampler, "_stat", side_effect=stat):
+                    helper = sampler.sample()["groups"]["helper"]
+                confirmed = mode in ("missing", "reused", "terminal")
+                status = "retired" if confirmed else "unavailable"
+                self.assertEqual(reads, 3 if mode in ("terminal", "unconfirmed-terminal") else 2)
+                self.assertEqual(helper["root_state"], status)
+                self.assertEqual(helper["live_processes"], 0)
+                self.assertEqual(helper["retired_processes"], int(confirmed))
+                self.assertEqual(helper["unavailable_processes"], int(not confirmed))
+                self.assertEqual(helper["open_resource_unavailable_processes"], int(not confirmed))
+                self.assertEqual(helper["sampled_rss_bytes"], 0)
+                self.assertEqual(helper["observed_cpu_seconds"], 0)
+                if not confirmed:
+                    self.assertIsNone(helper["sampled_open_descriptors"])
+                    self.assertIsNone(helper["sampled_threads"])
+                events = sampler.summary()["fd_observation_diagnostics"]["events"]
+                event, = events[status]
+                self.assertEqual(event["phase"], "initial-process-metadata")
+                self.assertEqual((event["pid"], event["original_start_ticks"]), (200, 1))
+                self.assertEqual(event["error"], dict(kind="OSError", errno=errno.ESRCH))
+                self.assertIsNone(event["before"])
+                self.assertNotIn("private", json.dumps(events))
+                self.assertNotIn("joined", event)
+                if mode == "terminal":
+                    self.assertEqual(event["after"], event["confirmation"])
+                if mode == "reused":
+                    self.assertEqual(event["after"]["start_ticks"], 99)
+                if mode in ("esrch", "missing"):
+                    self.assertEqual(event["identity_error"]["errno"],
+                                     errno.ESRCH if mode == "esrch" else errno.ENOENT)
+
     def test_original_fd_read_race_requires_confirmed_single_task_terminal_identity(self):
         # OLD classifier sees the same birth after ENOENT and falsely records
         # unavailable FD data. The fixed result must be original retirement,

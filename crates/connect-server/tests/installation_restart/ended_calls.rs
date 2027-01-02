@@ -171,3 +171,113 @@ async fn the_count_of_open_calls_stays_exact_over_many_rounds() {
     }
     room.stop().await;
 }
+
+/// How many rows every table of the installation has.
+fn rows(config: &ServerConfig) -> std::collections::BTreeMap<String, u64> {
+    let read = rusqlite::Connection::open(&config.database).unwrap();
+    let mut names = read
+        .prepare("SELECT name FROM sqlite_master WHERE type='table'")
+        .unwrap();
+    let names = names.query_map([], |row| row.get::<_, String>(0)).unwrap();
+    names
+        .map(|name| {
+            let name = name.unwrap();
+            let count = format!("SELECT count(*) FROM \"{name}\"");
+            let count = read.query_row(&count, [], |row| row.get(0)).unwrap();
+            (name, count)
+        })
+        .collect()
+}
+
+/// An invitation that the limit refuses leaves nothing: no record, no notice
+/// for anybody, and no call that the invited person could answer. The same
+/// invitation is taken once a place is free. Two that race for the last
+/// place become one call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_invitation_over_the_limit_leaves_nothing_behind() {
+    let mut room = Installation::new().await;
+    room.config.limits.sessions = 2;
+    room.restart().await;
+    let kept = room.post(&room.owner, &room.ring("kept")).await;
+    assert!(kept.is_ok(), "{kept:?}");
+    let before = rows(&room.config);
+    for round in 0..5 {
+        let pair = [0, 1].map(|n| format!("race-{round}-{n}"));
+        let rings = pair.each_ref().map(|name| room.ring(name));
+        let [one, two] = &rings;
+        let (one, two) = tokio::join!(room.post(&room.owner, one), room.post(&room.owner, two));
+        let (won, opened, lost) = match (&one, &two) {
+            (Ok(_), refused) if full(refused) => (0, one, 1),
+            (refused, Ok(_)) if full(refused) => (1, two, 0),
+            _ => panic!("round {round}: one place, two invitations: {one:?} and {two:?}"),
+        };
+
+        let taken = rows(&room.config);
+        assert!(full(&room.post(&room.owner, &rings[lost]).await));
+        let answer = room.call_at(
+            &pair[lost],
+            &format!("{}-answer", pair[lost]),
+            Some(1),
+            Action::Accept {
+                capabilities: voice(),
+            },
+        );
+        let answered = room.post(&room.peer, &answer).await;
+        assert!(answered.is_err(), "round {round}: {answered:?}");
+        assert_eq!(rows(&room.config), taken, "round {round}: a refusal saved");
+
+        let end = room.hang_up(&pair[won], call_revision(&opened));
+        let ended = room.post(&room.owner, &end).await;
+        assert!(ended.is_ok(), "round {round}: {ended:?}");
+        let admitted = room.post(&room.owner, &rings[lost]).await;
+        assert!(admitted.is_ok(), "round {round}: {admitted:?}");
+        let end = room.hang_up(&pair[lost], call_revision(&admitted));
+        let ended = room.post(&room.owner, &end).await;
+        assert!(ended.is_ok(), "round {round}: {ended:?}");
+    }
+    // Both calls of every round were saved in the end, so the comparison
+    // above looks where an invitation is saved.
+    assert_ne!(rows(&room.config), before);
+    room.stop().await;
+}
+
+/// Nothing frees the room that saved calls take, so an installation is full
+/// one day. A higher limit and a restart open it again, and all that was
+/// saved is still there. `docs/hosting/remote.md` tells people to do this.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_full_installation_takes_calls_again_after_its_limit_is_raised() {
+    for receipts in [false, true] {
+        let mut room = Installation::new().await;
+        let raise = |config: &mut ServerConfig, to: u64| match receipts {
+            true => config.limits.operation_receipts = to,
+            false => config.limits.journal_events = to,
+        };
+        raise(&mut room.config, 120);
+        room.restart().await;
+        let mut taken = 0;
+        let refused = loop {
+            let name = format!("call-{taken}");
+            match room.whole_call(&name).await {
+                Ok(_) => taken += 1,
+                refused => break refused,
+            }
+        };
+        assert!(full(&refused), "after {taken} calls: {refused:?}");
+        assert!(taken > 0);
+        // A restart alone changes nothing.
+        room.restart().await;
+        assert!(full(&room.whole_call("still-full").await));
+        let before = rows(&room.config);
+
+        raise(&mut room.config, 240);
+        room.restart().await;
+        assert_eq!(rows(&room.config), before);
+        let first = room.post(&room.owner, &room.ring("call-0")).await;
+        assert!(first.is_ok(), "the first call is still known: {first:?}");
+        for n in 0..taken {
+            let call = room.whole_call(&format!("after-raising-{n}")).await;
+            assert!(call.is_ok(), "call {n} after raising: {call:?}");
+        }
+        room.stop().await;
+    }
+}

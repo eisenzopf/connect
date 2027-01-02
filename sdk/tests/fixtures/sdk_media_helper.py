@@ -54,6 +54,10 @@ async def media(id,value,payload):
     capture({'channel':'media','id':id,'request':value,'payload':base64.b64encode(payload).decode()})
     mode=config.get('mode','normal')
     if mode=='die-media':os._exit(3)
+    if mode in ('exit-on-detach','refuse-detach','exit-before-detach'):
+        # Deterministic media EOF first. Keep control alive until detach.
+        writer.close();await writer.wait_closed()
+        return
     if mode=='die-media-before-control':
         writer.close();await writer.wait_closed()
         await released();os._exit(3)
@@ -178,6 +182,13 @@ async def main():
                 result={'profile':PROFILE,'attached':True,'window':16,'header_bytes':17,'metadata_max_bytes':16384,'payload_max_bytes':65536}
             elif kind=='media_detach':
                 if config.get('mode')=='die-media-before-control':await released();os._exit(3)
+                if config.get('mode')=='exit-on-detach':os._exit(3)
+                if config.get('mode')=='refuse-detach':
+                    error={'kind':'transport-uncertain','certainty':'read-only',
+                           'operation':None,'problem':None,'observation':None}
+                    print(json.dumps({'profile':'connect-sdk-helper/4','id':value['id'],
+                                      'phase':'request','result':{'Err':error}}),flush=True)
+                    continue
                 await detach();result={'profile':PROFILE,'closed':True}
             elif kind=='operation':
                 assert action['kind']=='data_send' and action['reference']==data_saved
@@ -188,6 +199,8 @@ async def main():
                 result=snapshot if action['action']['type']=='status' else {'snapshot':snapshot,'value':{
                     'messageId':data_command['message_id'],'connectionId':binding['connection_id'],'boundary':'core-queue-admission'}}
             elif kind=='capabilities_refresh':
+                # The request ahead of the detach exits without replying.
+                if config.get('mode')=='exit-before-detach' and writer is not None:os._exit(3)
                 result={'profile':'connect/2','runtime_role':'rust','selected_transport':'quic','fallback_reason':None,
                     'features':['original-id-operations','native-programmatic-media','durable-events','incoming-invitations','raw-canonical','message-receipts']
                         +([] if config.get('mode')=='old-helper' else ['managed-media-ipc-v2'])}

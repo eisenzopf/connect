@@ -28,10 +28,6 @@ impl Phone {
     }
 }
 
-fn unsupported(code: &str, message: &str) -> Error {
-    Error::new(code, message)
-}
-
 /// The phone in the caller's place. A phone in any other place is refused
 /// before anything changes, whatever its own grants say.
 pub(super) fn kept<'a>(
@@ -42,15 +38,16 @@ pub(super) fn kept<'a>(
         phone.participant_id() == context.source_participant
             || phone.participant_id() == context.target_participant
     }) {
-        return Err(unsupported(
+        return Err(Error::new(
             "telephone-agent-unsupported",
             "A person on a phone can't give or take a handoff",
         ));
     }
     match phones {
         [] => Ok(None),
+        [SipAudienceOrigin::Installed(_)] => Err(super::super::moved_telephone_stays()),
         [phone] if phone.connection_id() == context.retained_connection_id => Ok(Some(phone)),
-        _ => Err(unsupported(
+        _ => Err(Error::new(
             "telephone-audience-unsupported",
             "A handoff supports no phone besides the caller",
         )),

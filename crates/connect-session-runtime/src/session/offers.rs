@@ -26,6 +26,11 @@ pub struct Negotiation {
 }
 
 impl Negotiation {
+    /// Exact physical attachment assigned when this offer was accepted.
+    pub fn attachment_id(&self) -> &ConnectionId {
+        &self.attachment
+    }
+
     pub fn original(&self) -> &OriginalId {
         &self.original
     }
@@ -180,6 +185,18 @@ impl Session {
             }
             _ => Err(ConnectionError::WrongState),
         }
+    }
+
+    /// Fences a spontaneous transport loss. A later release of this exact
+    /// negotiation is still required. The Session and other members stay live.
+    pub fn remote_offer_ended(
+        &mut self,
+        n: &Negotiation,
+        confirmed: bool,
+    ) -> Result<Vec<Effect>, ConnectionError> {
+        self.live_offer(n)?
+            .remote_end(&n.runtime, n.attempt, &n.original, confirmed)?;
+        Ok(self.fence_connection(&n.attachment))
     }
 
     /// Only after confirmed absence. Disconnect may already have advanced

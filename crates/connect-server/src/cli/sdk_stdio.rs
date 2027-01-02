@@ -85,7 +85,7 @@ impl Backend {
                 let request: helper::Request = serde_json::from_value(value)
                     .map_err(|_| anyhow::anyhow!("Invalid SDK request"))?;
                 anyhow::ensure!(
-                    bytes <= 65536 || matches!(&request.action, helper::Action::RawRequest { .. }),
+                    bytes <= 65536 || matches!(&request.action, helper::Action::RawRequest { .. } | helper::Action::ApplicationBytes { .. }),
                     "Typed SDK request exceeds 64 KiB"
                 );
                 Ok(Job::Participant(request))

@@ -67,6 +67,24 @@ use connect_media::replace::{
     OwnerConnection, OwnerScope, OwnerSnapshot, ReplaceContext, TargetEndpoint,
 };
 
+/// The carrier releases an accepted reservation through the chart's
+/// terminal finish. AwaitingIntent keeps that ticket until the exact
+/// reservation reply. A separate release command does no work here.
+pub(crate) fn withdraw_target(
+    session: &mut connect_session_runtime::Session,
+    original: &OriginalId,
+    target: &ConnectionId,
+) -> Vec<Effect> {
+    let mut effects = session.withdraw_move_target(original, target);
+    if effects
+        .iter()
+        .any(|e| matches!(e, Effect::Settle {original: settled,..} if settled == original))
+    {
+        effects.retain(|e| !matches!(e, Effect::ReleaseReservation {original: released} if released == original));
+    }
+    effects
+}
+
 /// The one fresh durable permission check at the switch.
 pub(crate) trait FreshAuthority: Send + Sync + 'static {
     fn still_authorized(&self, credential: &str) -> bool;
@@ -77,6 +95,11 @@ pub(crate) trait FreshAuthority: Send + Sync + 'static {
 pub(crate) trait CapacityBudgets: Send + Sync + 'static {
     /// `(journal, receipts)`.
     fn budgets(&self, tenant: &TenantId) -> (Budget, Budget);
+    /// The installation-wide ledger includes work by callers outside this
+    /// service. A missing observation leaves admission to the writer.
+    fn journal_room(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// Fixed budgets, for tests and single-tenant installations.
@@ -222,6 +245,9 @@ struct Live {
     closed: bool,
     /// Owner signal after the private cancellation decision commits.
     cancel_requested: bool,
+    // Publication became observable as Committing. Replanning must
+    // never rewind public progress, even before a durable begin.
+    cut_issued: bool,
     /// A finish attempt is running; another waits for it.
     finishing: bool,
     /// The decided outcome whose finish did not commit. The accepted handle

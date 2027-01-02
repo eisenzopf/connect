@@ -98,6 +98,9 @@ impl SipPrivateRequest {
                 std::ptr::eq(origin.as_ref(), actual.origin()),
                 actual.role(),
             ),
+            (SipCutPeer::Installed(origin), SipAudienceRead::Installed(actual)) => {
+                (origin.same_line(actual.origin()), actual.role())
+            }
             _ => return false,
         };
         same && role == expected.role && actual.member() == &expected.member && actual.may_receive()

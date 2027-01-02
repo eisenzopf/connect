@@ -116,6 +116,20 @@ impl Tx<'_> {
                 "journal writer not registered for this entry",
             ));
         };
+        if let Some(op) = self.charges.ending_connection.take() {
+            // No ordinary admission permit is spent on this single owner
+            // row. The device fold charges it with every other delivery.
+            let result = match (entries, append.device) {
+                ([entry], Some(project)) => project(entry)
+                    .and_then(|event| event.ok_or(Error::Invalid("missing end acceptance")))
+                    .and_then(|event| self.project_end_acceptance(op, event)),
+                _ => Err(Error::Invalid("expected one end acceptance")),
+            };
+            return match result {
+                Ok(()) => Ok(()),
+                Err(error) => self.poison(error),
+            };
+        }
         self.charge_append(entries.len())?;
         let mut first = 0;
         if self.movement.finishing() {

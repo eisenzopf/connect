@@ -49,6 +49,9 @@ export declare class BrowserNativeReadiness {
     private video?;
     private videoFrames;
     private videoKeys;
+    private paintedFrames;
+    private paintedArrival?;
+    private paintFailure?;
     private frozen?;
     private frozenAudio?;
     private frozenVideo?;
@@ -70,7 +73,7 @@ export declare class BrowserNativeReadiness {
     get savedReadiness(): JsonObject | undefined;
     private accepts;
     audioDecoded(value: AudioOutput): void;
-    videoDecoded(value: VideoOutput): void;
+    videoDecoded(value: VideoOutput, frame: VideoFrame): void;
     private decoded;
     /** Re-evaluate the installed route without granting decoder credit. */
     routeChanged(): void;
@@ -81,6 +84,6 @@ export declare class BrowserNativeReadiness {
     /** One terminal metadata row, before caller cleanup; never an eligibility input. */
     private logTerminal;
     /** The original caller supplies one absolute deadline and actual route check. */
-    finish(client: BrowserClient, until: number, current: () => CurrentNativePreparation, signal?: AbortSignal): Promise<JsonObject>;
+    finish(client: BrowserClient, until: number, current: () => CurrentNativePreparation, signal?: AbortSignal, firstSubmission?: (at: number) => void): Promise<JsonObject>;
 }
 export {};

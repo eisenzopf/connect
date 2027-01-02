@@ -12,10 +12,25 @@ impl Runtime {
         signed: Arc<AuthorizedEnvelope>,
         physical: Arc<Physical>,
         credential: &str,
+        answer: &Answer,
     ) -> Result<Reply> {
         let native = self.native_adapter(physical.binding.transport())?;
-        let mut armed = match self.start_control(&signed, &physical, credential).await? {
+        // A declaration is judged by the adapter in the one call that also
+        // records it, so there is nothing to ask beforehand.
+        let mut armed = match self
+            .start_control(&signed, &physical, credential, answer, |_| Ok(()))
+            .await?
+        {
             Start::Reply(reply) => return Ok(reply),
+            Start::Settle(settling) => {
+                drop(signed);
+                return settling.finish(self).await;
+            }
+            Start::Refused(armed, _) => {
+                let refusal = armed.refused();
+                drop(signed);
+                return armed.fail(self, refusal).await;
+            }
             Start::Dispatch(armed) => armed,
         };
         let prepare = || {
@@ -32,6 +47,7 @@ impl Runtime {
         };
         let Ok(received) = prepare() else {
             let refusal = armed.refused();
+            drop(signed);
             return armed.fail(self, refusal).await;
         };
         let id = ConnectionId::from_string(armed.prepared.origin().runtime_connection_id());
@@ -41,6 +57,7 @@ impl Runtime {
                 .is_err()
         {
             let refusal = armed.refused();
+            drop((received, signed));
             return armed.fail(self, refusal).await;
         }
         let store = self.media.store.clone();
@@ -51,18 +68,23 @@ impl Runtime {
             // All synchronous refusals precede the local adapter change.
             Err(NativeOfferError::Conflict) => {
                 let pending = armed.open.advertisement_conflict(store)?;
+                drop((received, signed));
                 return armed.finish(self, pending).await;
             }
-            Err(_) => return armed.fail(self, OfferOutcome::Refused).await,
+            Err(_) => {
+                drop((received, signed));
+                return armed.fail(self, OfferOutcome::Refused).await;
+            }
         };
+        // A save that has to wait must not keep the signed command's rights.
+        let entry = received.entry();
+        drop((received, signed));
         let Ok(pending) = armed
             .open
             .advertised(store, &armed.prepared, staged.payload())
         else {
             return armed.fail(self, OfferOutcome::Unknown).await;
         };
-        let entry = received.entry();
-        drop(received);
         let (reply, published) = armed.settle(self, pending, Some(staged)).await?;
         let declared = published.ok_or_else(Error::storage)?;
         self.publish_capability(Arc::new(declared), entry, reply.record.record_id.clone())

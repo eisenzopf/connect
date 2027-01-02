@@ -36,34 +36,108 @@ async fn everyone_leaves(
 }
 
 /// Wait until the public snapshot shows every device Connection retired.
-async fn everyone_away(f: &Fixture, call: &Call) {
-    let until = tokio::time::Instant::now() + Duration::from_secs(1);
-    loop {
-        let current = connections(f, &call.cid).await;
-        assert!(!current.is_empty());
-        if current.iter().all(|(_, state)| state == "retired") {
-            return;
-        }
-        assert!(
-            tokio::time::Instant::now() < until,
-            "the server did not observe every device leaving: {current:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+async fn everyone_away(f: &Fixture, call: &Call, expected: &[&str]) {
+    on_publication(
+        f,
+        Duration::from_secs(1),
+        "every device retirement",
+        || async {
+            let current = connections(f, &call.cid).await;
+            current
+                .iter()
+                .map(|(id, state)| (id.as_str(), state.as_str()))
+                .eq(expected.iter().map(|id| (*id, "retired")))
+                .then_some(())
+        },
+    )
+    .await;
 }
 
-/// The YAML puts an active Session whose last connection is lost into the
-/// `grace` engagement state. FINDING at 8b1dfc93: the public Session view
-/// keeps reporting `active` while everyone is away.
+/// The public Session stays active during reconnect grace. Check the
+/// manager through mounted command admission, without submitting an End.
+/// Inspect the installed media owner's deadline for the same live Session.
+async fn reconnecting(f: &Fixture, view: &SessionView) -> bool {
+    use connect_store::Reconnect;
+
+    // A missing Session also reports Idle. Require a matching, started
+    // owner before accepting either the initial or the resumed Idle.
+    let (live, _, started) = tokio::time::timeout(
+        Duration::from_secs(8),
+        f.server
+            .service
+            .session_activation_for_test(&view.conversation_id, &view.id, 0),
+    )
+    .await
+    .expect("confirmed Session activation")
+    .expect("installed Session");
+    assert!(started.is_some());
+    assert_eq!(live.id, view.id);
+    assert_eq!(live.conversation_id, view.conversation_id);
+    assert_eq!(live.topology_revision, view.topology_revision);
+    assert_eq!(live.state, "active");
+    let store = f.server.store.clone();
+    let token = f.client.credential.clone();
+    let request = Request {
+        operation_id: "presence-inspect-grace".into(),
+        conversation_id: view.conversation_id.clone(),
+        session_id: view.id.clone(),
+        by_participant: None,
+        expected_revision: Some(view.topology_revision),
+        action: Action::End {
+            reason_code: 1000,
+            reason: "inspect current grace".into(),
+        },
+    };
+    tokio::task::spawn_blocking(move || {
+        let reader = store.authenticate(&token).unwrap().credential_id;
+        let grant = store
+            .admit_runtime_session(&reader, &request, None)
+            .unwrap();
+        assert_eq!(grant.owner_identity, grant.actor.identity_id);
+        let observation = store.reconnect_observation(&request.session_id).unwrap();
+        assert!(grant.current());
+        match observation {
+            (Reconnect::Idle, None) => false,
+            (Reconnect::At { millis, claim }, None) => {
+                assert!(!claim);
+                assert!(millis > chrono::Utc::now().timestamp_millis());
+                true
+            }
+            other => panic!("unexpected reconnect state for active Session: {other:?}"),
+        }
+    })
+    .await
+    .unwrap()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "D15 finding: the Session reports active, not grace, while everyone is away"]
 async fn the_session_reports_grace_while_everyone_is_away() {
     let f = start(30).await;
     let (call, mut source, mut peer, peer_credential) = active_call(&f).await;
+    let before = session_view(&f, &call.cid).await.unwrap();
+    assert!(!reconnecting(&f, &before).await);
+    let cursor = position(&f, &call.cid).await;
     everyone_leaves(&f, &call, &mut source, &mut peer, &peer_credential).await;
-    everyone_away(&f, &call).await;
-    let view = session_view(&f, &call.cid).await.unwrap();
-    assert_eq!(view.state, "grace");
+    everyone_away(&f, &call, &["peer-1", "source-1"]).await;
+    confirmed_flows(&f, &call, &[]).await;
+    let away = session_view(&f, &call.cid).await.unwrap();
+    assert_eq!(away.state, "active");
+    assert_eq!(away.created_at, before.created_at);
+    assert!(reconnecting(&f, &away).await, "missing grace deadline");
+
+    connect_device(&mut source, &call.cid, "source-resumed").await;
+    confirmed_flows(&f, &call, &["source-resumed"]).await;
+    let back = session_view(&f, &call.cid).await.unwrap();
+    assert_eq!(back.state, "active");
+    assert_eq!(back.created_at, before.created_at);
+    assert!(!reconnecting(&f, &back).await, "stale grace deadline");
+    assert!(!events(&f, &call.cid, cursor).await.iter().any(|event| {
+        matches!(
+            event,
+            connect_protocol::events::JournalData::SessionEnded(_)
+                | connect_protocol::events::JournalData::SessionStarted(_)
+        )
+    }));
     source.close();
     peer.close();
     f.server.shutdown().await.unwrap();
@@ -77,7 +151,7 @@ async fn rejoining_within_the_grace_window_keeps_the_same_session() {
     everyone_leaves(&f, &call, &mut source, &mut peer, &peer_credential).await;
     // The server must have seen every device leave: otherwise "no end" below
     // would prove nothing.
-    everyone_away(&f, &call).await;
+    everyone_away(&f, &call, &["peer-1", "source-1"]).await;
     // The call does not end at once when the last person leaves.
     tokio::time::sleep(Duration::from_millis(500)).await;
     let during = session_view(&f, &call.cid).await.unwrap();
@@ -102,7 +176,7 @@ async fn rejoining_within_the_grace_window_keeps_the_same_session() {
     // deadline, everyone leaves again and a device comes straight back: it must
     // be admitted under a fresh window, not refused or ended by the stale one.
     disconnect_device(&f, &mut source, &f.client.credential, &call.cid, "source-2").await;
-    everyone_away(&f, &call).await;
+    everyone_away(&f, &call, &["peer-1", "source-1", "source-2"]).await;
     connect_device(&mut peer, &call.cid, "peer-2").await;
     assert!(connections(&f, &call.cid)
         .await
@@ -125,7 +199,7 @@ async fn without_a_rejoin_the_session_ends_after_the_grace_window() {
     // begun by then. So the clock starts before the last device leaves.
     let leaving = tokio::time::Instant::now();
     disconnect_device(&f, &mut source, &f.client.credential, &call.cid, "source-1").await;
-    everyone_away(&f, &call).await;
+    everyone_away(&f, &call, &["peer-1", "source-1"]).await;
     tokio::time::sleep(Duration::from_millis(1000)).await;
     assert_ne!(
         session_view(&f, &call.cid).await.unwrap().state,
@@ -167,7 +241,7 @@ async fn without_a_rejoin_the_session_ends_after_the_grace_window() {
 }
 
 /// Where a reader of this Conversation's public events stands now.
-async fn position(f: &Fixture, cid: &str) -> String {
+pub(super) async fn position(f: &Fixture, cid: &str) -> String {
     let mut http = http_source(f).await;
     let query = serde_json::from_value(json!({})).unwrap();
     http.conversation_snapshot(cid, query).await.unwrap().cursor
@@ -177,7 +251,7 @@ async fn position(f: &Fixture, cid: &str) -> String {
 const NOBODY_CAME_BACK: (u64, &str) = (408, "reconnect-grace-expired");
 
 /// The public events of this Conversation after `cursor`.
-async fn events(
+pub(super) async fn events(
     f: &Fixture,
     cid: &str,
     mut cursor: String,
@@ -220,7 +294,8 @@ async fn ends(f: &Fixture, cid: &str, cursor: String) -> Vec<(u64, String)> {
 async fn joined(f: &Fixture, cid: &str, cursor: String, who: &str) -> bool {
     events(f, cid, cursor).await.iter().any(|event| {
         matches!(event, connect_protocol::events::JournalData::SessionParticipantJoined(v)
-            if v.participant.participant_id == who)
+            if v.participant.participant_id == who && v.session.conversation_id == cid
+                && v.session.id == SID && v.via_connection == "source-slow")
     })
 }
 
@@ -235,12 +310,12 @@ async fn a_refused_save_delays_the_end_after_grace_but_never_loses_it() {
     faults.refuse_own_ends(2);
     let before = position(&f, &call.cid).await;
     everyone_leaves(&f, &call, &mut source, &mut peer, &peer_credential).await;
-    everyone_away(&f, &call).await;
-    let until = tokio::time::Instant::now() + Duration::from_secs(6);
-    while faults.refusals_left() == 2 {
-        assert!(tokio::time::Instant::now() < until, "no end was attempted");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    everyone_away(&f, &call, &["peer-1", "source-1"]).await;
+    // Reconciliation releases its publication guard on refusal too.
+    on_publication(&f, Duration::from_secs(6), "first refused End", || {
+        std::future::ready((faults.refusals_left() < 2).then_some(()))
+    })
+    .await;
     let refused = offer_device(&mut source, &call.cid, "source-late").await;
     assert!(refused.is_err(), "a fenced Session took a device");
     let view = eventually(&f, &call.cid, Duration::from_secs(8), |v| {
@@ -273,7 +348,7 @@ async fn a_slow_cleanup_delays_the_end_after_grace_but_never_loses_it() {
     faults.slow_next_cleanup(Duration::from_secs(32));
     let before = position(&f, &call.cid).await;
     everyone_leaves(&f, &call, &mut source, &mut peer, &peer_credential).await;
-    everyone_away(&f, &call).await;
+    everyone_away(&f, &call, &["peer-1", "source-1"]).await;
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_ne!(session_view(&f, &call.cid).await.unwrap().state, "ended");
     let view = eventually(&f, &call.cid, Duration::from_secs(40), |v| {
@@ -300,7 +375,7 @@ async fn coming_back_as_the_time_runs_out_gives_the_call_or_a_clear_end() {
         let (call, mut source, mut peer, peer_credential) = active_call(&f).await;
         let before = position(&f, &call.cid).await;
         everyone_leaves(&f, &call, &mut source, &mut peer, &peer_credential).await;
-        everyone_away(&f, &call).await;
+        everyone_away(&f, &call, &["peer-1", "source-1"]).await;
         tokio::time::sleep(Duration::from_millis(1000 - early)).await;
         let back = offer_device(&mut source, &call.cid, "source-back").await;
         tokio::time::sleep(Duration::from_millis(2500)).await;
@@ -375,21 +450,25 @@ async fn first_audio_after_the_deadline_resumes_the_call_for_an_offer_made_in_ti
     let (call, mut source, mut peer, peer_credential) = active_call(&f).await;
     let before = position(&f, &call.cid).await;
     everyone_leaves(&f, &call, &mut source, &mut peer, &peer_credential).await;
-    everyone_away(&f, &call).await;
+    everyone_away(&f, &call, &["peer-1", "source-1"]).await;
     let handle = silent_device(&mut source, &call.cid, "source-slow")
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_millis(2500)).await;
     assert_ne!(session_view(&f, &call.cid).await.unwrap().state, "ended");
+    assert!(!joined(&f, &call.cid, before.clone(), &call.source_pid).await);
     flow(&source, handle).await;
-    let until = tokio::time::Instant::now() + Duration::from_secs(5);
-    while !joined(&f, &call.cid, before.clone(), &call.source_pid).await {
-        assert!(
-            tokio::time::Instant::now() < until,
-            "nobody hears that they are back"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    on_publication(
+        &f,
+        Duration::from_secs(5),
+        "rejoined participant",
+        || async {
+            joined(&f, &call.cid, before.clone(), &call.source_pid)
+                .await
+                .then_some(())
+        },
+    )
+    .await;
     assert!(ends(&f, &call.cid, before).await.is_empty());
     assert_eq!(session_view(&f, &call.cid).await.unwrap().state, "active");
     source.close();
@@ -404,7 +483,7 @@ async fn an_offer_made_in_time_that_stays_silent_does_not_hold_the_call_for_ever
     let (call, mut source, mut peer, peer_credential) = active_call(&f).await;
     let before = position(&f, &call.cid).await;
     everyone_leaves(&f, &call, &mut source, &mut peer, &peer_credential).await;
-    everyone_away(&f, &call).await;
+    everyone_away(&f, &call, &["peer-1", "source-1"]).await;
     silent_device(&mut source, &call.cid, "source-silent")
         .await
         .unwrap();
@@ -418,6 +497,97 @@ async fn an_offer_made_in_time_that_stays_silent_does_not_hold_the_call_for_ever
         ends(&f, &call.cid, before).await,
         [(NOBODY_CAME_BACK.0, NOBODY_CAME_BACK.1.to_owned())]
     );
+    source.close();
+    peer.close();
+    f.server.shutdown().await.unwrap();
+}
+
+/// The time has run out and the media is being ended. A revocation is committed
+/// that the call's member list does not know yet. The media does not wait for
+/// the list. The end is saved only when the list is right, once, and the
+/// revoked person is not among its readers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_end_beside_a_revocation_ends_the_media_first_and_then_saves() {
+    use connect_protocol::provisioning::ProvisioningCommand;
+    const HELD: Duration = Duration::from_secs(4);
+    let f = start(1).await;
+    let (call, mut source, mut peer, peer_credential) = active_call(&f).await;
+    let faults = f.server.service.switch_faults_for_test().unwrap();
+    faults.slow_next_cleanup(Duration::from_secs(1));
+    let before = position(&f, &call.cid).await;
+    everyone_leaves(&f, &call, &mut source, &mut peer, &peer_credential).await;
+    let end = tokio::time::Instant::now() + Duration::from_secs(8);
+    while faults.cleanup_waits() {
+        assert!(tokio::time::Instant::now() < end, "the time never ran out");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let (service, cid) = (f.server.service.clone(), call.cid.clone());
+    let held = tokio::spawn(async move {
+        service
+            .hold_session_change_for_test(&cid, HELD)
+            .await
+            .unwrap();
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    connect_client::application::ApplicationClient::open(http_as(&f, &f.admin))
+        .await
+        .unwrap()
+        .provision(ProvisioningCommand::RevokeIdentity {
+            operation_id: "revoke-in-grace".into(),
+            identity_id: f.peer.identity_id.clone(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    // The public readers wait for the list as well, so look at the files.
+    let saved_ends = || -> i64 {
+        let journal = rusqlite::Connection::open(&f.config.database).unwrap();
+        let sql = "SELECT count(*) FROM durable_journal_facts
+             WHERE subject_kind = 8 AND instr(CAST(body AS TEXT), 'session_ended') > 0";
+        journal.query_row(sql, [], |row| row.get(0)).unwrap()
+    };
+    assert_eq!(saved_ends(), 0);
+    // Long enough for the cleanup and for the first try to save the end.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(!faults.cleanup_runs(), "the media waits for the list");
+    assert!(!held.is_finished());
+    assert_eq!(saved_ends(), 0);
+    held.await.unwrap();
+    let view = eventually(&f, &call.cid, Duration::from_secs(40), |v| {
+        v.as_ref().is_some_and(|v| v.state == "ended")
+    })
+    .await
+    .unwrap();
+    assert_eq!(view.state, "ended");
+    assert_eq!(saved_ends(), 1);
+    assert_eq!(
+        ends(&f, &call.cid, before).await,
+        [(NOBODY_CAME_BACK.0, NOBODY_CAME_BACK.1.to_owned())]
+    );
+    // Who is withdrawn is the actor of the first membership fact after the
+    // revocation. No notice about the call may be addressed to them from then on.
+    let journal = rusqlite::Connection::open(&f.config.database).unwrap();
+    let (withdrawn, person): (i64, i64) = journal
+        .query_row(
+            "SELECT seq, actor_k FROM durable_journal_facts
+             WHERE subject_kind = 7 AND instr(CAST(body AS TEXT), 'base_revision') > 0
+               AND seq > (SELECT max(seq) FROM durable_journal_facts
+                 WHERE subject_kind = 28 AND instr(CAST(body AS TEXT), 'identity.revoke') > 0)
+             ORDER BY seq LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    let told = |who: &str| -> i64 {
+        let sql = format!(
+            "SELECT count(*) FROM durable_journal_facts e
+             JOIN durable_journal_deliveries d ON d.seq = e.seq
+             WHERE e.subject_kind = 8 AND e.seq > {withdrawn} AND d.recipient_k {who} {person}"
+        );
+        journal.query_row(&sql, [], |row| row.get(0)).unwrap()
+    };
+    assert_eq!(told("="), 0, "the revoked person is told of the end");
+    assert!(told("<>") > 0, "nobody is told of the end");
     source.close();
     peer.close();
     f.server.shutdown().await.unwrap();

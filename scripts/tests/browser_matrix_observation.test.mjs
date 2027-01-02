@@ -29,7 +29,10 @@ async function rtcRenderFixture(run){
         constructor(canvas){this.canvas=canvas;}
         drawImage(){}
     }
-    class HTMLVideoElement {requestVideoFrameCallback(){return 1;}}
+    class HTMLVideoElement {
+        videoWidth=640;videoHeight=360;
+        requestVideoFrameCallback(callback){this.callback=callback;return 1;}
+    }
     class Rtc {
         constructor(id,{wait=false,failure}={}){
             this.input={connectionId:id};this.peer={id};this.wait=wait;this.failure=failure;
@@ -159,7 +162,16 @@ test('early RTC renderer records the signed physical video cut before terminal a
     input.onReplacementAudio(selection);
     const cuts=()=>f.observer.report().routes[0].video.transition_coverage.original_public_cuts;
     assert.equal(cuts().length,0,'Selected audio and hidden decoded B do not publish video');
-    input.onReplacementVideo({...selection,receiverVideoRelease:{profile:'connect-receiver-video-release-v1'}});
+    const select=()=>input.onReplacementVideo({...selection,receiverVideoRelease:{profile:'connect-receiver-video-release-v1'}});
+    assert.throws(select,/First successful public paint/);
+    const source=new HTMLVideoElement();
+    const context=new CanvasRenderingContext2D(input.video[0].canvas);
+    source.requestVideoFrameCallback(()=>{
+        context.drawImage(source,0,0,640,360);
+        assert.equal(cuts().length,0,'Draw alone grants no authority');
+        select();
+    });
+    source.callback(performance.now(),{mediaTime:1,presentedFrames:1,width:640,height:360});
     const originalCuts=cuts();assert.equal(originalCuts.length,1);assert.equal(originalCuts[0].id,'target');
     assert.throws(()=>input.onReplacementVideo({...selection,receiverVideoRelease:{profile:'connect-receiver-video-release-v1'}}));
     f.release();await f.observer.activate(0,'target',{timeoutMs:200},publication);
@@ -1082,4 +1094,20 @@ test('literalzero row stays hard-unidentified even under remaining handoff or wh
         assert.equal(report.audio.bad_identity_frames,1);assert.equal(report.audio.passed,false);
         assert.equal(report.audio.legacy_method_diagnostics.bad_identity_frames,1);
     }
+});
+
+test('only the new owner’s exact paint can close a gap at the cut itself',()=>{
+    const at=1000.001,times=[900,at,1200,1300],cut={id:'target',atMs:at};
+    const options={startMs:880,endMs:1320,frameMs:1000/30,minimumGapMs:50};
+    const paintOwners=['old','target','target','next'];
+    const measured=transitionCoverage(times,[cut],{...options,paintOwners});
+    assert.deepEqual(measured.transitions.map(g=>[g.last_sample_ms,g.resumed_sample_ms]),[[900,at]]);
+    assert.equal(measured.maximum_clean_gap_ms,1200-at);
+    const ordinary=transitionCoverage(times,[cut],options);
+    assert.equal(ordinary.transitions[0].last_sample_ms,at);
+    const other=transitionCoverage(times,[cut],{...options,paintOwners:['old','old','target','next']});
+    assert.deepEqual(other,ordinary);
+    const ambiguous=transitionCoverage(times,[{id:'other',atMs:960},cut],{...options,paintOwners});
+    assert.deepEqual(ambiguous.transitions,[]);
+    assert.throws(()=>transitionCoverage(times,[cut],{...options,paintOwners:[]}));
 });

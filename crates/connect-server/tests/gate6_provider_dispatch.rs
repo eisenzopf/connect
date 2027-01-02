@@ -219,6 +219,134 @@ async fn real_provider_io_retains_authority_until_cancelled_connection_closes_an
     server.shutdown().await.unwrap();
 }
 
+/// A claim that finds the conversation's authority held by a writer is asked
+/// again; the worker goes on and the request leaves once the writer is done.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_claim_answered_busy_is_asked_again_and_the_worker_goes_on() {
+    the_worker_goes_on_past_a_writer(false).await;
+}
+
+/// The same when the writer holds a member's identity.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_claim_beside_a_writer_on_a_member_is_asked_again_and_the_worker_goes_on() {
+    the_worker_goes_on_past_a_writer(true).await;
+}
+
+async fn the_worker_goes_on_past_a_writer(member: bool) {
+    use connect_store::{AuthorityMode, AuthorityScope, AuthorityWait};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (sent, received) = oneshot::channel();
+    let backend = tokio::spawn(async move {
+        let mut sent = Some(sent);
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let bytes = request(&mut socket).await;
+            if bytes.starts_with(b"POST /chat ") {
+                sent.take().unwrap().send(()).unwrap();
+                // The connection closes without an answer.
+                return;
+            }
+            let body=serde_json::to_vec(&serde_json::json!({"id":"12345678-1234-1234-1234-123456789012","model":{"messages":[{"role":"system","content":"Context: {{connect_context}}"}]}})).unwrap();
+            socket.write_all(format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",body.len()).as_bytes()).await.unwrap();
+            socket.write_all(&body).await.unwrap();
+        }
+    });
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    init::initialize(&state, true, "127.0.0.1:0".parse().unwrap()).unwrap();
+    let server = RunningServer::start_local(
+        ServerConfig::load(&state.join("server.toml")).unwrap(),
+        Some("127.0.0.1:0".parse().unwrap()),
+        false,
+    )
+    .await
+    .unwrap();
+    let human = ClientConfig::load(&state.join("reviews.toml")).unwrap();
+    let bot = ClientConfig::load(&state.join("agent.toml")).unwrap();
+    let admin = ClientConfig::load(&state.join("operator.toml")).unwrap();
+    let Outcome::Conversation(conv) = server
+        .store
+        .execute(
+            &human.credential_id,
+            &Operation::Create {
+                request_id: "busy-conversation".into(),
+                request: connect_protocol::conversations::CreateRequest::persistent(vec![bot
+                    .identity_id
+                    .clone()]),
+            },
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    server
+        .store
+        .configure_route(
+            &admin.credential_id,
+            &Route {
+                id: "busy-route".into(),
+                identity_id: bot.identity_id.clone(),
+                credential_id: bot.credential_id.clone(),
+                conversation_id: conv.id.clone(),
+                connector: "vapi".into(),
+                target: "12345678-1234-1234-1234-123456789012".into(),
+                source: None,
+                enabled: true,
+                incoming_to: connect_protocol::messages::MessageAudience::all(),
+            },
+        )
+        .unwrap();
+    server
+        .store
+        .execute(
+            &human.credential_id,
+            &Operation::Send {
+                request_id: "busy-send".into(),
+                conversation_id: conv.id.clone(),
+                message: connect_protocol::messages::MessageDraft::text_all("busy-provider-body"),
+            },
+        )
+        .unwrap();
+    let held = server
+        .store
+        .acquire_authority(
+            &[if member {
+                AuthorityScope::identity(&human.identity_id, AuthorityMode::Write).unwrap()
+            } else {
+                AuthorityScope::conversation(&conv.id, AuthorityMode::Write).unwrap()
+            }],
+            &AuthorityWait::new(Duration::from_secs(2)),
+        )
+        .unwrap();
+    let begun = std::time::Instant::now();
+    let driver = Arc::new(Vapi::new("fixture-secret", &base).unwrap());
+    let worker = Worker::with_drivers(server.service.clone(), vec![driver])
+        .await
+        .unwrap();
+    // Longer than one admission waits, so the first answer is busy.
+    tokio::time::sleep(Duration::from_millis(3500)).await;
+    let mut received = received;
+    assert!(
+        received.try_recv().is_err(),
+        "no request leaves while the writer holds its scope"
+    );
+    assert_ne!(
+        worker.request_reconciliation().unwrap_err().code,
+        "authority-unavailable",
+        "the worker is still running while the writer holds its scope"
+    );
+    drop(held);
+    tokio::time::timeout(Duration::from_secs(10), received)
+        .await
+        .expect("the worker asked again and the request left")
+        .unwrap();
+    assert!(begun.elapsed() >= Duration::from_millis(3500));
+    backend.await.unwrap();
+    worker.shutdown().await.unwrap();
+    server.shutdown().await.unwrap();
+}
+
 struct StatusAdapter {
     http: connect_connector_http::Client,
     effects: std::sync::atomic::AtomicUsize,

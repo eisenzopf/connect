@@ -412,9 +412,10 @@ impl Fixture {
             offer,
             accept,
             &[1, 2, 3],
+            &[1, 2, 3],
         )
     }
-    /// The same, where only some of the invited people accept.
+    /// The same, where only some people are invited and only some of them accept.
     fn provisioned_accepting(
         (dir, store): (tempfile::TempDir, Store),
         capabilities: Vec<String>,
@@ -423,6 +424,7 @@ impl Fixture {
         medium: &str,
         offer: serde_json::Value,
         accept: serde_json::Value,
+        invited: &[usize],
         accepting: &[usize],
     ) -> Self {
         let host = store.create_identity("host").unwrap().id;
@@ -569,7 +571,7 @@ impl Fixture {
                         by_participant: None,
                         expected_revision: None,
                         action: Action::Invite {
-                            participants: f.pids[1..].to_vec(),
+                            participants: invited.iter().map(|&i| f.pids[i].clone()).collect(),
                             medium: medium.into(),
                             intent: "conference".into(),
                             capabilities: offer,

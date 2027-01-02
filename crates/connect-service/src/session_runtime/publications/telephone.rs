@@ -2,6 +2,35 @@
 //! line and a historical journal receipt cannot restore connection authority.
 use super::*;
 impl SessionRuntime {
+    /// Core can have switched the audio before the journal confirms the move.
+    /// Only the exact committed attachment can become a source of new signals.
+    pub(crate) async fn committed_telephone(
+        &self,
+        slot: SlotRef,
+        record: &str,
+        line: &Arc<Line>,
+    ) -> Option<PublishedTelephone> {
+        loop {
+            let settled = self.publications.1.notified();
+            tokio::pin!(settled);
+            settled.as_mut().enable();
+            let ready = {
+                let published = self.publications.0.lock().ok()?;
+                let sid = published.slots.get(&slot)?;
+                let series = published.sessions.get(sid)?;
+                (!series.pending.contains_key(record)).then(|| sid.clone())
+            };
+            if let Some(sid) = ready {
+                return self
+                    .published_telephones(&sid)
+                    .ok()?
+                    .into_iter()
+                    .find(|p| Arc::ptr_eq(&p.line, line));
+            }
+            settled.await;
+        }
+    }
+
     /// Called under the owner's exact publication turn after Core's commit.
     pub(crate) fn project_telephone_publication(
         &self,
@@ -20,7 +49,7 @@ impl SessionRuntime {
         let Some(a) = s.attachment(&bound.runtime) else {
             return false;
         };
-        if !line.covers(slot, &bound.runtime, a.generation, &target, record)
+        if !line.covers(slot, &bound.runtime, a.stay, &target, record)
             || bound.slot != slot
             || bound.conversation.as_ref() != old.conversation_id
             || bound.conversation_k != Some(v.conversation_k)

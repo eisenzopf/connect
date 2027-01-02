@@ -1,0 +1,462 @@
+diff --git a/crates/foundation/rvoip-core/src/config.rs b/crates/foundation/rvoip-core/src/config.rs
+index af0fad4..6ee8744 100644
+--- a/crates/foundation/rvoip-core/src/config.rs
++++ b/crates/foundation/rvoip-core/src/config.rs
+@@ -34,6 +34,11 @@ pub struct Config {
+     /// or its Session is dropped. Relay-backed broadcast fanout is accounted
+     /// separately by the relay implementation.
+     pub max_direct_subscribers: usize,
++    /// Maximum number of Sessions projected by an external authority that may
++    /// be live at one time. An ended Session gives its place back. An
++    /// authority that admits its Sessions against a limit of its own, before
++    /// it saves them, can set this to `usize::MAX`.
++    pub max_external_sessions: usize,
+     pub conversation_store: Arc<dyn ConversationStore>,
+     pub vcon_store: Arc<dyn VconStore>,
+     #[cfg(feature = "vcon")]
+@@ -80,6 +85,7 @@ impl Default for Config {
+             max_concurrent_setups: 256 * cpus,
+             audio_queue_capacity: None,
+             max_direct_subscribers: 1_000,
++            max_external_sessions: 10_000,
+             conversation_store: Arc::new(MemoryConversationStore::new()),
+             vcon_store: Arc::new(MemoryVconStore::new()),
+             #[cfg(feature = "vcon")]
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/external_projection_lifecycle_tests/places.rs b/crates/foundation/rvoip-core/src/orchestrator/external_projection_lifecycle_tests/places.rs
+new file mode 100644
+index 0000000..454f3b7
+--- /dev/null
++++ b/crates/foundation/rvoip-core/src/orchestrator/external_projection_lifecycle_tests/places.rs
+@@ -0,0 +1,173 @@
++//! How many Sessions of an external authority fit, and what an ended one
++//! leaves behind.
++use super::super::external_sessions::{ExternalSessions, ENDED_KEPT};
++use super::*;
++
++struct Room {
++    core: Arc<Orchestrator>,
++    tenant: TenantId,
++    conversation: ConversationId,
++}
++
++impl Room {
++    fn new(limit: usize) -> Self {
++        Self {
++            core: Orchestrator::new(Config {
++                max_external_sessions: limit,
++                ..Default::default()
++            }),
++            tenant: TenantId::new(),
++            conversation: ConversationId::new(),
++        }
++    }
++
++    fn project(&self, id: &SessionId) -> Result<()> {
++        self.core.project_external_session(
++            self.conversation.clone(),
++            id.clone(),
++            self.tenant.clone(),
++            SessionMedium::Voice,
++            [],
++        )
++    }
++
++    fn open(&self) -> SessionId {
++        let id = SessionId::new();
++        self.project(&id).unwrap();
++        id
++    }
++
++    fn full(&self) -> bool {
++        matches!(
++            self.project(&SessionId::new()),
++            Err(RvoipError::AdmissionRejected(_))
++        )
++    }
++
++    async fn end(&self, id: &SessionId) -> Result<()> {
++        self.core.end_session(id.clone(), EndReason::Normal).await
++    }
++
++    /// Sessions, those the Conversation lists, and those known as external.
++    fn known(&self) -> (usize, usize, usize) {
++        let room = self.core.conversations.get(&self.conversation).unwrap();
++        let listed = room.read().unwrap().sessions.len();
++        let external = self.core.externally_projected_sessions.lock().unwrap();
++        let named = self
++            .core
++            .sessions
++            .iter()
++            .filter(|entry| external.contains(entry.key()))
++            .count();
++        (self.core.sessions.len(), listed, named)
++    }
++}
++
++#[tokio::test]
++async fn an_ended_session_gives_its_place_back_once() {
++    let room = Room::new(2);
++    let (first, second) = (room.open(), room.open());
++    // Projecting a live Session again takes no second place.
++    room.project(&first).unwrap();
++    assert!(room.full());
++    // Nobody is connected, but everybody may come back: still live.
++    let device = attach_fixture(&room.core, &first);
++    room.core
++        .detach_connection_from_session(&device, EndReason::Normal);
++    assert!(room.full());
++    // It is ending. Its media may still be closing.
++    room.core.session(&first).unwrap().write().unwrap().state = SessionState::Ending;
++    assert!(room.full());
++
++    let (one, other) = tokio::join!(room.end(&first), room.end(&first));
++    one.unwrap();
++    other.unwrap();
++    let third = room.open();
++    assert!(room.full());
++    // The end is said again after its place was taken.
++    room.end(&first).await.unwrap();
++    assert!(room.full());
++    assert!(room.project(&first).is_err());
++
++    for live in [second, third] {
++        assert_eq!(room.core.externally_projected_session_ids().len(), 2);
++        room.end(&live).await.unwrap();
++        room.open();
++        assert!(room.full());
++    }
++}
++
++/// Even if somebody says it twice without asking first.
++#[test]
++fn the_same_end_frees_one_place() {
++    let mut known = ExternalSessions::default();
++    let (ended, live) = (SessionId::new(), SessionId::new());
++    known.admit(ended.clone());
++    known.admit(live.clone());
++    for _ in 0..3 {
++        assert!(known.end(&ended, |_| false).is_empty());
++        assert!(known.full(1) && !known.full(2));
++    }
++    assert!(known.end(&SessionId::new(), |_| false).is_empty());
++    assert_eq!(known.live().collect::<Vec<_>>(), [&live]);
++}
++
++#[tokio::test]
++async fn what_ended_sessions_leave_behind_stays_level() {
++    let room = Room::new(2);
++    let open = room.open();
++    let device = attach_fixture(&room.core, &open);
++    let first = room.open();
++    let old_device = attach_fixture(&room.core, &first);
++    room.end(&first).await.unwrap();
++    for _ in 1..ENDED_KEPT {
++        room.end(&room.open()).await.unwrap();
++    }
++    assert!(room.core.session(&first).is_some());
++    let level = (ENDED_KEPT + 1, ENDED_KEPT + 1, ENDED_KEPT + 1);
++    assert_eq!(room.known(), level);
++    let mut last = room.open();
++    for _ in 0..2 * ENDED_KEPT {
++        room.end(&last).await.unwrap();
++        assert_eq!(room.known(), level);
++        last = room.open();
++    }
++    assert!(room.core.participant_sessions.is_empty());
++    assert!(room.core.session_quality.is_empty());
++    assert!(room.core.session_records.is_empty());
++    assert!(room.core.session_vcons.is_empty());
++
++    // Something late about the forgotten Session reaches no other one.
++    assert!(room.core.session(&first).is_none());
++    assert!(matches!(
++        room.end(&first).await,
++        Err(RvoipError::SessionNotFound(_))
++    ));
++    room.core
++        .detach_connection_from_session(&old_device, EndReason::Normal);
++    assert!(room.full());
++    // The oldest live Session was never touched.
++    let live = room.core.session(&open).unwrap();
++    let live = live.read().unwrap();
++    assert_eq!(live.state, SessionState::Active);
++    assert!(live.connections.contains_key(&device));
++}
++
++#[tokio::test]
++async fn an_ended_session_that_is_still_used_is_not_forgotten() {
++    let room = Room::new(1);
++    let used = room.open();
++    let held = room.core.session(&used).unwrap();
++    room.end(&used).await.unwrap();
++    for _ in 0..2 * ENDED_KEPT {
++        room.end(&room.open()).await.unwrap();
++    }
++    assert!(Arc::ptr_eq(&held, &room.core.session(&used).unwrap()));
++    assert!(room.project(&used).is_err());
++    drop(held);
++    for _ in 0..2 * ENDED_KEPT {
++        room.end(&room.open()).await.unwrap();
++    }
++    assert!(room.core.session(&used).is_none());
++    assert_eq!(room.known(), (ENDED_KEPT, ENDED_KEPT, ENDED_KEPT));
++}
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/external_sessions.rs b/crates/foundation/rvoip-core/src/orchestrator/external_sessions.rs
+new file mode 100644
+index 0000000..5c3f30c
+--- /dev/null
++++ b/crates/foundation/rvoip-core/src/orchestrator/external_sessions.rs
+@@ -0,0 +1,70 @@
++//! Sessions whose authority is outside this process.
++//!
++//! Only live Sessions are counted against the limit. An ended Session gives
++//! its place back once, and stays known for a while, so that a late command
++//! cannot bring it back to life. The oldest ended ones are then forgotten:
++//! the authority never projects a Session that it knows has ended.
++use crate::ids::SessionId;
++use std::collections::{HashSet, VecDeque};
++
++/// How many ended Sessions stay known.
++pub(super) const ENDED_KEPT: usize = 1_024;
++
++#[derive(Default)]
++pub(super) struct ExternalSessions {
++    live: HashSet<SessionId>,
++    ended: HashSet<SessionId>,
++    /// The ended Sessions, the oldest end first.
++    order: VecDeque<SessionId>,
++}
++
++impl ExternalSessions {
++    /// Whether the Session is known, live or ended.
++    pub(super) fn contains(&self, id: &SessionId) -> bool {
++        self.live.contains(id) || self.ended.contains(id)
++    }
++
++    pub(super) fn live(&self) -> impl Iterator<Item = &SessionId> {
++        self.live.iter()
++    }
++
++    pub(super) fn full(&self, limit: usize) -> bool {
++        self.live.len() >= limit
++    }
++
++    pub(super) fn admit(&mut self, id: SessionId) {
++        self.live.insert(id);
++    }
++
++    /// The Session has ended and gives its place back, the first time that
++    /// this is said. Returns the ended Sessions that are due to be forgotten,
++    /// at most two, so that what was kept longer is also caught up with. One
++    /// that somebody still `uses` is kept and looked at again later.
++    pub(super) fn end(
++        &mut self,
++        id: &SessionId,
++        uses: impl Fn(&SessionId) -> bool,
++    ) -> Vec<SessionId> {
++        let Some(id) = self.live.take(id) else {
++            return Vec::new();
++        };
++        self.ended.insert(id.clone());
++        self.order.push_back(id);
++        let mut due = Vec::new();
++        for _ in 0..2 {
++            if self.order.len() <= ENDED_KEPT {
++                break;
++            }
++            let Some(oldest) = self.order.pop_front() else {
++                break;
++            };
++            if uses(&oldest) {
++                self.order.push_back(oldest);
++            } else {
++                self.ended.remove(&oldest);
++                due.push(oldest);
++            }
++        }
++        due
++    }
++}
+diff --git a/crates/foundation/rvoip-core/src/orchestrator.rs b/crates/foundation/rvoip-core/src/orchestrator.rs
+index 14d1642..ba34d7c 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator.rs
+@@ -11,6 +11,7 @@
+ //! (CARVE_PLAN §3) land in subsequent steps.
+ 
+ pub mod dtmf_routing;
++mod external_sessions;
+ #[cfg(test)]
+ mod fanout_lookup_tests;
+ pub mod participant_control;
+@@ -1805,7 +1806,7 @@ pub struct Orchestrator {
+     managed_participant_connections:
+         Arc<DashMap<ConnectionId, Weak<participant_control::ManagedParticipantSession>>>,
+     /// Explicit external authority; bounded independently of transient sockets.
+-    externally_projected_sessions: Arc<Mutex<HashSet<SessionId>>>,
++    externally_projected_sessions: Arc<Mutex<external_sessions::ExternalSessions>>,
+     media_diagnostics: Arc<crate::media_diagnostics::MediaDiagnostics>,
+     /// Reverse index `ConnectionId → SessionId`. Populated by
+     /// [`route_inbound_connection`] when `InboundAction::Accept` carries
+@@ -2214,7 +2215,7 @@ impl Orchestrator {
+             pending_peer_routes: Arc::new(Default::default()),
+             participant_sessions: Arc::new(crate::staged_streams::metadata_release::SignalMap::new()),
+             managed_participant_connections: Arc::new(DashMap::new()),
+-            externally_projected_sessions: Arc::new(Mutex::new(HashSet::new())),
++            externally_projected_sessions: Arc::default(),
+             media_diagnostics: Arc::new(crate::media_diagnostics::MediaDiagnostics::default()),
+             sessions_by_connection: Arc::new(dtmf_routing::DtmfBindingIndex::default()),
+             session_vcons: Arc::new(DashMap::new()),
+@@ -2300,7 +2301,7 @@ impl Orchestrator {
+             pending_peer_routes: Arc::new(Default::default()),
+             participant_sessions: Arc::new(crate::staged_streams::metadata_release::SignalMap::new()),
+             managed_participant_connections: Arc::new(DashMap::new()),
+-            externally_projected_sessions: Arc::new(Mutex::new(HashSet::new())),
++            externally_projected_sessions: Arc::default(),
+             media_diagnostics: Arc::new(crate::media_diagnostics::MediaDiagnostics::default()),
+             sessions_by_connection: Arc::new(dtmf_routing::DtmfBindingIndex::default()),
+             session_vcons: Arc::new(DashMap::new()),
+@@ -5912,8 +5913,7 @@ impl Orchestrator {
+         participants: impl IntoIterator<Item = ParticipantId>,
+     ) -> Result<()> {
+         // Serialize origin checks and admission before allocating a Conversation.
+-        // Keep bounded terminal tombstones so explicit ends cannot be revived.
+-        const MAX_EXTERNAL_PROJECTIONS: usize = 10_000;
++        // Ended Sessions stay known for a while so that they cannot be revived.
+         let mut projected = self
+             .externally_projected_sessions
+             .lock()
+@@ -5941,9 +5941,9 @@ impl Orchestrator {
+                     "project_external_session: session conflicts",
+                 ));
+             }
+-        } else if projected.len() >= MAX_EXTERNAL_PROJECTIONS {
++        } else if projected.full(self.config.max_external_sessions) {
+             return Err(RvoipError::AdmissionRejected(
+-                "external projection retention capacity exceeded",
++                "external projection capacity exceeded",
+             ));
+         }
+         let now = Utc::now();
+@@ -5989,7 +5989,7 @@ impl Orchestrator {
+ 
+         let participants = participants.into_iter().collect::<HashSet<_>>();
+         if !self.sessions.contains_key(&session_id) {
+-            projected.insert(session_id.clone());
++            projected.admit(session_id.clone());
+             self.sessions.insert(
+                 session_id.clone(),
+                 Arc::new(crate::staged_streams::metadata_release::ReleaseRwLock::new(Session {
+@@ -6027,15 +6027,15 @@ impl Orchestrator {
+ 
+     /// Snapshot external projections still owned by their current authority.
+     /// Explicit terminal Sessions are excluded; socket loss leaves an idle,
+-    /// reconnectable projection. Retained projection/tombstone IDs are bounded
+-    /// to 10,000 for this process and cannot silently revive explicit ends.
++    /// reconnectable projection. Recently ended IDs stay known and cannot
++    /// silently revive explicit ends.
+     pub fn externally_projected_session_ids(&self) -> Vec<SessionId> {
+         let projected = self
+             .externally_projected_sessions
+             .lock()
+             .expect("external projection lock poisoned");
+         projected
+-            .iter()
++            .live()
+             .filter(|id| {
+                 self.sessions.get(*id).is_some_and(|session| {
+                     !matches!(
+@@ -6585,6 +6585,7 @@ impl Orchestrator {
+             sess.state = SessionState::Ended;
+             sess.ended_at = Some(now);
+         }
++        self.release_external_session(&session_id);
+ 
+         // Freeze the original document before any persistence await. Session
+         // teardown/notification is complete even if the store is unavailable.
+@@ -6620,6 +6621,42 @@ impl Orchestrator {
+         Ok(())
+     }
+ 
++    /// An ended Session of an external authority gives its place back. The
++    /// oldest ended ones are forgotten when more than enough are known.
++    fn release_external_session(&self, session_id: &SessionId) {
++        let in_use = |id: &SessionId| {
++            self.sessions
++                .get(id)
++                .is_some_and(|session| Arc::strong_count(session.value()) > 1)
++        };
++        let forgotten = self
++            .externally_projected_sessions
++            .lock()
++            .expect("external projection lock poisoned")
++            .end(session_id, in_use);
++        for id in forgotten {
++            let Some((_, session)) = self.sessions.remove(&id) else {
++                continue;
++            };
++            let conversation = session
++                .read()
++                .expect("session lock poisoned")
++                .conversation_id
++                .clone();
++            let conversation = self
++                .conversations
++                .get(&conversation)
++                .map(|entry| Arc::clone(entry.value()));
++            if let Some(conversation) = conversation {
++                conversation
++                    .write()
++                    .expect("conversation lock poisoned")
++                    .sessions
++                    .retain(|known| known != &id);
++            }
++        }
++    }
++
+     #[cfg(feature = "vcon")]
+     fn freeze_session_record(&self, session_id: &SessionId, session: &Session) {
+         if let Some(record) = self.session_records.get(session_id) {
+@@ -14129,6 +14166,8 @@ mod cross_crate_publisher_tests {
+ mod external_projection_lifecycle_tests {
+     use super::*;
+ 
++    mod places;
++
+     fn attach_fixture(orchestrator: &Orchestrator, sid: &SessionId) -> ConnectionId {
+         let conn = ConnectionId::new();
+         let session = orchestrator.sessions.get(sid).unwrap();
+@@ -14226,7 +14265,10 @@ mod external_projection_lifecycle_tests {
+ 
+     #[test]
+     fn projection_conflicts_and_capacity_do_not_allocate_foreign_conversations() {
+-        let orchestrator = Orchestrator::new(Config::default());
++        let orchestrator = Orchestrator::new(Config {
++            max_external_sessions: 2,
++            ..Default::default()
++        });
+         let tenant = TenantId::new();
+         let conversation = ConversationId::new();
+         let sid = SessionId::new();
+@@ -14252,12 +14294,15 @@ mod external_projection_lifecycle_tests {
+                 .is_err()
+         );
+         assert!(!orchestrator.conversations.contains_key(&foreign));
+-        {
+-            let mut retained = orchestrator.externally_projected_sessions.lock().unwrap();
+-            while retained.len() < 10_000 {
+-                retained.insert(SessionId::new());
+-            }
+-        }
++        orchestrator
++            .project_external_session(
++                conversation,
++                SessionId::new(),
++                tenant.clone(),
++                SessionMedium::VoiceVideo,
++                [],
++            )
++            .unwrap();
+         assert!(
+             orchestrator
+                 .project_external_session(

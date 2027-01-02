@@ -8,6 +8,28 @@ use std::sync::atomic::Ordering;
 mod end;
 pub(super) use end::End;
 
+/// A fresh credential replaces the Connection Arc, but cannot transfer
+/// cleanup to another physical worker or another Session registration.
+fn same_registration<T>(
+    prior: &Arc<PhysicalRetirement>,
+    current: &Arc<PhysicalRetirement>,
+    before: Option<&Arc<T>>,
+    after: Option<&Arc<T>>,
+) -> bool {
+    Arc::ptr_eq(prior, current) && before.zip(after).is_some_and(|(a, b)| Arc::ptr_eq(a, b))
+}
+
+fn same_successor(original: &Arc<Connection>, current: &Arc<Connection>) -> bool {
+    // The original worker may need to join before registration completes.
+    Arc::ptr_eq(original, current)
+        || same_registration(
+            &original.physical_retirement,
+            &current.physical_retirement,
+            original.registered_attachment(),
+            current.registered_attachment(),
+        )
+}
+
 impl NativeMove {
     pub(super) fn follow_native_successor(&self, entry: Arc<Connection>) -> Result<()> {
         let runtime = self.runtime.upgrade().ok_or_else(Error::forbidden)?;
@@ -22,25 +44,29 @@ impl NativeMove {
             let explicit = host
                 .await_successor_end(&id, &entry, &physical, std::future::pending())
                 .await;
-            // A replacement connection has a fresh physical id. Neither
-            // delayed cleanup nor a failed observation may end another Arc.
-            if !host
-                .media
-                .entry(&id)
-                .is_ok_and(|live| Arc::ptr_eq(&live, &entry))
-            {
-                return;
-            }
             entry.physical_retirement.before_detach(&host.stop).await;
             if let Some(positive) = explicit {
                 positive.release(&host, &id, &entry);
+                return;
+            }
+            // The projection wait may have outlived a complete credential
+            // change. Check both registrations again before addressing Core.
+            if !host
+                .media
+                .entry(&id)
+                .is_ok_and(|live| same_successor(&entry, &live))
+            {
                 return;
             }
             if !host.end_successor(&id, &physical).await {
                 host.retirement_failed.store(true, Ordering::Release);
                 return;
             }
-            host.media.remove_incarnation(&id, &entry);
+            // Recheck under the registry writer. An ID reused during the
+            // adapter join cannot spend this physical owner's cleanup.
+            host.media.remove_selected(&id, |live| {
+                live.is_some_and(|live| same_successor(&entry, live))
+            });
         })
     }
 }
@@ -114,12 +140,23 @@ impl Runtime {
             let removed = entry.physical_retirement.changed.notified();
             tokio::pin!(removed);
             removed.as_mut().enable();
-            if original.runtime_successor_current() != Some(true)
-                || !self
-                    .media
-                    .entry(id)
-                    .is_ok_and(|live| Arc::ptr_eq(&live, entry))
+            if !self
+                .media
+                .entry(id)
+                .is_ok_and(|live| Arc::ptr_eq(&live, entry))
             {
+                return;
+            }
+            // Core can publish a credential before the registry swaps the
+            // Connection. Both installation and refusal signal this token.
+            if self.media.credential_install_pending(id, entry) {
+                tokio::select! {
+                    _ = self.stop.cancelled() => return,
+                    _ = physical.lifetime.cancelled() => return,
+                    _ = &mut removed => continue,
+                }
+            }
+            if original.runtime_successor_current() != Some(true) {
                 return;
             }
             if original.session_offer_live() == Some(true) {
@@ -150,6 +187,15 @@ impl Runtime {
                 if !self.native_connection_live(id) {
                     return Ok(false);
                 }
+                // A new credential needs its own lifetime observation. The
+                // custodian will re-arm it through the installed entry.
+                if !self
+                    .media
+                    .entry(id)
+                    .is_ok_and(|live| Arc::ptr_eq(&live, entry))
+                {
+                    return Ok(false);
+                }
                 entry.prepare_lifetime_snapshot(&self.media.store)?;
                 Ok(true)
             },
@@ -165,6 +211,26 @@ mod tests {
     use std::{sync::atomic::AtomicBool, time::Duration};
     use tokio::time::{advance, Instant};
     use tokio_util::sync::CancellationToken;
+
+    #[test]
+    fn renewed_credential_keeps_both_physical_and_session_custody() {
+        let physical = Arc::new(PhysicalRetirement::default());
+        let other = Arc::new(PhysicalRetirement::default());
+        // Matching generation numbers never substitute for registration identity.
+        let registered = Arc::new(17_u64);
+        let stale = Arc::new(17_u64);
+        let original = Some(&registered);
+        assert!(same_registration(&physical, &physical, original, original));
+        assert!(!same_registration(&physical, &other, original, original));
+        assert!(!same_registration(
+            &physical,
+            &physical,
+            original,
+            Some(&stale)
+        ));
+        assert!(!same_registration(&physical, &physical, None, original));
+        assert!(!same_registration(&physical, &physical, original, None));
+    }
 
     fn runtime() -> (tempfile::TempDir, Arc<Runtime>) {
         let directory = tempfile::tempdir().unwrap();

@@ -11,6 +11,7 @@ import hashlib
 import json
 from pathlib import PurePosixPath
 import subprocess
+import uuid
 
 
 FORMAT = 'connect/gate6-system-component-step/1'
@@ -71,7 +72,13 @@ def run_step(revision, remote_output, fixture, ffmpeg, *, environment=None, gues
     if not fixture or not ffmpeg:
         return failed(record, 'component-inputs-not-named',
                       'Name the guest paths of the picture fixture folder and of ffmpeg')
-    sealed = PurePosixPath(remote_output) / 'system-components'
+    # The worker must create its own fresh directory after this step. Even
+    # creating a child there would consume its exclusive mkdir. Keep the
+    # archive beside it and the coordinator's storage control directory.
+    worker = PurePosixPath(remote_output)
+    if worker.parent != WORKSPACE / '.local' or worker.name == '..':
+        return failed(record, 'component-output-outside-run-parent')
+    sealed = worker.with_name(f'system-components-{worker.name}-{uuid.uuid4().hex}')
     scripts = WORKSPACE / 'scripts'
     try:
         code, out = guest(with_environment(environment, [

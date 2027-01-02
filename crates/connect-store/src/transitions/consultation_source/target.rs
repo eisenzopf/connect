@@ -45,8 +45,13 @@ impl Store {
             .connection_id
             .as_ref()
             .ok_or_else(Error::forbidden)?;
-        let primary_pid =
-            crate::peer_authority::connection_participant(&c, &origin.request.session_id, primary)?;
+        let session = &origin.request.session_id;
+        let moved = crate::transitions::waiting_telephone::on_call(&c, session, primary)?;
+        let primary_pid = match moved {
+            // No slot of the Store names a telephone that a call moved to.
+            Some(line) => line.facts().participant_id.clone(),
+            None => crate::peer_authority::connection_participant(&c, session, primary)?,
+        };
         if !private_participants.contains(&primary_pid) {
             return Err(Error::forbidden());
         }

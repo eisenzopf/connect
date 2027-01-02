@@ -26,7 +26,7 @@ class SealedCandidate(unittest.TestCase):
     def components(self):
         revision, target = 'a' * 40, 'fixture'
         runtime = {'passed': True, 'source_inputs_unchanged': True, 'source_revision': revision,
-                   'target': target, 'version': '0.1.0', 'archive_name': 'runtime.tar.gz',
+                   'target': target, 'version': '0.1.1', 'archive_name': 'runtime.tar.gz',
                    'archive_sha256': 'runtime', 'binary_sha256': 'binary', 'manifest_sha256': 'runtime-manifest'}
         installed = {'passed': True, 'source_inputs_unchanged': True, 'source_revision': revision,
                      'target': target, 'consumer_outside_repository': True, 'original_server_joined': True,
@@ -42,21 +42,21 @@ class SealedCandidate(unittest.TestCase):
                    'typescript_distribution_byte_identical': True, 'python_wheel_byte_identical': True,
                    'manifest_sha256': 'offline-manifest'}
         node = {'passed': True, 'source_inputs_unchanged': True, 'consumer_outside_repository': True,
-                'empty_cache': True, 'external_declarations_checked': True, 'version': '0.1.0',
+                'empty_cache': True, 'external_declarations_checked': True, 'version': '0.1.1',
                 'archive_name': 'node.tgz', 'archive_sha256': 'node', 'dependency_archives': []}
         python = {'passed': True, 'source_inputs_unchanged': True, 'consumer_outside_repository': True,
-                  'consumer': {'owned_workers_joined': 6}, 'wheel_name': 'python.whl', 'wheel_sha256': 'python'}
-        manifest = {'source_revision': revision, 'target': target, 'version': '0.1.0',
+                  'consumer': {'owned_workers_joined': 6, 'distribution_version': runtime['version']}, 'wheel_name': 'python.whl', 'wheel_sha256': 'python'}
+        manifest = {'source_revision': revision, 'target': target, 'version': '0.1.1',
                     'candidate_installation_verified': True, 'publication_authorized': False,
                     'release_ready': False, 'task_complete': False, 'whole_gate_qualified': False}
         publication = dict(manifest, registry_account_ownership_verified=False,
                            runtime={'sha256': 'runtime', 'server_and_helper_sha256': 'binary'},
-                           npm={'sha256': 'node'}, pypi={'sha256': 'python'})
+                           npm={'sha256': 'node'}, pypi={'sha256': 'python'}, cargo={'version': runtime['version']})
         proofs = {'runtime': runtime, 'installed': installed, 'offline': offline}
         docs = {'manifest.json': manifest, 'publication.json': publication,
                 **{'verification/' + name + '.json': copy.deepcopy(value)
                    for name, value in dict(proofs, node=node, python=python).items()},
-                'sdk/rust/manifest.json': {'source_revision': revision, 'files': {}},
+                'sdk/rust/manifest.json': {'source_revision': revision, 'files': {}, 'version': runtime['version']},
                 'sources/manifest.json': {'source_revision': revision, 'files': {}}}
         files = {name: {'sha256': value} for name, value in {
             'runtime/runtime.tar.gz': 'runtime', 'sdk/node/node.tgz': 'node', 'sdk/python/python.whl': 'python',
@@ -113,6 +113,21 @@ class SealedCandidate(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'CI evidence'):
             VERIFIER['verify_components']({}, docs, {'runtime': original}, 'a' * 40, 'fixture', {})
         self.assertEqual(original, before)
+
+    def test_refuse_sdk_from_another_release(self):
+        for document, nested, field in [
+                ('verification/python.json', 'consumer', 'distribution_version'),
+                ('sdk/rust/manifest.json', None, 'version'),
+                ('publication.json', 'cargo', 'version'),
+                ('verification/node.json', None, 'version')]:
+            with self.subTest(document=document):
+                values = self.components()
+                record = values[1][document]
+                if nested:
+                    record = record[nested]
+                record[field] = '0.1.0'
+                with self.assertRaisesRegex(ValueError, 'Candidate identity'):
+                    VERIFIER['verify_components'](*values)
 
     def test_component_bindings_refuse_unjoined_helper_missing_reclaim_and_wrong_native_source(self):
         VERIFIER['verify_components'](*self.components())

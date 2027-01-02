@@ -258,7 +258,9 @@ impl Store {
             .map(|source| source.session_active().ok_or_else(Error::forbidden))
             .transpose()?;
         self.offered_media_read((target, active), source.zip(publishing), held, |owner| {
-            source.map_or(Ok(()), |source| require_private_scope(owner, target, source))
+            source.map_or(Ok(()), |source| {
+                require_private_scope(owner, target, source)
+            })
         })
     }
 
@@ -372,7 +374,62 @@ impl Store {
     }
 }
 
+impl NativeMediaOrigin {
+    /// The person's current credential positively lacks the right to media,
+    /// as after a step-up whose consent covers signals only. The connection
+    /// and its signals live on. An ended or changing one answers `false`: a
+    /// missing observation is never taken for a settled absence.
+    pub fn signals_only(&self) -> bool {
+        self.session_active()
+            .is_some_and(|active| active.current() && !active.actor.permits("connection.offer"))
+    }
+}
+
 impl Store {
+    /// The connection as a role change sees it. A connection left with signals
+    /// only still has a role, so this asks for no media right and grants none.
+    pub fn try_session_role_view(
+        &self,
+        origin: &NativeMediaOrigin,
+    ) -> Result<PeerConnectionProjection> {
+        current_owner(self, origin)?;
+        let active = origin.session_active().ok_or_else(Error::forbidden)?;
+        if !origin.credential_matches() || origin.rtp_credential_projection.is_some() {
+            return Err(Error::forbidden());
+        }
+        Ok(active.presence_facts()?.0)
+    }
+
+    /// The same view inside the interval of one role change. It is no media
+    /// read: it names no source and permits no subscription.
+    pub(in crate::peer_authority::connection_media) fn session_role_read(
+        &self,
+        origin: &NativeMediaOrigin,
+        held: &Arc<AuthorityGuardSet>,
+    ) -> Result<NativeMediaRead> {
+        let owner = current_owner(self, origin)?;
+        let active = origin.session_active().ok_or_else(Error::forbidden)?;
+        if !origin.credential_matches() || origin.rtp_credential_projection.is_some() {
+            return Err(Error::forbidden());
+        }
+        let (target, scopes, expires_at) = active.presence_facts()?;
+        if !self.authority_covers(held, &AuthorityScope::merged(&scopes)?) {
+            return Err(Error::forbidden());
+        }
+        let read = NativeMediaRead {
+            _live: None,
+            _source_live: None,
+            established: None,
+            target,
+            source: None,
+            _scopes: held.clone(),
+            owner,
+            expires_at,
+            may_subscribe: false,
+        };
+        read.current().then_some(read).ok_or_else(Error::forbidden)
+    }
+
     /// Re-enter only the original signed activation. The thread blocks on
     /// authority release, with no transaction or polling metadata loop.
     pub fn resume_session_offer(
@@ -578,6 +635,22 @@ impl SessionLifetime {
                     .is_some_and(|ids| ids.iter().any(|id| id == label)),
         ))
     }
+    /// Pin the dependencies of this exact projected source for Data admission.
+    /// A replacement has additional readers (including its original record).
+    /// The scope names alone grant no authority to publish or deliver.
+    pub(in crate::peer_authority) fn extend_data_scopes(
+        &self,
+        scopes: &mut Vec<AuthorityScope>,
+    ) -> Result<()> {
+        let Some(weak) = &self.0 else { return Ok(()) };
+        let active = weak.upgrade().ok_or_else(Error::forbidden)?;
+        if !self.current() || active.phase.load(Ordering::Acquire) != READY {
+            return Err(Error::forbidden());
+        }
+        scopes.extend_from_slice(active.lifetime().0);
+        Ok(())
+    }
+
     /// A private ICE attempt shares the physical connection's control slot.
     /// It does not change the stream revision or the active routing selector.
     pub(crate) fn ice_parent(&self) -> Result<Option<(Vec<String>, i64)>> {
@@ -599,8 +672,7 @@ impl SessionLifetime {
         if !self.current()
             || active.phase.load(Ordering::Acquire) != READY
             || active.revision()? != revision
-            || control.held.is_some()
-            || control.ice.is_some()
+            || control.open()
         {
             return Err(Error::new(
                 "conflict",

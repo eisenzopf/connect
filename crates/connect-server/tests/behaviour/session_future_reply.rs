@@ -196,6 +196,64 @@ fn applied(f: &Fixture, mutation: &str) -> Applied {
     .unwrap()
 }
 
+/// Two people choose at the same moment: the stream catalog is in use when
+/// this command is about to be judged. That is no refusal. The command waits
+/// for the holder, notes nothing for the device meanwhile, and is carried out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_selection_waits_for_a_catalog_in_use_before_it_is_judged() {
+    let f = Fixture::with_native_end_scope("EdDSA", 16).await;
+    let (publisher, sending, subscriber, receiving, config) = room::open_with(&f, &[]).await;
+    let (_source, target, participant) = room::peers(&sending, &receiving).await;
+    target
+        .subscribe(
+            one(StreamSelector::Participant {
+                participant_id: participant.participant_id.clone(),
+                kinds: Some(one(Medium::Audio)),
+            }),
+            revision(1),
+            mutation("explicit-audio"),
+        )
+        .await
+        .unwrap()
+        .wait(options())
+        .await
+        .unwrap();
+    let _camera = room::publish(&sending, &participant).await;
+    let hold = f
+        .server
+        .service
+        .hold_selection_check_for_test(&config.identity_id, SELECT)
+        .unwrap();
+    let peer = target.clone();
+    let request = tokio::spawn(async move {
+        peer.subscribe(select_camera(), revision(2), mutation(SELECT))
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(8), hold.check_entered())
+        .await
+        .expect("the command is accepted");
+    assert!(hold.metadata_was_held());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!request.is_finished(), "a lock in use refused the command");
+    let waiting = applied(&f, SELECT);
+    assert_eq!((waiting.attempts, waiting.settlements), (0, 0));
+    hold.release();
+    let done = tokio::time::timeout(Duration::from_secs(8), request)
+        .await
+        .expect("the command goes on once the holder lets go")
+        .unwrap()
+        .expect("the selection is issued")
+        .wait(options())
+        .await
+        .unwrap();
+    assert_eq!(done.value.stream_revision, revision(3));
+    let done = applied(&f, SELECT);
+    assert_eq!((done.attempts, done.settlements), (1, 1));
+    subscriber.close(options()).await.unwrap();
+    publisher.close(options()).await.unwrap();
+    f.server.shutdown().await.unwrap();
+}
+
 /// ALIGN-013: the client learns that its authority ended while its mutation
 /// is in flight. It cannot know the outcome, so it keeps the original ID. A
 /// current credential of the same Identity then asks about that original.

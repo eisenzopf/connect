@@ -44,7 +44,9 @@ SIP account, and its `secret_ref` equals the configured `route_reference`. The
 configured credential belongs to that route owner, permits `sip_dial` and
 `stream.subscribe`, and covers the logical member and retained recipient. Without
 `stream.subscribe` the telephone may not hear the call, so the move is refused
-before any dial. These are current checks at each
+before any dial. The person who stays must have a role that may speak. Beside
+somebody who may only listen, a move to a telephone or back from one is answered
+501 `unsupported_feature` before any dial, and the call goes on as it was. These are current checks at each
 phase and physical write; successful server startup does not preauthorize calls.
 The initiating operator and both original native connections retain their own
 current permissions. Endpoint verification alone does not establish readiness.
@@ -87,6 +89,17 @@ Revoking the old native credential or original operator, cancelling the complete
 operation or reaching the old preparation deadline does not end that connection.
 Its own authority loss ends only the new telephone route. Actual SIP absence is
 required before durable retirement. The retained native peer remains intact.
+
+During preparation, a successful CANCEL reply acknowledges only CANCEL. The
+[INVITE observer](../../crates/connect-service/src/canonical_media/owner_telephone/invite.rs)
+tracks the transaction that crossed the transport boundary. A refusal such
+as 487 needs its own successful ACK. An answer needs confirmed outgoing BYE
+or a committed incoming BYE on that exact lifetime. A missing final,
+conflicting late answer, watchdog or local release alone leaves the result
+uncertain. [Cleanup](../../crates/connect-service/src/session_runtime/replace/telephone/call.rs)
+joins activation and release before combining those facts. Keep the incumbent
+connected until the target is confirmed. See the
+[Linux rehearsal and limits](../releases/v0.1.1.md#linux-application-and-takeover-checks).
 
 Matching replay uses the original receipt and cannot redial. Unknown submission
 requires reconciliation rather than another allocation. Shutdown cancels the
@@ -132,10 +145,11 @@ the old SIP credential. Replaying either movement preserves its original receipt
 without another telephone call.
 
 During a signed return from SIP to native, the phone keeps its current audio
-permissions while the replacement prepares. The new device may privately
-receive audio the phone already subscribes to when both the original audience
-and the candidate's receive permission allow that source. The candidate's
-microphone can exercise its decoder path during preparation. Its audio can
+permissions while the replacement prepares. A phone can hand back only to a
+device on QUIC or WebTransport, not to a WebRTC one. A new device on QUIC or
+WebTransport receives only silence of its own until the switch: what it will
+hear afterwards is no part of the preparation. The candidate's microphone can
+exercise its decoder path during preparation. Its audio can
 reach other participants only after a successful switch and only if its
 committed role permits publishing. An Observer keeps listening across the
 switch. [Device replacement design](connect-voip3-uctp-design.html#VC-D03)
@@ -147,3 +161,23 @@ Established SIP refreshes use the confirmed dialog and current route authority,
 independently of the original preparation/operator. A rejected refresh completes
 its SIP transaction and keeps the existing media route when its authority remains
 current. Assistant context delivery is tracked separately in G6-042.
+
+## Tones after the move
+
+Once the server confirms the switch, the other participant can send tones to the installed
+phone. The phone can send SIP INFO digits back to an authorized native recipient as
+`dtmf.received`. The confirmation digit belongs to the move and is never forwarded. Permission
+to receive digits does not grant permission to send them. Keep the same operation ID after
+an uncertain send. A second send with a new ID could duplicate the digit.
+
+The [move owner](../../crates/connect-service/src/session_runtime/replace/settlement.rs#L215)
+releases the Session lock after committing the cut. It allows up to three seconds for the
+[line listener](../../crates/connect-service/src/canonical_media/owner_telephone/line.rs#L210)
+to start or stop. The listener has a two-second registration budget. A successful audio move
+can therefore have unavailable inbound tones if registration fails, times out or later closes.
+Do not repeat the move or redial on that basis.
+
+The [Linux tests](../../crates/connect-server/tests/behaviour/telephone_after_move.rs#L765)
+cover the first INFO immediately after success, the received digit and its source, and refusal
+of a digit from a receive-only account. See [WIRE-040](validation/wire.html#WIRE-040) and
+[TX-019](../releases/v0.1.1-linux-transactions.html#TX-019) for the scope and evidence.

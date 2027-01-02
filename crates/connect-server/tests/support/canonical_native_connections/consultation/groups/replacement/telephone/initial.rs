@@ -354,8 +354,8 @@ async fn configured_initial_at(
                 .unwrap()
                 .local_addr()
                 .unwrap(),
-            media_port_start: 20200,
-            media_port_end: 20263,
+            media_port_start: media_ports(2).0,
+            media_port_end: media_ports(2).1,
             outbound: None,
             routes: vec![],
             initial: vec![policy],
@@ -424,6 +424,16 @@ async fn initial_selected_signal_case(
     .await;
     #[cfg(feature = "test-support")]
     let (configured, own_phone) = own_phone::provide(configured, signal).await;
+    let (configured, rings) = if signal.is_some_and(handoff::stopped::another_phone_rings) {
+        let (configured, phone, identity) = dtmf::fanout::second_phone(configured).await;
+        // Nobody picks it up before the test does.
+        phone
+            .unattended
+            .store(true, std::sync::atomic::Ordering::Release);
+        (configured, Some((phone, identity)))
+    } else {
+        (configured, None)
+    };
     let ConfiguredInitial {
         f,
         peer,
@@ -432,8 +442,9 @@ async fn initial_selected_signal_case(
         ..
     } = configured;
     let mut client = CanonicalClient::open(f.client.clone()).await.unwrap();
-    let mut room_input =
-        connect_client::conversations::CreateRequest::persistent(vec![f.peer.identity_id.clone()]);
+    let mut identities = vec![f.peer.identity_id.clone()];
+    identities.extend(rings.iter().map(|(_, identity)| identity.clone()));
+    let mut room_input = connect_client::conversations::CreateRequest::persistent(identities);
     room_input.tenant_id = Some("tnt_default".into());
     let room = client
         .create_conversation("initial-room", room_input)
@@ -458,6 +469,13 @@ async fn initial_selected_signal_case(
         "identity" => f.peer.identity_id.clone(),
         _ => target.clone(),
     }];
+    if let Some((_, identity)) = &rings {
+        let second = room
+            .participants
+            .iter()
+            .find(|p| p.identity_id == *identity);
+        participants.push(second.unwrap().participant_id.clone());
+    }
     // Everyone who may hear the phone is named by the invitation that dials it.
     let handoff = handoff::case(signal);
     let with_cameras = signal == Some(handoff::WATCHES_SOMEBODY);
@@ -540,7 +558,8 @@ async fn initial_selected_signal_case(
     } else {
         None
     };
-    let admission = journal::Admission::arm(&f, &room.id, &request.session_id);
+    let another = rings.is_some();
+    let admission = journal::Admission::arm_beside(&f, &room.id, &request.session_id, another);
     let mut caller_requests = Vec::new();
     let receipt = if http_first {
         http.as_mut()
@@ -889,7 +908,14 @@ async fn initial_selected_signal_case(
     if let Some(case) = handoff {
         let [agent] = native;
         handoff::exercise(
-            f, peer, agent, receivers, &target, &room.id, case, own_phone,
+            f,
+            peer,
+            agent,
+            receivers,
+            &target,
+            &room.id,
+            case,
+            (own_phone, rings.map(|(phone, _)| phone)),
         )
         .await;
         return;
@@ -930,6 +956,14 @@ async fn initial_selected_signal_case(
     if signal == Some("received-custody") {
         received::exercise(&f, &peer, &mut native[0], &room.id, algorithm).await;
     }
+    #[cfg(feature = "test-support")]
+    if signal == Some(received::busy::SIGNAL) {
+        received::busy::exercise(&f, &peer, &mut native[0]).await;
+    }
+    #[cfg(feature = "test-support")]
+    if signal == Some(received::busy::SLOW) {
+        received::busy::beside_a_slow_listener(&f, &peer, &mut native[0], &room.id).await;
+    }
     if signal == Some("received-rejected-timing") {
         received::rejected_timing(&f, &peer, &mut native[0], &room.id, algorithm).await;
     }
@@ -964,14 +998,17 @@ async fn initial_selected_signal_case(
                 | "registration-held"
                 | "matching-store-writer"
                 | "received-custody"
+                | "received-while-busy"
+                | "received-beside-slow"
                 | "received-rejected-timing"
                 | "received-authority"
                 | "received-outcome-recovery"
                 | "received-fanout"
         )
     }) {
+        let mut restored = None;
         if method.starts_with("signal-only-") {
-            dtmf::signal_only(&f, &peer, &mut native, &phone_credential).await;
+            restored = Some(dtmf::signal_only(&f, &peer, &mut native, &phone_credential).await);
         }
         peer.reject_info.store(
             method == "info-refusal",
@@ -986,6 +1023,9 @@ async fn initial_selected_signal_case(
             method,
         )
         .await;
+        if let Some(operations) = restored {
+            dtmf::media_returns(&f, &peer, &mut native, &phone_credential, operations).await;
+        }
         if method == "info-refusal" {
             peer.reject_info
                 .store(false, std::sync::atomic::Ordering::Release);

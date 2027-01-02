@@ -204,6 +204,10 @@ fn installed_key_uses_one_signed_binding_and_invalidates_the_exact_principal() {
         .store
         .resolve_peer_signing_key(&f.admin, &tenant, "key-two", "EdDSA")
         .is_err());
+    let mut watch = f.request.clone();
+    watch.command = PeerCommand::Binding;
+    watch.key_id = "key-two".into();
+    f.store.check_peer_authority(&watch).unwrap();
     f.store
         .execute_provisioning(
             &f.admin,
@@ -216,6 +220,12 @@ fn installed_key_uses_one_signed_binding_and_invalidates_the_exact_principal() {
         .unwrap();
     assert!(resolve("key-two").is_err());
     assert!(resolve("key").is_ok());
+    assert_eq!(
+        f.store.check_peer_authority(&watch).unwrap_err().code,
+        "forbidden"
+    );
+    watch.key_id = "key".into();
+    f.store.check_peer_authority(&watch).unwrap();
 }
 #[test]
 fn signed_binding_reads_one_current_row_per_credential_and_honors_revocation() {

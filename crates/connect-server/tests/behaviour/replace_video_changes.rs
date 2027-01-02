@@ -13,6 +13,9 @@ enum Moment {
     Between,
     /// It has said so, and the switch waits for its turn.
     Turn,
+    /// The owner is sealing the switch and has not yet published its routes.
+    /// Only the login of the person who stays can be taken there.
+    Sealing,
     /// The streams are switched and nothing is saved.
     Switched,
     /// The result is saved, and the ordinary routes do not yet hold the call.
@@ -79,8 +82,7 @@ impl Room {
         match change {
             Change::Revoked(who) => {
                 self.host.revoke(&self.people[who].credential).await;
-                self.sound.retain(|(from, to)| ![*from, *to].contains(&who));
-                self.sight.retain(|(from, to)| ![*from, *to].contains(&who));
+                self.nobody_hears_or_sees(who);
             }
             Change::Unwatches(who, whom) => {
                 let stream = self.people[whom].camera.clone();
@@ -163,15 +165,8 @@ impl Room {
                 self.sight.retain(|(from, to)| ![*from, *to].contains(&who));
             }
             Change::Darkens(who) => {
-                let revision = self.stream_revision(who).await;
-                let scope = self.own_scope(who, "video-darkens", Some(revision));
-                let payload = json!({"action":"mute","streams":[self.people[who].camera]});
-                let client = &mut self.people[who].party.client;
-                let muted = client
-                    .request_value("connection.update", payload, scope)
-                    .await;
-                muted.unwrap().ack().unwrap();
-                self.sight.retain(|(from, _)| *from != who);
+                let told = self.darkens(who, "video-darkens").await;
+                eprintln!("CONTRACT-OBSERVATION the camera goes off: {told}");
             }
             Change::Watches(who, whom) => {
                 let stream = self.people[whom].camera.clone();
@@ -192,6 +187,53 @@ impl Room {
                 self.host.may_not_receive(&next.credential).await;
             }
         }
+    }
+
+    /// Ask to switch this person's camera off, and say what became of it.
+    /// Only a confirmed change counts as dark. One that met the switch has
+    /// to say that it changed nothing.
+    async fn darkens(&mut self, who: usize, operation: &str) -> String {
+        let revision = self.stream_revision(who).await;
+        let scope = self.own_scope(who, operation, Some(revision));
+        let payload = json!({"action":"mute","streams":[self.people[who].camera]});
+        let client = &mut self.people[who].party.client;
+        let muted = client
+            .request_value("connection.update", payload, scope)
+            .await
+            .unwrap();
+        let told = muted.frames.iter().find_map(|frame| match frame.payload() {
+            rvoip_uctp::v2::payloads::Payload::OperationUpdated(done) => Some(state_of(done)),
+            _ => None,
+        });
+        let told = told.unwrap_or_else(|| "not accepted".into());
+        assert!(
+            matches!(told.as_str(), "completed" | "failed" | "not accepted"),
+            "{told}"
+        );
+        if told == "completed" {
+            self.sight.retain(|(from, _)| *from != who);
+        }
+        told
+    }
+
+    /// The same hang-up, asked again, has the answer it had: it is done.
+    async fn was_told_of_the_end(&mut self, who: usize) {
+        let scope = self.own_scope(who, "video-leaves", None);
+        let reason = json!({"reason_code":1000,"reason":"finished"});
+        let client = &mut self.people[who].party.client;
+        let again = client.request_value("connection.end", reason, scope).await;
+        let again = again.expect("an answer to the repeated hang-up");
+        let told = again.frames.iter().find_map(|frame| match frame.payload() {
+            rvoip_uctp::v2::payloads::Payload::OperationUpdated(done) => Some(state_of(done)),
+            _ => None,
+        });
+        assert_eq!(told.as_deref(), Some("completed"), "{:?}", again.frames);
+    }
+
+    /// Neither does this person hear or see anybody.
+    fn nobody_hears_or_sees(&mut self, who: usize) {
+        self.sound.retain(|(from, to)| ![*from, *to].contains(&who));
+        self.sight.retain(|(from, to)| ![*from, *to].contains(&who));
     }
 
     fn own_scope(&self, who: usize, operation: &str, revision: Option<u64>) -> CommandScope {
@@ -278,6 +320,14 @@ impl Room {
                     .await
                     .unwrap();
             }
+            Moment::Sealing => {
+                assert_eq!(change, Change::Revoked(retained));
+                let revoke = self.host.revocation(&self.people[retained].credential);
+                let faults = service.switch_faults_for_test().unwrap();
+                faults.revoke_while_sealing(revoke);
+                confirm(&mut next, &ready).await;
+                self.nobody_hears_or_sees(retained);
+            }
             Moment::Between | Moment::Switched | Moment::Saved => {
                 if moment == Moment::Between {
                     self.change(change, Some(&next)).await;
@@ -311,6 +361,15 @@ impl Room {
         };
         let (done, _) = while_talking(self.people.iter_mut(), ended).await;
         let end = state_of(&done);
+        if let Change::Darkens(who) = change {
+            if self.sight.iter().any(|(from, _)| *from == who) {
+                let told = self.darkens(who, "video-darkens-again").await;
+                assert_eq!(told, "completed", "after the move");
+            }
+        }
+        if let (Change::Leaves(who), true) = (change, end == "completed") {
+            self.was_told_of_the_end(who).await;
+        }
         eprintln!(
             "CONTRACT-OBSERVATION {change:?} {moment:?}: {end} {:?}",
             done.problem
@@ -455,8 +514,47 @@ changes! {
         ends_either_way EVERYBODY PICTURES Turn Change::Observes(2),
     somebody_leaves_in_the_turn_of_the_switch:
         ends_either_way EVERYBODY PICTURES Turn Change::Leaves(2),
+    somebody_who_hangs_up_right_after_the_switch_is_gone:
+        completes EVERYBODY PICTURES Switched Change::Leaves(2),
+    somebody_who_hangs_up_after_the_result_is_saved_is_gone:
+        completes EVERYBODY PICTURES Saved Change::Leaves(2),
+    the_other_person_hangs_up_right_after_the_switch_and_is_gone:
+        completes EVERYBODY PICTURES Switched Change::Leaves(1),
+    the_other_person_hangs_up_after_the_result_is_saved_and_is_gone:
+        completes EVERYBODY PICTURES Saved Change::Leaves(1),
+    the_other_person_becomes_an_observer_in_the_turn_of_the_switch:
+        ends_either_way EVERYBODY PICTURES Turn Change::Observes(1),
+    the_other_persons_camera_goes_off_in_the_turn_of_the_switch:
+        ends_either_way EVERYBODY PICTURES Turn Change::Darkens(1),
+    the_other_persons_camera_goes_off_right_after_the_switch:
+        completes EVERYBODY PICTURES Switched Change::Darkens(1),
+    the_other_persons_camera_goes_off_after_the_result_is_saved:
+        completes EVERYBODY PICTURES Saved Change::Darkens(1),
     somebody_who_chose_the_camera_during_the_move_sees_the_new_one:
         completes EVERYBODY WITHOUT_ONE Decoded Change::Watches(2, 0),
+}
+
+/// A packet that arrives while the owner seals the switch is let in, and the
+/// next one of the same stream is not once its sender's login is revoked, in
+/// that same turn and before its routes are published.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_login_revoked_while_a_move_is_being_sealed_sends_nothing_more() {
+    let mut room = Room::open(3, &EVERYBODY, &PICTURES).await;
+    let end = room
+        .move_through(1, Moment::Sealing, Change::Revoked(1))
+        .await;
+    let faults = room.host.server().service.switch_faults_for_test().unwrap();
+    let sealed = faults.sealed();
+    assert_eq!(sealed.len(), 1, "{sealed:?}");
+    let of_the_revoked = |packets: &[connect_service::Arriving]| {
+        let theirs = packets.iter().filter(|packet| !packet.from_new_device);
+        theirs.map(|packet| packet.admitted).collect::<Vec<_>>()
+    };
+    let after = sealed[0].after_revocation.as_ref().unwrap();
+    assert_eq!(of_the_revoked(&sealed[0].packets), [true; 2], "{sealed:?}");
+    assert_eq!(of_the_revoked(after), [false; 2], "{sealed:?}");
+    room.check(&format!("revoked while sealing, {end}")).await;
+    room.close().await;
 }
 
 /// Nobody notices that a move was called off. It ends when the change comes

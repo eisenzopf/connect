@@ -46,6 +46,7 @@ pub struct InitialTelephoneMediaRead {
     member: MemberView,
     session: session_control::SessionView,
     role: String,
+    grant: crate::runtime_membership::RoleGrant,
     accepted: Value,
     conversation_revision: u64,
     expires: i64,
@@ -161,7 +162,10 @@ impl InitialTelephoneMediaRead {
         &self.origin
     }
     pub fn current(&self) -> bool {
-        self.owner.current() && crate::now() < self.expires
+        self.owner.current() && crate::now() < self.expires && self.grant.appears()
+    }
+    pub(crate) fn watch(&self, watch: &mut crate::media_authorization::Watch) {
+        self.grant.watch_appearance(watch);
     }
     pub fn source(&self) -> &InitialTelephoneSource {
         self.origin.source()
@@ -754,6 +758,7 @@ impl Store {
             member: p.member,
             session: p.session,
             role: p.role,
+            grant: p.grant,
             accepted: p.accepted,
             conversation_revision: p.conversation_revision,
             expires: p.expires,

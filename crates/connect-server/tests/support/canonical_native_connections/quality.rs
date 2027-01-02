@@ -1,5 +1,6 @@
 //! Actual native cadence, original operation replay and captured-result recovery.
 use super::*;
+use crate::sdk_handles::journal;
 use rvoip_uctp::v2::payloads::OperationState;
 fn scope(cid: &str, operation: &str, revision: u64) -> CommandScope {
     CommandScope {
@@ -20,6 +21,17 @@ fn readiness(f: &Fixture) -> Value {
         )
         .unwrap();
     serde_json::from_str(&text).unwrap()
+}
+/// The connection as a member reads it, without the counter that every
+/// change of the conversation's topology moves.
+async fn binding(f: &Fixture, cid: &str) -> Value {
+    let mut item = listed_connection(f, cid, "codec-target").await;
+    item.as_object_mut().unwrap().remove("revision");
+    item
+}
+/// The quality interval that the device last confirmed and the journal holds.
+fn interval(f: &Fixture) -> Option<u64> {
+    last_reported(f, "codec-target", "quality_interval_ms")?.as_u64()
 }
 async fn sample(
     client: &mut CanonicalClient,
@@ -70,7 +82,7 @@ async fn production_native_quality_cadence_replay_preserves_newer_configuration_
         f.client.timeout_ms = 8000;
         let (mut s, ()) =
             codecs::setup_started(f, (), "quality-target-offer", "quality-source-offer").await;
-        let before = readiness(&s.f);
+        let before = binding(&s.f, &s.cid).await;
         let fast = scope(&s.cid, "quality-fast", 2);
         let first = s.clients[1]
             .configure_native_quality(fast.clone(), 700)
@@ -102,11 +114,9 @@ async fn production_native_quality_cadence_replay_preserves_newer_configuration_
             .await
             .unwrap();
         assert_eq!(replay.result, first.result);
-        assert_eq!(readiness(&s.f)["quality_interval_ms"], 1800);
+        assert_eq!(interval(&s.f), Some(1800));
         sample(&mut s.clients[1], &s.cid, after, 1800, algorithm).await;
-        let mut ready = readiness(&s.f);
-        ready.as_object_mut().unwrap().remove("quality_interval_ms");
-        assert_eq!(ready, before);
+        assert_eq!(binding(&s.f, &s.cid).await, before);
         // Same logical ID with a changed interval conflicts and cannot retune.
         let changed = s.clients[1].configure_native_quality(fast, 900).await;
         assert!(matches!(changed,Err(ClientError::Application(e)) if e.code=="conflict"));
@@ -116,23 +126,15 @@ async fn production_native_quality_cadence_replay_preserves_newer_configuration_
             .configure_native_quality(scope(&s.cid, "quality-foreign", 2), 500)
             .await;
         assert!(matches!(denied,Err(ClientError::Application(e)) if e.code=="forbidden"));
-        let foreign_operations: u64 = rusqlite::Connection::open(&s.f.config.database)
-            .unwrap()
-            .query_row(
-                "SELECT COUNT(*) FROM operations WHERE operation_id='quality-foreign'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(foreign_operations, 0);
-        assert_eq!(readiness(&s.f)["quality_interval_ms"], 1800);
+        assert_eq!(journal::mutations(&s.f, "quality-foreign"), 0);
+        assert_eq!(interval(&s.f), Some(1800));
         foreign.shutdown().await.unwrap();
         let stale = s.clients[1]
             .configure_native_quality(scope(&s.cid, "quality-stale", 1), 500)
             .await
             .unwrap();
         assert_eq!(stale.state, OperationState::Failed);
-        assert_eq!(readiness(&s.f)["quality_interval_ms"], 1800);
+        assert_eq!(interval(&s.f), Some(1800));
         // HTTP never obtains this signed physical-peer control capability.
         let mut http = CanonicalHttpClient::open(canonical_http_config(&s.f))
             .await
@@ -195,15 +197,7 @@ async fn production_native_quality_requires_current_named_permission_without_par
         matches!(peer.configure_native_quality(command,700).await,Err(ClientError::Application(e)) if e.code=="forbidden")
     );
     assert!(f.server.store.authenticate(&config.credential).is_ok());
-    let count: u64 = rusqlite::Connection::open(&f.config.database)
-        .unwrap()
-        .query_row(
-            "SELECT COUNT(*) FROM operations WHERE operation_id='quality-limited'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(count, 0);
+    assert_eq!(journal::mutations(&f, "quality-limited"), 0);
     let id = peer.keepalive().await.unwrap();
     reply(&mut peer, &id, "ack").await;
     peer.shutdown().await.unwrap();
@@ -215,17 +209,23 @@ async fn production_native_quality_captured_result_recovers_journal_failure_with
 ) {
     let mut s = codecs::setup().await;
     let c = rusqlite::Connection::open(&s.f.config.database).unwrap();
-    c.execute_batch("CREATE TRIGGER controlled_quality_record_failure BEFORE INSERT ON journal WHEN json_extract(NEW.data_json,'$.operation_id')='quality-recover' AND json_extract(NEW.data_json,'$.state')='completed' BEGIN SELECT RAISE(ABORT,'controlled quality recording failure'); END;").unwrap();
+    refuse_fact(
+        &c,
+        "controlled_quality_record_failure",
+        "quality-recover",
+        "$.change.Device.Result",
+    );
     let command = scope(&s.cid, "quality-recover", 2);
     let pending = s.clients[1]
         .configure_native_quality(command.clone(), 800)
         .await
         .unwrap();
-    assert_eq!(pending.state, OperationState::Preparing);
+    assert_eq!(pending.state, OperationState::Committing);
     let after = chrono::Utc::now();
     assert_audio_reaches_other_participant(&mut s.clients, s.sh, &[s.th], 82000).await;
     sample(&mut s.clients[1], &s.cid, after, 800, "EdDSA").await;
-    assert!(readiness(&s.f).get("quality_interval_ms").is_none());
+    let told = gates::readiness(&s.f, &s.cid).await;
+    assert!(told["last_gate"].get("quality_interval_ms").is_none());
     let store = s.f.server.store.clone();
     let identity = s.f.client.identity_id.clone();
     tokio::task::spawn_blocking(move || {
@@ -245,25 +245,8 @@ async fn production_native_quality_captured_result_recovers_journal_failure_with
     .unwrap();
     c.execute_batch("DROP TRIGGER controlled_quality_record_failure")
         .unwrap();
-    drop(c);
-    let until = tokio::time::Instant::now() + Duration::from_secs(3);
-    loop {
-        let value = s.clients[1]
-            .operation_get(
-                "quality-recover",
-                CommandScope {
-                    conversation_id: Some(s.cid.clone()),
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
-        if value.state == OperationState::Completed {
-            break;
-        }
-        assert!(tokio::time::Instant::now() < until);
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    save_something(&s.f, &s.cid, "quality-recover", "saved-after-quality").await;
+    wait_native_operation(&s.f, &s.f.client.credential, &s.cid, "quality-recover").await;
     assert_eq!(
         s.clients[1]
             .configure_native_quality(command, 800)
@@ -272,10 +255,11 @@ async fn production_native_quality_captured_result_recovers_journal_failure_with
             .state,
         OperationState::Completed
     );
-    let count:u64=rusqlite::Connection::open(&s.f.config.database).unwrap().query_row("SELECT COUNT(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id='quality-recover'",[],|r|r.get(0)).unwrap();
-    assert_eq!(count, 1);
-    assert_eq!(readiness(&s.f)["quality_interval_ms"], 800);
-    assert_eq!(readiness(&s.f)["stream_revision"], 2);
+    let facts = command_facts(&c, "quality-recover");
+    assert_eq!((facts.accepted, facts.issued, facts.results), (1, 1, 1));
+    let told = gates::readiness(&s.f, &s.cid).await;
+    assert_eq!(told["last_gate"]["quality_interval_ms"], 800);
+    assert_eq!(told["stream_revision"], 2);
     for client in s.clients {
         client.shutdown().await.unwrap();
     }

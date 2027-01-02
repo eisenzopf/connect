@@ -631,5 +631,7 @@ impl Index {
     }
 }
 
+#[cfg(feature = "test-support")]
+mod inspect;
 #[cfg(test)]
 mod tests;

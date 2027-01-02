@@ -1,0 +1,211 @@
+{
+ "format": 1,
+ "seed": 1,
+ "extras": 0,
+ "journal": 600,
+ "steps": [
+  {
+   "actor": 0,
+   "transport": "signed",
+   "kind": "@connect",
+   "payload": null,
+   "revision": "none",
+   "connection": "a0-c0",
+   "operation": "op-1"
+  },
+  {
+   "actor": 1,
+   "transport": "signed",
+   "kind": "@connect",
+   "payload": null,
+   "revision": "none",
+   "connection": "a1-c0",
+   "operation": "op-2"
+  },
+  {
+   "actor": 0,
+   "transport": "signed",
+   "kind": "stream.subscribe",
+   "payload": {
+    "subscriptions": [
+     {
+      "strm_id": "a1-c0-voice"
+     }
+    ]
+   },
+   "revision": "current",
+   "connection": "a0-c0",
+   "operation": "op-3"
+  },
+  {
+   "actor": 1,
+   "transport": "signed",
+   "kind": "stream.subscribe",
+   "payload": {
+    "subscriptions": [
+     {
+      "strm_id": "a0-c0-voice"
+     }
+    ]
+   },
+   "revision": "current",
+   "connection": "a1-c0",
+   "operation": "op-4"
+  },
+  {
+   "actor": 0,
+   "transport": "signed",
+   "kind": "@talk",
+   "payload": {
+    "ms": 2500,
+    "speakers": [
+     0,
+     1
+    ]
+   },
+   "revision": "none"
+  },
+  {
+   "actor": 0,
+   "transport": "signed",
+   "kind": "@talk",
+   "payload": {
+    "ms": 700,
+    "speakers": [
+     0
+    ]
+   },
+   "revision": "none"
+  },
+  {
+   "actor": 0,
+   "transport": "signed",
+   "kind": "@talk",
+   "payload": {
+    "ms": 700,
+    "speakers": [
+     1
+    ]
+   },
+   "revision": "none"
+  },
+  {
+   "actor": 0,
+   "transport": "http",
+   "kind": "@fill",
+   "payload": null,
+   "revision": "none"
+  },
+  {
+   "actor": 0,
+   "transport": "signed",
+   "kind": "@talk",
+   "payload": {
+    "ms": 700,
+    "speakers": [
+     0
+    ]
+   },
+   "revision": "none"
+  },
+  {
+   "actor": 0,
+   "transport": "signed",
+   "kind": "@talk",
+   "payload": {
+    "ms": 700,
+    "speakers": [
+     1
+    ]
+   },
+   "revision": "none"
+  },
+  {
+   "actor": 0,
+   "transport": "http",
+   "kind": "session.consult",
+   "payload": {
+    "hold_treatment": "silence",
+    "private_participants": [
+     "$p0",
+     "$p1"
+    ],
+    "retained_connid": "a1-c0"
+   },
+   "revision": "current",
+   "connection": "a0-c0",
+   "operation": "op-c"
+  },
+  {
+   "actor": 0,
+   "transport": "http",
+   "kind": "@move",
+   "payload": {
+    "retained_connid": "a1-c0",
+    "as": "a0-c1"
+   },
+   "revision": "current",
+   "connection": "a0-c0",
+   "operation": "op-mv"
+  },
+  {
+   "actor": 1,
+   "transport": "signed",
+   "kind": "connection.update",
+   "payload": {
+    "action": "mute",
+    "streams": ["a1-c0-voice"]
+   },
+   "revision": "current",
+   "connection": "a1-c0",
+   "operation": "op-u"
+  },
+  {
+   "actor": 0,
+   "transport": "signed",
+   "kind": "@talk",
+   "payload": {
+    "ms": 700,
+    "speakers": [
+     0
+    ]
+   },
+   "revision": "none"
+  },
+  {
+   "actor": 0,
+   "transport": "signed",
+   "kind": "@talk",
+   "payload": {
+    "ms": 700,
+    "speakers": [
+     1
+    ]
+   },
+   "revision": "none"
+  },
+  {
+   "actor": 1,
+   "transport": "signed",
+   "kind": "connection.end",
+   "payload": {
+    "reason": "finished",
+    "reason_code": 1000
+   },
+   "revision": "none",
+   "connection": "a1-c0",
+   "operation": "op-e"
+  },
+  {
+   "actor": 0,
+   "transport": "http",
+   "kind": "session.end",
+   "payload": {
+    "reason_code": 1000,
+    "reason": "done"
+   },
+   "revision": "current",
+   "operation": "op-end"
+  }
+ ]
+}

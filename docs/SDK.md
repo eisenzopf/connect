@@ -27,7 +27,7 @@ facade have separate modules. Consumers import protocol types from
 | `request_cancelled(operation, token)` | Explicit cancellation; closes physical peer |
 | `close()` | Bounded physical-peer shutdown |
 | `session_invite/accept/reject/cancel/end/get` | Durable bounded legs under an existing conversation |
-| `sip_dial/status/end` | Durable outbound SIP leg inside an accepted audio-only Session; AV Sessions reject instead of downgrading |
+| `sip_status/release` | Read an outbound SIP leg, or end the hold on one that another copy of the installation accepted. The server answers the older `sip_dial` and `sip_end` with `unsupported-command` |
 | `open_native_audio` | Negotiated PCMU/8 kHz UCTP/QUIC datagram stream |
 | `subscribe_native_audio` | Authorized publisher subscription on the same Session |
 | `open_native_video` | Separate authenticated PCMU audio and VP8 video streams for an accepted AV Session |
@@ -180,9 +180,8 @@ not be automatically repeated. Private provider control URLs remain server-side.
 [Voice samples](../examples/agent-presence/voice.md) include persistent request
 receipts and inbound setup. The supported Vapi native Telnyx integration provides
 the Gate 2 telephone route. The separately tested BYO SIP credential path still
-returns Vapi HTTP 400. Gate 3's separate SIP APIs originate and terminate a real
-rvoip SIP connection inside an accepted Connect Session; they do not reuse Vapi
-call control.
+returns Vapi HTTP 400. Connect's own SIP calls are real rvoip SIP connections
+inside an accepted Connect Session; they do not reuse Vapi call control.
 
 Carrier origination is an operator concern. `[sip.outbound]` supplies a proxy,
 asserted identity and authentication username while referring to a password
@@ -238,13 +237,20 @@ uses optional local audio-device support. Python helper diagnostics inherit
 stderr by default, or can be directed to a caller-owned file via the `stderr`
 argument, so an unread internal diagnostics pipe cannot stall media.
 
-`sip_dial` stores intent before signaling. A committed rvoip SIP connection is
+`sip_dial` and `sip_end` are older commands. The SDKs still have them, but the
+server answers them with `unsupported-command`; `sip_status` and `sip_release`
+still work. To move a call to a phone, use `connection.replace`, as in
+[telephone replacement](developer/telephone-replacement.md). For a phone call
+that the server itself starts, intent is stored before signaling. A committed rvoip SIP connection is
 registered before it becomes peer-visible, then bound to the durable Session.
 Busy, local cancellation, no-answer, restart, and authority loss have stable
 terminal outcomes. SIP, WebRTC and native QUIC connections that name the same
 accepted Session can be paired through the rvoip media graph. Configured inbound
 routes may set `session_id`; when omitted, Connect creates a bounded inbound
-Session. Caller ID and SIP headers never select a conversation.
+Session, and the assistant accepts it with its own credential. A voice route
+names no credential, so with a voice route alone the caller gets 403: see
+[Gate 3 interfaces](LOCAL_RELEASE.md#gate-3-interfaces). Caller ID and SIP
+headers never select a conversation.
 
 The browser entry point uses authenticated WebRTC signaling and does not load
 the Node helper or claim browser-native QUIC. The configured WebRTC route accepts

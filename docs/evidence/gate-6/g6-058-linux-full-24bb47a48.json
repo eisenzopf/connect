@@ -1,0 +1,1283 @@
+{
+  "run_id": "g6-058-20c621a988e04a2eba313e640ae58997",
+  "source_revision": "24bb47a48bcbbaf69de98c4bf5578bb6c23dd7c9",
+  "summary": {
+    "cells": {
+      "passed": 15,
+      "failed": 1,
+      "blocked": 0,
+      "not-run": 0,
+      "running": 0,
+      "incomplete": 0
+    },
+    "required_cells": 16,
+    "required_checks": 216,
+    "checks": {
+      "passed": 215,
+      "failed": 1,
+      "blocked": 0,
+      "not-run": 0,
+      "running": 0
+    }
+  },
+  "matrix_qualified": false,
+  "whole_gate_qualified": false,
+  "task_complete": false,
+  "matrix_sha256": "9c76a4dd7dd9be1591367d62f3e617913f16838bf70dfdec8aee8e77982892b9",
+  "system_component_receipt": "g6-058-linux-components-24bb47a48.json",
+  "system_component_receipt_sha256": "6eaf0b375b8e379116371d66c2c6c9e9d415e32ed83a75691cc654ff2195f01b",
+  "cells": [
+    {
+      "id": "G6-058/ubuntu24-arm64/local/native-quic/EdDSA",
+      "status": "passed",
+      "reason": "all-required-checks-and-original-producer-passed",
+      "archive_sha256": "0b9ab856a0df6139482a20bc6de289397a1dd59d3d3e31f95a1b77b9e415ab06",
+      "component_sha256": "a85571491d9c392ce260a93ac1ebebcc894b68c8f16c857867d9781dae780ee3",
+      "archive_bytes": 1183476432,
+      "failure_phase": null,
+      "checks": {
+        "identified-candidate-client-server-versions": {
+          "result": "passed",
+          "section": "runtime_versions"
+        },
+        "normal-tls-and-current-device-key-authority": {
+          "result": "passed",
+          "section": "current_trust_verified"
+        },
+        "selected-transport-and-authenticated-discovery": {
+          "result": "passed",
+          "section": "checks"
+        },
+        "one-service-contract-and-original-operation-recovery": {
+          "result": "passed",
+          "section": "conversation_control.checks"
+        },
+        "participant-add-update-remove-and-current-audiences": {
+          "result": "passed",
+          "section": "admission.checks"
+        },
+        "session-upgrade-and-current-capability-refusal": {
+          "result": "passed",
+          "section": "admission.checks"
+        },
+        "device-replacement-and-old-owner-retirement": {
+          "result": "passed",
+          "section": "movement"
+        },
+        "declared-concurrent-workload": {
+          "result": "passed",
+          "section": "conversation_control"
+        },
+        "actual-private-packet-capture": {
+          "result": "passed",
+          "section": "packet_capture"
+        },
+        "independently-decoded-duplex-media-and-profile-budgets": {
+          "result": "passed",
+          "section": "native_av_decoded"
+        },
+        "current-revocation-expiry-and-conflicting-operation-refusals": {
+          "result": "passed",
+          "section": "current_authority+late_native_controls"
+        },
+        "owned-drain-and-resource-reclamation": {
+          "result": "passed",
+          "section": "idle_resources"
+        }
+      }
+    },
+    {
+      "id": "G6-058/ubuntu24-arm64/local/native-quic/ES256",
+      "status": "passed",
+      "reason": "all-required-checks-and-original-producer-passed",
+      "archive_sha256": "0f1828e356769b528bc8bfc63aae3af94ffe6173505943b22d893a2c47f667d4",
+      "component_sha256": "15f4231879a2eb334276a2d0dc4a158d1c0894301f064293359233c93d7d4598",
+      "archive_bytes": 1183680868,
+      "failure_phase": null,
+      "checks": {
+        "identified-candidate-client-server-versions": {
+          "result": "passed",
+          "section": "runtime_versions"
+        },
+        "normal-tls-and-current-device-key-authority": {
+          "result": "passed",
+          "section": "current_trust_verified"
+        },
+        "selected-transport-and-authenticated-discovery": {
+          "result": "passed",
+          "section": "checks"
+        },
+        "one-service-contract-and-original-operation-recovery": {
+          "result": "passed",
+          "section": "conversation_control.checks"
+        },
+        "participant-add-update-remove-and-current-audiences": {
+          "result": "passed",
+          "section": "admission.checks"
+        },
+        "session-upgrade-and-current-capability-refusal": {
+          "result": "passed",
+          "section": "admission.checks"
+        },
+        "device-replacement-and-old-owner-retirement": {
+          "result": "passed",
+          "section": "movement"
+        },
+        "declared-concurrent-workload": {
+          "result": "passed",
+          "section": "conversation_control"
+        },
+        "actual-private-packet-capture": {
+          "result": "passed",
+          "section": "packet_capture"
+        },
+        "independently-decoded-duplex-media-and-profile-budgets": {
+          "result": "passed",
+          "section": "native_av_decoded"
+        },
+        "current-revocation-expiry-and-conflicting-operation-refusals": {
+          "result": "passed",
+          "section": "current_authority+late_native_controls"
+        },
+        "owned-drain-and-resource-reclamation": {
+          "result": "passed",
+          "section": "idle_resources"
+        }
+      }
+    },
+    {
+      "id": "G6-058/ubuntu24-arm64/local/chrome-webtransport/EdDSA",
+      "status": "passed",
+      "reason": "all-required-checks-and-original-producer-passed",
+      "archive_sha256": "9fd7c32cdc3350f56ee5d88e7bb094062b4d87723a73e7aee2aa8bfe013b04b5",
+      "component_sha256": "6f61497a000cc51cc4b0dc71f9ccc9d091d809dd215f000359caa38c04bce379",
+      "archive_bytes": 388479564,
+      "failure_phase": null,
+      "cycles": [
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        },
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        },
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        }
+      ],
+      "checks": {
+        "identified-candidate-client-server-versions": {
+          "result": "passed",
+          "section": "runtime_versions"
+        },
+        "normal-tls-and-current-device-key-authority": {
+          "result": "passed",
+          "section": "browser_observation.tls_trust"
+        },
+        "selected-transport-and-authenticated-discovery": {
+          "result": "passed",
+          "section": "browser_observation.admission.checks"
+        },
+        "one-service-contract-and-original-operation-recovery": {
+          "result": "passed",
+          "section": "browser_observation.admission.checks"
+        },
+        "participant-add-update-remove-and-current-audiences": {
+          "result": "passed",
+          "section": "admission.checks"
+        },
+        "session-upgrade-and-current-capability-refusal": {
+          "result": "passed",
+          "section": "admission.checks"
+        },
+        "device-replacement-and-old-owner-retirement": {
+          "result": "passed",
+          "section": "browser_observation.programme"
+        },
+        "declared-concurrent-workload": {
+          "result": "passed",
+          "section": "browser_observation"
+        },
+        "actual-private-packet-capture": {
+          "result": "passed",
+          "section": "packet_capture"
+        },
+        "independently-decoded-duplex-media-and-profile-budgets": {
+          "result": "passed",
+          "section": "browser_observation.decoded_media"
+        },
+        "current-revocation-expiry-and-conflicting-operation-refusals": {
+          "result": "passed",
+          "section": "current_authority"
+        },
+        "owned-drain-and-resource-reclamation": {
+          "result": "passed",
+          "section": "idle_resources"
+        },
+        "wt-unavailable-selects-documented-wss-fallback-with-reason": {
+          "result": "passed",
+          "section": "browser_observation.selection"
+        },
+        "neither-path-usable-refuses-without-mutation-resubmission": {
+          "result": "passed",
+          "section": "browser_observation.selection"
+        }
+      }
+    },
+    {
+      "id": "G6-058/ubuntu24-arm64/local/chrome-webtransport/ES256",
+      "status": "passed",
+      "reason": "all-required-checks-and-original-producer-passed",
+      "archive_sha256": "c7ece3fe4469bdbac5b567c122bf602ab490628c41728e65ba4c24d4f3ae4389",
+      "component_sha256": "0aa64dede7d0aa05d8c8236decd02fb9cffbc091e5c551015f0a582a6f92a580",
+      "archive_bytes": 388632495,
+      "failure_phase": null,
+      "cycles": [
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        },
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        },
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        }
+      ],
+      "checks": {
+        "identified-candidate-client-server-versions": {
+          "result": "passed",
+          "section": "runtime_versions"
+        },
+        "normal-tls-and-current-device-key-authority": {
+          "result": "passed",
+          "section": "browser_observation.tls_trust"
+        },
+        "selected-transport-and-authenticated-discovery": {
+          "result": "passed",
+          "section": "browser_observation.admission.checks"
+        },
+        "one-service-contract-and-original-operation-recovery": {
+          "result": "passed",
+          "section": "browser_observation.admission.checks"
+        },
+        "participant-add-update-remove-and-current-audiences": {
+          "result": "passed",
+          "section": "admission.checks"
+        },
+        "session-upgrade-and-current-capability-refusal": {
+          "result": "passed",
+          "section": "admission.checks"
+        },
+        "device-replacement-and-old-owner-retirement": {
+          "result": "passed",
+          "section": "browser_observation.programme"
+        },
+        "declared-concurrent-workload": {
+          "result": "passed",
+          "section": "browser_observation"
+        },
+        "actual-private-packet-capture": {
+          "result": "passed",
+          "section": "packet_capture"
+        },
+        "independently-decoded-duplex-media-and-profile-budgets": {
+          "result": "passed",
+          "section": "browser_observation.decoded_media"
+        },
+        "current-revocation-expiry-and-conflicting-operation-refusals": {
+          "result": "passed",
+          "section": "current_authority"
+        },
+        "owned-drain-and-resource-reclamation": {
+          "result": "passed",
+          "section": "idle_resources"
+        },
+        "wt-unavailable-selects-documented-wss-fallback-with-reason": {
+          "result": "passed",
+          "section": "browser_observation.selection"
+        },
+        "neither-path-usable-refuses-without-mutation-resubmission": {
+          "result": "passed",
+          "section": "browser_observation.selection"
+        }
+      }
+    },
+    {
+      "id": "G6-058/ubuntu24-arm64/local/chrome-wss-webrtc/EdDSA",
+      "status": "passed",
+      "reason": "all-required-checks-and-original-producer-passed",
+      "archive_sha256": "d134397ff39eaae277c4273daf9076098529335d4896e8bf41b26e00b20b6229",
+      "component_sha256": "b37fa700148054da02c20475cc88b5662250b51deffced77ac04f4717be65f36",
+      "archive_bytes": 391452487,
+      "failure_phase": null,
+      "cycles": [
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        },
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        },
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        }
+      ],
+      "checks": {
+        "identified-candidate-client-server-versions": {
+          "result": "passed",
+          "section": "runtime_versions"
+        },
+        "normal-tls-and-current-device-key-authority": {
+          "result": "passed",
+          "section": "browser_observation.tls_trust"
+        },
+        "selected-transport-and-authenticated-discovery": {
+          "result": "passed",
+          "section": "browser_observation.admission.checks"
+        },
+        "one-service-contract-and-original-operation-recovery": {
+          "result": "passed",
+          "section": "browser_observation.admission.checks"
+        },
+        "participant-add-update-remove-and-current-audiences": {
+          "result": "passed",
+          "section": "admission.checks"
+        },
+        "session-upgrade-and-current-capability-refusal": {
+          "result": "passed",
+          "section": "admission.checks"
+        },
+        "device-replacement-and-old-owner-retirement": {
+          "result": "passed",
+          "section": "browser_observation.programme"
+        },
+        "declared-concurrent-workload": {
+          "result": "passed",
+          "section": "browser_observation"
+        },
+        "actual-private-packet-capture": {
+          "result": "passed",
+          "section": "packet_capture"
+        },
+        "independently-decoded-duplex-media-and-profile-budgets": {
+          "result": "passed",
+          "section": "browser_observation.decoded_media"
+        },
+        "current-revocation-expiry-and-conflicting-operation-refusals": {
+          "result": "passed",
+          "section": "current_authority"
+        },
+        "owned-drain-and-resource-reclamation": {
+          "result": "passed",
+          "section": "idle_resources"
+        },
+        "wt-unavailable-selects-documented-wss-fallback-with-reason": {
+          "result": "passed",
+          "section": "browser_observation.selection"
+        },
+        "neither-path-usable-refuses-without-mutation-resubmission": {
+          "result": "passed",
+          "section": "browser_observation.selection"
+        }
+      }
+    },
+    {
+      "id": "G6-058/ubuntu24-arm64/local/chrome-wss-webrtc/ES256",
+      "status": "passed",
+      "reason": "all-required-checks-and-original-producer-passed",
+      "archive_sha256": "d6225f80b67515c08f9198c4eba756e24e70c599877fb1f29b2024c10ca77f7e",
+      "component_sha256": "76bf142cf4336647787c6019ae1f41cbdbd96f57d2307f824317c20607e824b2",
+      "archive_bytes": 391359052,
+      "failure_phase": null,
+      "cycles": [
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        },
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        },
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        }
+      ],
+      "checks": {
+        "identified-candidate-client-server-versions": {
+          "result": "passed",
+          "section": "runtime_versions"
+        },
+        "normal-tls-and-current-device-key-authority": {
+          "result": "passed",
+          "section": "browser_observation.tls_trust"
+        },
+        "selected-transport-and-authenticated-discovery": {
+          "result": "passed",
+          "section": "browser_observation.admission.checks"
+        },
+        "one-service-contract-and-original-operation-recovery": {
+          "result": "passed",
+          "section": "browser_observation.admission.checks"
+        },
+        "participant-add-update-remove-and-current-audiences": {
+          "result": "passed",
+          "section": "admission.checks"
+        },
+        "session-upgrade-and-current-capability-refusal": {
+          "result": "passed",
+          "section": "admission.checks"
+        },
+        "device-replacement-and-old-owner-retirement": {
+          "result": "passed",
+          "section": "browser_observation.programme"
+        },
+        "declared-concurrent-workload": {
+          "result": "passed",
+          "section": "browser_observation"
+        },
+        "actual-private-packet-capture": {
+          "result": "passed",
+          "section": "packet_capture"
+        },
+        "independently-decoded-duplex-media-and-profile-budgets": {
+          "result": "passed",
+          "section": "browser_observation.decoded_media"
+        },
+        "current-revocation-expiry-and-conflicting-operation-refusals": {
+          "result": "passed",
+          "section": "current_authority"
+        },
+        "owned-drain-and-resource-reclamation": {
+          "result": "passed",
+          "section": "idle_resources"
+        },
+        "wt-unavailable-selects-documented-wss-fallback-with-reason": {
+          "result": "passed",
+          "section": "browser_observation.selection"
+        },
+        "neither-path-usable-refuses-without-mutation-resubmission": {
+          "result": "passed",
+          "section": "browser_observation.selection"
+        }
+      }
+    },
+    {
+      "id": "G6-058/ubuntu24-arm64/local/firefox-wss-webrtc/EdDSA",
+      "status": "passed",
+      "reason": "all-required-checks-and-original-producer-passed",
+      "archive_sha256": "b14d0fa865d5437692da355a7730495be9d121c6208a880fbc775fbb14bd5db1",
+      "component_sha256": "d10093e24b97ae083579890b9f4476824638f290557126adb0d5d23fdc6edbb5",
+      "archive_bytes": 484979164,
+      "failure_phase": null,
+      "cycles": [
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        },
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        },
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        }
+      ],
+      "checks": {
+        "identified-candidate-client-server-versions": {
+          "result": "passed",
+          "section": "runtime_versions"
+        },
+        "normal-tls-and-current-device-key-authority": {
+          "result": "passed",
+          "section": "browser_observation.tls_trust"
+        },
+        "selected-transport-and-authenticated-discovery": {
+          "result": "passed",
+          "section": "browser_observation.admission.checks"
+        },
+        "one-service-contract-and-original-operation-recovery": {
+          "result": "passed",
+          "section": "browser_observation.admission.checks"
+        },
+        "participant-add-update-remove-and-current-audiences": {
+          "result": "passed",
+          "section": "admission.checks"
+        },
+        "session-upgrade-and-current-capability-refusal": {
+          "result": "passed",
+          "section": "admission.checks"
+        },
+        "device-replacement-and-old-owner-retirement": {
+          "result": "passed",
+          "section": "browser_observation.programme"
+        },
+        "declared-concurrent-workload": {
+          "result": "passed",
+          "section": "browser_observation"
+        },
+        "actual-private-packet-capture": {
+          "result": "passed",
+          "section": "packet_capture"
+        },
+        "independently-decoded-duplex-media-and-profile-budgets": {
+          "result": "passed",
+          "section": "browser_observation.decoded_media"
+        },
+        "current-revocation-expiry-and-conflicting-operation-refusals": {
+          "result": "passed",
+          "section": "current_authority"
+        },
+        "owned-drain-and-resource-reclamation": {
+          "result": "passed",
+          "section": "idle_resources"
+        },
+        "wt-unavailable-selects-documented-wss-fallback-with-reason": {
+          "result": "passed",
+          "section": "browser_observation.selection"
+        },
+        "neither-path-usable-refuses-without-mutation-resubmission": {
+          "result": "passed",
+          "section": "browser_observation.selection"
+        }
+      }
+    },
+    {
+      "id": "G6-058/ubuntu24-arm64/local/firefox-wss-webrtc/ES256",
+      "status": "passed",
+      "reason": "all-required-checks-and-original-producer-passed",
+      "archive_sha256": "10c7e3dd9fb10c214aed07e9469815cf467b244769d099f80b9fd5928477bc2b",
+      "component_sha256": "bed25c829392359e55318d4d58d7a947f47c0e33cc758c6b5454d9bc0e65cd9e",
+      "archive_bytes": 484365598,
+      "failure_phase": null,
+      "cycles": [
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        },
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        },
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        }
+      ],
+      "checks": {
+        "identified-candidate-client-server-versions": {
+          "result": "passed",
+          "section": "runtime_versions"
+        },
+        "normal-tls-and-current-device-key-authority": {
+          "result": "passed",
+          "section": "browser_observation.tls_trust"
+        },
+        "selected-transport-and-authenticated-discovery": {
+          "result": "passed",
+          "section": "browser_observation.admission.checks"
+        },
+        "one-service-contract-and-original-operation-recovery": {
+          "result": "passed",
+          "section": "browser_observation.admission.checks"
+        },
+        "participant-add-update-remove-and-current-audiences": {
+          "result": "passed",
+          "section": "admission.checks"
+        },
+        "session-upgrade-and-current-capability-refusal": {
+          "result": "passed",
+          "section": "admission.checks"
+        },
+        "device-replacement-and-old-owner-retirement": {
+          "result": "passed",
+          "section": "browser_observation.programme"
+        },
+        "declared-concurrent-workload": {
+          "result": "passed",
+          "section": "browser_observation"
+        },
+        "actual-private-packet-capture": {
+          "result": "passed",
+          "section": "packet_capture"
+        },
+        "independently-decoded-duplex-media-and-profile-budgets": {
+          "result": "passed",
+          "section": "browser_observation.decoded_media"
+        },
+        "current-revocation-expiry-and-conflicting-operation-refusals": {
+          "result": "passed",
+          "section": "current_authority"
+        },
+        "owned-drain-and-resource-reclamation": {
+          "result": "passed",
+          "section": "idle_resources"
+        },
+        "wt-unavailable-selects-documented-wss-fallback-with-reason": {
+          "result": "passed",
+          "section": "browser_observation.selection"
+        },
+        "neither-path-usable-refuses-without-mutation-resubmission": {
+          "result": "passed",
+          "section": "browser_observation.selection"
+        }
+      }
+    },
+    {
+      "id": "G6-058/ubuntu24-arm64/remote-profile-fixture/native-quic/EdDSA",
+      "status": "passed",
+      "reason": "all-required-checks-and-original-producer-passed",
+      "archive_sha256": "41f4a9e9d489ec783045492db62ad177607afc23722edbeaba9e55366f3695b1",
+      "component_sha256": "4ce056835843ce9f94891a2f5493c2bb5faafb632ab011641de79a6a01108cd3",
+      "archive_bytes": 1183688406,
+      "failure_phase": null,
+      "checks": {
+        "identified-candidate-client-server-versions": {
+          "result": "passed",
+          "section": "runtime_versions"
+        },
+        "normal-tls-and-current-device-key-authority": {
+          "result": "passed",
+          "section": "current_trust_verified"
+        },
+        "selected-transport-and-authenticated-discovery": {
+          "result": "passed",
+          "section": "checks"
+        },
+        "one-service-contract-and-original-operation-recovery": {
+          "result": "passed",
+          "section": "conversation_control.checks"
+        },
+        "participant-add-update-remove-and-current-audiences": {
+          "result": "passed",
+          "section": "admission.checks"
+        },
+        "session-upgrade-and-current-capability-refusal": {
+          "result": "passed",
+          "section": "admission.checks"
+        },
+        "device-replacement-and-old-owner-retirement": {
+          "result": "passed",
+          "section": "movement"
+        },
+        "declared-concurrent-workload": {
+          "result": "passed",
+          "section": "conversation_control"
+        },
+        "actual-private-packet-capture": {
+          "result": "passed",
+          "section": "packet_capture"
+        },
+        "independently-decoded-duplex-media-and-profile-budgets": {
+          "result": "passed",
+          "section": "native_av_decoded"
+        },
+        "current-revocation-expiry-and-conflicting-operation-refusals": {
+          "result": "passed",
+          "section": "current_authority+late_native_controls"
+        },
+        "owned-drain-and-resource-reclamation": {
+          "result": "passed",
+          "section": "idle_resources"
+        }
+      }
+    },
+    {
+      "id": "G6-058/ubuntu24-arm64/remote-profile-fixture/native-quic/ES256",
+      "status": "passed",
+      "reason": "all-required-checks-and-original-producer-passed",
+      "archive_sha256": "7d2dd8933b5c580e11b5ff7367dee52442566520554ae45640bc08898d7999dc",
+      "component_sha256": "8f56be0846318f1ad08b6a224bc1ec49280a774cd2186c28c570817fcb858850",
+      "archive_bytes": 1183646410,
+      "failure_phase": null,
+      "checks": {
+        "identified-candidate-client-server-versions": {
+          "result": "passed",
+          "section": "runtime_versions"
+        },
+        "normal-tls-and-current-device-key-authority": {
+          "result": "passed",
+          "section": "current_trust_verified"
+        },
+        "selected-transport-and-authenticated-discovery": {
+          "result": "passed",
+          "section": "checks"
+        },
+        "one-service-contract-and-original-operation-recovery": {
+          "result": "passed",
+          "section": "conversation_control.checks"
+        },
+        "participant-add-update-remove-and-current-audiences": {
+          "result": "passed",
+          "section": "admission.checks"
+        },
+        "session-upgrade-and-current-capability-refusal": {
+          "result": "passed",
+          "section": "admission.checks"
+        },
+        "device-replacement-and-old-owner-retirement": {
+          "result": "passed",
+          "section": "movement"
+        },
+        "declared-concurrent-workload": {
+          "result": "passed",
+          "section": "conversation_control"
+        },
+        "actual-private-packet-capture": {
+          "result": "passed",
+          "section": "packet_capture"
+        },
+        "independently-decoded-duplex-media-and-profile-budgets": {
+          "result": "passed",
+          "section": "native_av_decoded"
+        },
+        "current-revocation-expiry-and-conflicting-operation-refusals": {
+          "result": "passed",
+          "section": "current_authority+late_native_controls"
+        },
+        "owned-drain-and-resource-reclamation": {
+          "result": "passed",
+          "section": "idle_resources"
+        }
+      }
+    },
+    {
+      "id": "G6-058/ubuntu24-arm64/remote-profile-fixture/chrome-webtransport/EdDSA",
+      "status": "passed",
+      "reason": "all-required-checks-and-original-producer-passed",
+      "archive_sha256": "a287aef843979033c7d36f555b6459ea24f0af36e60d350dbffbce5bd6c78d5c",
+      "component_sha256": "ed16b3ffcf3d83ca9f07b340d305f847000174d48f5c055567d66c5f74226305",
+      "archive_bytes": 372685196,
+      "failure_phase": null,
+      "cycles": [
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        },
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        },
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        }
+      ],
+      "checks": {
+        "identified-candidate-client-server-versions": {
+          "result": "passed",
+          "section": "runtime_versions"
+        },
+        "normal-tls-and-current-device-key-authority": {
+          "result": "passed",
+          "section": "browser_observation.tls_trust"
+        },
+        "selected-transport-and-authenticated-discovery": {
+          "result": "passed",
+          "section": "browser_observation.admission.checks"
+        },
+        "one-service-contract-and-original-operation-recovery": {
+          "result": "passed",
+          "section": "browser_observation.admission.checks"
+        },
+        "participant-add-update-remove-and-current-audiences": {
+          "result": "passed",
+          "section": "admission.checks"
+        },
+        "session-upgrade-and-current-capability-refusal": {
+          "result": "passed",
+          "section": "admission.checks"
+        },
+        "device-replacement-and-old-owner-retirement": {
+          "result": "passed",
+          "section": "browser_observation.programme"
+        },
+        "declared-concurrent-workload": {
+          "result": "passed",
+          "section": "browser_observation"
+        },
+        "actual-private-packet-capture": {
+          "result": "passed",
+          "section": "packet_capture"
+        },
+        "independently-decoded-duplex-media-and-profile-budgets": {
+          "result": "passed",
+          "section": "browser_observation.decoded_media"
+        },
+        "current-revocation-expiry-and-conflicting-operation-refusals": {
+          "result": "passed",
+          "section": "current_authority"
+        },
+        "owned-drain-and-resource-reclamation": {
+          "result": "passed",
+          "section": "idle_resources"
+        },
+        "wt-unavailable-selects-documented-wss-fallback-with-reason": {
+          "result": "passed",
+          "section": "browser_observation.selection"
+        },
+        "neither-path-usable-refuses-without-mutation-resubmission": {
+          "result": "passed",
+          "section": "browser_observation.selection"
+        }
+      }
+    },
+    {
+      "id": "G6-058/ubuntu24-arm64/remote-profile-fixture/chrome-webtransport/ES256",
+      "status": "failed",
+      "reason": "original-producer-failed",
+      "archive_sha256": "ba87a829928fd8f3ae46d9337257c4d138497a68050b0cfc8ebcd13d321e535c",
+      "component_sha256": "b0cb69449ba4a3f97bd086a6c3f0e0f579e8e776325c6425b6d7fb1f8916823b",
+      "archive_bytes": 372577106,
+      "failure_phase": "actual-browser-quality",
+      "cycles": [
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        },
+        {
+          "passed": false,
+          "completed_moves": 4,
+          "failed_routes": [
+            {
+              "route": 5,
+              "invalid": [],
+              "audio": true,
+              "video": false,
+              "sync": "passed"
+            }
+          ]
+        },
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        }
+      ],
+      "checks": {
+        "identified-candidate-client-server-versions": {
+          "result": "passed",
+          "section": "runtime_versions"
+        },
+        "normal-tls-and-current-device-key-authority": {
+          "result": "passed",
+          "section": "browser_observation.tls_trust"
+        },
+        "selected-transport-and-authenticated-discovery": {
+          "result": "passed",
+          "section": "browser_observation.admission.checks"
+        },
+        "one-service-contract-and-original-operation-recovery": {
+          "result": "passed",
+          "section": "browser_observation.admission.checks"
+        },
+        "participant-add-update-remove-and-current-audiences": {
+          "result": "passed",
+          "section": "admission.checks"
+        },
+        "session-upgrade-and-current-capability-refusal": {
+          "result": "passed",
+          "section": "admission.checks"
+        },
+        "device-replacement-and-old-owner-retirement": {
+          "result": "passed",
+          "section": "browser_observation.programme"
+        },
+        "declared-concurrent-workload": {
+          "result": "passed",
+          "section": "browser_observation"
+        },
+        "actual-private-packet-capture": {
+          "result": "passed",
+          "section": "packet_capture"
+        },
+        "independently-decoded-duplex-media-and-profile-budgets": {
+          "result": "failed",
+          "section": "browser_observation.decoded_media"
+        },
+        "current-revocation-expiry-and-conflicting-operation-refusals": {
+          "result": "passed",
+          "section": "current_authority"
+        },
+        "owned-drain-and-resource-reclamation": {
+          "result": "passed",
+          "section": "idle_resources"
+        },
+        "wt-unavailable-selects-documented-wss-fallback-with-reason": {
+          "result": "passed",
+          "section": "browser_observation.selection"
+        },
+        "neither-path-usable-refuses-without-mutation-resubmission": {
+          "result": "passed",
+          "section": "browser_observation.selection"
+        }
+      }
+    },
+    {
+      "id": "G6-058/ubuntu24-arm64/remote-profile-fixture/chrome-wss-webrtc/EdDSA",
+      "status": "passed",
+      "reason": "all-required-checks-and-original-producer-passed",
+      "archive_sha256": "81f8e16b4ec59df42561e3f015e0299921300af73f4fa61e7642599a3e107e20",
+      "component_sha256": "de0d8aabd409d167f9b76e5a4707857db56436b0d0639e13122b8db606acd23e",
+      "archive_bytes": 373986244,
+      "failure_phase": null,
+      "cycles": [
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        },
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        },
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        }
+      ],
+      "checks": {
+        "identified-candidate-client-server-versions": {
+          "result": "passed",
+          "section": "runtime_versions"
+        },
+        "normal-tls-and-current-device-key-authority": {
+          "result": "passed",
+          "section": "browser_observation.tls_trust"
+        },
+        "selected-transport-and-authenticated-discovery": {
+          "result": "passed",
+          "section": "browser_observation.admission.checks"
+        },
+        "one-service-contract-and-original-operation-recovery": {
+          "result": "passed",
+          "section": "browser_observation.admission.checks"
+        },
+        "participant-add-update-remove-and-current-audiences": {
+          "result": "passed",
+          "section": "admission.checks"
+        },
+        "session-upgrade-and-current-capability-refusal": {
+          "result": "passed",
+          "section": "admission.checks"
+        },
+        "device-replacement-and-old-owner-retirement": {
+          "result": "passed",
+          "section": "browser_observation.programme"
+        },
+        "declared-concurrent-workload": {
+          "result": "passed",
+          "section": "browser_observation"
+        },
+        "actual-private-packet-capture": {
+          "result": "passed",
+          "section": "packet_capture"
+        },
+        "independently-decoded-duplex-media-and-profile-budgets": {
+          "result": "passed",
+          "section": "browser_observation.decoded_media"
+        },
+        "current-revocation-expiry-and-conflicting-operation-refusals": {
+          "result": "passed",
+          "section": "current_authority"
+        },
+        "owned-drain-and-resource-reclamation": {
+          "result": "passed",
+          "section": "idle_resources"
+        },
+        "wt-unavailable-selects-documented-wss-fallback-with-reason": {
+          "result": "passed",
+          "section": "browser_observation.selection"
+        },
+        "neither-path-usable-refuses-without-mutation-resubmission": {
+          "result": "passed",
+          "section": "browser_observation.selection"
+        }
+      }
+    },
+    {
+      "id": "G6-058/ubuntu24-arm64/remote-profile-fixture/chrome-wss-webrtc/ES256",
+      "status": "passed",
+      "reason": "all-required-checks-and-original-producer-passed",
+      "archive_sha256": "12cd027883282a861b0c85c9eaa068bc75bbb1b231be8e5a0307e75dca90d1e0",
+      "component_sha256": "0863f05e14a63e9cd2b906ccbf747d2a718e933c44063402f8a0ca19f2080a17",
+      "archive_bytes": 373886486,
+      "failure_phase": null,
+      "cycles": [
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        },
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        },
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        }
+      ],
+      "checks": {
+        "identified-candidate-client-server-versions": {
+          "result": "passed",
+          "section": "runtime_versions"
+        },
+        "normal-tls-and-current-device-key-authority": {
+          "result": "passed",
+          "section": "browser_observation.tls_trust"
+        },
+        "selected-transport-and-authenticated-discovery": {
+          "result": "passed",
+          "section": "browser_observation.admission.checks"
+        },
+        "one-service-contract-and-original-operation-recovery": {
+          "result": "passed",
+          "section": "browser_observation.admission.checks"
+        },
+        "participant-add-update-remove-and-current-audiences": {
+          "result": "passed",
+          "section": "admission.checks"
+        },
+        "session-upgrade-and-current-capability-refusal": {
+          "result": "passed",
+          "section": "admission.checks"
+        },
+        "device-replacement-and-old-owner-retirement": {
+          "result": "passed",
+          "section": "browser_observation.programme"
+        },
+        "declared-concurrent-workload": {
+          "result": "passed",
+          "section": "browser_observation"
+        },
+        "actual-private-packet-capture": {
+          "result": "passed",
+          "section": "packet_capture"
+        },
+        "independently-decoded-duplex-media-and-profile-budgets": {
+          "result": "passed",
+          "section": "browser_observation.decoded_media"
+        },
+        "current-revocation-expiry-and-conflicting-operation-refusals": {
+          "result": "passed",
+          "section": "current_authority"
+        },
+        "owned-drain-and-resource-reclamation": {
+          "result": "passed",
+          "section": "idle_resources"
+        },
+        "wt-unavailable-selects-documented-wss-fallback-with-reason": {
+          "result": "passed",
+          "section": "browser_observation.selection"
+        },
+        "neither-path-usable-refuses-without-mutation-resubmission": {
+          "result": "passed",
+          "section": "browser_observation.selection"
+        }
+      }
+    },
+    {
+      "id": "G6-058/ubuntu24-arm64/remote-profile-fixture/firefox-wss-webrtc/EdDSA",
+      "status": "passed",
+      "reason": "all-required-checks-and-original-producer-passed",
+      "archive_sha256": "ed31d028b4af0e5f7d80c5c5023cf63b9ad5c830e65587c129d33dceb43796d5",
+      "component_sha256": "f6755a0c7020e4ab97d749671fa4344b90f76eab7f9f6ab42e9447edfc69744b",
+      "archive_bytes": 434128909,
+      "failure_phase": null,
+      "cycles": [
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        },
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        },
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        }
+      ],
+      "checks": {
+        "identified-candidate-client-server-versions": {
+          "result": "passed",
+          "section": "runtime_versions"
+        },
+        "normal-tls-and-current-device-key-authority": {
+          "result": "passed",
+          "section": "browser_observation.tls_trust"
+        },
+        "selected-transport-and-authenticated-discovery": {
+          "result": "passed",
+          "section": "browser_observation.admission.checks"
+        },
+        "one-service-contract-and-original-operation-recovery": {
+          "result": "passed",
+          "section": "browser_observation.admission.checks"
+        },
+        "participant-add-update-remove-and-current-audiences": {
+          "result": "passed",
+          "section": "admission.checks"
+        },
+        "session-upgrade-and-current-capability-refusal": {
+          "result": "passed",
+          "section": "admission.checks"
+        },
+        "device-replacement-and-old-owner-retirement": {
+          "result": "passed",
+          "section": "browser_observation.programme"
+        },
+        "declared-concurrent-workload": {
+          "result": "passed",
+          "section": "browser_observation"
+        },
+        "actual-private-packet-capture": {
+          "result": "passed",
+          "section": "packet_capture"
+        },
+        "independently-decoded-duplex-media-and-profile-budgets": {
+          "result": "passed",
+          "section": "browser_observation.decoded_media"
+        },
+        "current-revocation-expiry-and-conflicting-operation-refusals": {
+          "result": "passed",
+          "section": "current_authority"
+        },
+        "owned-drain-and-resource-reclamation": {
+          "result": "passed",
+          "section": "idle_resources"
+        },
+        "wt-unavailable-selects-documented-wss-fallback-with-reason": {
+          "result": "passed",
+          "section": "browser_observation.selection"
+        },
+        "neither-path-usable-refuses-without-mutation-resubmission": {
+          "result": "passed",
+          "section": "browser_observation.selection"
+        }
+      }
+    },
+    {
+      "id": "G6-058/ubuntu24-arm64/remote-profile-fixture/firefox-wss-webrtc/ES256",
+      "status": "passed",
+      "reason": "all-required-checks-and-original-producer-passed",
+      "archive_sha256": "a15e72aa323b2c1787121fb61f0f2d6409ed97a662888318392dd32bd54ed87d",
+      "component_sha256": "72b03779f4ff410d14b0f209e5b7292271ae62cbbddb3a4f395d7928f16e647a",
+      "archive_bytes": 433677403,
+      "failure_phase": null,
+      "cycles": [
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        },
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        },
+        {
+          "passed": true,
+          "completed_moves": 4,
+          "failed_routes": []
+        }
+      ],
+      "checks": {
+        "identified-candidate-client-server-versions": {
+          "result": "passed",
+          "section": "runtime_versions"
+        },
+        "normal-tls-and-current-device-key-authority": {
+          "result": "passed",
+          "section": "browser_observation.tls_trust"
+        },
+        "selected-transport-and-authenticated-discovery": {
+          "result": "passed",
+          "section": "browser_observation.admission.checks"
+        },
+        "one-service-contract-and-original-operation-recovery": {
+          "result": "passed",
+          "section": "browser_observation.admission.checks"
+        },
+        "participant-add-update-remove-and-current-audiences": {
+          "result": "passed",
+          "section": "admission.checks"
+        },
+        "session-upgrade-and-current-capability-refusal": {
+          "result": "passed",
+          "section": "admission.checks"
+        },
+        "device-replacement-and-old-owner-retirement": {
+          "result": "passed",
+          "section": "browser_observation.programme"
+        },
+        "declared-concurrent-workload": {
+          "result": "passed",
+          "section": "browser_observation"
+        },
+        "actual-private-packet-capture": {
+          "result": "passed",
+          "section": "packet_capture"
+        },
+        "independently-decoded-duplex-media-and-profile-budgets": {
+          "result": "passed",
+          "section": "browser_observation.decoded_media"
+        },
+        "current-revocation-expiry-and-conflicting-operation-refusals": {
+          "result": "passed",
+          "section": "current_authority"
+        },
+        "owned-drain-and-resource-reclamation": {
+          "result": "passed",
+          "section": "idle_resources"
+        },
+        "wt-unavailable-selects-documented-wss-fallback-with-reason": {
+          "result": "passed",
+          "section": "browser_observation.selection"
+        },
+        "neither-path-usable-refuses-without-mutation-resubmission": {
+          "result": "passed",
+          "section": "browser_observation.selection"
+        }
+      }
+    }
+  ]
+}

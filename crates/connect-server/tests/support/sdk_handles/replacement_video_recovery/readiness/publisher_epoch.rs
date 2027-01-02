@@ -111,7 +111,7 @@ pub(in super::super) async fn audit(
         let (frame, _, arrived) = video(io, incoming, 1, cutoff).await;
         decoder.frame(&frame, 1, arrived, cutoff).await;
         let ready = preparation.with_decoded(samples, Some(NativeDecodedVideoReadiness {
-            decoded_frames: 1, decoded_keyframes: 1,
+            decoded_frames: 1, painted_frames: u64::from(decoder.outputs), decoded_keyframes: 1,
         })).unwrap();
         pause = Some(f.server.service.pause_canonical_replacement_projection_for_test(
             root.record_id.as_ref().unwrap().as_str(),

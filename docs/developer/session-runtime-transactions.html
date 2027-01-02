@@ -42,7 +42,11 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
 <tr><td>Operation status</td><td><a data-runtime-fn="runtime_session_status" href="../../crates/connect-service/src/canonical_sessions.rs"><code>runtime_session_status</code></a></td><td>Check current authority before returning an immutable original result.</td></tr>
 <tr><td>Library commands</td><td><a data-runtime-fn="runtime_session_operation" href="../../crates/connect-store/src/sessions/commands.rs"><code>runtime_session_operation</code></a></td><td>Route named library operations through the same owner before entering a Store transaction.</td></tr>
 </tbody></table></div></details>
-<section><h2>Transaction explorer</h2><p id="inventory"></p><div id="tabs" class="bar"></div><div class="bar"><select id="which" aria-label="Filter by transaction"></select><input id="q" type="search" aria-label="Search names and sources" placeholder="Search session.invite, CO-R008, route or method"><button id="clear">Reset</button></div>
+<section><h2>Transaction explorer</h2>
+<p><a href="connect-wire-linux-receipt.json">Linux wire checks</a> bind exact selectors and logs to the source revision shown on each profile. SDK links identify implementations. At <code>e340815b5</code>, four Cargo programs passed all 29 named Rust checks for eleven profiles. This run predates subsequent changes to shutdown, revocation, RTC loss and reconnect grace. Repeat it on the frozen candidate. The <a href="connect-wire-linux-21d610dc1.json">earlier run</a> at <code>21d610dc1</code> used the G6-070 runtime program and three Cargo programs before the invitation and consultation guards changed. Installed Node, browser and Python packages require separate qualification.</p>
+<details><summary>Repeat the Linux ARM64 wire checks</summary>
+<p>In a clean checkout run <code>scripts/prepare-dependencies.sh</code> then <code>python3 scripts/collect-wire-proof.py --build</code>. This builds four programs separately. To use the canonical runtime program from a verified G6-070 kit at the same revision, replace <code>--build</code> with <code>--sdk DIR</code>. Keep these two modes distinct. The <a href="../../scripts/collect-wire-proof.py">collector</a> prints a private run directory containing the raw reports and a proposed <code>review.json</code>.</p>
+<p>Have an independent reviewer compare the tested commit, build mode, exact selectors, pass counts and log hashes. Keep failed or unrun paths open. After review, update the public receipt, its digest in <a href="../../scripts/check-session-runtime-transactions.py">the transaction checker</a> and the affected wire profiles together. Run <code>python3 scripts/check-session-runtime-transactions.py --wire-logs RUN/raw</code> before refreshing the master links. Use <code>--historical-wire-logs DIR</code> for the earlier reports at <code>21d610dc1</code>. Keep private logs under <code>.local/</code>.</p></details><p id="inventory"></p><div id="tabs" class="bar"></div><div class="bar"><select id="which" aria-label="Filter by transaction"></select><input id="q" type="search" aria-label="Search names and sources" placeholder="Search session.invite, CO-R008, route or method"><button id="clear">Reset</button></div>
 <p class="sub" id="count" aria-live="polite"></p><div id="entries"></div></section>
 <details id="field-map"><summary>ALIGN-037 · SDK and HTTP fields</summary>
 <p>Follow a field to its contract pointer, producers, decoders and source assertions. The tests exercise the original value and a malformed input. The checks below describe source coverage. Runtime qualification requires separate results.</p>
@@ -560,12 +564,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "StorePeerAuthority::identity",
      "path": "crates/connect-service/src/peer_authority.rs",
-     "line": 858
+     "line": 924
     },
     {
      "symbol": "StorePeerAuthority::acquire_body",
      "path": "crates/connect-service/src/peer_authority.rs",
-     "line": 806
+     "line": 872
     },
     {
      "symbol": "CanonicalHandler::admit_peer_body",
@@ -612,7 +616,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::refresh_credential",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 467
+     "line": 508
     },
     {
      "symbol": "CanonicalClient::complete_step_up",
@@ -661,14 +665,14 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::keepalive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 570
+     "line": 611
     }
    ],
    "service": [
     {
      "symbol": "StorePeerAuthority::acquire_body",
      "path": "crates/connect-service/src/peer_authority.rs",
-     "line": 806
+     "line": 872
     }
    ],
    "server": [
@@ -705,14 +709,14 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 585
+     "line": 626
     }
    ],
    "service": [
     {
      "symbol": "StorePeerAuthority::acquire_body",
      "path": "crates/connect-service/src/peer_authority.rs",
-     "line": 806
+     "line": 872
     }
    ],
    "server": [
@@ -765,29 +769,29 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::refresh_credential",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 467
+     "line": 508
     },
     {
      "symbol": "CanonicalClient::refresh_credential_with_cancel",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 474
+     "line": 515
     }
    ],
    "service": [
     {
      "symbol": "StorePeerAuthority::refresh",
      "path": "crates/connect-service/src/peer_authority.rs",
-     "line": 870
+     "line": 936
     },
     {
      "symbol": "StorePeerAuthority::refresh_media",
      "path": "crates/connect-service/src/peer_authority.rs",
-     "line": 880
+     "line": 946
     },
     {
      "symbol": "worker",
      "path": "crates/connect-service/src/peer_authority/credential_refresh.rs",
-     "line": 253
+     "line": 418
     },
     {
      "symbol": "RtpCredentialOwner::stage_retained_telephone",
@@ -1014,7 +1018,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "page",
      "path": "crates/connect-client/src/sdk/worker/events.rs",
-     "line": 41
+     "line": 42
     }
    ],
    "service": [
@@ -1140,11 +1144,10 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     "checks": [
      "RTEST-510",
      "RTEST-976"
-    ]
+    ],
+    "verification": "Linux ARM64 at e340815b5 (Cargo, Rust selectors only). After restart a new credential recovered the original terminal record. Revoked credentials could not replay it."
    },
-   "gaps": [
-    "Qualify replay through a new server and credential with the original terminal evidence."
-   ],
+   "gaps": [],
    "chart": [
     {
      "event": "conversation.close",
@@ -1165,7 +1168,26 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "line": 9867
     }
    ],
-   "flow": "room"
+   "flow": "room",
+   "managed_sdk": [
+    {
+     "symbol": "SdkConversation.close",
+     "path": "sdk/typescript/src/node_sdk.ts",
+     "line": 1729
+    },
+    {
+     "symbol": "Conversation.close",
+     "path": "sdk/python/connect_sdk/client.py",
+     "line": 575
+    }
+   ],
+   "browser_sdk": [
+    {
+     "symbol": "BrowserConversation.close",
+     "path": "sdk/typescript/src/browser_sdk.ts",
+     "line": 2707
+    }
+   ]
   },
   {
    "verb": "conversation.list",
@@ -1361,11 +1383,10 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     },
     "checks": [
      "RTEST-510"
-    ]
+    ],
+    "verification": "Linux ARM64 at e340815b5 (Cargo, Rust selectors only). A solo issuer invited a second participant. The initial invitation retained its original record after the join."
    },
-   "gaps": [
-    "Exercise both dispatchers and replay after another appearance joins."
-   ],
+   "gaps": [],
    "variants": [
     "new Session",
     "existing Session",
@@ -1403,7 +1424,26 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "line": 9777
     }
    ],
-   "flow": "invite"
+   "flow": "invite",
+   "managed_sdk": [
+    {
+     "symbol": "SdkSessions.invite",
+     "path": "sdk/typescript/src/node_sessions.ts",
+     "line": 163
+    },
+    {
+     "symbol": "Sessions.invite",
+     "path": "sdk/python/connect_sdk/sdk_sessions.py",
+     "line": 112
+    }
+   ],
+   "browser_sdk": [
+    {
+     "symbol": "BrowserConversation.sessions.invite",
+     "path": "sdk/typescript/src/browser_sdk.ts",
+     "line": 2676
+    }
+   ]
   },
   {
    "verb": "session.accept",
@@ -1510,11 +1550,10 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "RTEST-509",
      "RTEST-1110",
      "RTEST-508"
-    ]
+    ],
+    "verification": "Linux ARM64 at e340815b5 (Cargo, Rust selectors only). The accepted or cancelled original survived restart. A concurrent invitation could not take its revision."
    },
-   "gaps": [
-    "Race cancellation and verify the winning original after restart."
-   ],
+   "gaps": [],
    "chart": [
     {
      "event": "session.accept",
@@ -1523,7 +1562,26 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "line": 4212
     }
    ],
-   "flow": "reply"
+   "flow": "reply",
+   "managed_sdk": [
+    {
+     "symbol": "SdkSession.accept",
+     "path": "sdk/typescript/src/node_sessions.ts",
+     "line": 257
+    },
+    {
+     "symbol": "Session.accept",
+     "path": "sdk/python/connect_sdk/sdk_sessions.py",
+     "line": 156
+    }
+   ],
+   "browser_sdk": [
+    {
+     "symbol": "BrowserSession.accept",
+     "path": "sdk/typescript/src/browser_sdk.ts",
+     "line": 3536
+    }
+   ]
   },
   {
    "verb": "session.reject",
@@ -1635,11 +1693,10 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     "checks": [
      "RTEST-1081",
      "RTEST-1077"
-    ]
+    ],
+    "verification": "Linux ARM64 at e340815b5 (Cargo, Rust selectors only). Both signing algorithms covered current rejection and stale hints after cancellation or removal."
    },
-   "gaps": [
-    "Verify current rejection and stale invitation refusal through the installed owner."
-   ],
+   "gaps": [],
    "chart": [
     {
      "event": "session.reject",
@@ -1648,7 +1705,26 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "line": 4261
     }
    ],
-   "flow": "reply"
+   "flow": "reply",
+   "managed_sdk": [
+    {
+     "symbol": "SdkSession.reject",
+     "path": "sdk/typescript/src/node_sessions.ts",
+     "line": 278
+    },
+    {
+     "symbol": "Session.reject",
+     "path": "sdk/python/connect_sdk/sdk_sessions.py",
+     "line": 164
+    }
+   ],
+   "browser_sdk": [
+    {
+     "symbol": "BrowserSession.reject",
+     "path": "sdk/typescript/src/browser_sdk.ts",
+     "line": 3584
+    }
+   ]
   },
   {
    "verb": "session.cancel",
@@ -1766,11 +1842,10 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "RTEST-509",
      "RTEST-1110",
      "RTEST-508"
-    ]
+    ],
+    "verification": "Linux ARM64 at e340815b5 (Cargo, Rust selectors only). Cancellation and acceptance competed for one revision. Only the winner had a receipt after restart."
    },
-   "gaps": [
-    "Verify the single winner through both transports after restart."
-   ],
+   "gaps": [],
    "chart": [
     {
      "event": "session.cancel",
@@ -1779,7 +1854,26 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "line": 4310
     }
    ],
-   "flow": "reply"
+   "flow": "reply",
+   "managed_sdk": [
+    {
+     "symbol": "SdkSession.cancelInvitation",
+     "path": "sdk/typescript/src/node_sessions.ts",
+     "line": 289
+    },
+    {
+     "symbol": "Session.cancel_invitation",
+     "path": "sdk/python/connect_sdk/sdk_sessions.py",
+     "line": 167
+    }
+   ],
+   "browser_sdk": [
+    {
+     "symbol": "BrowserSession.cancelInvitation",
+     "path": "sdk/typescript/src/browser_sdk.ts",
+     "line": 3594
+    }
+   ]
   },
   {
    "verb": "session.end",
@@ -1899,12 +1993,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "page",
      "path": "crates/connect-client/src/sdk/worker/events.rs",
-     "line": 41
+     "line": 42
     },
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 585
+     "line": 626
     }
    ],
    "service": [
@@ -1968,12 +2062,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "page",
      "path": "crates/connect-client/src/sdk/worker/events.rs",
-     "line": 41
+     "line": 42
     },
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 585
+     "line": 626
     }
    ],
    "service": [
@@ -2100,11 +2194,10 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "RTEST-292",
      "RTEST-293",
      "RTEST-294"
-    ]
+    ],
+    "verification": "Linux ARM64 at e340815b5 (Cargo, Rust selectors only). Codec policy, failed confirmation and recorded success with storage retry were checked separately."
    },
-   "gaps": [
-    "Verify the original policy and refused or uncertain physical outcome."
-   ],
+   "gaps": [],
    "variants": [
     "participant-leave",
     "role-change",
@@ -2161,7 +2254,26 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "line": 10218
     }
    ],
-   "flow": "change"
+   "flow": "change",
+   "managed_sdk": [
+    {
+     "symbol": "SdkSession.update",
+     "path": "sdk/typescript/src/node_sessions.ts",
+     "line": 339
+    },
+    {
+     "symbol": "Session.update",
+     "path": "sdk/python/connect_sdk/sdk_sessions.py",
+     "line": 173
+    }
+   ],
+   "browser_sdk": [
+    {
+     "symbol": "BrowserSession.update",
+     "path": "sdk/typescript/src/browser_sdk.ts",
+     "line": 3520
+    }
+   ]
   },
   {
    "verb": "session.participant.joined",
@@ -2190,12 +2302,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "page",
      "path": "crates/connect-client/src/sdk/worker/events.rs",
-     "line": 41
+     "line": 42
     },
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 585
+     "line": 626
     }
    ],
    "service": [
@@ -2259,12 +2371,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "page",
      "path": "crates/connect-client/src/sdk/worker/events.rs",
-     "line": 41
+     "line": 42
     },
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 585
+     "line": 626
     }
    ],
    "service": [
@@ -2318,7 +2430,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Session::offer_connection",
      "path": "crates/connect-client/src/sdk/connections.rs",
-     "line": 205
+     "line": 214
     },
     {
      "symbol": "CanonicalClient::allocate_native_replacement_target",
@@ -2340,17 +2452,17 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "intent",
      "path": "crates/connect-service/src/canonical_native.rs",
-     "line": 67
+     "line": 69
     },
     {
      "symbol": "Runtime::native_offer",
      "path": "crates/connect-service/src/canonical_native.rs",
-     "line": 268
+     "line": 270
     },
     {
      "symbol": "Runtime::webrtc_start",
      "path": "crates/connect-service/src/canonical_webrtc.rs",
-     "line": 386
+     "line": 411
     },
     {
      "symbol": "Policy::reconcile",
@@ -2415,14 +2527,14 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 585
+     "line": 626
     }
    ],
    "service": [
     {
      "symbol": "StorePeerAuthority::negotiation_answer",
      "path": "crates/connect-service/src/peer_authority.rs",
-     "line": 887
+     "line": 953
     },
     {
      "symbol": "reply",
@@ -2432,7 +2544,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Runtime::webrtc_start",
      "path": "crates/connect-service/src/canonical_webrtc.rs",
-     "line": 386
+     "line": 411
     }
    ],
    "server": [
@@ -2481,7 +2593,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 585
+     "line": 626
     },
     {
      "symbol": "Inbox::push",
@@ -2797,7 +2909,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 585
+     "line": 626
     },
     {
      "symbol": "Inbox::push",
@@ -2851,7 +2963,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 585
+     "line": 626
     },
     {
      "symbol": "Inbox::push",
@@ -3207,12 +3319,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "page",
      "path": "crates/connect-client/src/sdk/worker/events.rs",
-     "line": 41
+     "line": 42
     },
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 585
+     "line": 626
     }
    ],
    "service": [
@@ -3293,12 +3405,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "page",
      "path": "crates/connect-client/src/sdk/worker/events.rs",
-     "line": 41
+     "line": 42
     },
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 585
+     "line": 626
     }
    ],
    "service": [
@@ -3366,11 +3478,10 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     "checks": [
      "RTEST-511",
      "RTEST-976"
-    ]
+    ],
+    "verification": "Linux ARM64 at e340815b5 (Cargo, Rust selectors only). Duplicate reports recovered the original. Changed evidence and revoked callers were refused."
    },
-   "gaps": [
-    "Verify duplicate originals, changed evidence and withdrawal on the public routes."
-   ],
+   "gaps": [],
    "chart": [
     {
      "event": "message.read",
@@ -3379,7 +3490,26 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "line": 3690
     }
    ],
-   "flow": "receipt"
+   "flow": "receipt",
+   "managed_sdk": [
+    {
+     "symbol": "SdkConversation.reportRead",
+     "path": "sdk/typescript/src/node_sdk.ts",
+     "line": 1750
+    },
+    {
+     "symbol": "Conversation.report_read",
+     "path": "sdk/python/connect_sdk/client.py",
+     "line": 583
+    }
+   ],
+   "browser_sdk": [
+    {
+     "symbol": "BrowserConversation.reportRead",
+     "path": "sdk/typescript/src/browser_sdk.ts",
+     "line": 2751
+    }
+   ]
   },
   {
    "verb": "message.history",
@@ -3469,13 +3599,31 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     "checks": [
      "RTEST-511",
      "RTEST-976"
-    ]
+    ],
+    "verification": "Linux ARM64 at e340815b5 (Cargo, Rust selectors only). After removal the reader lost both the initial page and its continuation."
    },
-   "gaps": [
-    "Verify bounded pages after the reader loses membership."
-   ],
+   "gaps": [],
    "chart": [],
-   "flow": "history"
+   "flow": "history",
+   "managed_sdk": [
+    {
+     "symbol": "SdkConversation.history",
+     "path": "sdk/typescript/src/node_sdk.ts",
+     "line": 1740
+    },
+    {
+     "symbol": "Conversation.history",
+     "path": "sdk/python/connect_sdk/client.py",
+     "line": 579
+    }
+   ],
+   "browser_sdk": [
+    {
+     "symbol": "BrowserConversation.history",
+     "path": "sdk/typescript/src/browser_sdk.ts",
+     "line": 2724
+    }
+   ]
   },
   {
    "verb": "capability.advertise",
@@ -3499,7 +3647,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 585
+     "line": 626
     }
    ],
    "service": [
@@ -3661,10 +3809,90 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 585
+     "line": 626
     }
    ],
    "service": [
+    {
+     "symbol": "ReplaceCarriers::write_finish",
+     "path": "crates/connect-service/src/session_runtime/replace/settlement.rs",
+     "line": 39
+    },
+    {
+     "symbol": "Publications::committed",
+     "path": "crates/connect-service/src/session_runtime/publications.rs",
+     "line": 221
+    },
+    {
+     "symbol": "ReplaceCarriers::publish_finish",
+     "path": "crates/connect-service/src/session_runtime/replace/settlement.rs",
+     "line": 329
+    },
+    {
+     "symbol": "Store::telephone_route_projection",
+     "path": "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/lifetime.rs",
+     "line": 353
+    },
+    {
+     "symbol": "Index::require_open_room",
+     "path": "crates/connect-store/src/membership/journal.rs",
+     "line": 471
+    },
+    {
+     "symbol": "Directory::endpoint_principals",
+     "path": "crates/connect-store/src/identity/directory.rs",
+     "line": 246
+    },
+    {
+     "symbol": "Store::require_sip_native_signal",
+     "path": "crates/connect-store/src/transitions/telephone_signals.rs",
+     "line": 326
+    },
+    {
+     "symbol": "Line::receive_tones",
+     "path": "crates/connect-service/src/canonical_media/owner_telephone/line.rs",
+     "line": 274
+    },
+    {
+     "symbol": "SessionRuntime::committed_telephone",
+     "path": "crates/connect-service/src/session_runtime/publications/telephone.rs",
+     "line": 7
+    },
+    {
+     "symbol": "Runtime::installed_signal_leg",
+     "path": "crates/connect-service/src/canonical_sip_signal.rs",
+     "line": 76
+    },
+    {
+     "symbol": "Installed::subscribe",
+     "path": "crates/connect-service/src/canonical_sip_signal.rs",
+     "line": 31
+    },
+    {
+     "symbol": "Runtime::enqueue_received_dtmf",
+     "path": "crates/connect-service/src/canonical_received_dtmf.rs",
+     "line": 64
+    },
+    {
+     "symbol": "Store::prepare_received_dtmf_waiting",
+     "path": "crates/connect-store/src/transitions/received_dtmf.rs",
+     "line": 431
+    },
+    {
+     "symbol": "Store::try_start_received_dtmf_write_waiting",
+     "path": "crates/connect-store/src/transitions/received_dtmf.rs",
+     "line": 660
+    },
+    {
+     "symbol": "Store::try_record_received_dtmf_outcome_waiting",
+     "path": "crates/connect-store/src/transitions/received_dtmf.rs",
+     "line": 700
+    },
+    {
+     "symbol": "Index::recover",
+     "path": "crates/connect-store/src/session_signal/evidence.rs",
+     "line": 455
+    },
     {
      "symbol": "Runtime::deliver_native_dtmf",
      "path": "crates/connect-service/src/canonical_native_dtmf.rs",
@@ -3698,7 +3926,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "line": 338
     }
    ],
-   "notes": "Deliver route-authorized observed tone evidence to the selected endpoint.",
+   "notes": "Deliver an authorized observed tone to the selected endpoint. A moved SIP line becomes a source only after publication. The original audience and current permissions constrain each delivery.",
    "profile": {
     "owner": "Native observation",
     "scope": "Route-authorized digits arrive through the authenticated native ordered reader. This is a receive-only signal. No SDK mutation, playback guarantee or synthetic receipt is implied.",
@@ -3715,7 +3943,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    },
    "gaps": [],
    "chart": [],
-   "flow": "notice"
+   "flow": "signal"
   },
   {
    "verb": "recording.vcon-ready",
@@ -3744,12 +3972,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "page",
      "path": "crates/connect-client/src/sdk/worker/events.rs",
-     "line": 41
+     "line": 42
     },
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 585
+     "line": 626
     }
    ],
    "service": [
@@ -3936,7 +4164,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 585
+     "line": 626
     },
     {
      "symbol": "Inbox::push",
@@ -3990,7 +4218,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 585
+     "line": 626
     },
     {
      "symbol": "CanonicalClient::complete_step_up_with_cancel",
@@ -4002,7 +4230,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "StorePeerAuthority::step_up",
      "path": "crates/connect-service/src/peer_authority.rs",
-     "line": 834
+     "line": 900
     }
    ],
    "server": [
@@ -4044,7 +4272,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "ReplyBatch::step_up_request",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 929
+     "line": 970
     },
     {
      "symbol": "CanonicalClient::step_up_required",
@@ -4056,7 +4284,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "StorePeerAuthority::assurance_requirement",
      "path": "crates/connect-service/src/peer_authority.rs",
-     "line": 818
+     "line": 884
     }
    ],
    "server": [
@@ -4105,12 +4333,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "StorePeerAuthority::step_up",
      "path": "crates/connect-service/src/peer_authority.rs",
-     "line": 834
+     "line": 900
     },
     {
      "symbol": "StorePeerAuthority::step_up_media",
      "path": "crates/connect-service/src/peer_authority.rs",
-     "line": 847
+     "line": 913
     }
    ],
    "server": [
@@ -4147,12 +4375,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::request",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 690
+     "line": 731
     },
     {
      "symbol": "remote_error",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 972
+     "line": 1013
     },
     {
      "symbol": "CanonicalClient::decline_connection_offer",
@@ -4211,12 +4439,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "ReplyBatch::ack",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 935
+     "line": 976
     },
     {
      "symbol": "CanonicalClient::request",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 690
+     "line": 731
     },
     {
      "symbol": "CanonicalClient::history",
@@ -4320,7 +4548,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Connection::refresh",
      "path": "crates/connect-client/src/sdk/connections.rs",
-     "line": 177
+     "line": 185
     }
    ],
    "service": [
@@ -4698,7 +4926,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "crate::CanonicalHandler::subscribe",
      "path": "crates/connect-service/src/canonical_subscriptions.rs",
-     "line": 562
+     "line": 585
     },
     {
      "symbol": "Service::canonical_events_http",
@@ -4708,7 +4936,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Subscriptions::journal_delivery",
      "path": "crates/connect-service/src/canonical_subscriptions.rs",
-     "line": 399
+     "line": 422
     },
     {
      "symbol": "Service::execute_canonical_http",
@@ -4770,7 +4998,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "EventStream::snapshot",
      "path": "crates/connect-client/src/sdk/events.rs",
-     "line": 638
+     "line": 667
     }
    ],
    "service": [
@@ -4819,12 +5047,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "EventStream::next",
      "path": "crates/connect-client/src/sdk/events.rs",
-     "line": 649
+     "line": 678
     },
     {
      "symbol": "page",
      "path": "crates/connect-client/src/sdk/worker/events.rs",
-     "line": 41
+     "line": 42
     },
     {
      "symbol": "CanonicalClient::subscribe_conversation",
@@ -4846,7 +5074,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Subscriptions::journal_delivery",
      "path": "crates/connect-service/src/canonical_subscriptions.rs",
-     "line": 399
+     "line": 422
     },
     {
      "symbol": "CanonicalHandler::next_delivery_body",
@@ -4961,11 +5189,10 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "RTEST-973",
      "RTEST-1238",
      "RTEST-1239"
-    ]
+    ],
+    "verification": "Linux ARM64 at e340815b5 (Cargo, Rust selectors only). Private media and withdrawal were checked alongside return with and without a continuing remote."
    },
-   "gaps": [
-    "Verify retained media through withdrawal and consultation return."
-   ],
+   "gaps": [],
    "chart": [
     {
      "event": "session.consult",
@@ -4980,7 +5207,26 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "line": 8213
     }
    ],
-   "flow": "consult"
+   "flow": "consult",
+   "managed_sdk": [
+    {
+     "symbol": "SdkSession.consult",
+     "path": "sdk/typescript/src/node_sessions.ts",
+     "line": 228
+    },
+    {
+     "symbol": "Session.consult",
+     "path": "sdk/python/connect_sdk/sdk_sessions.py",
+     "line": 135
+    }
+   ],
+   "browser_sdk": [
+    {
+     "symbol": "BrowserSession.consult",
+     "path": "sdk/typescript/src/browser_sdk.ts",
+     "line": 3463
+    }
+   ]
   },
   {
    "verb": "session.handoff",
@@ -5083,11 +5329,10 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "RTEST-1014",
      "RTEST-1238",
      "RTEST-1239"
-    ]
+    ],
+    "verification": "Linux ARM64 at e340815b5 (Cargo, Rust selectors only). Checked successive cut interruptions and candidate revocation before and at public completion."
    },
-   "gaps": [
-    "Verify physical publication under withdrawal and replay."
-   ],
+   "gaps": [],
    "variants": [
     "observe",
     "leave"
@@ -5130,7 +5375,26 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "line": 11230
     }
    ],
-   "flow": "handoff"
+   "flow": "handoff",
+   "managed_sdk": [
+    {
+     "symbol": "SdkSession.handoff",
+     "path": "sdk/typescript/src/node_sessions.ts",
+     "line": 222
+    },
+    {
+     "symbol": "Session.handoff",
+     "path": "sdk/python/connect_sdk/sdk_sessions.py",
+     "line": 139
+    }
+   ],
+   "browser_sdk": [
+    {
+     "symbol": "BrowserSession.handoff",
+     "path": "sdk/typescript/src/browser_sdk.ts",
+     "line": 3384
+    }
+   ]
   },
   {
    "verb": "connection.replace",
@@ -5176,7 +5440,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::submit_replace",
      "path": "crates/connect-service/src/canonical_transitions.rs",
-     "line": 223
+     "line": 228
     },
     {
      "symbol": "admission",
@@ -5524,7 +5788,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 585
+     "line": 626
     }
    ],
    "service": [
@@ -5621,7 +5885,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     }
    },
    "gaps": [
-    "The registry reserves signed Session observations. No installed UCTP producer or decoder is qualified."
+    "A signed UCTP producer and an authorized decoder are still required. Verify the transient audience, provenance and revocation boundary before exposing observations."
    ],
    "related_application": [
     {
@@ -5632,12 +5896,22 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::execute_with_expiry",
      "path": "crates/connect-service/src/lib.rs",
-     "line": 1457
+     "line": 1628
     },
     {
      "symbol": "Service::publish_session_observation",
      "path": "crates/connect-service/src/lib.rs",
-     "line": 1601
+     "line": 1772
+    },
+    {
+     "symbol": "Operations.sessionObservations",
+     "path": "sdk/typescript/src/operations.ts",
+     "line": 68
+    },
+    {
+     "symbol": "Operations.session_observations",
+     "path": "sdk/python/connect_sdk/operations.py",
+     "line": 26
     }
    ],
    "chart": [],
@@ -5729,11 +6003,10 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "RTEST-1087",
      "RTEST-1238",
      "RTEST-1239"
-    ]
+    ],
+    "verification": "Linux ARM64 at e340815b5 (Cargo, Rust selectors only). The public Rust SDK exercised both remote outcomes. Foreign-parent refusal and private withdrawal used separate checks."
    },
-   "gaps": [
-    "Verify original return with the peer present and after remote completion."
-   ],
+   "gaps": [],
    "chart": [
     {
      "event": "session.consult.return",
@@ -5742,7 +6015,26 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "line": 5293
     }
    ],
-   "flow": "consult"
+   "flow": "consult",
+   "managed_sdk": [
+    {
+     "symbol": "SdkOperation.returnToRetained",
+     "path": "sdk/typescript/src/node_sdk.ts",
+     "line": 1907
+    },
+    {
+     "symbol": "Operation.return_to_retained",
+     "path": "sdk/python/connect_sdk/client.py",
+     "line": 227
+    }
+   ],
+   "browser_sdk": [
+    {
+     "symbol": "BrowserOperation.returnToRetained",
+     "path": "sdk/typescript/src/browser_sdk.ts",
+     "line": 1687
+    }
+   ]
   },
   {
    "verb": "stream.epoch",
@@ -5761,7 +6053,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 585
+     "line": 626
     },
     {
      "symbol": "frame",
@@ -5821,7 +6113,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Reservation::publish",
      "path": "crates/connect-service/src/canonical_receiver_video_release.rs",
-     "line": 158
+     "line": 206
     },
     {
      "symbol": "CanonicalHandler::next_receiver_video_release",
@@ -5833,7 +6125,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "ReceiverVideoDelivery::publication_attempt",
      "path": ".deps/rvoip/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release/publication_receipt.rs",
-     "line": 118
+     "line": 154
     },
     {
      "symbol": "drive",
@@ -5870,7 +6162,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "BrowserHandoffReceipt.accept",
      "path": "sdk/typescript/src/browser_handoff_receipts.ts",
-     "line": 58
+     "line": 59
     }
    ],
    "chart": [],
@@ -5894,7 +6186,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Reservation::publish",
      "path": "crates/connect-service/src/canonical_receiver_video_release.rs",
-     "line": 158
+     "line": 206
     },
     {
      "symbol": "CanonicalHandler::next_receiver_video_release",
@@ -5906,7 +6198,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "ReceiptAttempt::accept",
      "path": ".deps/rvoip/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release/publication_receipt.rs",
-     "line": 197
+     "line": 233
     },
     {
      "symbol": "drive",
@@ -5943,7 +6235,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "BrowserHandoffReceipt.accept",
      "path": "sdk/typescript/src/browser_handoff_receipts.ts",
-     "line": 58
+     "line": 59
     }
    ],
    "chart": [],
@@ -5967,7 +6259,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Reservation::publish",
      "path": "crates/connect-service/src/canonical_receiver_video_release.rs",
-     "line": 158
+     "line": 206
     },
     {
      "symbol": "CanonicalHandler::next_receiver_video_release",
@@ -5979,7 +6271,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "ReceiptAttempt::accept_presented",
      "path": ".deps/rvoip/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release/publication_receipt.rs",
-     "line": 258
+     "line": 293
     },
     {
      "symbol": "drive",
@@ -6016,7 +6308,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "BrowserHandoffReceipt.present",
      "path": "sdk/typescript/src/browser_handoff_receipts.ts",
-     "line": 87
+     "line": 90
     }
    ],
    "chart": [],
@@ -6035,7 +6327,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "listener": "Application HTTPS or combined listener",
    "family": "artifact",
    "mode": "read + byte delivery",
-   "service": "Service::execute (crates/connect-service/src/lib.rs:1442)",
+   "service": "Service::execute (crates/connect-service/src/lib.rs:1613)",
    "client": "HttpClient.download_artifact_chunk (sdk/python/connect_sdk/http.py:78) | HttpClient.downloadArtifactChunk (sdk/typescript/src/http.ts:124) | BrowserHttpClient.downloadArtifactChunk (sdk/typescript/src/browser_http.ts:94)",
    "operations": [
     {
@@ -6060,7 +6352,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "listener": "Application HTTPS or combined listener",
    "family": "artifact",
    "mode": "staged write",
-   "service": "Service::execute (crates/connect-service/src/lib.rs:1442)",
+   "service": "Service::execute (crates/connect-service/src/lib.rs:1613)",
    "client": "HttpClient.upload_artifact_chunk (sdk/python/connect_sdk/http.py:69) | HttpClient.uploadArtifactChunk (sdk/typescript/src/http.ts:95) | BrowserHttpClient.uploadArtifactChunk (sdk/typescript/src/browser_http.ts:66)",
    "operations": [
     {
@@ -6085,7 +6377,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "listener": "Application HTTPS or combined listener",
    "family": "artifact",
    "mode": "read + byte delivery",
-   "service": "Service::execute (crates/connect-service/src/lib.rs:1442)",
+   "service": "Service::execute (crates/connect-service/src/lib.rs:1613)",
    "client": null,
    "operations": [
     {
@@ -6111,7 +6403,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "listener": "Application HTTPS or combined listener",
    "family": "artifact",
    "mode": "staged write",
-   "service": "Service::execute (crates/connect-service/src/lib.rs:1442)",
+   "service": "Service::execute (crates/connect-service/src/lib.rs:1613)",
    "client": null,
    "operations": [
     {
@@ -6147,7 +6439,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "listener": "Application HTTPS or combined listener",
    "family": "dispatch",
    "mode": "dispatch",
-   "service": "Service::execute_authenticated (crates/connect-service/src/authenticated_operations.rs:98) → Service::execute_with_expiry (crates/connect-service/src/lib.rs:1449)",
+   "service": "Service::execute_authenticated (crates/connect-service/src/authenticated_operations.rs:98) → Service::execute_with_expiry (crates/connect-service/src/lib.rs:1620)",
    "client": "ApplicationClient::execute (crates/connect-client/src/application.rs:122) | HttpClient.request (sdk/python/connect_sdk/http.py:26) | HttpClient.request (sdk/typescript/src/http.ts:33) | BrowserHttpClient.request (sdk/typescript/src/browser_http.ts:39)",
    "operations": [
     {
@@ -6173,7 +6465,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "contact_pairing_start",
      "family": "contact",
      "mode": "write",
-     "implementation": "Operation::ContactPairingStart (crates/connect-store/src/operations/mod.rs:302) → stage_pairing (crates/connect-store/src/participant_routes/bindings/journal.rs:444) → Proof::prepare (crates/connect-store/src/contacts.rs:332) → Proof::reduce (crates/connect-store/src/contacts.rs:391) → stage_application (crates/connect-store/src/artifacts/command.rs:47) → commit (crates/connect-store/src/artifacts/command.rs:187) → append_application_group (crates/connect-durable/src/movement.rs:351) → publish_pairing (crates/connect-store/src/participant_routes/bindings/journal.rs:418)",
+     "implementation": "Operation::ContactPairingStart (crates/connect-store/src/operations/mod.rs:302) → stage_pairing (crates/connect-store/src/participant_routes/bindings/journal.rs:444) → Proof::prepare (crates/connect-store/src/contacts.rs:332) → Proof::reduce (crates/connect-store/src/contacts.rs:391) → stage_application (crates/connect-store/src/artifacts/command.rs:47) → commit (crates/connect-store/src/artifacts/command.rs:187) → append_application_group (crates/connect-durable/src/movement.rs:369) → publish_pairing (crates/connect-store/src/participant_routes/bindings/journal.rs:418)",
      "sdk": "Operations.contact_pairing_start (sdk/python/connect_sdk/operations.py:36) | Operations.contactPairingStart (sdk/typescript/src/operations.ts:89)",
      "response": "contact_pairing",
      "flow": "admin"
@@ -6182,7 +6474,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "contact_pairing_complete",
      "family": "contact",
      "mode": "write",
-     "implementation": "Operation::ContactPairingComplete (crates/connect-store/src/operations/mod.rs:303) → stage_pairing (crates/connect-store/src/participant_routes/bindings/journal.rs:444) → Proof::prepare (crates/connect-store/src/contacts.rs:355) → Proof::reduce (crates/connect-store/src/contacts.rs:391) → stage_application (crates/connect-store/src/artifacts/command.rs:47) → commit (crates/connect-store/src/artifacts/command.rs:187) → append_application_group (crates/connect-durable/src/movement.rs:351) → publish_pairing (crates/connect-store/src/participant_routes/bindings/journal.rs:418)",
+     "implementation": "Operation::ContactPairingComplete (crates/connect-store/src/operations/mod.rs:303) → stage_pairing (crates/connect-store/src/participant_routes/bindings/journal.rs:444) → Proof::prepare (crates/connect-store/src/contacts.rs:355) → Proof::reduce (crates/connect-store/src/contacts.rs:391) → stage_application (crates/connect-store/src/artifacts/command.rs:47) → commit (crates/connect-store/src/artifacts/command.rs:187) → append_application_group (crates/connect-durable/src/movement.rs:369) → publish_pairing (crates/connect-store/src/participant_routes/bindings/journal.rs:418)",
      "sdk": "Operations.contact_pairing_complete (sdk/python/connect_sdk/operations.py:41) | Operations.contactPairingComplete (sdk/typescript/src/operations.ts:101)",
      "response": "contact_pairing",
      "flow": "admin"
@@ -6191,7 +6483,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "contact_pairing_revoke",
      "family": "contact",
      "mode": "write",
-     "implementation": "Operation::ContactPairingRevoke (crates/connect-store/src/operations/mod.rs:304) → stage_pairing (crates/connect-store/src/participant_routes/bindings/journal.rs:444) → Proof::prepare (crates/connect-store/src/contacts.rs:372) → Proof::reduce (crates/connect-store/src/contacts.rs:391) → stage_application (crates/connect-store/src/artifacts/command.rs:47) → commit (crates/connect-store/src/artifacts/command.rs:187) → append_application_group (crates/connect-durable/src/movement.rs:351) → publish_pairing (crates/connect-store/src/participant_routes/bindings/journal.rs:418)",
+     "implementation": "Operation::ContactPairingRevoke (crates/connect-store/src/operations/mod.rs:304) → stage_pairing (crates/connect-store/src/participant_routes/bindings/journal.rs:444) → Proof::prepare (crates/connect-store/src/contacts.rs:372) → Proof::reduce (crates/connect-store/src/contacts.rs:391) → stage_application (crates/connect-store/src/artifacts/command.rs:47) → commit (crates/connect-store/src/artifacts/command.rs:187) → append_application_group (crates/connect-durable/src/movement.rs:369) → publish_pairing (crates/connect-store/src/participant_routes/bindings/journal.rs:418)",
      "sdk": "Operations.contact_pairing_revoke (sdk/python/connect_sdk/operations.py:46) | Operations.contactPairingRevoke (sdk/typescript/src/operations.ts:113)",
      "response": "contact_pairing",
      "flow": "admin"
@@ -6280,7 +6572,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
        "name": "task.invoke",
        "family": "task",
        "mode": "write + external effect",
-       "implementation": "Store::execute_task_runtime_at (crates/connect-store/src/tasks/owner.rs:59) | Store::execute_task_invocation_runtime_at (crates/connect-store/src/tasks/grants/execution.rs:43) | Session branch, effects::session::execute (crates/connect-store/src/tasks/effects/journal/session.rs:183) | Runtime::run_admitted_member_command (crates/connect-service/src/canonical_sessions.rs:889) | Tx::append_task_session (crates/connect-durable/src/session_journal.rs:1022) | Other effects, Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:105) | effects::invoke (crates/connect-store/src/tasks/effects/mod.rs:67) | SIP branch, sip_legs::stage (crates/connect-store/src/sip_legs/commands.rs:332)",
+       "implementation": "Store::execute_task_runtime_at (crates/connect-store/src/tasks/owner.rs:59) | Store::execute_task_invocation_runtime_at (crates/connect-store/src/tasks/grants/execution.rs:43) | Session branch, effects::session::execute (crates/connect-store/src/tasks/effects/journal/session.rs:183) | Runtime::run_admitted_member_command (crates/connect-service/src/canonical_sessions.rs:898) | Tx::append_task_session (crates/connect-durable/src/session_journal.rs:1022) | Other effects, Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:105) | effects::invoke (crates/connect-store/src/tasks/effects/mod.rs:67) | SIP branch, sip_legs::stage (crates/connect-store/src/sip_legs/commands.rs:332)",
        "flow": "external"
       },
       {
@@ -6754,7 +7046,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "message.send",
      "family": "message",
      "mode": "write",
-     "implementation": "Service::canonical_message_send_held (crates/connect-service/src/messages.rs:16) | Store::commit_message (crates/connect-store/src/messages/journal/command.rs:251) | Change::fact (crates/connect-store/src/messages/journal.rs:478)",
+     "implementation": "Service::canonical_message_send_held (crates/connect-service/src/messages.rs:16) | Store::commit_message (crates/connect-store/src/messages/journal/command.rs:241) | Change::fact (crates/connect-store/src/messages/journal.rs:478)",
      "note": "Conversation scope only. Session/connection data uses an authenticated physical stream.",
      "peer_sdk": "Conversation::send (crates/connect-client/src/sdk/conversations.rs:16)",
      "flow": "message"
@@ -6771,7 +7063,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "message.read",
      "family": "message",
      "mode": "write",
-     "implementation": "Service::canonical_read_receipt_held (crates/connect-service/src/canonical_receipts.rs:32) | Store::commit_message (crates/connect-store/src/messages/journal/command.rs:251) | State::report (crates/connect-store/src/messages/journal/rule.rs:71)",
+     "implementation": "Service::canonical_read_receipt_held (crates/connect-service/src/canonical_receipts.rs:32) | Store::commit_message (crates/connect-store/src/messages/journal/command.rs:241) | State::report (crates/connect-store/src/messages/journal/rule.rs:71)",
      "peer_sdk": "RawCanonical::request (crates/connect-client/src/sdk/raw.rs:65)",
      "flow": "receipt"
     },
@@ -7010,7 +7302,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "flow": "admin"
     }
    ],
-   "cli": "transport::exchange (crates/connect-server/src/cli/task_access/transport.rs:17)",
+   "cli": "transport::exchange (crates/connect-server/src/cli/task_access/transport.rs:29)",
    "no_sdk_reason": "Protected task grant management runs through the operator CLI. ApplicationClientConfig::with_task_grant consumes an issued grant.",
    "admission": "task_access::admit"
   },
@@ -7522,8 +7814,8 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
   {
    "transport": "Signed native QUIC",
    "path": null,
-   "registration": "crates/connect-server/src/canonical.rs:639",
-   "client": "CanonicalClient::request (crates/connect-client/src/canonical.rs:690) | Client::connect (crates/connect-client/src/sdk.rs:153) | CanonicalNativeClient.request (sdk/typescript/src/canonical_native.ts:103)",
+   "registration": "crates/connect-server/src/canonical.rs:642",
+   "client": "CanonicalClient::request (crates/connect-client/src/canonical.rs:731) | Client::connect (crates/connect-client/src/sdk.rs:153) | CanonicalNativeClient.request (sdk/typescript/src/canonical_native.ts:103)",
    "handler": "CanonicalHandler::handle_replies_body (crates/connect-service/src/canonical.rs:455)",
    "family": "dispatch",
    "operations_ref": "peer_operations",
@@ -7533,7 +7825,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "transport": "Canonical WebSocket",
    "path": "configured mount_path",
    "registration": "Listener::start (crates/connect-server/src/canonical_websocket_listener.rs:18)",
-   "client": "BrowserClient.request (sdk/typescript/src/browser_client.ts:762)",
+   "client": "BrowserClient.request (sdk/typescript/src/browser_client.ts:782)",
    "handler": "CanonicalHandler::handle_replies_body (crates/connect-service/src/canonical.rs:455)",
    "family": "dispatch",
    "operations_ref": "peer_operations",
@@ -7542,8 +7834,8 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
   {
    "transport": "Canonical WebTransport",
    "path": "configured mount_path",
-   "registration": "crates/connect-server/src/canonical.rs:624",
-   "client": "BrowserClient.request (sdk/typescript/src/browser_client.ts:762)",
+   "registration": "crates/connect-server/src/canonical.rs:627",
+   "client": "BrowserClient.request (sdk/typescript/src/browser_client.ts:782)",
    "handler": "CanonicalHandler::handle_replies_body (crates/connect-service/src/canonical.rs:455)",
    "family": "dispatch",
    "operations_ref": "peer_operations",
@@ -7554,7 +7846,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "path": null,
    "registration": "start_interfaces_inner (crates/connect-server/src/runtime.rs:100) | websocket::peer (crates/connect-server/src/transports/websocket.rs:94)",
    "client": "ConnectClient::request (crates/connect-client/src/client.rs:189)",
-   "handler": "Service::handle_body (crates/connect-service/src/lib.rs:1626)",
+   "handler": "Service::handle_body (crates/connect-service/src/lib.rs:1797)",
    "service": "Service::execute_authenticated (crates/connect-service/src/authenticated_operations.rs:98)",
    "family": "dispatch",
    "operations_ref": "POST /v1/operations",
@@ -7565,7 +7857,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "path": "/mcp",
    "registration": "crates/connect-mcp/src/listener.rs:120",
    "handler": "Handler::call_tool (crates/connect-mcp/src/handler.rs:63)",
-   "service": "execution::execute (crates/connect-mcp/src/execution.rs:72)",
+   "service": "execution::execute (crates/connect-mcp/src/execution.rs:83)",
    "client": null,
    "no_sdk_reason": "Delegated RMCP service for protocol clients over Streamable HTTP. It is not a REST method.",
    "family": "dispatch",
@@ -10170,7 +10462,7 @@ function render(x,show){
      field('Local verification',esc(x.profile.verification||'')) : '')+
    field('Variants',ref(x.variants))+
    field('Rust SDK and library',ref(x.sdk)||'No Rust binding identified')+
-   field('Browser',ref(x.browser_sdk))+field('Related application API',ref(x.related_application))+
+   field('Node and Python',ref(x.managed_sdk))+field('Browser',ref(x.browser_sdk))+field('Related application API',ref(x.related_application))+
    field('Server',ref(x.server))+field('Service',ref(x.service))+
    field('Direct YAML rules',directRules(x))+
    field('Gaps',x.gaps.length?'<p class="alert">'+esc(x.gaps.join(" "))+'</p>':'')+

@@ -142,15 +142,7 @@ async fn final_observation_guard_refuses_a_stale_flow_or_directory_before_publis
             .journal
             .try_write(move |_| {
                 if lose_flow {
-                    delivery
-                        .events
-                        .get()
-                        .unwrap()
-                        .lock()
-                        .sessions
-                        .get_mut("call")
-                        .unwrap()
-                        .generation += 1;
+                    delivery.fence_observations("call");
                 } else {
                     authority.generation.fetch_add(1, MemoryOrder::AcqRel);
                 }

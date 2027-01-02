@@ -124,7 +124,19 @@ impl Dialog {
         ) {
             return Err(Error::forbidden());
         }
-        let runtime = self.held.permit.current()?;
+        #[cfg(feature = "test-support")]
+        if let Some(runtime) = leg.pair.runtime.upgrade() {
+            runtime
+                .media
+                .await_replacement_projection_for_test(
+                    &format!("telephone-before-invite:{}", leg.pair.operation),
+                    false,
+                    leg.pair.deadline,
+                    &self.held.permit.stop,
+                )
+                .await?;
+        }
+        let runtime = self.held.permit.before_invite()?;
         let handle = leg.pair.prepared.get().ok_or_else(Error::forbidden)?;
         let member = &self.held.target.member;
         let original = c4::Member {
@@ -194,6 +206,12 @@ impl Dialog {
         Arc::ptr_eq(&self.context, &line.context)
             && line.connection == leg.pair.candidate
             && !leg.adapter.is_connection_live(&leg.pair.candidate)
+    }
+
+    /// Only after both activation and teardown have joined. Releasing a
+    /// local route alone does not resolve an unanswered INVITE.
+    pub(crate) fn dial_resolved(&self) -> bool {
+        self.writer.close(self.context.confirmed_bye())
     }
 
     /// Wait for the exact cleanup result of this call's own route, not merely

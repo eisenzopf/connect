@@ -12,6 +12,7 @@ enum Case {
     MissingChallengeProfile,
     ForeignChallengeReply,
     InvalidChallengeSignature,
+    RevokedCredential,
     ForeignSessionProfile,
     FutureSessionEnvelope,
     ForeignSessionOwner,
@@ -151,6 +152,7 @@ async fn run(case: Case, algorithm: &str, configured: bool) {
             if matches!(
                 case,
                 Case::Current
+                    | Case::RevokedCredential
                     | Case::ForeignSessionProfile
                     | Case::FutureSessionEnvelope
                     | Case::ForeignSessionOwner
@@ -167,6 +169,12 @@ async fn run(case: Case, algorithm: &str, configured: bool) {
                     "auth.session",
                     json!({"identity_id":"identity","session_token":"private-session-canary","expires_at":chrono::Utc::now()+chrono::Duration::minutes(1),"assurance":"identified","application_profile":"connect/2"}),
                 );
+                if matches!(case, Case::RevokedCredential) {
+                    session = envelope(
+                        "error",
+                        json!({"code":401,"category":"authentication","reason":"credential_revoked"}),
+                    );
+                }
                 session["in_reply_to"] = response["id"].clone();
                 match case {
                     Case::ForeignSessionProfile => {
@@ -189,9 +197,15 @@ async fn run(case: Case, algorithm: &str, configured: bool) {
                     .unwrap()
                     .is_err()
             );
-            tokio::time::timeout(Duration::from_secs(2), connection.closed())
+            let reason = tokio::time::timeout(Duration::from_secs(2), connection.closed())
                 .await
                 .unwrap();
+            if matches!(case, Case::RevokedCredential) {
+                assert!(matches!(
+                    reason,
+                    quinn::ConnectionError::ApplicationClosed(_)
+                ));
+            }
         }
         assert!(
             tokio::time::timeout(Duration::from_millis(30), server.accept())
@@ -203,13 +217,27 @@ async fn run(case: Case, algorithm: &str, configured: bool) {
         server.wait_idle().await;
     });
     let result = if configured {
-        Client::connect_configured(ClientConfig {
+        let configured = ClientConfig {
             control: config,
             tenant_id: "tenant".parse().unwrap(),
             native_video_feedback: false,
             application: Some(application),
-        })
-        .await
+        };
+        if matches!(case, Case::RevokedCredential) {
+            // Model a helper that exits as soon as it hands the refusal back.
+            // The test's runtime must not flush the client's queued close.
+            tokio::task::spawn_blocking(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(Client::connect_configured(configured))
+            })
+            .await
+            .unwrap()
+        } else {
+            Client::connect_configured(configured).await
+        }
     } else {
         Client::connect(config, "tenant".parse().unwrap()).await
     };
@@ -251,6 +279,12 @@ async fn run(case: Case, algorithm: &str, configured: bool) {
             .is_err(),
         "native refusal fell back to HTTP"
     );
+}
+#[tokio::test]
+async fn refused_helper_startup_retires_the_native_peer_before_runtime_exit() {
+    for algorithm in ["EdDSA", "ES256"] {
+        run(Case::RevokedCredential, algorithm, true).await;
+    }
 }
 #[tokio::test]
 async fn public_sdk_refuses_incompatible_server_alpn_envelopes_profiles_and_bindings_without_fallback(

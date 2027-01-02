@@ -158,7 +158,10 @@ an actual PCMU route before step-up and refuses new RTP while the receiver
 retains full audio authority. A valid audio subscription returns an explicit
 authorization refusal before any operation is created. Protocol data permission
 is derived from named signal permission; Session, media and subscription grants
-remain separate.
+remain separate. The other people of the call keep their sound, and whoever joins
+later is heard by all of them. A later renewal with the full rights brings that
+person's sound back by itself. While a phone takes part in the call, this narrower
+step-up is still refused.
 
 Task-scoped native profiles, production partial/recovery cases and exact
 auxiliary-clause qualification remain open.

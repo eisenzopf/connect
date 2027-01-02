@@ -120,6 +120,16 @@ pub(super) fn primary(c: &Connection, record: &str) -> Result<Option<String>> {
     Ok(state.links.candidate(record).map(|c| c.primary.clone()))
 }
 
+/// Whether this connection was admitted for a private consultation whose
+/// switch has not come. Nobody is in private yet, and it is in no other call.
+pub(crate) fn awaits_the_switch(owner: &InstallationOwnership, id: &str) -> Result<bool> {
+    let writer = owner.session_writer.get().ok_or_else(Error::forbidden)?;
+    let state = writer.private_executions.0.read().map_err(err)?;
+    Ok(state.links.issued_candidate(id).is_some_and(|(origin, _)| {
+        !state.returned(&origin.id) && state.closed(&origin.id) != Some(true)
+    }))
+}
+
 /// The only connection that may exchange media with this physical slot while
 /// a private consultation holds it. `slot` names the connection and the ones
 /// it replaced: a device change does not leave the private conversation.

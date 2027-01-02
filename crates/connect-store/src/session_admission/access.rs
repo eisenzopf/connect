@@ -5,6 +5,31 @@ use connect_protocol::{
     transitions::{id, OperationAction},
 };
 
+/// The Store intervals of one command, shared by every copy of its grant.
+/// A command that must wait for another change gives them up first: that
+/// change may need them to be recorded. The witnesses of the grant stay, and
+/// the owner checks them again after the wait and before the commit.
+#[derive(Clone)]
+pub struct RuntimeSessionIntervals(Arc<std::sync::Mutex<Option<Arc<AuthorityGuardSet>>>>);
+
+impl RuntimeSessionIntervals {
+    fn new(held: Arc<AuthorityGuardSet>) -> Self {
+        Self(Arc::new(std::sync::Mutex::new(Some(held))))
+    }
+    pub fn give_up(&self) {
+        // Taken under the lock, released after it.
+        let held = self.0.lock().unwrap_or_else(|p| p.into_inner()).take();
+        drop(held);
+    }
+    pub(crate) fn cover(&self, store: &Store, scopes: &[crate::AuthorityScope]) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .is_some_and(|held| store.authority_covers(held, scopes))
+    }
+}
+
 /// A grant stays with its command until the journal worker acknowledges
 /// commit or rollback. The precommit check touches no database or lock.
 #[derive(Clone)]
@@ -17,7 +42,9 @@ pub struct RuntimeSessionAdmission {
     credential: RuntimeCredentialWitness,
     // Immutable issuance facts, separate from the public projection.
     codec: Option<Arc<(Request, Actor)>>,
-    _fences: Arc<AuthorityGuardSet>,
+    // Populated only for the original shutdown selected by the routed adapter.
+    shutdown: Option<crate::runtime_membership::Generation>,
+    fences: RuntimeSessionIntervals,
 }
 
 impl Deref for RuntimeSessionAdmission {
@@ -35,8 +62,26 @@ impl RuntimeSessionAdmission {
             && self.gateway.as_ref().is_none_or(|g| g.current())
     }
 
+    /// The generation binds physical issue only. A successful End retires
+    /// that generation and must still disclose its receipt to a current caller.
+    pub fn routed_shutdown(&self) -> bool {
+        self.shutdown.is_some()
+    }
+
+    pub fn issue_current(&self) -> bool {
+        self.current()
+            && self
+                .shutdown
+                .as_ref()
+                .is_none_or(|generation| generation.current())
+    }
+
     pub fn directory(&self) -> RuntimeSessionDirectory {
         self.directory.clone()
+    }
+
+    pub fn intervals(&self) -> RuntimeSessionIntervals {
+        self.fences.clone()
     }
 
     pub fn resolved_request(&self, request: &Request) -> Result<Request> {
@@ -90,7 +135,8 @@ impl RuntimeSessionAdmission {
             gateway,
             credential,
             codec,
-            _fences: fences,
+            shutdown: None,
+            fences: RuntimeSessionIntervals::new(fences),
         };
         if !admission.current() {
             return Err(Error::forbidden());
@@ -292,6 +338,24 @@ impl Store {
             guard
         };
         RuntimeSessionAdmission::bind(directory, &metadata, witness, guard, gateway, request, None)
+    }
+
+    /// Trusted adapter ingress only. A normal client cannot claim a server
+    /// shutdown by copying the reason, Session or operation ID.
+    pub fn admit_routed_session(
+        &self,
+        credential: &str,
+        request: &Request,
+    ) -> Result<RuntimeSessionAdmission> {
+        let mut proof = self.admit_runtime_session(credential, request, None)?;
+        if matches!(request.action, Action::End { .. }) {
+            proof.shutdown = self.require_runtime_owner()?.memberships.routed_shutdown(
+                credential,
+                request,
+                &proof.tenant,
+            )?;
+        }
+        Ok(proof)
     }
 
     pub fn admit_runtime_session(

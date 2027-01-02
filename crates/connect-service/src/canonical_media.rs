@@ -25,6 +25,7 @@ mod owner_allocation;
 pub(crate) mod owner_move;
 mod owner_projection;
 mod owner_revocation;
+mod owner_source;
 mod owner_start;
 pub(crate) mod owner_telephone;
 mod owner_webrtc;
@@ -150,6 +151,8 @@ pub(crate) struct Connection {
 pub(crate) struct Policy {
     pub store: Arc<Store>,
     entries: Published<native_roster::Roster<Arc<Connection>>>,
+    // A SIP predecessor has no entry whose capacity the new native can inherit.
+    takeback_slots: std::sync::atomic::AtomicUsize,
     credential_rtp: Published<BTreeMap<ConnectionId, Arc<credential_refresh::RtpCredentialOwner>>>,
     private_rtp: established_native::private_rtp::Groups,
     staged_targets: owner_targets::Targets,
@@ -855,6 +858,7 @@ impl Policy {
         Arc::new(Self {
             store,
             entries: native_roster::new(),
+            takeback_slots: Default::default(),
             credential_rtp: Published::default(),
             private_rtp: established_native::private_rtp::Groups::new(capacity),
             staged_targets: Default::default(),
@@ -927,8 +931,8 @@ impl Policy {
             }
             return Ok(previous.clone());
         }
-        if entries.len() >= self.capacity {
-            return Err(StreamControlError::Authority);
+        if entries.len() >= self.available_native_capacity() {
+            return Err(rvoip_core::stream_lifecycle::MediaTransitionError::Capacity.into());
         }
         let negotiated_remote = Published::new(plan.remote_capabilities().clone());
         let connection = Arc::new(Connection {
@@ -1563,7 +1567,18 @@ impl MediaPolicy for Policy {
             }
         }
         match self.staged_targets.active(scope.connection) {
-            Ok(Some(staged)) => return staged.routes().admit(scope, transport, binding),
+            Ok(Some(staged)) => {
+                // A moved phone in a private pair keeps its public programme
+                // for the return. Until then only the pair's route decides.
+                if matches!(staged, owner_targets::Active::Telephone(_)) {
+                    if let Some(private) =
+                        self.current_private_rtp_packet(scope, transport, binding)
+                    {
+                        return Some(private);
+                    }
+                }
+                return staged.routes().admit(scope, transport, binding);
+            }
             Err(error) => return Some(Err(error)),
             Ok(None) => {}
         }

@@ -16,11 +16,8 @@ impl Active {
         }
         let slot = self.control.lock().map_err(|_| Error::storage())?;
         // A private ICE attempt holds the same slot, an uncertain one too.
-        if slot.held.is_some() || slot.ice.is_some() || !slot.parked.is_empty() {
-            return Err(Error::new(
-                "authority-busy",
-                "An earlier control still owns this connection",
-            ));
+        if slot.open() || !slot.parked.is_empty() {
+            return Err(slot.busy("authority-busy"));
         }
         self.revision()
     }
@@ -36,11 +33,8 @@ impl Active {
             return Err(Error::forbidden());
         }
         let control = self.control.lock().map_err(|_| Error::storage())?;
-        if control.held.is_some() {
-            return Err(Error::new(
-                "authority-busy",
-                "An earlier control still owns this connection",
-            ));
+        if control.held.is_some() || control.ending.is_some() {
+            return Err(control.busy("authority-busy"));
         }
         let known = next.control.lock().map_err(|_| Error::storage())?.moved;
         control
@@ -122,45 +116,40 @@ impl NativeMediaOrigin {
     }
 
     /// Commit the exact retained receiver revision observed by the adapter
-    /// on a published public cut. A later or unrelated lease cannot move.
+    /// on a published public cut. An unrelated lease cannot move. A renewal
+    /// may have replaced its signer since the cut, so the step goes to the
+    /// one registered now.
     /// `gates` are the streams whose state that same cut changed.
+    ///
+    /// The cut is already public, so a command of this person that is still
+    /// open cannot refuse the step. It waits for the end of that command.
+    /// Without it every later mute would name a revision that Core has left.
     pub fn observe_replacement_receiver(
         self: &Arc<Self>,
         before: u64,
         after: u64,
         gates: &[connect_protocol::native_audience::AudienceStreamState],
     ) -> Result<()> {
+        if after != before && before.checked_add(1) != Some(after) {
+            return Err(Error::forbidden());
+        }
         let owner = self.owner.upgrade().ok_or_else(Error::forbidden)?;
-        check_original_runtime(self, &owner)?;
         owner
             .session_offers
-            .with_current(self.session_id(), self.connection_id(), |registered| {
-                let active = self.session_active().ok_or_else(Error::forbidden)?;
-                if !Arc::ptr_eq(registered, self)
-                    || self.rtp_credential_projection.is_some()
+            .with_current(self.session_id(), self.connection_id(), |current| {
+                check_original_runtime(current, &owner)?;
+                let active = current.session_active().ok_or_else(Error::forbidden)?;
+                if !self.same_session_lease(current)
+                    || current.rtp_credential_projection.is_some()
                     || active.phase.load(Ordering::Acquire) != READY
-                    || !(after == before || before.checked_add(1) == Some(after))
                 {
                     return Err(Error::forbidden());
                 }
-                let mut control = active.control.lock().map_err(|_| Error::storage())?;
-                if control.held.is_some() || control.ice.is_some() {
-                    return Err(Error::forbidden());
-                }
-                active
-                    .stream_revision
-                    .compare_exchange(before, after, Ordering::AcqRel, Ordering::Acquire)
-                    .map_err(|_| Error::forbidden())?;
-                if after != before {
-                    control.moved += 1;
-                    active.streams()?.audience(before, after, gates);
-                }
-                drop(control);
-                if after != before {
-                    // A first audio already observed on this revision can now record.
-                    active.revision_changed.notify(usize::MAX);
-                }
-                Ok(())
+                active.follow_cut(control_slot::Step {
+                    before,
+                    after,
+                    gates: Some(gates.to_vec()),
+                })
             })
     }
 
@@ -225,7 +214,15 @@ impl NativeMediaOrigin {
         let old = self.session_active().ok_or_else(Error::forbidden)?;
         let revision = old.refresh_revision()?;
         let audience = old.control_audience()?;
-        meta.actor.require("connection.offer")?;
+        // The successor may hold less than the offer did, such as signals only.
+        // Every media read asks for the right itself, see `Active::facts`.
+        // One that could do nothing on the connection is refused.
+        if !["connection.offer", "dtmf.send", "dtmf.receive"]
+            .iter()
+            .any(|operation| meta.actor.permits(operation))
+        {
+            return Err(Error::forbidden());
+        }
         if !audience.matches_principal(meta)
             || old.credential_epoch + 1 != self.credential_epoch
             || old.endpoint.tenant != meta.tenant_id
@@ -269,7 +266,7 @@ impl NativeMediaOrigin {
             None
         };
         let control = old.control.lock().map_err(|_| Error::storage())?;
-        if control.ice.is_some() || control.held.is_some() || old.revision()? != revision {
+        if control.open() || old.revision()? != revision {
             return Err(Error::forbidden());
         }
         let next = Arc::new(Active {
@@ -291,6 +288,7 @@ impl NativeMediaOrigin {
             phase_changed: old.phase_changed.clone(),
             credential_epoch: self.credential_epoch,
             credential_phase: AtomicU8::new(PENDING),
+            renewed_physical: old.renewed_physical.clone(),
             admission: old.admission.clone(),
             pending_controller: old.pending_controller.clone(),
             stream_revision: revision.into(),
@@ -342,8 +340,15 @@ impl NativeMediaOrigin {
             new.stream_revision
                 .store(revision + others, Ordering::Release);
             after.moved = before.moved;
-            old.credential_phase.store(RETIRED, Ordering::Release);
-            new.credential_phase.store(READY, Ordering::Release);
+            {
+                let mut physical = old
+                    .renewed_physical
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                old.credential_phase.store(RETIRED, Ordering::Release);
+                new.credential_phase.store(READY, Ordering::Release);
+                *physical = Some(new.custody_credential(READY).clone());
+            }
             for step in std::mem::take(&mut before.parked) {
                 if new.step(&mut after, step).is_err() {
                     tracing::error!(

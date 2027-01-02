@@ -63,16 +63,17 @@ impl Way {
         }
     }
     pub(super) fn beside_others(self) -> bool {
-        matches!(
-            self,
-            Self::BesideOthers
-                | Self::Device(
-                    device::Case::BesideOthers
-                        | device::Case::RouteAccountAfterwards
-                        | device::Case::WatchesSomebody
-                        | device::Case::ByALatecomer
-                )
-        )
+        matches!(self, Self::Stopped(stop) if stop.beside_others)
+            || matches!(
+                self,
+                Self::BesideOthers
+                    | Self::Device(
+                        device::Case::BesideOthers
+                            | device::Case::RouteAccountAfterwards
+                            | device::Case::WatchesSomebody
+                            | device::Case::ByALatecomer
+                    )
+            )
     }
 }
 
@@ -269,7 +270,8 @@ async fn asks_for_the_phone(f: &Fixture, peer: &mut Peer, cid: &str, phone: &str
     let token = &peer.config.as_ref().unwrap().credential;
     let revision =
         crate::canonical_native_connections::identities::own_stream_revision(f, token, &peer.id);
-    let operation = format!("{}-asks-at-{revision}", peer.id);
+    // A refused request leaves the revision, so the name tells them apart.
+    let operation = format!("{}-hears-{phone}-at-{revision}", peer.id);
     let response = peer
         .client
         .request_value(
@@ -287,7 +289,9 @@ async fn asks_for_the_phone(f: &Fixture, peer: &mut Peer, cid: &str, phone: &str
         .unwrap();
     let refused = response.frames.iter().any(|frame| {
         let payload = &frame.original()["payload"];
-        payload["state"] == "failed" && payload["problem"]["code"] == "forbidden"
+        let code = &payload["problem"]["code"];
+        assert!(code.is_null() || code == "forbidden", "{payload}");
+        payload["state"] == "failed"
     });
     !refused
 }
@@ -454,7 +458,7 @@ pub(super) async fn exercise(
     phone_participant: &str,
     cid: &str,
     (from, way): (From, Way),
-    own: Option<own_phone::OwnPhone>,
+    (own, rings): (Option<own_phone::OwnPhone>, Option<PeerSip>),
 ) {
     let late = if way.beside_others() {
         Some(someone_comes_late(&f, &mut agent, cid, phone_participant).await)
@@ -596,7 +600,17 @@ pub(super) async fn exercise(
     )
     .await;
     if let Way::Stopped(stop) = way {
-        return stopped::exercise(f, peer, peers, controller, &key, command, &phone, stop).await;
+        return stopped::exercise(
+            f,
+            peer,
+            peers,
+            controller,
+            &key,
+            command,
+            (phone_participant, &phone),
+            (stop, rings),
+        )
+        .await;
     }
     if way == Way::WhileAKeyIsHeld {
         keys::held_over_the_switch(&f, &peer, &mut peers, &mut controller, &command).await;
@@ -668,6 +682,16 @@ pub(super) async fn exercise(
     assert!(
         !keys::reaches_the_phone(&peer, &mut peers[GIVES], cid, "4").await,
         "a key of the former agent reaches the phone"
+    );
+    // The new agent's key goes where the new agent's sound goes: to the phone,
+    // and to a former agent who stayed to listen. Nobody else gets it, and the
+    // refused key of the former agent reaches nobody.
+    let sent = keys::arrive(&mut peers, cid).await;
+    let listens: &[&str] = if stays { &["3"] } else { &[] };
+    assert_eq!(sent[GIVES], listens, "the new agent's key: {sent:?}");
+    assert!(
+        sent[TAKES..].iter().all(Vec::is_empty),
+        "the new agent's key went outside its audience: {sent:?}"
     );
     // A device that was prepared for a handoff, or asked in private, can't change
     // what it listens to. That holds beside a caller on a device too. What the

@@ -63,6 +63,8 @@ impl Roles {
 pub enum SipCutPeer {
     Initial(Arc<InitialTelephoneMediaOrigin>),
     Established(Arc<TelephoneMediaOrigin>),
+    /// A move by the running Session. The live line is its only custody.
+    Installed(Arc<crate::InstalledTelephoneOrigin>),
 }
 
 impl SipCutPeer {
@@ -70,6 +72,7 @@ impl SipCutPeer {
         match self {
             Self::Initial(origin) => origin.runtime_connection_id(),
             Self::Established(origin) => &origin.snapshot().runtime_connection_id,
+            Self::Installed(origin) => &origin.facts().runtime_connection_id,
         }
     }
 
@@ -77,6 +80,7 @@ impl SipCutPeer {
         match self {
             Self::Initial(origin) => origin.connection_id(),
             Self::Established(origin) => &origin.snapshot().connection_id,
+            Self::Installed(origin) => &origin.facts().connection_id,
         }
     }
 
@@ -84,6 +88,7 @@ impl SipCutPeer {
         match self {
             Self::Initial(_) => 1,
             Self::Established(origin) => origin.snapshot().generation,
+            Self::Installed(origin) => origin.facts().generation,
         }
     }
 
@@ -91,6 +96,7 @@ impl SipCutPeer {
         let codec = match self {
             Self::Initial(origin) => origin.codec(),
             Self::Established(origin) => &origin.snapshot().media.codec,
+            Self::Installed(origin) => &origin.facts().codec,
         };
         EstablishedRtpFormat::new("audio", codec)
     }
@@ -101,6 +107,7 @@ impl SipCutPeer {
             (Self::Established(expected), Self::Established(actual)) => {
                 Arc::ptr_eq(expected, actual)
             }
+            (Self::Installed(expected), Self::Installed(actual)) => expected.same_line(actual),
             _ => false,
         }
     }
@@ -114,6 +121,7 @@ impl SipCutPeer {
         match self {
             Self::Initial(origin) => store.initial_sip_established_facts(c, origin, peer),
             Self::Established(origin) => store.replacement_sip_established_facts(c, origin, peer),
+            Self::Installed(origin) => origin.established_facts(store, c, peer),
         }
     }
 }

@@ -1,9 +1,12 @@
 # Controls on a call that has moved to a phone
 
-Status: design for review. Tones are implemented (see "Tones"). There is no
-code yet for a private consultation or for moving back. Both validators have
-reviewed this file. The consultation part
-also covers a call that began on a phone.
+**Current Linux status.** Tones work in both directions under the
+[installed phone rules](telephone-replacement.md#tones-after-the-move).
+The proposed private hold remains open. The [native return implementation](../releases/v0.1.1.md#gate-6-phone-return-and-transport-verification)
+passed all four selected return cases on Linux at `8787dac7d`. Direct phone
+end, private consultation and the complete TX-009 journal cost remain open.
+The initial findings below describe the original failures. The consultation
+design also covers a call that began on a phone.
 
 A person can move a running call from a device to their phone. After that move
 three controls stopped working for the people on the call:
@@ -97,14 +100,12 @@ the final check refuses. The attempt is recorded as not started, and the
 operation fails. If the loss comes after the first byte may have left, the
 outcome is recorded as unknown. In neither case is the tone sent again.
 
-**Tones the phone sends do not arrive.** This was run: a digit keyed on the
-moved phone gives no `dtmf.received` within five seconds. The cause was read,
-not traced. Only the initial call (`initial_telephone.rs`) and the retired
-worker (`telephone_replacement/movement.rs`) pass a phone's tones to
-`enqueue_received_dtmf`. The live line never subscribes after its commit. The
-fix would be for the line to call `subscribe_managed_dtmf_source` and forward
-what it receives. `transitions/received_dtmf.rs` belongs to PR 16, so only an
-ignored test is written here.
+**Tones from the phone.** The original live line lacked a signal subscription.
+The [line listener](../../crates/connect-service/src/canonical_media/owner_telephone/line.rs#L210)
+now registers the installed SIP leg and passes each observation to `enqueue_received_dtmf`.
+The [Linux tests](../../crates/connect-server/tests/behaviour/telephone_after_move.rs#L765)
+at `2aa20eb2d` verified the first digit after success and the receive-only restriction.
+Losing the subscription leaves the audio call running.
 
 ## Private consultation with a phone in the call
 
@@ -124,13 +125,45 @@ the primary as supported.
 
 | Phone | On hold | One of the private pair |
 | --- | --- | --- |
-| Call began on it | Accepted, by reading. `current_parent` in `private_consultation/session.rs` accepts a device or this kind of phone. | Refused `forbidden`. PR 23's thread ran it. Read here: `session::register` asks `native_slot`, which knows devices only. |
-| Call moved to it | Refused `forbidden` in `adapter_slot`. Run under a debugger. | Refused at the same place, by reading. |
+| Call began on it | Accepted. | Accepted. `place` in `private_consultation/session.rs` finds a device or this kind of phone, for admission of the answer and for the private leg alike. |
+| Call moved to it | Accepted. It waits through the private talk and gets the call back. | Accepted, when its own person asks. |
 
-The refusal of a phone that began the call is a lost feature. The older SQL
-branch of `register_native_consultation_leg` took the participant of any
-connection. The Session branch that replaced it narrowed this to devices.
-`current_parent`, which runs just before, still accepts the phone.
+**How the Store finds a moved phone that waits.** Nothing is passed beside the
+call and nothing is stored. `transitions/waiting_telephone.rs` asks the live
+Session through `ConsultationOwner`, at admission, when the consulted person
+answers, and again under the Store read that authorizes the switch and the return.
+The service answers from the published line (`canonical_consultation/live.rs`), and
+answers `authority-busy` while two lines carry the name, which passes. The Store
+then checks by itself that the line belongs to this Session and conversation, that
+it is the party that waits, and that its route account, endpoint, device and member
+are current.
+
+**How it is held.** The plan and the switch take the line as one more telephone of
+the scene (`SipAudienceLeg::Installed`), with the receiver revision and the codec
+that Core reports for it. Core's own publication keeps the private pair and the
+telephone apart, as it does for everybody outside the pair. The line's two lock-free
+audio routes stay as they are and are valid again after the return.
+
+**As the one who asks.** The private route of the pair names the line
+(`SipCutPeer::Installed`) and is sealed before the switch like that of every other
+phone. While the pair talks, packets of the line are answered by that route alone; its
+public routes come back with the return. The end of the line ends the private routes.
+
+**What is recorded.** The consultation's record names the telephone as
+`installed-sip` with its Session, call and generation. The Session owns its stream
+revision, so none is written to the journal. After a restart no line is live, and
+the record alone never brings a telephone back.
+
+**Handing the call on.** The call of a moved phone cannot be handed to the consulted
+person. The request is refused `forbidden` at admission, because the Store looks for
+a moved phone only for a consultation, and the private talk goes on.
+
+**When the server itself would call or start the consultant.** It does neither, while
+the call has a moved phone. This is a limit of today: a consultant on a telephone that
+the server calls, and an assistant that the server hosts, cannot be consulted then.
+`require_answerable` in `canonical_consultation/live.rs` ends the consultation
+`native-consultation-not-applied` before anything rings or starts, and the call goes on.
+A talk with both kinds of telephone, or with a hosted assistant, is not proven.
 
 ### Dependency on the phone audio fix
 
@@ -151,9 +184,9 @@ With the fix:
 **What it covers, and what this design adds.** The fix covers a phone in the
 private pair, for the two kinds the Store already knows (`SipCutPeer::Initial`
 and `Established`). A phone that began the call is one of these, so it gets the
-lock-free route as soon as `register` accepts it. A phone that moved in is
-neither. It needs a third `SipCutPeer` kind whose facts come from the installed
-origin, prepared by the same seal.
+lock-free route as soon as `register` accepts it. A phone that moved in is the
+third kind, `SipCutPeer::Installed`. Its facts come from the live line, and the
+same seal prepares it.
 
 **A phone on hold is not in the private pair,** so it has no private route. It
 must hear the hold treatment, and its own packets must be refused from memory,
@@ -285,11 +318,11 @@ reconciled and never repeated. The phone is not called again.
    pairs for "initial and committed SIP" calls. A completed move to a phone is
    a committed SIP call.
 3. A moved phone on hold, with its contract sentence, in a commit that can be
-   reverted alone. The owner has not yet confirmed this. Proposed sentence for
-   `contracts/private-consultation.md`: "A telephone that a completed move put
-   on the call may be the retained party. It hears the hold treatment and none
-   of the private audio, and the same telephone resumes when the consultation
-   ends."
+   reverted alone. Built. The text in `contracts/private-consultation.md` is
+   still to be approved. Until then it describes the behaviour before this
+   change. The proposal was: "A telephone that a completed move put on the call
+   may be the retained party. It hears the hold treatment and none of the private
+   audio, and the same telephone resumes when the consultation ends."
 
 ## Moving back to a device
 
@@ -343,10 +376,9 @@ Done with tones:
 - connect-service: `canonical_sip_signal.rs`, `canonical_native_dtmf.rs`,
   `canonical_native_dtmf/gateways.rs`, `session_runtime/publications.rs`
 
-Tones the phone sends:
-
-- connect-service: `canonical_received_dtmf.rs`
-- connect-store: `transitions/received_dtmf.rs` (PR 16)
+Tones from the installed line also use
+`canonical_media/owner_telephone/line.rs`, `session_runtime/replace/settlement.rs`,
+`canonical_received_dtmf.rs` and the Store's `transitions/received_dtmf.rs`.
 
 Consultation, found by reading. Files marked * wait for the audio fix:
 

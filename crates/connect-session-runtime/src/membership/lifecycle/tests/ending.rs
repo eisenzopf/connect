@@ -191,6 +191,11 @@ fn end_requires_both_v3_steps_in_every_live_engagement() {
         EndFrom::Active,
         EndFrom::Grace,
     ] {
+        assert!(model.routed_shutdown(from, false).is_err());
+        let shutdown = model.routed_shutdown(from, true).unwrap();
+        assert!(shutdown.joined(false, true).is_err());
+        assert!(shutdown.joined(true, false).is_err());
+        shutdown.joined(true, true).unwrap();
         assert!(model.session_end(from, false, Some(3), 3).is_err());
         assert!(model.session_end(from, true, Some(2), 3).is_err());
         let turn = model.session_end(from, true, Some(3), 3).unwrap();

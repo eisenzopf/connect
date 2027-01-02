@@ -31,7 +31,40 @@ async function scenario(run,options={}){
     const originalAbort=new AbortController(),heldPublicReply=deferred();
     let now=10,revision=0,phaseName,committed=false,privateFrames=1,privateBFrames=0,publicFrames=0,statusState,
         phaseChange=options.phaseChange,publicCalls=0,privateCalls=0,statusCalls=0,wholeQueries=0,receiverQueries=0,blockedStats;
-    const requests=[],canvasDraws=[];
+    const requests=[],canvasDraws=[],stages=[],privatePaints=[],readbacks=[],canvasReady=deferred();
+    const previewStages=[],previewPaints=[],previewReadbacks=[];
+    let contextLost=false;
+    const canvas={getContext(type){
+        assert.equal(type,'2d');
+        canvasReady.resolve();
+        return {isContextLost:()=>contextLost,drawImage(source,...args){
+            assert.deepEqual(args,[0,0,640,360]);
+            options.publicDraw?.();
+            if(options.loseContext)contextLost=true;
+            canvasDraws.push(source);
+        }};
+    }};
+    function privateSurface(){
+        const preview=privateCalls===0,paints=preview?previewPaints:privatePaints;
+        const surface={width:0,height:0,isConnected:false,getContext(kind){
+            assert.equal(kind,'2d');
+            if(!preview&&options.noStage)return null;
+            return {drawImage(source,...args){
+                assert.deepEqual([surface.width,surface.height],[640,360]);
+                assert.deepEqual(args,[0,0,640,360]);
+                assert.equal(phaseName,preview?'negotiated-never-fed':'cut-bound-post-f');
+                assert.deepEqual(source.srcObject.getVideoTracks(),[peers[0].transceivers[preview?1:2].receiver.track]);
+                if(!preview)options.stagingDraw?.();
+                paints.push({source,presented:source.presented});
+            },getImageData(...args){
+                assert.deepEqual(args,[320,180,1,1]);
+                assert.equal(paints.length,1);
+                (preview?previewReadbacks:readbacks).push(paints[0].presented);
+                return {data:new Uint8ClampedArray([0,0,0,!preview&&options.transparent?0:255])};
+            }};
+        }};
+        (preview?previewStages:stages).push(surface);return surface;
+    }
     const selectedBinding={...binding,physical_writer_incarnation:options.physicalWriter??'a'.repeat(32)};
     const bridgeSeen=deferred(),keyframesPolled=deferred(),keyframeReads=[];let bridgeFeeding=false,bridgeMarker,bridgeCalls=0;
     let keyframes=options.noPreCutKeyframes?undefined:[12000];
@@ -53,7 +86,7 @@ async function scenario(run,options={}){
         addTransceiver(kind,settings){const index=this.transceivers.length,track=new Track(kind,index);
             const tx={mid:null,direction:settings.direction,currentDirection:null,
                 sender:{track:null,transform:null,getParameters:()=>({encodings:settings.sendEncodings??[]}),async setParameters(){},async replaceTrack(track){this.track=track;}},
-                receiver:{track,jitterBufferTarget:0,getStats:()=>{receiverQueries++;receiverStarted.resolve();return blockedStats?.promise??Promise.resolve(receiverReport());}},setCodecPreferences(){}};
+                receiver:{track,jitterBufferTarget:0,getStats:()=>{receiverQueries++;receiverStarted.resolve();if(bridgeMarker&&phaseName==='cut-bound-post-f')bridgeSeen.resolve();return blockedStats?.promise??Promise.resolve(receiverReport());}},setCodecPreferences(){}};
             this.transceivers.push(tx);return tx;}
         getTransceivers(){return this.transceivers;}getReceivers(){return this.transceivers.map(tx=>tx.receiver);}
         async createOffer(){return{type:'offer',sdp:sdp(false)};}
@@ -82,7 +115,7 @@ async function scenario(run,options={}){
             const idTrack=this.srcObject?.getVideoTracks()[0]?.id;
             if(idTrack==='original-1')privateSink.resolve(this);if(idTrack==='original-2')publicSink.resolve(this);return id;}
         cancelVideoFrameCallback(id){this.callbacks.delete(id);}}
-    const document=Object.assign(new EventTarget(),{visibilityState:'visible',createElement:kind=>new Element(kind)});
+    const document=Object.assign(new EventTarget(),{visibilityState:'visible',createElement:kind=>kind==='canvas'?privateSurface():new Element(kind)});
     const values={RTCPeerConnection:Peer,RTCRtpSender:{getCapabilities:kind=>({codecs:[{mimeType:kind==='audio'?'audio/opus':'video/VP8',clockRate:kind==='audio'?48000:90000,channels:kind==='audio'?2:0}]})},RTCRtpScriptTransform:class{},Worker,MediaStream:Stream,AudioContext:Context,AudioWorkletNode:Worklet,document,performance:{now:()=>now,timeOrigin:1794700000000}};
     const phase=()=>({profile:'connect/webrtc-public-video-phase/1',phase:phaseName,reservation_id:intent.reservation_id,
         operation_record_id:root.recordId,operation_id:root.operationId,target_connection_id:root.targetConnectionId,target_generation:2,binding:{...selectedBinding},
@@ -119,9 +152,19 @@ async function scenario(run,options={}){
                 },{cid:'room',sid:'session',connid:'target',operation_id:'move'})];}
             if(marker.profile==='connect-replacement-ready-v1'){
                 privateCalls++;assert.equal(marker.readiness.audio.stream_id,'audio');assert.equal(marker.readiness.video.stream_id,'camera-a');
+                assert.equal(marker.readiness.video.painted_frames,1);
+                assert.equal(previewStages.length,1);
+                assert.equal(previewStages[0].width,0);
+                assert.deepEqual(previewReadbacks,[1]);
                 if(options.bridge){assert.deepEqual({...body.webrtc_public_video_bridge_opt_in},WEBRTC_BRIDGE_OPT_IN);bridgeFeeding=true;}else phaseName='cut-bound-post-f';privateSeen.resolve();return[record('target','preparing')];}
-            if(marker.profile==='connect-replacement-public-video-bridge-ready-v1'){bridgeCalls++;bridgeMarker=structuredClone(marker);assert.equal(marker.bridge_readiness.decoded_rtp_timestamp,options.expectedBridgeTimestamp??12000);phaseName='cut-bound-post-f';bridgeSeen.resolve();return[record('target','preparing')];}
-            assert.equal(marker.profile,'connect-replacement-public-video-ready-v1');publicCalls++;publicAttempt.resolve();
+            if(marker.profile==='connect-replacement-public-video-bridge-ready-v1'){bridgeCalls++;bridgeMarker=structuredClone(marker);assert.equal(marker.bridge_readiness.decoded_rtp_timestamp,options.expectedBridgeTimestamp??12000);phaseName='cut-bound-post-f';return[record('target','preparing')];}
+            assert.equal(marker.profile,'connect-replacement-public-video-ready-v1');
+            assert.equal(privatePaints.length,1);
+            assert.deepEqual(readbacks,[privatePaints[0].presented]);
+            assert.equal(stages[0].width,0);
+            assert.equal(marker.public_video_readiness.painted_frames,1);
+            assert.ok(marker.public_video_readiness.decoded_frames>=1);
+            publicCalls++;publicAttempt.resolve();
             if(options.public503&&publicCalls===1)throw new ConnectError('refused','controlled preeffect storage refusal',{code:503,category:'storage',reason:'storage_unavailable'});
             phaseName='decoded-ready';publicCaptured.resolve();
             if(options.holdPublicReply)await heldPublicReply.promise;
@@ -139,8 +182,8 @@ async function scenario(run,options={}){
         const owner=new WebRtcReceiveReservationIntentOwner(scope),selected=owner.observe(intent,root),reservation={owner,intent:selected};
         begun=BrowserRtcConnection.beginReplacement(control,{conversationId:'room',sessionId:'session',connectionId:'target',operationId:'move',audio:'audio',video:'camera-a',receiveVideo:'public-b'},'participant',{},root,{timeoutMs:1000,signal:originalAbort.signal},reservation);
         const wait=promise=>Promise.race([promise,begun.completed.then(()=>{throw Error('completed before requested fixture stage');})]);
-        const frame=element=>{if(element.firstPlayPending){element.firstPlayPending=false;element.firstPlay.resolve();}now++;const callbacks=[...element.callbacks.values()];element.callbacks.clear();assert(callbacks.length>0);element.presented++;for(const callback of callbacks)callback(now,{width:640,height:360,mediaTime:element.presented/30,presentedFrames:element.presented,presentationTime:now,rtpTimestamp:9000+element.presented*3000});};
-        await run({begun,client,reservation,peers,elements,contexts,worklets,requests,canvasDraws,wait,frame,
+        const frame=(element,extra={})=>{if(element.firstPlayPending){element.firstPlayPending=false;element.firstPlay.resolve();}now++;const callbacks=[...element.callbacks.values()];element.callbacks.clear();assert(callbacks.length>0);element.presented++;for(const callback of callbacks)callback(now,{width:640,height:360,mediaTime:element.presented/30,presentedFrames:element.presented,presentationTime:now,rtpTimestamp:9000+element.presented*3000,...extra});};
+        await run({begun,client,reservation,peers,elements,contexts,worklets,requests,canvasDraws,privatePaints,stages,wait,frame,
             async privateInput(beforePump){const element=await wait(privateSink.promise);beforePump?.();worklets[0].port.onmessage({data:{epoch:0,timestampUs:1000,samples:new Float32Array(960)}});frame(element);return element;},
             publicElement:()=>wait(publicSink.promise),
             async publicInput(){const element=await wait(publicSink.promise);publicFrames=1;frame(element);return element;},
@@ -157,7 +200,8 @@ async function scenario(run,options={}){
             notice(){for(const watch of watches)watch.notify();},advance(value){now+=value;},expire(){now=5000;},commit(){committed=true;phaseName='activated';for(const watch of watches)watch.notify();},unknown(){statusState='unknown';},
             phaseChange(fn){phaseChange=fn;},setPrivateFrames(value){privateFrames=value;},setPrivateBFrames(value){privateBFrames=value;},blockReceiver(){blockedStats=deferred();},releaseReceiver(){blockedStats?.resolve(receiverReport());blockedStats=undefined;},
             abort(){originalAbort.abort();},closeClient(){client.closed=true;for(const fn of [...closeListeners])fn();},
-            canvas:{getContext(){return{drawImage(source){canvasDraws.push(source);}};}},
+            canvas,
+            canvasReady:()=>canvasReady.promise,
             counts:()=>({privateCalls,publicCalls,statusCalls,wholeQueries,receiverQueries,bridgeCalls}),
             async renderFrame(work,element){for(;;){if(element.callbacks.size){frame(element);return;}await Promise.race([tick(),work.then(()=>{throw Error('render finished without actual frame');})]);}},
         });
@@ -169,6 +213,7 @@ async function scenario(run,options={}){
         const decoderClean=elements.every(element=>element.srcObject===null&&element.callbacks.size===0)&&contexts.every(context=>context.closes===1)&&worklets.every(node=>node.port.closed);
         const listenersGone=closeListeners.size===0&&eventListeners.size===0,workersGone=workers.every(worker=>worker.terminated);
         for(const[name,descriptor]of saved){if(descriptor)Object.defineProperty(globalThis,name,descriptor);else delete globalThis[name];}
+        assert([...previewStages,...stages].every(surface=>surface.width===0),'No retained staging pixels');
         assert(closed&&decoderClean&&listenersGone&&workersGone,'All original native/decoder/callback/listener owners clean before behavior outcome');
     }
     if(workError)throw workError;
@@ -346,9 +391,11 @@ test('explicit signed bridge prearms hidden B before private Ready and retains t
     assert.equal(f.counts().bridgeCalls,1);assert.equal(f.counts().privateCalls,1);assert.equal(f.counts().publicCalls,0,'cached pre-F RTP 12000 cannot satisfy postcut floor21000');
     f.frame(picture);await tick();assert.equal(f.counts().publicCalls,0); //15000 delayed private callback
     f.frame(picture);await tick();assert.equal(f.counts().publicCalls,0); //18000 still beforefloor
+    assert.equal(f.stages.length,0,'Neither bridge frames nor late callbacks below the floor are paint evidence');
     f.frame(picture);await f.publicCaptured();assert.equal(f.counts().publicCalls,1);assert.equal(f.canvasDraws.length,0);
+    assert.deepEqual(f.privatePaints,[{source:picture,presented:4}]);
     const privateB=f.requests.filter(r=>r.type==='connection.offer'&&r.body.replacement_preparation.profile==='connect-replacement-public-video-bridge-ready-v1');
-    assert.equal(privateB.length,1);assert.equal(privateB[0].body.replacement_preparation.bridge_readiness.decoded_rtp_timestamp,12000);
+    assert.equal(privateB.length,1);assert.equal('painted_frames' in privateB[0].body.replacement_preparation.bridge_readiness,false);assert.equal(privateB[0].body.replacement_preparation.bridge_readiness.decoded_rtp_timestamp,12000);
     assert.equal(privateB[0].body.replacement_preparation.bridge_readiness.binding.primary_ssrc,44);
     assert.ok(f.requests.filter(r=>r.type==='connection.offer').every(r=>canonicalJson(r.body.webrtc_public_video_bridge_opt_in)===canonicalJson(WEBRTC_BRIDGE_OPT_IN)));
     f.commit();await f.begun.completed;
@@ -580,9 +627,10 @@ test('signed original physical publication renders the same B while the FIRST pu
     const fake=f.publish();
     const phase=(await original.reservedStatus({timeoutMs:100})).webrtc_public_video_phase;
     assert.throws(()=>original.reservedPublication(structuredClone(fake),phase),{code:'protocol'});
-    for(let turn=0;!selection&&turn<20;turn++)await tick();
-    assert.ok(selection,'Exact published B must select before the first held completion');
+    await Promise.race([f.canvasReady(),rendering]);
+    assert.equal(selection,undefined,'A signed publication without paint cannot select B');
     await f.renderFrame(rendering,picture);const renderer=await rendering;
+    assert.ok(selection,'First successful public paint selects B while completion is held');
     assert.equal(settled,false);assert.equal(f.canvasDraws[0],picture);assert.equal(f.counts().publicCalls,1);
     assert.equal(selection.operationId,'move');assert.equal(selection.receiverVideoRelease.profile,'connect-receiver-video-release-v1');
     assert.equal(selection.receiverVideoRelease.floor.first_public_rtp_timestamp,15000);
@@ -885,3 +933,86 @@ test('reserved stopped completion rejects forged ready, activated, foreign or in
         value.webrtc_public_video_bridge=bridge;
     },'protocol');
 });
+
+
+// Follow the actual offer workflow to a post-cut B frame. The bridge can
+// already have decoded frames when its signed witness first arrives.
+async function postCutCandidate(f,bridge){
+    await f.begun.prepared;
+    await f.privateInput();
+    await f.privateSeen();
+    const picture=await f.publicElement();
+    if(bridge){
+        await f.publicInput();
+        await f.bridgeSeen();
+        f.frame(picture); // RTP 15000
+        f.frame(picture); // RTP 18000
+        assert.equal(f.counts().publicCalls,0);
+    }
+    assert.equal(f.stages.length,0);
+    assert.deepEqual(f.canvasDraws,[]);
+    return picture;
+}
+
+for(const bridge of [false,true]){
+    const path=bridge?'pre-cut bridge':'ordinary receiver';
+    for(const failure of ['missing context','draw refused','transparent frame','cancelled']){
+        test(`${path} never offers public readiness after private paint is ${failure}`,()=>scenario(async f=>{
+            const picture=await postCutCandidate(f,bridge);
+            const refused=assert.rejects(f.begun.completed,error=>error.code!=='timeout');
+            if(failure==='cancelled')f.abort();
+            else await f.publicInput();
+            await refused;
+            assert.equal(f.counts().publicCalls,0);
+            assert.equal(f.requests.some(r=>r.body.replacement_preparation?.public_video_readiness),false);
+            assert.equal(f.stages.length,failure==='cancelled'?0:1);
+            assert.deepEqual(f.canvasDraws,[]);
+            assert.equal(picture.callbacks.size,0);
+            assert.equal(picture.srcObject,null);
+        },{bridge,noStage:failure==='missing context',transparent:failure==='transparent frame',
+            stagingDraw(){if(failure==='draw refused')throw Error('controlled private paint refusal');}}));
+    }
+    for(const outcome of ['success','failed draw','cancel during draw','zero width','clipped height','lost context']){
+        const signal=new AbortController();
+        test(`${path} selects B only once after its first eligible public paint (${outcome})`,()=>scenario(async f=>{
+            const picture=await postCutCandidate(f,bridge);
+            await f.publicInput();
+            await f.publicCaptured();
+            assert.deepEqual(f.privatePaints,[{source:picture,presented:bridge?4:1}]);
+            assert.equal(f.stages[0].width,0);
+            f.commit();await f.begun.completed;
+            const selections=[];
+            const rendering=f.begun.owner.render({
+                audio:false,video:{'public-b':f.canvas},
+                onReplacementVideo(value){selections.push([value.operationId,f.canvasDraws.length]);},
+            },{timeoutMs:500,signal:signal.signal});
+            await Promise.race([f.canvasReady(),rendering]);
+            assert.deepEqual(selections,[]);
+            f.frame(picture,{rtpTimestamp:bridge?18000:12000});
+            assert.deepEqual(f.canvasDraws,[]);
+            assert.deepEqual(selections,[]);
+            if(outcome!=='success'){
+                if(outcome==='zero width')f.canvas.width=0;
+                if(outcome==='clipped height')f.canvas.height=359;
+                const refused=assert.rejects(rendering,{code:outcome==='cancel during draw'?'cancelled':'media'});
+                f.frame(picture);
+                await refused;
+                assert.deepEqual(selections,[]);
+                if(!['cancel during draw','lost context'].includes(outcome))assert.deepEqual(f.canvasDraws,[]);
+                if(outcome==='lost context')assert.deepEqual(f.canvasDraws,[picture]);
+                assert.equal(picture.callbacks.size,0);
+                return;
+            }
+            f.frame(picture);
+            const renderer=await rendering;
+            assert.deepEqual(selections,[['move',1]]);
+            f.frame(picture);
+            assert.deepEqual(f.canvasDraws,[picture,picture]);
+            assert.deepEqual(selections,[['move',1]]);
+            renderer.close();await renderer.retirement;
+        },{bridge,loseContext:outcome==='lost context',publicDraw(){
+            if(outcome==='failed draw')throw Error('controlled public paint refusal');
+            if(outcome==='cancel during draw')signal.abort();
+        }}));
+    }
+}

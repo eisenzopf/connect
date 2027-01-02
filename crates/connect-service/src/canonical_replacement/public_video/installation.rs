@@ -1,8 +1,9 @@
 //! SAME installed B/native custody through atomic Completed+Activated commit.
 use super::super::start::StartedReplacement;
 use super::*;
+use crate::canonical_receiver_video_release::PublicationAuthority;
 use connect_store::{NativeReplacementInstallationGuard, NativeReplacementPublicVideoPublication};
-use rvoip_uctp::v2::auth_dispatch::{AuthorityLease, ReceiverVideoReleaseOrigin};
+use rvoip_uctp::v2::auth_dispatch::ReceiverVideoReleaseOrigin;
 
 pub(super) struct ReleaseOrigin {
     pub(super) track_digest: Option<String>,
@@ -106,7 +107,7 @@ impl Preparation {
         let stop = stop.clone();
         let original_stop = root.handle.cancellation();
         let valid = selected.clone();
-        let lease = AuthorityLease::checking(selected, deadline, move || {
+        let lease = PublicationAuthority::checking(selected, deadline, move || {
             valid.current()
                 && !physical_stop.is_cancelled()
                 && !stop.is_cancelled()

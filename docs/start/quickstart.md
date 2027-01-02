@@ -1,9 +1,8 @@
 # Your first Connect conversation
 
-This guide uses the current Gate 6 review kit for **macOS 15+ ARM64 or Ubuntu 24.04
-ARM64**. The kit contains the runtime, public Node SDK archives and local reference
-app. It is an unpublished review artifact; the published v0.1 demo has a different
-API. Use one matching kit throughout this guide.
+This guide uses the v0.1.1 review kit for **Ubuntu 24.04 ARM64**. The kit contains the runtime, public Node SDK archives and local reference
+app. Use the kit you were given, or one from the [releases page](https://github.com/eisenzopf/connect/releases) if it lists one.
+The v0.1 demo has a different API. Use one matching kit throughout this guide.
 
 Have these prerequisites installed before starting:
 
@@ -16,7 +15,7 @@ No Rust compiler, source checkout, model account or communications provider is
 needed. The participants are local synthetic people; changing perspective lets
 you send the reply yourself. Start the first-conversation timer after the listed
 prerequisites and archive are available. The target is under ten minutes through
-the message and reply; three-developer usability qualification is separate.
+the message and reply. That is a target, not a measured result.
 
 ## Install the kit
 
@@ -28,7 +27,7 @@ mkdir connect-first
 cd connect-first
 tar -xzf /path/to/your-kit.tar.gz --strip-components=1
 node verify.mjs
-npm install --offline --ignore-scripts --no-audit --no-fund --no-save --cache .local/npm-cache ./sdk/rudeless-connect-0.1.0.tgz ./sdk/dependencies/*.tgz
+npm install --offline --ignore-scripts --no-audit --no-fund --no-save --cache .local/npm-cache ./sdk/rudeless-connect-0.1.1.tgz ./sdk/dependencies/*.tgz
 export PATH="$PWD/runtime/bin:$PATH"
 node app/run.mjs
 ```

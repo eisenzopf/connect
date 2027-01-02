@@ -274,3 +274,60 @@ async fn a_device_operation_lists_its_attempt_live_and_after_a_restart() {
     let d = installed(&path);
     assert_eq!(listed(&d, op).await, submitting);
 }
+
+#[tokio::test]
+async fn full_offer_budget_leaves_no_receipt_or_name_and_does_not_mask_writer_contention() {
+    use rusqlite::Connection;
+    use std::sync::Arc;
+
+    struct Full;
+    impl TransitionCapacity for Full {
+        fn reserve_offer(
+            &self,
+            _: &Connection,
+            _: OpKey,
+            _: u64,
+            reserve: u16,
+            _: i64,
+        ) -> Result<()> {
+            assert_eq!(reserve, 2);
+            Err(Error::Busy)
+        }
+
+        fn reserve_replace(&self, _: &Connection, _: OpKey, _: u64, _: u16, _: i64) -> Result<()> {
+            unreachable!()
+        }
+        fn retiring(&self, _: &OperationRecord, _: usize) -> Result<()> {
+            unreachable!()
+        }
+        fn append(
+            &self,
+            _: &Connection,
+            _: usize,
+            _: &[OperationRecord],
+            _: Option<OpKey>,
+        ) -> Result<u64> {
+            unreachable!("a refused offer has no delivery")
+        }
+        fn committed(&self, _: &[OperationRecord], _: u64, _: Option<OpKey>) {}
+        fn rolled_back(&self, _: u64, _: Option<OpKey>) {}
+        fn release(&self, _: OpKey) {
+            unreachable!("the budget never granted a hold")
+        }
+    }
+
+    let mut cfg = device_fixture::config();
+    cfg.transition_journal = cfg
+        .transition_journal
+        .take()
+        .map(|j| j.with_capacity(Arc::new(Full)));
+    let d = Durable::open(&db("offer-no-room"), cfg).unwrap();
+    let fx = fixture(&d).await;
+    let before = d.counters().live_operations;
+    let answer = d.write(move |tx| admit(tx, fx, "op", DIGEST, false)).await;
+    assert!(matches!(answer, Err(Error::Capacity)));
+    assert_eq!(d.counters().live_operations, before);
+    assert!(!d.device_name_taken("device-op").unwrap());
+    let busy = d.write(|_| Err::<(), _>(Error::Busy)).await;
+    assert!(matches!(busy, Err(Error::Busy)));
+}

@@ -51,6 +51,9 @@ pub(crate) enum DurableOutcome {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Admitted {
     Accepted,
+    /// Admission row selected by the owner for a reserved consultation
+    /// transfer, captured in the admission turn before readiness advances it.
+    Linked(&'static str),
     /// The same original with the same intent: its current receipt.
     Replay(Receipt),
 }
@@ -220,7 +223,7 @@ pub(crate) struct SessionRuntime {
     /// Published roster handoff cuts by Store record, until their signed
     /// commit or failure: the reservation that commit may record.
     pub(crate) handoff_reservations:
-        std::sync::Mutex<std::collections::HashMap<String, (SlotRef, CutAttempt)>>,
+        std::sync::Mutex<std::collections::HashMap<String, shadow_replace::HandoffReservation>>,
 }
 
 /// One attachment as the registry projects it, native or phone: the
@@ -491,10 +494,21 @@ impl SessionRuntime {
         let (((value, effects), release, joined), changed) =
             self.runtime
                 .turn_with_deadline(slot, self.now(), |session| {
+                    let before = session.delivery_fence().map(|(_, generation)| generation);
                     let (value, mut effects) = f(session);
                     // Whatever this turn changed, it may have taken away one
                     // of the people of a private consultation.
                     effects.extend(session.consultations_changed());
+                    // Invalidate a queued join under the same owner turn as the
+                    // fence. Observation snapshots also take owner before queue.
+                    // A slow adapter join cannot delay the actual grace deadline.
+                    if let (Some(previous), Some((sid, now))) = (before, session.delivery_fence()) {
+                        if previous != now {
+                            if let Some(writer) = self.membership.get() {
+                                writer.delivery.fence_observations(sid.as_str());
+                            }
+                        }
+                    }
                     (
                         (value, effects),
                         session.can_release() && !session.membership_holds_slot(),
@@ -535,10 +549,32 @@ impl SessionRuntime {
         slot: SlotRef,
         request: MoveRequest,
     ) -> Result<Result<Admitted, MoveError>, RuntimeError> {
-        self.turn(slot, |s| match s.admit(request) {
-            Ok(AdmitOutcome::Accepted(effects)) => (Ok(Admitted::Accepted), effects),
-            Ok(AdmitOutcome::Replay(receipt)) => (Ok(Admitted::Replay(receipt)), Vec::new()),
-            Err(error) => (Err(error), Vec::new()),
+        self.admit_linked(slot, request, None)
+    }
+
+    fn admit_linked(
+        &self,
+        slot: SlotRef,
+        request: MoveRequest,
+        link: Option<&OriginalId>,
+    ) -> Result<Result<Admitted, MoveError>, RuntimeError> {
+        self.turn(slot, |s| {
+            let linked = link.map(|_| request.original.clone());
+            let result = match link {
+                Some(consultation) => s.follow_consultation_transfer(request, consultation),
+                None => s.admit(request),
+            };
+            match result {
+                Ok(AdmitOutcome::Accepted(effects)) => {
+                    let answer = linked
+                        .as_ref()
+                        .and_then(|id| s.move_transition(id))
+                        .map_or(Admitted::Accepted, Admitted::Linked);
+                    (Ok(answer), effects)
+                }
+                Ok(AdmitOutcome::Replay(receipt)) => (Ok(Admitted::Replay(receipt)), Vec::new()),
+                Err(error) => (Err(error), Vec::new()),
+            }
         })
     }
 

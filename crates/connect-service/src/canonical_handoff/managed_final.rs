@@ -5,6 +5,7 @@ use crate::canonical_media::{
     final_post::{ObservationCustody, ObservedCut, PostCustody},
     FinalResourceBank, FinalResourceOwner, FinalTurnResources,
 };
+use crate::session_runtime::membership_journal::SwitchTurn;
 use rvoip_core::staged_streams::MediaActivation;
 use rvoip_core::{
     ids::ConversationId,
@@ -266,13 +267,13 @@ impl CutTiming {
 
     fn report(
         &self,
-        attempt: &connect_store::NativeHandoffAttempt,
+        lease: &connect_store::NativeHandoffLease,
         phase: &'static str,
         error: &Error,
         core_failure: Option<(&'static str, Option<&'static str>, ParticipantControlError)>,
         cleanup_confirmed: bool,
     ) {
-        let (record, attempt_id, effect) = attempt.attempt_binding();
+        let (record, attempt_id, effect) = lease.attempt_binding();
         let (wait_phase, wait_reason, wait_remaining_ms) = self
             .last_wait
             .map_or((None, None, None), |(phase, reason, remaining)| {
@@ -307,6 +308,32 @@ impl Runtime {
         }
         Ok(())
     }
+
+    /// The Session's turn for one switch, waited for like any other command.
+    async fn switch_turn(
+        &self,
+        record: &str,
+        sid: &SessionId,
+        base: u64,
+        until: tokio::time::Instant,
+    ) -> Result<Option<SwitchTurn>> {
+        use connect_session_runtime::membership::Refusal;
+        // Only an installation without a Session owner has no turns.
+        let Some(writer) = self.session_owner.get().and_then(|o| o.membership.get()) else {
+            return Ok(None);
+        };
+        writer
+            .switch_turn(record, sid.as_str(), base, until)
+            .await
+            .map(Some)
+            .map_err(|refusal| match refusal {
+                Refusal::Unavailable | Refusal::Deadline => {
+                    Error::new("authority-busy", "Session is changing")
+                }
+                other => crate::session_runtime::membership_journal::host::refused(other),
+            })
+    }
+
     pub(super) async fn commit_prepared_handoff(
         self: &Arc<Self>,
         sid: &SessionId,
@@ -317,6 +344,7 @@ impl Runtime {
         worker_pin: crate::orchestration_owner::effects::HandoffWorkerPin,
         parties: Arc<super::parties::Parties>,
         owner_shadow: Option<Arc<crate::session_runtime::shadow_replace::ShadowReplace>>,
+        held_turn: &std::sync::OnceLock<SwitchTurn>,
     ) -> Result<Outcome> {
         if parties.ended() {
             return Err(Error::forbidden());
@@ -328,6 +356,7 @@ impl Runtime {
             lease.expires_at(),
         )?;
         let cancel = self.stop.child_token();
+        let expected_revision = lease.publication_origin().request().expected_revision;
         // Same original plan and lease survive every effect-free planning retry.
         let mut movement_events =
             crate::canonical_consultation::MovementWait::new(&self.media.store);
@@ -393,6 +422,11 @@ impl Runtime {
                     facts.map(|facts| (facts, proof_expires_at))
                 })
                 .await;
+            if let Err(error) = &result {
+                tracing::debug!(target: "connect_service::canonical_handoff",
+                    record = lease.record_id(), phase = "capture-physical-facts",
+                    code = %error.code, "Handoff fact capture refused before Begin");
+            }
             match result {
                 Ok(facts) => break facts,
                 Err(error) if temporary(&error) => {
@@ -412,6 +446,11 @@ impl Runtime {
             .core
             .prepare_staged_managed_cut(facts)
             .await
+            .inspect_err(|error| {
+                tracing::debug!(target: "connect_service::canonical_handoff",
+                record = lease.record_id(), phase = "prepare-managed-cut", ?error,
+                "Handoff preparation refused before Begin")
+            })
             .map_err(plan_error)?;
         let mut publication = publication::Publication::prepare(&lease, &plan, until)?;
         pilot_mark("adapter_prepared");
@@ -520,6 +559,14 @@ impl Runtime {
                         })
                         .await?
                     } else {
+                        // From here to its record the switch keeps the
+                        // Session's turn. An end, a leave or a removal that
+                        // came first has already stopped it. Nothing of the
+                        // Store is held while this waits.
+                        phase = "session-turn";
+                        let turn = self
+                            .switch_turn(lease.record_id(), sid, expected_revision, until)
+                            .await?;
                         let read = if prepared_writer {
                             None
                         } else {
@@ -602,6 +649,9 @@ impl Runtime {
                             return Ok(Turn::BeforeEntryBusy);
                         };
                         attempt = Some(original);
+                        if let Some(turn) = turn {
+                            let _ = held_turn.set(turn);
+                        }
                         if let Some(shadow) = &owner_shadow {
                             shadow.store_began_commit();
                         }
@@ -913,10 +963,10 @@ impl Runtime {
                     drop(turn_resources.take());
                     drop(prepared.take());
                     let cleanup_confirmed = observer.wait().await.is_ok();
+                    timing.report(&lease, phase, &error, core_failure, cleanup_confirmed);
                     let Some(attempt) = attempt.take() else {
                         return Err(error);
                     };
-                    timing.report(&attempt, phase, &error, core_failure, cleanup_confirmed);
                     return Ok(
                         if half
                             .switch
@@ -941,16 +991,16 @@ impl Runtime {
                 drop(turn_resources.take());
                 drop(prepared.take());
                 let cleanup_confirmed = observer.wait().await.is_ok();
-                let Some(attempt) = attempt.take() else {
-                    return Err(error);
-                };
                 timing.report(
-                    &attempt,
+                    &lease,
                     "retry-cutoff",
                     &error,
                     core_failure,
                     cleanup_confirmed,
                 );
+                let Some(attempt) = attempt.take() else {
+                    return Err(error);
+                };
                 return Ok(
                     if half
                         .switch

@@ -74,6 +74,16 @@ fn live_row<T>(
         .unwrap()
         .unwrap()
 }
+/// The phones that the server called which answered and are still in the call.
+fn phones_connected(f: &Fixture) -> u64 {
+    live_row(
+        f,
+        "SELECT count(*) FROM issued_initial_telephone_answers
+          WHERE accepted=1 AND connected_at IS NOT NULL AND retired_at IS NULL",
+        [],
+        |r| r.get(0),
+    )
+}
 /// Send digits as an application does: the same operation again while the
 /// server is only busy. A permission refresh may hold the database for a moment.
 /// Every other answer is returned at once.
@@ -196,6 +206,10 @@ fn with_audio_answer(
 impl PeerSip {
     /// Pick up the ringing phone. Again with the same tag, it repeats its 200.
     async fn answer(&self, tag: &str) {
+        // From here on a CANCEL changes nothing (RFC 3261 section 9.2): an
+        // answered phone doesn't refuse the same INVITE with a 487 as well.
+        self.picked_up
+            .store(true, std::sync::atomic::Ordering::Release);
         let (invite, from) = self
             .ringing
             .lock()
@@ -292,8 +306,16 @@ impl PeerSip {
         let task = tokio::spawn(async move {
             let mut data = [0; 16384];
             let mut original = None;
+            let mut invited: Option<(Vec<u8>, Vec<u8>)> = None;
             loop {
                 let (n, from) = wire.recv_from(&mut data).await.unwrap();
+                // On a busy machine the phone's answer may come so late that the
+                // server repeats its INVITE, byte for byte. That is no new call
+                // and no new effect, so the same answer goes back once more.
+                if let Some((_, answer)) = invited.as_ref().filter(|(i, _)| i == &data[..n]) {
+                    wire.send_to(answer, from).await.unwrap();
+                    continue;
+                }
                 let Ok(message) = parse_message(&data[..n]) else {
                     continue;
                 };
@@ -475,9 +497,11 @@ impl PeerSip {
                     drop(observed_dialog);
                     with_audio_answer(&mut response, address, media_port, pt);
                 }
-                wire.send_to(&Message::Response(response).to_bytes(), from)
-                    .await
-                    .unwrap();
+                let answer = Message::Response(response).to_bytes();
+                wire.send_to(&answer, from).await.unwrap();
+                if request.method() == Method::Invite {
+                    invited = Some((data[..n].to_vec(), answer.to_vec()));
+                }
                 if request.method() == Method::Cancel
                     && !crossed.load(std::sync::atomic::Ordering::Acquire)
                 {
@@ -667,6 +691,26 @@ fn sip_rtp_payload(packet: &[u8], payload: u8) -> Option<&[u8]> {
     Some(&packet[header..end])
 }
 
+/// The telephone ports of this process, in three groups of 64 below the ports
+/// that the system hands out. A server learns where a phone is from what it
+/// receives, so a test beside this one that took a port just given back would
+/// get this phone's sound, and send it its own. A process keeps its ports until
+/// it ends, by the listener it holds.
+fn media_ports(group: u16) -> (u16, u16) {
+    static PLACE: std::sync::OnceLock<(u16, std::net::TcpListener)> = std::sync::OnceLock::new();
+    let (place, _) = PLACE.get_or_init(|| {
+        let near = (std::process::id() % 60) as u16;
+        (0..60)
+            .map(|next| (near + next) % 60)
+            .find_map(|place| {
+                let held = std::net::TcpListener::bind(("127.0.0.1", 19_900 + place)).ok()?;
+                Some((place, held))
+            })
+            .expect("sixty tests with telephones run already")
+    });
+    let first = 20_000 + place * 192 + group * 64;
+    (first, first + 63)
+}
 async fn sip_audio(peer: &PeerSip, payload: u8, duration: Duration) -> usize {
     let until = tokio::time::Instant::now() + duration;
     let mut bytes = [0; 4096];
@@ -815,6 +859,37 @@ async fn first_sip_markers_from(
     first.expect("first native programme packet must decode on actual SIP with registration held");
 }
 
+/// A phone whose account lost its rights was hung up, once. It and the person
+/// who stayed do not hear each other, nobody is called again, and that person
+/// keeps their own connection.
+async fn line_ended(peers: &mut [Peer], phone: &PeerSip, payload: u8) {
+    // The switch already ended the device that this phone replaced.
+    peers[1].live = false;
+    tokio::join!(phone.rtp(payload), private_input_isolation(peers));
+    let (_, leaked) = tokio::join!(
+        probe(peers, 0, &[], "telephone-line-ended"),
+        sip_audio(phone, payload, Duration::from_millis(2600)),
+    );
+    assert_eq!(leaked, 0, "sound reached a phone without an account");
+    let methods = phone.methods.lock().unwrap().clone();
+    let byes = methods.iter().filter(|m| **m == Method::Bye).count();
+    assert_eq!(byes, 1, "{methods:?}");
+    assert_eq!(phone.unique(), 1, "the phone was called again");
+}
+
+/// The call's record agrees: the phone is out, and whoever stayed is in.
+async fn phone_gone(f: &Fixture, key: &str, cid: &str, peers: &[Peer]) {
+    let moved = peers[1].participant.clone();
+    rejoin::gone(f, key, cid, &moved).await;
+    let (_, devices) = try_current_connections(f, key, cid, &moved).unwrap();
+    assert!(
+        devices
+            .iter()
+            .any(|d| d.participant_id == peers[0].participant),
+        "the person who stayed lost their connection: {devices:?}"
+    );
+}
+
 async fn sip_native_duplex(peer: &PeerSip, peers: &mut [Peer], payload: u8, name: &str) {
     let receive = async {
         let until = tokio::time::Instant::now() + Duration::from_millis(900);
@@ -892,6 +967,99 @@ async fn private_input_isolation_after_programme(peers: &mut [Peer], incumbent: 
         eprintln!("SIP early private isolation: queued incumbent markers={incumbent_packets}");
     }
 }
+fn saved(f: &Fixture) -> rusqlite::Connection {
+    rusqlite::Connection::open_with_flags(
+        &f.config.database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap()
+}
+fn said(update: &rvoip_uctp::v2::payloads::OperationUpdated) -> String {
+    serde_json::to_value(update.state)
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+/// What an application reads: the status of the move, asked over HTTP.
+async fn wire(
+    controller: &mut CanonicalHttpClient,
+    command: &TransitionCommand,
+) -> rvoip_uctp::v2::payloads::OperationUpdated {
+    let until = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let read = controller
+            .operation_get(
+                &command.operation_id,
+                CommandScope {
+                    conversation_id: Some(command.conversation_id.clone()),
+                    session_id: Some(command.session_id.clone()),
+                    connection_id: command.connection_id.clone(),
+                    ..Default::default()
+                },
+            )
+            .await;
+        match read {
+            Ok(record) => return record,
+            Err(connect_client::ClientError::Application(e))
+                if e.code == "authority-busy" && tokio::time::Instant::now() < until =>
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            Err(error) => panic!("status read refused: {error:?}"),
+        }
+    }
+}
+/// Read until the move has ended, however it ended.
+async fn wire_end(
+    controller: &mut CanonicalHttpClient,
+    command: &TransitionCommand,
+) -> rvoip_uctp::v2::payloads::OperationUpdated {
+    let until = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let record = wire(controller, command).await;
+        if matches!(
+            said(&record).as_str(),
+            "failed" | "cancelled" | "unknown" | "completed"
+        ) {
+            return record;
+        }
+        assert!(
+            tokio::time::Instant::now() < until,
+            "the move did not end: {record:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+/// Read until the move says one of `wanted`. A move that ended otherwise fails.
+async fn wire_until(
+    controller: &mut CanonicalHttpClient,
+    command: &TransitionCommand,
+    wanted: &[&str],
+) -> rvoip_uctp::v2::payloads::OperationUpdated {
+    let until = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let record = wire(controller, command).await;
+        let state = said(&record);
+        if wanted.contains(&state.as_str()) {
+            return record;
+        }
+        assert!(
+            !matches!(
+                state.as_str(),
+                "failed" | "cancelled" | "unknown" | "completed"
+            ),
+            "the move ended as {state}, wanted {wanted:?}: {}",
+            serde_json::to_value(&record).unwrap()
+        );
+        assert!(
+            tokio::time::Instant::now() < until,
+            "the move stayed {state}, wanted {wanted:?}: {}",
+            serde_json::to_value(&record).unwrap()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
 async fn until(check: impl Fn() -> bool) {
     tokio::time::timeout(Duration::from_secs(15), async {
         while !check() {
@@ -959,6 +1127,10 @@ enum Stop {
     StreamControl,
     Dtmf,
     DtmfReceive,
+    /// The phone's account may not receive tones.
+    DtmfToSilentKeys,
+    /// The phone's account may not send tones.
+    DtmfFromSilentKeys,
     DtmfRefresh,
     DtmfPrivacy,
     DtmfRetained,
@@ -1014,6 +1186,8 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         | Stop::StreamControl
         | Stop::Dtmf
         | Stop::DtmfReceive
+        | Stop::DtmfToSilentKeys
+        | Stop::DtmfFromSilentKeys
         | Stop::DtmfRefresh
         | Stop::DtmfPrivacy
         | Stop::DtmfRetained
@@ -1110,6 +1284,23 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
                 },
             )
             .unwrap();
+        // A phone account that lacks one right has lacked it from the start.
+        let keeps = match stop {
+            Stop::DtmfToSilentKeys => Some("dtmf.send"),
+            Stop::DtmfFromSilentKeys => Some("dtmf.receive"),
+            _ => None,
+        };
+        if let Some(keeps) = keeps {
+            let rights = ["sip_dial", "connection.offer", "stream.subscribe", keeps];
+            store
+                .set_credential_operations_for_test(
+                    &admin,
+                    &owner,
+                    &route_key.id,
+                    &rights.map(str::to_owned),
+                )
+                .unwrap();
+        }
         let route = TelephoneReplacementRoute {
             credential_id: route_key.id.clone(),
             policy: TelephoneReplacementPolicy {
@@ -1140,6 +1331,8 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
                         | Stop::StreamControl
                         | Stop::Dtmf
                         | Stop::DtmfReceive
+                        | Stop::DtmfToSilentKeys
+                        | Stop::DtmfFromSilentKeys
                         | Stop::DtmfRefresh
                         | Stop::DtmfPrivacy
                         | Stop::DtmfRetained
@@ -1171,8 +1364,8 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
                 advertised: None,
                 media_public_ip: None,
                 bind: sip_bind,
-                media_port_start: 20000,
-                media_port_end: 20063,
+                media_port_start: media_ports(0).0,
+                media_port_end: media_ports(0).1,
                 outbound: None,
                 initial: vec![],
                 unanswered_check: Vec::new(),
@@ -1189,7 +1382,7 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
     let mut retained_config = None;
     let (
         codecs::Running {
-            f,
+            mut f,
             mut clients,
             cid,
             sh,
@@ -1201,6 +1394,8 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
             stop,
             Stop::Dtmf
                 | Stop::DtmfReceive
+                | Stop::DtmfToSilentKeys
+                | Stop::DtmfFromSilentKeys
                 | Stop::DtmfRefresh
                 | Stop::DtmfPrivacy
                 | Stop::DtmfRetained
@@ -1278,7 +1473,7 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
     probe(&mut peers, 0, &[1], "telephone-before-callback").await;
     // ORCH-SESSION-START precedes ORCH-REPLACE. A signed negotiation or
     // hearing the retained source alone cannot prove both parties are active.
-    if peers.len() == 2 {
+    if peers.len() >= 2 {
         probe(&mut peers, 1, &[0], "telephone-before-callback-return").await;
         session_activation::observed(&f, &cid, &["codec-source", "codec-target"], "active").await;
     }
@@ -1396,6 +1591,8 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
                 &mut controller,
                 &command,
                 &mut peers,
+                &peer,
+                answered.unwrap(),
             )
             .await;
         } else {
@@ -1479,66 +1676,24 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         return;
     }
     if let Some(payload) = answered {
-        let resources_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            let state = status(&f, &controller_key.id, &command.operation_id).await;
-            assert_eq!(
-                state.state,
-                OperationState::Preparing,
-                "answered resources stopped: {state:?}"
-            );
-            if state.effects.iter().any(|e| {
-                e.provider == "telephone-replacement-resources" && e.state == EffectState::Confirmed
-            }) {
-                break;
-            }
-            assert!(
-                tokio::time::Instant::now() < resources_deadline,
-                "answered resources not captured: {state:?}"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        let db = rusqlite::Connection::open_with_flags(
-            &f.config.database,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .unwrap();
-        let raw:String=db.query_row("SELECT observation_json FROM telephone_replacement_resources WHERE operation_record_id=(SELECT record_id FROM operations WHERE operation_id=?1)",[&command.operation_id],|r|r.get(0)).unwrap();
-        let observation: Value = serde_json::from_str(&raw).unwrap();
-        assert_eq!(
-            observation["codec"],
-            if payload == 0 { "pcmu" } else { "pcma" }
-        );
-        assert_eq!(observation["payload_type"], payload);
-        assert_eq!(observation["clock_rate_hz"], 8000);
-        assert_eq!(observation["stream_revision"], 2);
-        assert_eq!(observation["prepared_muted"], true);
-        assert_eq!(observation["media_ready"], false);
+        // The phone has answered. What an application reads: the move is
+        // being prepared, it has no result, and nothing has switched.
+        until(|| peer.methods.lock().unwrap().contains(&Method::Ack)).await;
+        let prepared = wire_until(&mut controller, &command, &["preparing"]).await;
+        assert!(prepared.result.is_none(), "answered move: {prepared:?}");
+        // The same command again changes nothing and calls nobody.
+        let invites = peer.calls.lock().unwrap().len();
         controller.transition(command.clone()).await.unwrap();
-        let raw_after:String=db.query_row("SELECT observation_json FROM telephone_replacement_resources WHERE operation_record_id=(SELECT record_id FROM operations WHERE operation_id=?1)",[&command.operation_id],|r|r.get(0)).unwrap();
-        assert_eq!(raw_after, raw);
-        // Actual private activation must finish before any local preparation RTP.
-        let phase_until = tokio::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            let state = status(&f, &controller_key.id, &command.operation_id).await;
-            assert_eq!(
-                state.state,
-                OperationState::Preparing,
-                "private phase stopped: {state:?}"
-            );
-            if state.effects.iter().any(|e| {
-                e.provider == "telephone-replacement-activate" && e.state == EffectState::Confirmed
-            }) {
-                break;
-            }
-            assert!(
-                tokio::time::Instant::now() < phase_until,
-                "private activation missing: {state:?}"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(
+            peer.calls.lock().unwrap().len(),
+            invites,
+            "the same command called the phone again"
+        );
+        assert_eq!(peer.unique(), 1);
+        let db = saved(&f);
         let mut packet = [0; 4096];
-        let output_until = tokio::time::Instant::now() + Duration::from_secs(3);
+        let output_until = tokio::time::Instant::now() + Duration::from_secs(10);
         loop {
             let (n, _) = tokio::time::timeout_at(output_until, peer.media.recv_from(&mut packet))
                 .await
@@ -1554,13 +1709,11 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
                 break;
             }
         }
+        // The switch to the phone is one saved step of the move: the second
+        // step that the server issues, after the call itself.
         let readiness = || {
-            db.query_row(
-                "SELECT count(*) FROM telephone_replacement_phases WHERE phase='readiness'",
-                [],
-                |r| r.get::<_, u64>(0),
-            )
-            .unwrap()
+            let steps = movement(&db, &command.operation_id);
+            steps.iter().filter(|s| s.get("Issue").is_some()).count() as u64
         };
         if matches!(
             stop,
@@ -1587,14 +1740,12 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
                     tokio::time::sleep(Duration::from_millis(80)).await;
                 }
             }
-            let pending = status(&f, &controller_key.id, &command.operation_id).await;
-            assert_eq!(pending.state, OperationState::Preparing);
-            assert!(pending.result.is_none());
+            // Still being prepared for whoever asks, and nothing switched.
+            let asked = wire(&mut controller, &command).await;
+            assert_eq!(said(&asked), "preparing", "{asked:?}");
+            assert!(asked.result.is_none());
             assert_eq!(readiness(), 0);
-            assert!(!pending
-                .effects
-                .iter()
-                .any(|e| e.provider == "native-replacement-commit"));
+            let pending = status(&f, &controller_key.id, &command.operation_id).await;
             if matches!(stop, Stop::PrivateRestart | Stop::PrivateDrop) {
                 drop(peers);
                 restart::without_redial(
@@ -1629,16 +1780,38 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
                     .unwrap();
             }
             until(|| peer.methods.lock().unwrap().contains(&Method::Bye)).await;
-            stopped(
-                &f,
-                &controller_key.id,
-                &command.operation_id,
-                OperationState::Unknown,
-            )
-            .await;
+            // A cancelled move says cancelled. One that nobody confirmed in
+            // time says failed, because its time ran out.
+            let end = wire_end(&mut controller, &command).await;
+            assert!(end.result.is_none(), "{end:?}");
+            if matches!(stop, Stop::EarlyPrivateProgramme | Stop::PrivateCancel) {
+                assert_eq!(
+                    said(&end),
+                    "cancelled",
+                    "{}",
+                    serde_json::to_value(&end).unwrap()
+                );
+            } else {
+                assert_eq!(
+                    said(&end),
+                    "failed",
+                    "{}",
+                    serde_json::to_value(&end).unwrap()
+                );
+                assert_eq!(
+                    serde_json::to_value(&end).unwrap()["problem"]["code"],
+                    "expired",
+                    "{end:?}"
+                );
+            }
             assert_eq!(readiness(), 0);
             let raw = peer.calls.lock().unwrap().len();
-            controller.transition(command).await.unwrap();
+            let again = controller.transition(command).await.unwrap();
+            assert_eq!(
+                said(&again),
+                said(&end),
+                "the same command reads the same end"
+            );
             tokio::time::sleep(Duration::from_millis(150)).await;
             assert_eq!(peer.calls.lock().unwrap().len(), raw);
             assert_eq!(peer.unique(), 1);
@@ -1667,34 +1840,6 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert_eq!(readiness(), 0, "output-only confirmation became ready");
-        #[cfg(feature = "test-support")]
-        let held_ack = if matches!(stop, Stop::AnsweredPcmu) {
-            // Only the original command's final receipt fails. Keep the
-            // existing inspection connection read-only for every assertion.
-            let connection = rusqlite::Connection::open_with_flags(
-                &f.config.database,
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
-            )
-            .unwrap();
-            // A bound parameter is not legal in CREATE TRIGGER. quote() yields
-            // an SQLite literal for this exact logical operation.
-            let original: String = connection
-                .query_row("SELECT quote(?1)", [&command.operation_id], |row| {
-                    row.get(0)
-                })
-                .unwrap();
-            connection
-                .execute_batch(&format!(
-                    "CREATE TRIGGER hold_hosted_sip_ack BEFORE UPDATE OF state ON operations
-                 WHEN OLD.operation_id={original} AND OLD.command_type='connection.replace'
-                   AND OLD.state IN ('committing','unknown') AND NEW.state='completed'
-                 BEGIN SELECT RAISE(ABORT,'withheld final SIP acknowledgement'); END;"
-                ))
-                .unwrap();
-            Some(connection)
-        } else {
-            None
-        };
         let projection_hold = matches!(stop, Stop::ProjectionRecovery | Stop::ProjectionRevocation)
             .then(|| projection_recovery::hold_original(&f, &command.operation_id));
         {
@@ -1729,13 +1874,7 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
                     // Read diagnostics only after the original bound fails. This
                     // must not delay positive digits or change their eligibility.
                     let failed = status(&f, &controller_key.id, &command.operation_id).await;
-                    let phases = db
-                        .prepare("SELECT phase FROM telephone_replacement_phases ORDER BY phase")
-                        .unwrap()
-                        .query_map([], |r| r.get::<_, String>(0))
-                        .unwrap()
-                        .collect::<rusqlite::Result<Vec<_>>>()
-                        .unwrap();
+                    let steps = movement(&db, &command.operation_id);
                     let effects = failed
                         .effects
                         .iter()
@@ -1750,69 +1889,41 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
                         json!({
                             "algorithm":algorithm,"state":failed.state,
                             "problem_code":failed.problem.as_ref().and_then(|p|p.get("code")),
-                            "phases":phases,"ready_count":readiness(),"effects":effects
+                            "steps":steps,"ready_count":readiness(),"effects":effects
                         })
                     );
                 }
             });
         }
-        #[cfg(feature = "test-support")]
-        if let Some(held_ack) = held_ack {
-            until(|| db.query_row("SELECT EXISTS(SELECT 1 FROM telephone_route_publications p JOIN operations o ON o.record_id=p.operation_record_id WHERE o.operation_id=?1)", [&command.operation_id], |r| r.get::<_, bool>(0)).unwrap()).await;
-            let pending = status(&f, &controller_key.id, &command.operation_id).await;
-            assert_eq!(pending.state, OperationState::Committing);
-            assert!(pending.result.is_none());
-            assert_eq!(pending.effects.len(), 8);
-            assert!(pending
-                .effects
-                .iter()
-                .all(|e| e.state == EffectState::Confirmed && e.attempt == 1));
-            assert_eq!(peer.unique(), 1);
-            held_ack
-                .execute_batch("DROP TRIGGER hold_hosted_sip_ack")
-                .unwrap();
-        }
         if let Some(held) = projection_hold {
-            let revoked = matches!(stop, Stop::ProjectionRevocation);
-            projection_recovery::release_after_expiry(
-                &f,
-                &db,
-                held,
-                &command.operation_id,
-                &controller_key.id,
-                &route_key.id,
-                &peer,
-                revoked,
-            )
-            .await;
+            projection_recovery::waits(&f, &mut controller, &command, &peer).await;
+            if matches!(stop, Stop::ProjectionRevocation) {
+                // The phone's account is withdrawn while nothing can be saved.
+                // The line ends at once all the same.
+                projection_recovery::revoke_route(&f, &route_key.id).await;
+                until(|| peer.methods.lock().unwrap().contains(&Method::Bye)).await;
+                line_ended(&mut peers, &peer, payload).await;
+                let unsaved = wire(&mut controller, &command).await;
+                assert_eq!(said(&unsaved), "committing", "{unsaved:?}");
+                assert!(unsaved.result.is_none(), "{unsaved:?}");
+            }
+            projection_recovery::release(&held, &mut controller, &command).await;
+            if matches!(stop, Stop::ProjectionRevocation) {
+                projection_recovery::verify_history(&f, &mut controller, &command, &peer).await;
+                phone_gone(&f, &controller_key.id, &cid, &peers).await;
+            }
         }
         if matches!(
             stop,
             Stop::ProjectionRevocation | Stop::RevokedProgrammePcma
         ) {
-            projection_recovery::verify_refused(
-                &f,
-                &db,
-                &command.operation_id,
-                &controller_key.id,
-                &peer,
-                adapter.as_ref().unwrap(),
-            )
-            .await;
-            // The original physical cut already retired peer 1. Probe both
-            // directions again on the retained native and real UDP peer.
-            peers[1].live = false;
-            tokio::join!(peer.rtp(payload), private_input_isolation(&mut peers));
-            let (_, leaked) = tokio::join!(
-                probe(
-                    &mut peers,
-                    0,
-                    &[],
-                    "telephone-unpublished-revocation-preserves-retained-native"
-                ),
-                sip_audio(&peer, payload, Duration::from_millis(2600)),
-            );
-            assert_eq!(leaked, 0, "native programme reached the revoked SIP dialog");
+            if matches!(stop, Stop::RevokedProgrammePcma) {
+                projection_recovery::verify_refused(&f, &mut controller, &command, &peer).await;
+            }
+            if matches!(stop, Stop::RevokedProgrammePcma) {
+                line_ended(&mut peers, &peer, payload).await;
+                phone_gone(&f, &controller_key.id, &cid, &peers).await;
+            }
             drop(peers);
             f.server.shutdown().await.unwrap();
             adapter.as_ref().unwrap().drain().await.unwrap();
@@ -1824,27 +1935,11 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
                 .unwrap();
             return;
         }
-        let completed_until = tokio::time::Instant::now() + Duration::from_secs(10);
-        let done = loop {
-            let state = status(&f, &controller_key.id, &command.operation_id).await;
-            if state.state == OperationState::Completed {
-                break state;
-            }
-            assert!(
-                !matches!(
-                    state.state,
-                    OperationState::Unknown | OperationState::Failed | OperationState::Cancelled
-                ),
-                "telephone movement stopped: {state:?}"
-            );
-            assert!(
-                tokio::time::Instant::now() < completed_until,
-                "telephone movement did not complete: {state:?}"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        };
-        assert_eq!(done.result.as_ref().unwrap()["generation"], 2);
-        let captured = done.result.as_ref().unwrap();
+        // What an application reads at the end: completed, the phone's new
+        // connection stands in for the old device, the other person is kept.
+        let finished = wire_until(&mut controller, &command, &["completed"]).await;
+        let captured = finished.result.as_ref().unwrap();
+        assert_eq!(captured["generation"], 2);
         assert_eq!(
             captured["retained_connection_ids"],
             json!([command.intent.retained()])
@@ -1862,38 +1957,16 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
             json!(command.connection_id.as_ref().unwrap())
         );
         assert!(captured["conversation_revision"].is_null());
-
-        assert_eq!(done.effects.len(), 8);
-        assert!(done
-            .effects
-            .iter()
-            .all(|e| e.state == EffectState::Confirmed && e.attempt == 1));
-        let candidate: String = db
-            .query_row(
-                "SELECT candidate_runtime_id FROM native_replacements WHERE operation_record_id=?1",
-                [&done.record_id],
-                |r| r.get(0),
-            )
-            .unwrap();
-        let candidate = rvoip_core::ids::ConnectionId::from_string(candidate);
+        assert_eq!(peer.unique(), 1, "one call for one move");
+        let done = status(&f, &controller_key.id, &command.operation_id).await;
+        assert_eq!(done.state, OperationState::Completed);
         peers[1].live = false;
         #[cfg(feature = "test-support")]
-        let registration = if matches!(stop, Stop::AnsweredPcmu) {
-            Some(hold_sip_registration(&f, candidate.as_str().to_owned()).await)
-        } else {
-            None
-        };
-        #[cfg(feature = "test-support")]
-        if registration.is_some() {
-            assert_eq!(payload, 0);
+        if matches!(stop, Stop::AnsweredPcmu) {
+            // The very first packets after the move are heard both ways.
             first_sip_programme_packets(&peer, &mut peers[0]).await;
         }
         sip_native_duplex(&peer, &mut peers, payload, "telephone-after-compound-move").await;
-        #[cfg(feature = "test-support")]
-        if let Some((release, holder)) = registration {
-            release.send(()).unwrap();
-            holder.await.unwrap();
-        }
         if matches!(stop, Stop::StreamControl) {
             streams::controls(&f, &cid, &mut peers, &peer, payload, &done).await;
         }
@@ -1903,13 +1976,13 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
                 roles::cycle(&f, &cid, &mut peers, &peer, payload, &mut controller).await;
             }
             return_native::run(
-                &f,
+                &mut f,
                 &cid,
                 &mut peers,
                 &peer,
                 payload,
                 &mut controller,
-                &controller_key.id,
+                &controller_key,
                 &route_key.id,
                 &command,
                 &done,
@@ -1942,6 +2015,13 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         let mut cfg = canonical_http_config(&f);
         cfg.credential = reader.token.clone();
         controller = CanonicalHttpClient::open(cfg).await.unwrap();
+        // Neither the old device nor whoever asked for the move has a sign-in
+        // any more. The person reads with a new one from here on.
+        for gone in [&f.client.credential, &controller_key.token] {
+            let refused = f.server.store.authenticate(gone).unwrap_err();
+            assert_eq!(refused.code, "unauthorized");
+        }
+        f.client.credential = reader.token.clone();
         controller
             .request_value(
                 "operation.cancel",
@@ -1977,25 +2057,20 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
             status(&f, &reader.id, &command.operation_id).await.state,
             OperationState::Completed
         );
-        let expired: i64 = db
-            .query_row(
-                "SELECT expires_at FROM native_replacements WHERE operation_record_id=?1",
-                [&done.record_id],
-                |r| r.get(0),
-            )
-            .unwrap();
-        while chrono::Utc::now().timestamp() <= expired {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        sip_native_duplex(
-            &peer,
-            &mut peers,
-            payload,
-            "telephone-after-original-preparation-expiry",
-        )
-        .await;
         if matches!(stop, Stop::Dtmf) {
             dtmf::exercise(&f, &cid, &mut peers, &peer, payload, &done, &route_key.id).await;
+        }
+        if matches!(stop, Stop::DtmfToSilentKeys) {
+            dtmf::refused(&f, &cid, &mut peers, &peer, payload).await;
+        }
+        if matches!(stop, Stop::DtmfFromSilentKeys) {
+            received::refused(&f, &mut peers, &peer, payload, &done).await;
+            drop(peers);
+            f.server.shutdown().await.unwrap();
+            assert!(peer.methods.lock().unwrap().contains(&Method::Bye));
+            assert_eq!(peer.unique(), 1);
+            assert_sip_listener_released(sip_bind);
+            return;
         }
         if matches!(stop, Stop::DtmfReceive) {
             received::exercise(
@@ -2021,7 +2096,6 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
             f.server.shutdown().await.unwrap();
             assert!(peer.methods.lock().unwrap().contains(&Method::Bye));
             assert_eq!(peer.unique(), 1);
-            assert!(db.query_row("SELECT retired FROM telephone_connection_lifetimes WHERE operation_record_id=?1 AND generation=2",[&done.record_id],|r|r.get::<_,bool>(0)).unwrap());
             assert_sip_listener_released(sip_bind);
             return;
         }
@@ -2031,7 +2105,6 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
             f.server.shutdown().await.unwrap();
             assert!(peer.methods.lock().unwrap().contains(&Method::Bye));
             assert_eq!(peer.unique(), 1);
-            assert_eq!(db.query_row("SELECT retired FROM telephone_connection_lifetimes WHERE operation_record_id=?1 AND generation=2",[&done.record_id],|r|r.get::<_,bool>(0)).unwrap(),true);
             assert_sip_listener_released(sip_bind);
             return;
         }
@@ -2144,9 +2217,6 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
             .await;
             return;
         }
-        assert!(adapter
-            .as_ref()
-            .is_none_or(|a| a.is_connection_live(&candidate)));
         let store = f.server.store.clone();
         let admin = store.authenticate(&f.admin).unwrap();
         let key = route_key.id.clone();
@@ -2158,23 +2228,12 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         .unwrap()
         .unwrap()
         .unwrap();
-        until(|| {
-            peer.methods.lock().unwrap().contains(&Method::Bye)
-                && adapter
-                    .as_ref()
-                    .is_none_or(|a| !a.is_connection_live(&candidate))
-        })
-        .await;
-        until(|| {
-            db.query_row(
-                "SELECT count(*) FROM telephone_connection_lifetimes WHERE retired=1",
-                [],
-                |r| r.get::<_, u64>(0),
-            )
-            .unwrap()
-                == 1
-        })
-        .await;
+        // Without its route account the phone is hung up, once.
+        until(|| peer.methods.lock().unwrap().contains(&Method::Bye)).await;
+        if matches!(stop, Stop::AnsweredPcmu | Stop::AnsweredPcma) {
+            line_ended(&mut peers, &peer, payload).await;
+            phone_gone(&f, &reader.id, &cid, &peers).await;
+        }
         if let Some(session) = refresh_session {
             let before = peer.calls.lock().unwrap().len();
             let _ = session.reinvite().as_session_timer_refresh().send().await;
@@ -2213,43 +2272,18 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         }
         return;
     }
-    let during = status(&f, &controller_key.id, &command.operation_id).await;
-    assert_eq!(during.state, OperationState::Preparing);
-    assert!(during.result.is_none());
-    assert_eq!(during.effects.len(), if answered.is_some() { 7 } else { 3 });
-    let allocation = during
-        .effects
-        .iter()
-        .find(|e| e.provider == "native-replacement-allocate")
-        .unwrap();
-    let submission = during
-        .effects
-        .iter()
-        .find(|e| e.provider == "native-replacement-start")
-        .unwrap();
-    assert_eq!(allocation.state, EffectState::Confirmed);
-    assert_eq!(
-        submission.state,
-        if answered.is_some() {
-            EffectState::Confirmed
-        } else {
-            EffectState::Submitting
-        }
+    // The phone rings. What an application reads: the move is under way and
+    // has no result. What is saved: the request and one call, with the
+    // Call-ID that the phone received.
+    let during = wire_until(&mut controller, &command, &["accepted", "preparing"]).await;
+    assert!(during.result.is_none(), "ringing move: {during:?}");
+    let call = peer.calls.lock().unwrap()[0].clone();
+    assert!(
+        submitting_move(&saved(&f), &call),
+        "the call was not saved before it was sent: {:?}",
+        movement(&saved(&f), &command.operation_id)
     );
-    assert_eq!(submission.correlation_key, peer.calls.lock().unwrap()[0]);
     assert_ne!(route_owner, f.client.identity_id);
-    let candidate: String = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap()
-    .query_row(
-        "SELECT candidate_runtime_id FROM native_replacements WHERE operation_record_id=?1",
-        [&during.record_id],
-        |r| r.get(0),
-    )
-    .unwrap();
-    let candidate = rvoip_core::ids::ConnectionId::from_string(candidate);
     match stop {
         Stop::RouteCredential | Stop::AnsweredPcmu | Stop::AnsweredPcma => {
             // A ringing call retains metadata, never a route-owner permission reader.
@@ -2322,6 +2356,8 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         | Stop::StreamControl
         | Stop::Dtmf
         | Stop::DtmfReceive
+        | Stop::DtmfToSilentKeys
+        | Stop::DtmfFromSilentKeys
         | Stop::DtmfRefresh
         | Stop::DtmfPrivacy
         | Stop::DtmfRetained
@@ -2341,21 +2377,25 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         Method::Cancel
     };
     until(|| peer.methods.lock().unwrap().contains(&terminal)).await;
-    stopped(
-        &f,
-        &controller_key.id,
-        &command.operation_id,
-        OperationState::Unknown,
-    )
-    .await;
-    until(|| {
-        peer.methods.lock().unwrap().contains(&Method::Ack)
-            && adapter
-                .as_ref()
-                .is_none_or(|a| !a.is_connection_live(&candidate))
-    })
-    .await;
-    controller.transition(command).await.unwrap();
+    let end = wire_end(&mut controller, &command).await;
+    assert!(
+        end.result.is_none(),
+        "a stopped move has no result: {end:?}"
+    );
+    assert_eq!(
+        said(&end),
+        match stop {
+            Stop::PublicCancel => "cancelled",
+            _ => "failed",
+        },
+        "{end:?}"
+    );
+    until(|| peer.methods.lock().unwrap().contains(&Method::Ack)).await;
+    let again = controller.transition(command.clone()).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(again.state).unwrap(),
+        serde_json::to_value(end.state).unwrap()
+    );
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert_eq!(peer.unique(), 1);
     probe(&mut peers, 0, &[1], "telephone-after-stop-original-remote").await;

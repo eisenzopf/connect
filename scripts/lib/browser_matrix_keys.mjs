@@ -22,30 +22,42 @@ function edV1(bytes) {
     const body=Buffer.concat([Buffer.from([2,1,0]),algorithm.raw,privateKey.raw]);
     return {encoded:Buffer.concat([Buffer.from([48,body.length]),body]),publicRaw:publicKey.body.subarray(1)};
 }
-export function fixturePrivateJwk(encoded,algorithm,publicRaw) {
-    const bytes=Buffer.from(encoded),expected=Buffer.from(publicRaw);
+function decodeFixtureKey(encoded,algorithm) {
+    const bytes=Buffer.from(encoded);
     assert.ok(bytes.length>=32&&bytes.length<=1024,"bounded fixture private key");
     assert.ok(["EdDSA","ES256"].includes(algorithm),"explicit signing cohort");
     const outer=field(bytes,0);assert.equal(outer.tag,48);assert.equal(outer.end,bytes.length,"no trailing fixture DER");
-    if(algorithm==="EdDSA"&&field(outer.body,0).body.equals(Buffer.from([1])))
-        assert.deepEqual(edV1(bytes).publicRaw,expected,"embedded enrolled public key");
-    let key;
-    try {key=createPrivateKey({key:bytes,format:"der",type:"pkcs8"});}
-    catch(error){
-        if(algorithm!=="EdDSA")throw error;
-        const normalized=edV1(bytes);assert.deepEqual(normalized.publicRaw,expected,"embedded enrolled public key");
-        key=createPrivateKey({key:normalized.encoded,format:"der",type:"pkcs8"});
-    }
+    // rcgen's Ed25519 OneAsymmetricKey includes its public half. Load the
+    // private half through OpenSSL and verify the embedded key independently.
+    const embedded=algorithm==="EdDSA"&&field(outer.body,0).body.equals(Buffer.from([1])) ? edV1(bytes) : null;
+    const key=createPrivateKey({key:embedded?.encoded??bytes,format:"der",type:"pkcs8"});
     const jwk=key.export({format:"jwk"});
     if(algorithm==="EdDSA"){
         assert.equal(jwk.kty,"OKP");assert.equal(jwk.crv,"Ed25519");
-        assert.deepEqual(Buffer.from(jwk.x,"base64url"),expected,"private key must derive the enrolled public key");
-    }else{
-        assert.equal(jwk.kty,"EC");assert.equal(jwk.crv,"P-256");
-        assert.deepEqual(Buffer.concat([Buffer.from([4]),Buffer.from(jwk.x,"base64url"),Buffer.from(jwk.y,"base64url")]),expected,
-            "private key must derive the enrolled public key");
+        const raw=Buffer.from(jwk.x,"base64url");
+        if(embedded)assert.ok(raw.equals(embedded.publicRaw),"embedded fixture public key mismatch");
+        return {jwk,raw};
     }
+    assert.equal(jwk.kty,"EC");assert.equal(jwk.crv,"P-256");
+    return {jwk,raw:Buffer.concat([Buffer.from([4]),Buffer.from(jwk.x,"base64url"),Buffer.from(jwk.y,"base64url")])};
+}
+export function fixturePrivateJwk(encoded,algorithm,publicRaw) {
+    const {jwk,raw}=decodeFixtureKey(encoded,algorithm);
+    assert.ok(raw.equals(Buffer.from(publicRaw)),"private key must derive the enrolled public key");
     return jwk;
+}
+// The installed consumer gets only the signing DER. Its separate public_raw
+// is the server trust key, never the signing identity. Keep DER out of the page.
+export function fixtureBrowserSigning(signing) {
+    try {
+        const {algorithm,key_id,key}=signing;
+        const bytes=Buffer.from(key,"base64url");
+        assert.ok(bytes.toString("base64url")===key,"canonical signing key encoding");
+        const {jwk}=decodeFixtureKey(bytes,algorithm);
+        return {algorithm,key_id,jwk};
+    } catch {
+        throw new Error("Invalid browser signing fixture");
+    }
 }
 export async function fixtureServerJwk(raw,algorithm) {
     const parameters=algorithm==="EdDSA"?{name:"Ed25519"}:algorithm==="ES256"?{name:"ECDSA",namedCurve:"P-256"}:null;

@@ -600,7 +600,7 @@
             },
             "command": "connection.offer",
             "transport": "Same signed current original WebSocket/WebRTC target only. HTTP connection.offer returns501; operation.get cannot capture readiness or acquire native custody.",
-            "replay": "Every original offer/key/device/credential field is immutable except profile replacement and public_video_readiness. Host matches the whole retained marker including counts before metadata replay; no native work, new grant or expiry renewal."
+            "replay": "Every original offer/key/device/credential field is immutable except profile replacement and public_video_readiness. A successful private staging paint on the original receiver is mandatory before sealing the incumbent. Host matches the whole retained marker including counts before metadata replay; no native work, new grant or expiry renewal."
           },
           "phases": "NegotiatedNeverFed, CutBoundPostF and DecodedReady require their actual opaque original runtime owners. Activated is appended atomically with ready Completed under same installation commit barrier. Known stopped settlement has no Activated. Discarded requires actual original whole-candidate joins and permits no OLD restore by itself.",
           "qualification": "Schema/source reference only. Actual native/Host/Core/B decoder/media integration and matrix qualification remain separately recorded; this description is not readiness or source-exclusion evidence.",
@@ -4543,6 +4543,9 @@
           "binding": {
             "$ref": "#/components/schemas/WireWebRtcPublicVideoBinding"
           },
+          "painted_frames": {
+            "$ref": "#/components/schemas/WireWebRtcPublicVideoPositiveCount"
+          },
           "decoded_frames": {
             "$ref": "#/components/schemas/WireWebRtcPublicVideoPositiveCount"
           },
@@ -4565,12 +4568,13 @@
           "source_cut_id",
           "nonce",
           "binding",
+          "painted_frames",
           "decoded_frames",
           "decoded_keyframes",
           "decoder_startup"
         ],
         "additionalProperties": false,
-        "description": "Actual original B-only observation. Required nullable decoded_keyframes: a missing browser native keyframe counter may be null, a present counter must be positive and at most decoded_frames. Cross-field/keyframe semantics and actual native decoder ownership require runtime validation."
+        "description": "Actual original B-only observation. A successful private staging paint is mandatory before the switch. The painted count cannot exceed decoded_frames. Required nullable decoded_keyframes: a missing browser native keyframe counter may be null, a present counter must be positive and at most decoded_frames. Cross-field/keyframe semantics and actual native decoder ownership require runtime validation."
       },
       "WireWebRtcPublicVideoReadyMarker": {
         "type": "object",
@@ -4901,6 +4905,11 @@
             "maxLength": 128,
             "pattern": "^[A-Za-z0-9._~-]+$"
           },
+          "painted_frames": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
           "decoded_frames": {
             "type": "integer",
             "minimum": 1,
@@ -4924,12 +4933,13 @@
         },
         "required": [
           "stream_id",
+          "painted_frames",
           "decoded_frames",
           "decoded_keyframes",
           "decoder_startup"
         ],
         "additionalProperties": false,
-        "description": "Native requires an actual positive decoded-keyframe count no greater than decoded_frames. A browser that omits its keyframe counter may report null only after a fresh decoder outputs an actual frame."
+        "description": "Video requires a successful paint to the exact private staging surface before the switch. The painted count cannot exceed decoded_frames. Native requires an actual positive decoded-keyframe count no greater than decoded_frames. A browser that omits its keyframe counter may report null only after a fresh decoder outputs an actual frame."
       },
       "WireReplacementReadinessObservation": {
         "type": "object",
@@ -8122,6 +8132,11 @@
             "maxLength": 128,
             "pattern": "^[A-Za-z0-9._~-]+$"
           },
+          "painted_frames": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
           "decoded_frames": {
             "type": "integer",
             "minimum": 1,
@@ -8145,12 +8160,13 @@
         },
         "required": [
           "stream_id",
+          "painted_frames",
           "decoded_frames",
           "decoded_keyframes",
           "decoder_startup"
         ],
         "additionalProperties": false,
-        "description": "Native requires an actual positive decoded-keyframe count no greater than decoded_frames. A browser that omits its keyframe counter may report null only after a fresh decoder outputs an actual frame."
+        "description": "Video requires a successful paint to the exact private staging surface before the switch. The painted count cannot exceed decoded_frames. Native requires an actual positive decoded-keyframe count no greater than decoded_frames. A browser that omits its keyframe counter may report null only after a fresh decoder outputs an actual frame."
       },
       "ReplacementReadinessObservation": {
         "type": "object",
@@ -8715,6 +8731,16 @@
           },
           "native_handoff": {
             "$ref": "#/components/schemas/NativeHandoffRoleObservation"
+          },
+          "conversation_roles": {
+            "type": "string",
+            "const": "not_applied"
+          },
+          "conversation_roles_reason": {
+            "enum": [
+              "conversation-changed",
+              "requester-not-manager"
+            ]
           }
         },
         "required": [
@@ -8725,7 +8751,16 @@
           "conversation_revision"
         ],
         "additionalProperties": false,
-        "description": "Captured topology and optional native role fact. Native participant authority revision, Session topology revision and Conversation revision are distinct. Cleanup pending is historical local progress; this receipt grants no media ownership."
+        "dependentRequired": {
+          "conversation_roles": [
+            "conversation_roles_reason"
+          ],
+          "conversation_roles_reason": [
+            "conversation_roles",
+            "native_handoff"
+          ]
+        },
+        "description": "Captured topology and optional native role fact. Native participant authority revision, Session topology revision and Conversation revision are distinct. Cleanup pending is historical local progress; this receipt grants no media ownership. Conversation_roles and its reason are present only when the confirmed switch found the Conversation changed since the request, or its requester no longer allowed to manage it: the Session was handed over, conversation_revision is null and no Conversation role or invitation changed."
       },
       "NativeReplacementCompletion": {
         "type": "object",

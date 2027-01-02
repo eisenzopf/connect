@@ -154,6 +154,7 @@ impl PrivateAudio {
                         .is_some_and(|p| !p.lifetime.is_cancelled())
             })
             && root.prepared.get().is_some_and(|p| !p.is_committed())
+            && root.source.current_phone()
             && !root.source.physical_retirement.peer_ended()
             && !root.retained.peer_ended()
     }
@@ -184,9 +185,9 @@ impl PacketEpoch for PrivateVideo {
     }
 }
 
-struct PrivateLease {
+pub(super) struct PrivateLease {
     owner: MediaOwner,
-    epoch: Arc<dyn PacketEpoch>,
+    pub(super) epoch: Arc<dyn PacketEpoch>,
     until: chrono::DateTime<chrono::Utc>,
 }
 
@@ -209,6 +210,15 @@ impl Start {
         purpose: Option<&LocalAudioPurpose>,
         output: bool,
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        Ok(Box::new(self.private_lease(scope, purpose, output)?))
+    }
+
+    pub(super) fn private_lease(
+        &self,
+        scope: &MediaScope<'_>,
+        purpose: Option<&LocalAudioPurpose>,
+        output: bool,
+    ) -> ControlResult<PrivateLease> {
         let grant = self.private.get().ok_or(StreamControlError::NotReady)?;
         if scope.connection != self.pending.binding().connection()
             || scope.session != self.pending.appearance().session()
@@ -275,10 +285,10 @@ impl Start {
         }
         let mut owner = grant.owner.clone();
         owner.may_route_source = output;
-        Ok(Box::new(PrivateLease {
+        Ok(PrivateLease {
             owner,
             epoch,
             until: grant.until,
-        }))
+        })
     }
 }

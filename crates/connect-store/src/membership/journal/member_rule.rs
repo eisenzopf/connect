@@ -309,9 +309,41 @@ pub(super) fn prepare(fact: &Fact, decision: Decision) -> Result<Option<Proposal
 
 pub(crate) struct Changing {
     proposal: Proposal,
-    /// The appearance between its request and its applied fact.
-    member: Option<State>,
+    /// The exact preimage is required only if this writer rolls back.
+    member: Option<MemberChange>,
     invitations: Vec<invitation_rule::Moving>,
+}
+
+struct MemberChange {
+    prior: Membership,
+    state: State,
+}
+
+impl MemberChange {
+    fn dispose(&self, correlated: bool, not_applied: bool) -> Result<()> {
+        let event = match self.prior {
+            Membership::Absent => Event::MembershipRollbackAbsent,
+            Membership::Active => Event::MembershipRollbackActive,
+            Membership::Removed => Event::MembershipRollbackRemoved,
+            _ => return Err(Error::storage()),
+        };
+        let guards = GuardValues {
+            event_custody_matches_fact_custody: correlated,
+            event_definitely_not_applied: not_applied,
+            ..Default::default()
+        };
+        let (next, row) = chart::step(self.state, event, &guards).map_err(storage)?;
+        if next.participant_membership != self.prior
+            || row.effects != [Effect::ExecutorDisposeOriginal]
+        {
+            return Err(Error::storage());
+        }
+        #[cfg(test)]
+        tests::DISPOSED.set(Some(row.id));
+        // The live roster never left this state. Consuming the proposal
+        // discards its own draft only, without a fact or notification.
+        Ok(())
+    }
 }
 
 /// Facts the admitting turn resolved for every row of one decision.
@@ -329,19 +361,24 @@ fn begin(
     route: Option<Route>,
     moves: &[invitation_rule::Move],
     facts: Facts,
-) -> Result<(Option<State>, Vec<invitation_rule::Moving>)> {
+) -> Result<(Option<MemberChange>, Vec<invitation_rule::Moving>)> {
     let (room, _) = parent(state, d)?;
     let membership = route.map(|_| prior(state, room, d)).transpose()?;
     let invitations = invitation_rule::begin(state, room, d, moves, membership, facts)?;
     let member = match (route, membership) {
-        (Some(route), Some(prior)) if route.request != Event::MembershipJoin => Some(select(
-            route,
-            prior,
-            d.request.expected_revision,
-            facts.revision,
-            facts.current,
-            facts.reserved,
-        )?),
+        (Some(route), Some(prior)) if route.request != Event::MembershipJoin => {
+            Some(MemberChange {
+                prior,
+                state: select(
+                    route,
+                    prior,
+                    d.request.expected_revision,
+                    facts.revision,
+                    facts.current,
+                    facts.reserved,
+                )?,
+            })
+        }
         _ => None,
     };
     Ok((member, invitations))
@@ -389,25 +426,47 @@ pub(crate) fn admit(
 }
 
 impl Changing {
+    fn matches(&self, group: &[Fact]) -> bool {
+        group.first().is_some_and(|fact| {
+            correlated(&self.proposal.decision, fact)
+                && <[u8; 32]>::from(Sha256::digest(&fact.body)) == self.proposal.body
+        })
+    }
+
     pub(crate) fn commit(self, group: &[Fact], seq: i64) -> Result<()> {
-        let original = self.proposal;
-        let same = group.first().is_some_and(|fact| {
-            correlated(&original.decision, fact)
-                && <[u8; 32]>::from(Sha256::digest(&fact.body)) == original.body
-        });
-        finish(original.route, self.member, self.invitations, same, seq)
+        let same = self.matches(group);
+        finish(
+            self.proposal.route,
+            self.member,
+            self.invitations,
+            same,
+            seq,
+        )
+    }
+
+    pub(crate) fn rollback(
+        self,
+        tx: connect_durable::MovementTransaction<'_>,
+        group: &[Fact],
+    ) -> Result<()> {
+        let Some(change) = self.member.as_ref() else {
+            // Invitation-only commands never entered membership.changing.
+            return Ok(());
+        };
+        tx.rollback().map_err(storage)?;
+        change.dispose(self.matches(group), true)
     }
 }
 
 fn finish(
     route: Option<Route>,
-    member: Option<State>,
+    member: Option<MemberChange>,
     invitations: Vec<invitation_rule::Moving>,
     correlated: bool,
     seq: i64,
 ) -> Result<()> {
-    if let (Some(route), Some(state)) = (route, member) {
-        settle(state, route, correlated, seq)?;
+    if let (Some(route), Some(change)) = (route, member) {
+        settle(change.state, route, correlated, seq)?;
     }
     for moving in invitations {
         moving.commit(correlated, seq)?;

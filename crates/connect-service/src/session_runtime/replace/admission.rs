@@ -22,6 +22,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         submit: ReplaceSubmit,
         until: Option<i64>,
     ) -> Result<ReplaceStatus, ReplaceRefusal> {
+        let native = submit.scope.native.clone();
         let (original, request) = self.reserve_command_until(slot, grant, submit, until)?;
         let Some(request) = request else {
             return Ok(self.status(slot, &original));
@@ -42,7 +43,12 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 Err(refused) => (Err(refused), Vec::new()),
             });
         let refused = match decision {
-            Ok(Ok(())) => return Ok(self.status(slot, &original)),
+            Ok(Ok(())) => {
+                if let Some(plan) = native {
+                    plan.watch_authority(&self.carriers.runtime);
+                }
+                return Ok(self.status(slot, &original));
+            }
             Ok(Err(MoveError::Conflict | MoveError::StaleRevision)) => ReplaceRefusal::Conflict,
             Ok(Err(MoveError::NotPermitted)) => ReplaceRefusal::Forbidden,
             Ok(Err(MoveError::Busy)) => ReplaceRefusal::Busy,
@@ -185,6 +191,18 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 if capacity.kind(&original).is_some() {
                     return Err(ReplaceRefusal::Conflict);
                 }
+                // The writer reserves one terminal delivery per recipient,
+                // including at least the submitter. Keep a known-full
+                // rejection out of both the original index and the Session.
+                let deliveries = u64::from(reserve - 1).max(1);
+                if self
+                    .carriers
+                    .budgets
+                    .journal_room()
+                    .is_some_and(|room| room < deliveries)
+                {
+                    return Err(ReplaceRefusal::Capacity);
+                }
                 capacity
                     .admit(
                         original.clone(),
@@ -228,6 +246,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                         result_json: Arc::default(),
                         closed: false,
                         cancel_requested: false,
+                        cut_issued: false,
                         revision: 0,
                         media_effects: Vec::new(),
                         finishing: false,

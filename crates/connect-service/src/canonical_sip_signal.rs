@@ -2,6 +2,7 @@
 use crate::canonical_media::owner_telephone::line::Line;
 use crate::canonical_runtime::Runtime;
 use crate::initial_telephone::policy::Leg as InitialLeg;
+use crate::session_runtime::publications::PublishedTelephone;
 use connect_protocol::Result;
 use connect_store::SipSignalOrigin;
 use rvoip_core::adapter::ConnectionAdapter;
@@ -24,6 +25,21 @@ impl Installed {
         self.0
             .downcast_ref()
             .expect("only an installed leg is ever wrapped")
+    }
+    /// A managed subscription captures the original audience in Core before
+    /// any signal can enter the host queue. It holds no permission reader.
+    pub(crate) fn subscribe(
+        &self,
+        host: &Runtime,
+    ) -> WriteResult<rvoip_core::dtmf::DtmfSourceSubscription> {
+        let leg = self.leg();
+        let controller = SipLeg::Installed(self.clone()).controller()?;
+        leg.adapter.subscribe_managed_dtmf_source(
+            &host.core,
+            leg.line.connection().clone(),
+            &controller,
+            leg.principal.clone(),
+        )
     }
     /// Resolves once this exact line has ended.
     pub(crate) fn retired(&self) -> crate::back_reference::Work<'_, ()> {
@@ -52,26 +68,29 @@ impl Runtime {
                 p.conversation == source.conversation_id()
                     && p.target.participant_id != source.participant_id()
             })
-            .filter_map(|p| {
-                let (adapter, account) = self.telephone_account(p.line.route_reference()?).ok()?;
-                let origin = p
-                    .line
-                    .signal_origin(
-                        &self.media.store,
-                        &p.conversation,
-                        &p.identity,
-                        &p.target,
-                        &account.route.credential_id,
-                    )
-                    .ok()?;
-                Some(Installed(Arc::new(InstalledLeg {
-                    line: p.line,
-                    origin,
-                    adapter,
-                    principal: account.principal.clone(),
-                })))
-            })
+            .filter_map(|p| self.installed_signal_leg(p))
             .collect())
+    }
+
+    /// Both directions use the same published line and route credential.
+    pub(crate) fn installed_signal_leg(&self, p: PublishedTelephone) -> Option<Installed> {
+        let (adapter, account) = self.telephone_account(p.line.route_reference()?).ok()?;
+        let origin = p
+            .line
+            .signal_origin(
+                &self.media.store,
+                &p.conversation,
+                &p.identity,
+                &p.target,
+                &account.route.credential_id,
+            )
+            .ok()?;
+        Some(Installed(Arc::new(InstalledLeg {
+            line: p.line,
+            origin,
+            adapter,
+            principal: account.principal.clone(),
+        })))
     }
 }
 type WriteResult<T> = std::result::Result<T, DtmfWriteError>;
@@ -87,6 +106,14 @@ impl SipLeg {
             Self::Initial(leg) => leg.dtmf_registration.get().map(String::as_str),
             Self::Established(policy) => Some(&policy.dtmf_registration),
             Self::Installed(leg) => Some(leg.leg().line.public()),
+        }
+    }
+    /// Every tone toward this phone takes its place here.
+    pub(crate) fn tone_order(&self) -> &crate::canonical_native_dtmf::order::Order {
+        match self {
+            Self::Initial(leg) => &leg.tone_order,
+            Self::Established(policy) => &policy.tone_order,
+            Self::Installed(leg) => &leg.leg().line.tone_order,
         }
     }
     pub(crate) fn origin(&self) -> WriteResult<SipSignalOrigin> {

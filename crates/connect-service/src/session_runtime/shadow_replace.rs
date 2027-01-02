@@ -77,6 +77,8 @@ pub(crate) enum Kind {
 /// One followed move. Dropping it without a Store outcome counts as a
 /// Store abandonment.
 pub(crate) struct ShadowReplace {
+    #[cfg(feature = "test-support")]
+    pub(crate) linked_admission: Option<&'static str>,
     owner: crate::back_reference::BackRef<SessionRuntime>,
     slot: SlotRef,
     original: OriginalId,
@@ -98,11 +100,21 @@ impl ShadowReplace {
         old: &str,
         new: &str,
     ) -> Option<Arc<Self>> {
-        Self::follow_move(owner, tenant, session, operation, old, new, Kind::Replace)
+        Self::follow_move(
+            owner,
+            tenant,
+            session,
+            operation,
+            old,
+            new,
+            Kind::Replace,
+            None,
+        )
     }
 
     /// RT-7: follow one Store-reserved handoff. The incoming connection is
     /// already live, so its readiness is observed at once.
+    #[cfg(test)]
     pub(crate) fn follow_transfer(
         owner: &Arc<SessionRuntime>,
         tenant: Option<&str>,
@@ -113,9 +125,34 @@ impl ShadowReplace {
         disposition: Disposition,
         scope: RoleScope,
     ) -> Option<Arc<Self>> {
+        Self::follow_transfer_with_consultation(
+            owner,
+            tenant,
+            session,
+            operation,
+            outgoing,
+            incoming,
+            disposition,
+            scope,
+            None,
+        )
+    }
+
+    pub(crate) fn follow_transfer_with_consultation(
+        owner: &Arc<SessionRuntime>,
+        tenant: Option<&str>,
+        session: &str,
+        operation: &str,
+        outgoing: &str,
+        incoming: &str,
+        disposition: Disposition,
+        scope: RoleScope,
+        link: Option<&str>,
+    ) -> Option<Arc<Self>> {
         let kind = Kind::Transfer { disposition, scope };
-        let shadow =
-            Self::follow_move(owner, tenant, session, operation, outgoing, incoming, kind)?;
+        let shadow = Self::follow_move(
+            owner, tenant, session, operation, outgoing, incoming, kind, link,
+        )?;
         shadow.ready();
         Some(shadow)
     }
@@ -128,8 +165,9 @@ impl ShadowReplace {
         old: &str,
         new: &str,
         kind: Kind,
+        link: Option<&str>,
     ) -> Option<Arc<Self>> {
-        let followed = Self::try_follow(owner, tenant, session, operation, old, new, kind);
+        let followed = Self::try_follow(owner, tenant, session, operation, old, new, kind, link);
         let counter = if followed.is_ok() {
             &owner.agreement.followed
         } else {
@@ -157,6 +195,7 @@ impl ShadowReplace {
         old: &str,
         new: &str,
         kind: Kind,
+        link: Option<&str>,
     ) -> Result<Self, &'static str> {
         let key = session_key(tenant, session).ok_or("invalid-session-key")?;
         let original = OriginalId::new(operation).map_err(|_| "invalid-original")?;
@@ -236,13 +275,28 @@ impl ShadowReplace {
             durable: false,
             successor_may_receive: grant,
         };
-        match owner.admit(slot, request) {
-            Ok(Ok(Admitted::Accepted)) => {}
+        let admission = if let Some(consultation) = link {
+            let consultation = OriginalId::new(consultation).map_err(|_| "invalid-consultation")?;
+            owner.admit_linked(slot, request, Some(&consultation))
+        } else {
+            owner.admit(slot, request)
+        };
+        let _linked_admission = match admission {
+            Ok(Ok(Admitted::Accepted)) => None,
+            Ok(Ok(Admitted::Linked(row))) => {
+                if let Some(consultation) = link {
+                    tracing::debug!(target: "connect_service::canonical_consultation",
+                        original = %consultation, row, asked = false, "The Session decided");
+                }
+                Some(row)
+            }
             Ok(Ok(Admitted::Replay(_))) => return Err("replayed"),
             Ok(Err(_)) => return Err("owner-refused-admission"),
             Err(_) => return Err("stale-slot"),
-        }
+        };
         Ok(Self {
+            #[cfg(feature = "test-support")]
+            linked_admission: _linked_admission,
             owner: Arc::downgrade(owner).into(),
             slot,
             original,
@@ -341,14 +395,20 @@ impl ShadowReplace {
 
     /// The Store's terminal outcome. `committed` is the Store's own record.
     pub(crate) fn settle(&self, committed: bool) {
-        self.settle_observed(committed, None);
+        self.settle_observed(committed, None, None);
     }
 
+    #[cfg(test)]
     pub(crate) fn settle_handoff(&self, roles: [(&str, u64, Option<String>); 2]) {
-        self.settle_observed(true, Some(roles));
+        self.settle_observed(true, Some(roles), None);
     }
 
-    fn settle_observed(&self, committed: bool, roles: Option<[(&str, u64, Option<String>); 2]>) {
+    pub(crate) fn settle_observed(
+        &self,
+        committed: bool,
+        roles: Option<[(&str, u64, Option<String>); 2]>,
+        candidate: Option<&crate::canonical_media::Connection>,
+    ) {
         if self.settled.swap(true, Ordering::AcqRel) {
             return;
         }
@@ -387,10 +447,14 @@ impl ShadowReplace {
             } else {
                 CutOutcome::Unpublished
             };
-            let completed = match (&self.outgoing, roles) {
-                (Some(outgoing), Some(roles)) => {
-                    owner.complete_transfer(self.slot, attempt, [outgoing, &self.successor], roles)
-                }
+            let completed = match &self.outgoing {
+                Some(outgoing) if committed => owner.complete_transfer(
+                    self.slot,
+                    attempt,
+                    [outgoing, &self.successor],
+                    roles,
+                    candidate,
+                ),
                 _ => owner.complete_cut(self.slot, attempt, outcome),
             };
             if !committed && matches!(completed, Ok(Ok(()))) {
@@ -421,8 +485,9 @@ impl ShadowReplace {
     /// signed commit. Name the Store record that commit will carry. The
     /// worker that saves it keeps the guard: however that worker ends, the
     /// Session can then be changed and ended again.
-    pub(crate) fn hold_for_record(self: &Arc<Self>, record: &str) -> HeldRecord {
-        self.reserve_for_record(record);
+    pub(crate) fn hold_for_record(self: &Arc<Self>, operation: &str) -> HeldRecord {
+        let record = self.original.as_str();
+        self.reserve_for_record(record, operation);
         HeldRecord {
             shadow: self.clone(),
             record: record.to_owned(),
@@ -430,7 +495,7 @@ impl ShadowReplace {
         }
     }
 
-    fn reserve_for_record(&self, record: &str) {
+    fn reserve_for_record(&self, record: &str, operation: &str) {
         let (Some(owner), Some(attempt)) = (self.owner.upgrade(), self.attempt.get()) else {
             return;
         };
@@ -441,7 +506,14 @@ impl ShadowReplace {
             return;
         }
         if let Ok(mut map) = owner.handoff_reservations.lock() {
-            map.insert(record.to_owned(), (self.slot, attempt.clone()));
+            map.insert(
+                record.to_owned(),
+                HandoffReservation {
+                    slot: self.slot,
+                    attempt: attempt.clone(),
+                    operation: operation.to_owned(),
+                },
+            );
         };
     }
 
@@ -456,7 +528,7 @@ impl ShadowReplace {
             .lock()
             .ok()
             .and_then(|mut map| map.remove(record));
-        if let (false, Some((slot, attempt))) = (committed, held) {
+        if let (false, Some(HandoffReservation { slot, attempt, .. })) = (committed, held) {
             let _ = owner.turn(slot, |s| ((), s.release_handoff_reservation(&attempt)));
             tracing::info!(target: TARGET, original = %self.original, record,
                 "Released the revision a failed handoff reserved");
@@ -528,5 +600,20 @@ impl Drop for HeldRecord {
 impl Drop for ShadowReplace {
     fn drop(&mut self) {
         self.settle(false);
+    }
+}
+
+/// The public operation remains principal-scoped. Only the exact record
+/// and operation may consume this published revision in membership.
+pub(crate) struct HandoffReservation {
+    slot: SlotRef,
+    attempt: CutAttempt,
+    operation: String,
+}
+
+impl HandoffReservation {
+    pub(super) fn for_command(&self, record: &str, operation: &str) -> Option<CutAttempt> {
+        (self.attempt.original.as_str() == record && self.operation == operation)
+            .then(|| self.attempt.clone())
     }
 }

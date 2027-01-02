@@ -122,6 +122,7 @@ impl RuntimeObservation {
                     &p.phase(root, &private_readiness_nonce, false)?,
                 )?;
                 let decoded_frames = original.public_video_readiness.decoded_frames;
+                let painted_frames = original.public_video_readiness.painted_frames;
                 let decoded_keyframes = original.public_video_readiness.decoded_keyframes;
                 Ok(Metadata::DecodedReady {
                     binding,
@@ -129,6 +130,7 @@ impl RuntimeObservation {
                     source_cut_id,
                     public_readiness_nonce,
                     decoded_frames,
+                    painted_frames,
                     decoded_keyframes,
                 })
             }

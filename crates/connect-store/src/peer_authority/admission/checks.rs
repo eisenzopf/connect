@@ -275,6 +275,12 @@ fn collect(
             result = Some((meta, key));
             continue;
         }
+        // A lifetime check has no operation or audience to authorize. Each
+        // signer has already passed the same identity and device checks above.
+        if c.is_none() && replacement.is_none() && matches!(req.command, PeerCommand::Binding) {
+            result = Some((meta, key));
+            continue;
+        }
         let Some(c) = c else {
             let subject = replacement.ok_or_else(Error::forbidden)?;
             credential_sources.exact_metadata(&meta.actor);
@@ -570,7 +576,32 @@ impl Store {
                 )
                 .map(drop);
         }
-        self.require_runtime_owner()?;
+        let owner = self.require_runtime_owner()?;
+        if matches!(request.command, PeerCommand::Binding) {
+            if let Some(writer) = owner.session_writer.get() {
+                // Read both signers under one directory guard. A stale or
+                // missing binding cannot fall back to provisioning rows.
+                let signed = writer
+                    .direct
+                    .session_signatures(request)?
+                    .ok_or_else(Error::forbidden)?;
+                let checked = collect(
+                    self,
+                    None,
+                    request,
+                    Check::Installed(signed.entries.into_iter()),
+                    None,
+                    false,
+                    None,
+                )?;
+                if crate::now() >= checked.expires_at
+                    || !signed.pins.iter().all(|pin| pin.current_in(self))
+                {
+                    return Err(Error::forbidden());
+                }
+                return Ok(());
+            }
+        }
         let c = self.connection()?;
         crate::authority_facts::steady(&c, |tx| checked(self, tx, request).map(|_| ()))
     }

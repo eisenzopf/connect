@@ -53,6 +53,26 @@ pub(crate) fn live(c: &Connection, sid: &str) -> Result<Arc<SessionProjection>> 
     inspect(c, sid, |s| Ok(s.view.clone()))
 }
 
+/// Like movement, but distinguish a handoff asked for before media starts.
+/// The admission caller must check all resource rights before disclosing this
+/// result. Workers and replays keep their own authority and lifetime checks.
+pub(crate) fn handoff_admission(c: &Connection, cid: &str, sid: &str) -> Result<Generation> {
+    inspect(c, sid, |s| {
+        if s.view.session.conversation_id != cid {
+            return Err(Error::forbidden());
+        }
+        if s.movement_active() {
+            return Ok(s.generation.clone());
+        }
+        if matches!(s.view.session.state.as_str(), "accepted" | "ready")
+            && s.reconnect_deadline.is_none()
+        {
+            return Err(Error::new("not-ready", "Handoff needs a started Session"));
+        }
+        Err(Error::forbidden())
+    })
+}
+
 pub(crate) fn ready(c: &Connection, cid: &str, sid: &str) -> Result<Arc<SessionProjection>> {
     let view = live(c, sid)?;
     if view.session.conversation_id != cid
@@ -61,6 +81,35 @@ pub(crate) fn ready(c: &Connection, cid: &str, sid: &str) -> Result<Arc<SessionP
         return Err(Error::forbidden());
     }
     Ok(view)
+}
+
+/// The Session's topology revision, if these people were in this call with
+/// exactly these memberships. Only for the record of a switch that happened:
+/// somebody whose membership ended since still counts, and gets no right here.
+pub(crate) fn switched(
+    c: &Connection,
+    cid: &str,
+    sid: &str,
+    people: [(&str, u64); 2],
+) -> Result<Option<u64>> {
+    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    owner
+        .memberships
+        .inspect_last(sid, |s| {
+            let session = &s.view.session;
+            if session.conversation_id != cid
+                || !matches!(session.state.as_str(), "accepted" | "ready" | "active")
+            {
+                return Err(Error::forbidden());
+            }
+            let there = people.iter().all(|(pid, epoch)| {
+                s.original
+                    .get(*pid)
+                    .is_some_and(|m| m.epoch == *epoch && !m.left && !m.invited)
+            });
+            Ok(there.then_some(session.topology_revision))
+        })?
+        .ok_or_else(Error::forbidden)
 }
 
 pub(crate) fn participant_kind(

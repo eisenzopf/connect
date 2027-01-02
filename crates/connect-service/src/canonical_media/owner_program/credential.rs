@@ -340,6 +340,7 @@ impl RtpCredentialOwner {
                 retained: Arc::downgrade(&self.successor).into(),
                 successor: old.successor.clone(),
                 expires,
+                next: Default::default(),
             };
             Ok(Arc::new(Program {
                 replaced: p.replaced.clone(),
@@ -446,6 +447,7 @@ mod tests {
             retained: Default::default(),
             successor,
             expires: chrono::Utc::now() + chrono::Duration::minutes(5),
+            next: Default::default(),
         }
     }
 
@@ -454,6 +456,160 @@ mod tests {
         PeerRouteGuardSet::try_acquire(&[])
             .unwrap()
             .publish_on_drop(publication.clone());
+    }
+
+    #[test]
+    fn public_video_seal_keeps_exact_pending_direction_until_route_publication() {
+        exercise_public_video_seal(false);
+        exercise_public_video_seal(true);
+    }
+
+    fn exercise_public_video_seal(revoke_during_publication: bool) {
+        use connect_session_runtime::{
+            CutOutcome, Direction as Flow, Edge, Effect, MoveRequest, MoveVariant, OriginalId,
+            ParticipantId, Permit, Runtime, SessionEngagement, SessionKey, TenantId, TrackKey,
+        };
+        let runtime = Runtime::new(1, 4);
+        let slot = runtime
+            .open(SessionKey {
+                tenant: TenantId::new("tenant").unwrap(),
+                session: connect_session_runtime::SessionId::new("video").unwrap(),
+            })
+            .unwrap();
+        let mut leg = runtime
+            .turn(slot, 0, |session| {
+                let device = ParticipantId::new("device").unwrap();
+                for name in ["remote", "device"] {
+                    let participant = ParticipantId::new(name).unwrap();
+                    session.permit_for_test(
+                        &participant,
+                        Some(Permit {
+                            epoch: 1,
+                            may_send: true,
+                            may_receive: true,
+                        }),
+                    );
+                    session
+                        .attach(AttachmentId::new(name).unwrap(), participant)
+                        .unwrap();
+                }
+                let mut leg = cut_leg(session, "remote", "next");
+                leg.track = TrackId::new("video").unwrap();
+                let old = AttachmentId::new("device").unwrap();
+                session
+                    .subscribe(Edge {
+                        source: leg.from.clone(),
+                        receiver: old.clone(),
+                        track: leg.track.clone(),
+                    })
+                    .unwrap();
+                session.attach(leg.to.clone(), device.clone()).unwrap();
+                let original = OriginalId::new("switch").unwrap();
+                session
+                    .admit(MoveRequest {
+                        engagement: SessionEngagement::Active,
+                        expected_revision: session.topology_revision(),
+                        original: original.clone(),
+                        digest: "switch".into(),
+                        variant: MoveVariant::ReplaceAttachment {
+                            participant: device,
+                            old,
+                            new: leg.to.clone(),
+                        },
+                        required: vec![TrackKey {
+                            track: leg.track.clone(),
+                            direction: Flow::Receive,
+                        }],
+                        deadline: 100,
+                        drain: None,
+                        durable: true,
+                        successor_may_receive: [leg.from.clone()].into(),
+                    })
+                    .unwrap();
+                let effects = session.reserved(&original);
+                let [Effect::Prepare {
+                    generation,
+                    required,
+                    ..
+                }] = effects.as_slice()
+                else {
+                    panic!("missing preparation")
+                };
+                session.observe_ready(&original, &required[0], *generation);
+                leg.attempt = session.begin_cut(&original, 1).unwrap().attempt;
+                leg
+            })
+            .unwrap();
+        let unsealed = runtime
+            .read(slot, |session| {
+                let mut other = cut_leg(session, "remote", "next");
+                other.attempt = leg.attempt.clone();
+                other.track = leg.track.clone();
+                other.publication = leg.publication.clone();
+                other
+            })
+            .unwrap();
+        publish(&leg.publication);
+        assert!(unsealed.packet_selected());
+        assert!(leg.packet_selected());
+        runtime
+            .turn(slot, 2, |session| {
+                session
+                    .complete_cut(&leg.attempt, CutOutcome::Published, 2)
+                    .unwrap();
+                let edge = session
+                    .directed_witness(&leg.from, &leg.to, &leg.track)
+                    .unwrap();
+                assert!(leg.granted.set(edge).is_ok());
+                assert!(!leg.view.admits(&leg.from, &leg.to, &leg.track));
+                assert!(
+                    leg.packet_selected(),
+                    "sealed before the owner publishes routes"
+                );
+                assert!(
+                    !leg.selected(),
+                    "credential rotation still needs the current route"
+                );
+                leg.track = TrackId::new("other").unwrap();
+                assert!(!leg.packet_selected(), "a different track is not selected");
+                leg.track = TrackId::new("video").unwrap();
+                leg.attempt.sequence += 1;
+                assert!(
+                    !leg.packet_selected(),
+                    "another attempt must not bridge the cut"
+                );
+                leg.attempt.sequence -= 1;
+                assert!(!leg.current(), "selection alone never grants credentials");
+                if revoke_during_publication {
+                    let _ = session.detach(&leg.to);
+                    assert!(leg.view.cut_pending(&leg.attempt));
+                    assert!(
+                        !leg.packet_selected(),
+                        "a pending table cannot override revocation"
+                    );
+                }
+            })
+            .unwrap();
+        assert!(!leg.view.cut_pending(&leg.attempt));
+        assert!(
+            !unsealed.packet_selected(),
+            "withdrawal needs a sealed grant"
+        );
+        if revoke_during_publication {
+            assert!(!leg.packet_selected());
+            return;
+        }
+        assert!(leg.packet_selected());
+        runtime
+            .turn(slot, 3, |session| {
+                let _ = session.detach(&leg.to);
+                assert!(
+                    !leg.packet_selected(),
+                    "revocation precedes table publication"
+                );
+            })
+            .unwrap();
+        assert!(!leg.packet_selected());
     }
 
     #[test]

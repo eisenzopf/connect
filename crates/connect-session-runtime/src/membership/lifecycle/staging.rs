@@ -75,6 +75,8 @@ struct Ticket {
     // separate decision. Withdrawing an audience member cannot recall the
     // physical end, so it must not discard the original's settlement.
     settlement: std::sync::OnceLock<Result<(), Refusal>>,
+    #[cfg(test)]
+    refusal_row: std::sync::OnceLock<&'static str>,
     confirmed: std::sync::OnceLock<(Arc<MembershipOriginal>, Option<Box<Decision>>)>,
     // Sequence, original time and frozen command + audience fingerprint.
     // A fresh reply lease for a confirmed release must reuse this attempt.
@@ -180,6 +182,13 @@ pub enum MembershipWrite {
     Unknown,
 }
 
+/// The owner can prove non-application locally until it hands out a
+/// reservation. After that, only the original writer can prove rollback.
+enum Disposal {
+    NeverSubmitted,
+    Writer(MembershipWrite),
+}
+
 struct Proposal {
     acceptance: Option<Box<Proposal>>,
     stamp: MembershipStamp,
@@ -192,6 +201,7 @@ struct Proposal {
     submitted: bool,
     revoked: bool,
     reserved: Option<crate::CutAttempt>,
+    confirms_handoff: bool,
 }
 
 pub(crate) struct Owner {
@@ -298,6 +308,8 @@ impl Owner {
             let stamp = MembershipStamp(Arc::new(Ticket {
                 approval: Default::default(),
                 settlement: Default::default(),
+                #[cfg(test)]
+                refusal_row: Default::default(),
                 confirmed: Default::default(),
                 end_issue: old.stamp.0.end_issue.clone(),
                 slot,
@@ -320,9 +332,11 @@ impl Owner {
                 }
                 return Err(Refusal::Unavailable);
             }
-            self.pending = None;
+            let expired = old.stamp.clone();
+            self.discard(&expired, Disposal::NeverSubmitted)?;
         }
         let reserved = request.in_window(session)?;
+        let confirms_handoff = request.confirms_handoff();
         let (mut roster, mut preview) = self.live.preview(session)?;
         if let Some(saved) = retained {
             saved.supply(&self.live, &mut roster, &request)?;
@@ -357,6 +371,8 @@ impl Owner {
         let stamp = MembershipStamp(Arc::new(Ticket {
             approval: Default::default(),
             settlement: Default::default(),
+            #[cfg(test)]
+            refusal_row: Default::default(),
             confirmed: Default::default(),
             end_issue: Default::default(),
             slot,
@@ -377,6 +393,7 @@ impl Owner {
             submitted: false,
             revoked: false,
             reserved,
+            confirms_handoff,
         });
         Ok(MembershipStage::Write { stamp, intent })
     }
@@ -458,6 +475,17 @@ impl Owner {
             .ok_or(Refusal::Unavailable)
     }
 
+    /// Retire only this ticket, under the same owner turn that established
+    /// non-application. No later reservation or stale receipt can reuse it.
+    fn discard(&mut self, stamp: &MembershipStamp, evidence: Disposal) -> Result<(), Refusal> {
+        let proposal = self.exact(stamp)?;
+        proposal.refuse_update(stamp, evidence)?;
+        // A skipped group check cannot grant an already released proposal.
+        let _ = stamp.gate().set(Err(Refusal::Forbidden));
+        self.pending = None;
+        Ok(())
+    }
+
     pub(crate) fn reserve_commit(
         &mut self,
         session: &Session,
@@ -481,7 +509,7 @@ impl Owner {
             if proposal.end_confirmed {
                 proposal.retryable = true;
             } else {
-                self.pending = None;
+                self.discard(stamp, Disposal::NeverSubmitted)?;
             }
             return checked;
         }
@@ -501,21 +529,25 @@ impl Owner {
         if result == MembershipWrite::RolledBack
             || (result == MembershipWrite::Unknown && !pending.submitted)
         {
-            // A skipped group check cannot grant an already released proposal.
+            if !pending.end_confirmed && stamp.end_issue().is_none() {
+                let evidence = if pending.submitted {
+                    Disposal::Writer(result)
+                } else {
+                    Disposal::NeverSubmitted
+                };
+                self.discard(stamp, evidence)?;
+                return Ok(None);
+            }
             let _ = stamp.gate().set(Err(Refusal::Forbidden));
-            if stamp.end_issue().is_some() && !pending.end_confirmed {
+            if !pending.end_confirmed {
                 // The writer crossed its final guard. Only recovery may
                 // release an incarnation with an unresolved physical end.
                 session.hold_interrupted_end();
                 self.reload = true;
                 return Ok(None);
             }
-            if pending.end_confirmed {
-                pending.submitted = false;
-                pending.retryable = true;
-            } else {
-                self.pending = None;
-            }
+            pending.submitted = false;
+            pending.retryable = true;
             return Ok(None);
         }
         if !pending.submitted {
@@ -574,7 +606,9 @@ impl Owner {
             return Err(Refusal::WrongScope);
         }
         let id = &revocation.participant;
-        if let Some(proposal) = &self.pending {
+        // The record of a finished handoff can't be vetoed. The fence below
+        // still holds, and the removal gets the revision after that record.
+        if let Some(proposal) = self.pending.as_ref().filter(|p| !p.confirms_handoff) {
             if proposal
                 .stamp
                 .audience()
@@ -605,6 +639,41 @@ impl Owner {
         } else {
             Ok(Vec::new())
         }
+    }
+
+    /// The same people may do this as may end the Session or leave it.
+    /// It lasts for everybody until the end, for one person until their
+    /// departure is recorded. Only an invitation after that lets them return.
+    pub(crate) fn hush(
+        &mut self,
+        session: &mut Session,
+        actor: &Actor,
+        target: Option<&ParticipantId>,
+    ) -> Result<Vec<Effect>, Refusal> {
+        let live = &self.live;
+        let own = live.actor(actor);
+        let allowed = live.is_manager(actor)
+            || match target {
+                None => own.is_some_and(|id| live.state_of(id) == Some(PresenceState::Accepted)),
+                Some(id) => own == Some(id),
+            };
+        if !allowed {
+            return Err(Refusal::Forbidden);
+        }
+        let people: Vec<ParticipantId> = match target {
+            None => session.permits().map(|(id, _)| id.clone()).collect(),
+            Some(id) => vec![id.clone()],
+        };
+        let until = match target {
+            None => u64::MAX,
+            Some(id) => live.presence(id).ok_or(Refusal::WrongScope)?.epoch,
+        };
+        let mut effects = Vec::new();
+        for id in &people {
+            effects.extend(session.permit(id, None));
+        }
+        session.hushed.insert(target.cloned(), until);
+        Ok(effects)
     }
 
     pub(crate) fn revoke(

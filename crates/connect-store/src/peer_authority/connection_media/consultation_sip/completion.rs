@@ -28,6 +28,9 @@ impl Store {
     ) -> Result<bool> {
         let snapshot: SipSnapshot =
             serde_json::from_value(binding.clone()).map_err(|_| Error::storage())?;
+        if let Some(live) = snapshot.installed_live(c)? {
+            return Ok(live);
+        }
         if !matches!(snapshot, SipSnapshot::EstablishedSip { .. }) {
             if let Some(call) = captured(c, binding, Some(runtime), None)? {
                 return Ok(matches!(call, Captured::Live { .. }));
@@ -55,6 +58,7 @@ impl Store {
                 }
                 c.query_row("SELECT EXISTS(SELECT 1 FROM telephone_connection_lifetimes l JOIN telephone_replacement_commits t ON t.operation_record_id=l.operation_record_id AND t.runtime_epoch=l.runtime_epoch JOIN native_replacements n ON n.operation_record_id=l.operation_record_id AND n.candidate_connection_id=l.connection_id AND n.generation=l.generation JOIN current_native_operations o ON o.record_id=l.operation_record_id AND o.state='completed' JOIN current_native_effects e ON e.id=t.effect_id AND e.operation_record_id=o.record_id AND e.state='confirmed' WHERE l.operation_record_id=?1 AND l.connection_id=?2 AND l.runtime_epoch=?3 AND l.generation=?4 AND l.retired=0 AND n.candidate_runtime_id=?5 AND json_extract(t.descriptor_json,'$.media.call_id')=?6)",params![text("record_id")?,text("connection_id")?,runtime,generation,text("runtime_connection_id")?,text("sip_call_id")?],|r|r.get(0)).map_err(|_|Error::storage())
             }
+            SipSnapshot::InstalledSip { .. } => Err(Error::storage()),
         }
     }
 

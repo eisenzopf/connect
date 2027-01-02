@@ -7,6 +7,30 @@ impl Tx<'_> {
         source: &OperationSource,
         scope: Scope<'_>,
     ) -> Result<Accept> {
+        self.accept_device(intent, source, scope, false)
+    }
+
+    /// The caller holds the live connection's exclusive control slot and
+    /// verified its revision. Stale requests use ordinary admission.
+    pub fn accept_current_connection_end(
+        &mut self,
+        intent: AcceptIntent<'_>,
+        source: &OperationSource,
+        scope: Scope<'_>,
+    ) -> Result<Accept> {
+        if intent.command != Command::ConnectionEnd || intent.terminal_reserve.is_some() {
+            return self.poison(BAD);
+        }
+        self.accept_device(intent, source, scope, true)
+    }
+
+    fn accept_device(
+        &mut self,
+        intent: AcceptIntent<'_>,
+        source: &OperationSource,
+        scope: Scope<'_>,
+        closing: bool,
+    ) -> Result<Accept> {
         let actor = intent.owner;
         let expires = intent.expires_at.ok_or(BAD)?;
         let cid = intent.journal.filter(|v| *v > 0).ok_or(BAD)?;
@@ -132,7 +156,11 @@ impl Tx<'_> {
                 return self.poison(error);
             }
         }
-        self.reserve_terminal(intent, op.get(), revision, Some(source))?;
+        if closing {
+            self.reserve_connection_end(op, revision)?;
+        } else {
+            self.reserve_terminal(intent, op.get(), revision, Some(source))?;
+        }
         let fact = Fact {
             tenant_k: actor.tenant,
             actor_k: actor.key,
@@ -247,6 +275,17 @@ impl Tx<'_> {
         self.movement.device.retiring = Some((row.op, generation, revision, ended.to_vec()));
         Ok(Retirement::Append)
     }
+    pub(crate) fn project_end_acceptance(&mut self, op: OpKey, event: Projection) -> Result<()> {
+        if event.kind != "operation_accepted"
+            || !self.movement.device.admissions.contains_key(&op)
+            || !self.project_device(event)?
+            || !self.movement.device.owner.contains_key(&op)
+        {
+            return Err(BAD);
+        }
+        Ok(())
+    }
+
     pub(crate) fn project_device(&mut self, event: Projection) -> Result<bool> {
         let d = &mut self.movement.device;
         if matches!(

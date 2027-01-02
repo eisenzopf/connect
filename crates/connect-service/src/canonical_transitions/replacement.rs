@@ -43,15 +43,6 @@ pub(crate) fn controller(
     ) {
         return Ok(None);
     }
-    let origin = |id: &connect_session_runtime::ConnectionId| {
-        let entry = runtime
-            .media
-            .entry(&ConnectionId::from_string(id.as_str()))
-            .map_err(|_| Error::forbidden())?;
-        (entry.origin.runtime_connection_id() == id.as_str())
-            .then(|| entry.origin.clone())
-            .ok_or_else(Error::forbidden)
-    };
     let scope = submit.authority.as_ref().ok_or_else(Error::forbidden)?;
     let kept = submit
         .scope
@@ -59,7 +50,10 @@ pub(crate) fn controller(
         .as_ref()
         .ok_or_else(Error::forbidden)?;
     let pair = RuntimeController {
-        source: origin(&submit.old)?,
+        source: runtime.move_origin(
+            &request.session_id,
+            &ConnectionId::from_string(submit.old.as_str()),
+        )?,
         retained: runtime
             .media
             .retained_origin(&ConnectionId::from_string(kept.as_str()))?,
@@ -158,12 +152,17 @@ pub(super) struct AdmissionGuard {
     credential: RuntimeCredentialWitness,
     native: Option<(Arc<RuntimeControllerMembership>, Arc<VerifiedEndpoint>)>,
     route: Option<RuntimeCredentialWitness>,
+    from_phone: Option<Arc<crate::canonical_media::owner_move::NativeMove>>,
 }
 
 impl AdmissionGuard {
     pub(super) fn check(&self, peer: Option<&Grant>) -> Result<()> {
         if !self.credential.current()
             || self.route.as_ref().is_some_and(|pin| !pin.current())
+            || self
+                .from_phone
+                .as_ref()
+                .is_some_and(|plan| !plan.source.current_phone())
             || peer.is_some_and(|g| !g.proof.current())
             || self
                 .native
@@ -222,7 +221,7 @@ pub(super) async fn capture(
     .await?;
     match (pair, admission.submit.scope.source_pair()) {
         (Some(pair), Some(plan))
-            if Arc::ptr_eq(&pair.source, &plan.source.origin)
+            if pair.source.same(&plan.source.origin)
                 && pair.retained.same(&plan.retained.origin)
                 && Arc::ptr_eq(&pair.target, &plan.endpoint)
                 && match (&pair.candidate, &plan.provisional) {
@@ -240,6 +239,13 @@ pub(super) async fn capture(
         .as_ref()
         .map(|leg| leg.account.witness.clone());
     let guard = AdmissionGuard {
+        from_phone: admission
+            .submit
+            .scope
+            .native
+            .as_ref()
+            .filter(|p| p.source.origin.installed().is_some())
+            .cloned(),
         credential,
         native,
         route,

@@ -61,6 +61,7 @@ UNUSED_IN_SERVER = {
 
 # Current place of a cited contract line, and the line its number was issued for.
 CITED_AS = {
+    'contracts/openapi-canonical-http.json:603': 604,
     'contracts/connect-audiences.md:33': 23,
     'contracts/connect-audiences.md:44': 34,
     'contracts/connect-audiences.md:52': 42,
@@ -70,22 +71,27 @@ CITED_AS = {
     'contracts/connect-events.md:16': 13,
     'contracts/connect-events.md:28': 20,
     'contracts/connect-events.md:63': 28,
-    'contracts/connect-events.md:95': 39,
-    'contracts/connect-events.md:160': 98,
-    'contracts/connect-events.md:165': 103,
+    'contracts/connect-events.md:99': 39,
+    'contracts/connect-events.md:164': 98,
+    'contracts/connect-events.md:169': 103,
     'contracts/connect-operations.md:196': 133,
-    'contracts/connect-transitions.md:61': 49,
-    'contracts/connect-transitions.md:68': 56,
-    'contracts/connect-transitions.md:147': 128,
-    'contracts/connect-transitions.md:149': 130,
-    'contracts/connect-transitions.md:150': 131,
-    'contracts/connect-transitions.md:377': 338,
+    'contracts/connect-transitions.md:70': 49,
+    'contracts/connect-transitions.md:77': 56,
+    'contracts/connect-transitions.md:156': 128,
+    'contracts/connect-transitions.md:158': 130,
+    'contracts/connect-transitions.md:159': 131,
+    'contracts/connect-transitions.md:390': 338,
     'contracts/connect-uctp.md:223': 185,
     'contracts/connect-uctp.md:240': 202,
     'contracts/connect-uctp.md:242': 204,
     'contracts/connect-uctp.md:243': 205,
     'contracts/connect-uctp.md:248': 210,
     'contracts/connect-uctp.md:253': 215,
+    'contracts/native-lifecycle-profile.md:37': 32,
+    'contracts/native-lifecycle-profile.md:52': 47,
+    'contracts/native-lifecycle-profile.md:60': 53,
+    'contracts/native-lifecycle-profile.md:74': 67,
+    'contracts/native-lifecycle-profile.md:80': 73,
     'contracts/connect-uctp.md:461': 423,
 }
 
@@ -493,6 +499,16 @@ def build(numbers):
             rule = names[selector['id']]
             if graph.items[rule]['kind']=='YAML v3':
                 edge(code,rule,'Current selectors','UCTP scope')
+    tone = names['UCTP/dtmf.received']
+    require(tone == 'WIRE-040' and rows['UCTP/dtmf.received']['flows'] == 'signal',
+            'Observed tones must follow the signal receipt and delivery rules')
+    for clause in ('U6-REQ-0114','U6-REQ-0115'):
+        edge(tone, names[clause], 'Tone provenance', 'Observed signal')
+    ice = names['ORCH-REPAIR/candidate']
+    require(ice == 'YAML-089' and names['UCTP/connection.ice-candidate'] in graph.links[ice]['UCTP scope'],
+            'Check candidate profile alignment')
+    for src in (ice, names['UCTP/connection.ice-candidate']):
+        edge(src, names['U6-REQ-0168'], 'Optional ICE profile', 'ICE scope')
     for decision in re.findall(r'id="(VC-D\d+)"',model):
         heading = model.split('id="'+decision+'"',1)[1].split('<h3>',1)[1].split('</h3>',1)[0]
         add('model',None,decision,html.unescape(re.sub('<[^>]+>','',heading)),
@@ -754,6 +770,7 @@ def build(numbers):
     # A renamed function leaves a navigable historical number. A broken
     # anchor or an unreviewed deletion still fails Numbers.verify().
     for file, former, current in (
+        ('crates/connect-store/src/runtime_membership/bindings.rs', 'Index::reserve_route', 'Index::claim_route'),
         ('crates/connect-store/src/peer_authority/runtime_replacement/controller.rs', "Subject<'a>::receipt_generation", "Subject<'a>::resident_grant"),
         ('crates/connect-service/src/canonical_native_streams/projection.rs', 'captured_projection', 'committed_projection'),
         ('crates/connect-service/src/canonical_native_streams/projection.rs', 'controller_projection', 'committed_projection'),
@@ -1053,6 +1070,7 @@ def main():
     p.add_argument('--write',action='store_true')
     p.add_argument('--allocate',action='store_true',help='Append reviewed new identifiers, never renumber existing ones')
     p.add_argument('--self-test',action='store_true')
+    p.add_argument('--sdk-results', help='Verify the installed G6-070 SDK run against this commit')
     p.add_argument('--strict',action='store_true',help='Require behavior qualification in the underlying master')
     args = p.parse_args()
     require(not args.allocate or args.write,'Use --allocate with --write')
@@ -1082,9 +1100,12 @@ def main():
     print(f'{len(index.items)} numbered items in eight linked chapters. '+
           ', '.join(f'{counts[lang+" function"]} {lang}' for lang in ('Rust','TypeScript','Python'))+
           ' function definitions. Document integrity only.')
-    if args.strict:
-        raise SystemExit(subprocess.run([sys.executable,'-B',str(ROOT/'scripts/check-contract-master.py'),
-                                         '--strict'],cwd=ROOT).returncode)
+    if args.strict or args.sdk_results:
+        flags = ['--strict'] if args.strict else []
+        if args.sdk_results:
+            flags += ['--sdk-results', args.sdk_results]
+        raise SystemExit(subprocess.run([sys.executable, '-B', str(ROOT/'scripts/check-contract-master.py'),
+                                         *flags], cwd=ROOT).returncode)
 
 
 if __name__=='__main__':

@@ -5,7 +5,7 @@ completion and readiness waits are explicit. No implicit reconnect or replay.
 """
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 import os
 import asyncio
@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from .sdk_incoming import InvitationStream
     from .sdk_raw import RawCanonical
     from .sdk_media import Media
+    from .sdk_application import Availability, Calls, Contacts, Context, Files, Inbox, Membership, PhoneLegs, ReceiptPreferences, Records, Tasks
 
 from ._sdk_helper import _SdkHelper, _encode
 from .sdk_types import (
@@ -495,6 +496,11 @@ class Participant:
             return _invalid()
         return await self._client._submit({"type":"participant_update", "conversation_id":self.conversation_id, "participant_id":self.id, "role":role, "expected_revision":_revision(expected_conversation_revision)}, self._client.operation_kinds.conversation_participant_update, Scope(self.conversation_id), options)
 
+    async def route(self, input: Mapping[str, Json], options: RequestOptions) -> Json:
+        """Which of this participant's devices the server would reach; the caller names the failover policy."""
+        from .sdk_application import participant_route
+        return await participant_route(self._client, self.conversation_id, self.id, input, options)
+
     async def remove(self, expected_conversation_revision: ConversationRevision, options: MutationOptions) -> Operation[Participant]:
         return await self._client._submit({"type":"participant_remove", "conversation_id":self.conversation_id, "participant_id":self.id, "expected_revision":_revision(expected_conversation_revision)}, self._client.operation_kinds.conversation_participant_remove, Scope(self.conversation_id), options)
 
@@ -552,6 +558,44 @@ class Conversation:
         from .sdk_sessions import Sessions
         return Sessions(self._client, self.id)
 
+    @property
+    def files(self) -> Files:
+        from .sdk_application import Files
+        return Files(self._client, self.id)
+
+    @property
+    def context(self) -> Context:
+        from .sdk_application import Context
+        return Context(self._client, self.id)
+
+    @property
+    def membership(self) -> Membership:
+        from .sdk_application import Membership
+        return Membership(self._client, self.id)
+
+    @property
+    def receipt_preferences(self) -> ReceiptPreferences:
+        from .sdk_application import ReceiptPreferences
+        return ReceiptPreferences(self._client, self.id)
+
+    @property
+    def calls(self) -> Calls:
+        from .sdk_application import Calls
+        return Calls(self._client, self.id)
+
+    @property
+    def phone_legs(self) -> PhoneLegs:
+        from .sdk_application import PhoneLegs
+        return PhoneLegs(self._client, self.id)
+
+    async def report_delivered(self, message_id: MessageId, options: MutationOptions) -> Json:
+        from .sdk_application import report_delivered
+        return await report_delivered(self._client, self.id, message_id, options)
+
+    async def provider_status(self, options: RequestOptions) -> Json:
+        from .sdk_application import provider_status
+        return await provider_status(self._client, self.id, options)
+
     def events(self, after: Cursor | None, options: RequestOptions) -> EventStream:
         from .sdk_events import EventStream
         return EventStream(self._client._helper, self.id, after, options)
@@ -608,6 +652,11 @@ class Conversations:
     def by_id(self, id: ConversationId) -> Conversation:
         return Conversation(self._client, _id(id))
 
+    async def list(self, query: Mapping[str, Json], options: RequestOptions) -> Json:
+        """One page of conversation.list; the caller follows next_cursor."""
+        from .sdk_conversation_commands import list_page
+        return await list_page(self._client, query, options)
+
     async def create(self, participants: Sequence[IdentityId], policy: Literal["persistent", "ephemeral"], options: MutationOptions) -> Operation[Conversation]:
         if type(participants) not in (list, tuple) or len(participants) > 65536 or type(policy) is not str or policy not in ("persistent", "ephemeral"):
             return _invalid()
@@ -627,7 +676,7 @@ class Capabilities:
                     or len(set(value["features"])) != len(value["features"])):
                 return _bad()
             # Expose only interfaces actually implemented by this Python facade.
-            features={f for f in value["features"] if f in ("original-id-operations", "message-receipts", "durable-events", "incoming-invitations", "raw-canonical")}
+            features={f for f in value["features"] if f in ("original-id-operations", "message-receipts", "application-functions", "durable-events", "incoming-invitations", "raw-canonical")}
             if 'managed-media-ipc-v2' in value['features'] and 'native-programmatic-media' in value['features']:
                 features.add('native-programmatic-media')
             return CapabilitySnapshot("connect/2", "python", "quic", None, frozenset(features))
@@ -650,6 +699,11 @@ class Client:
     capabilities: Capabilities
     raw: RawCanonical
     media: Media
+    contacts: Contacts
+    records: Records
+    tasks: Tasks
+    inbox: Inbox
+    availability: Availability
 
     def __init__(self, config: str | os.PathLike, executable: str | os.PathLike = "connect"):
         from .sdk_raw import RawCanonical
@@ -661,6 +715,12 @@ class Client:
         object.__setattr__(self, "capabilities", Capabilities(self))
         object.__setattr__(self, "raw", RawCanonical(self._helper))
         object.__setattr__(self, "media", Media(self))
+        from .sdk_application import Availability, Contacts, Inbox, Records, Tasks
+        object.__setattr__(self, "contacts", Contacts(self))
+        object.__setattr__(self, "records", Records(self))
+        object.__setattr__(self, "tasks", Tasks(self))
+        object.__setattr__(self, "inbox", Inbox(self))
+        object.__setattr__(self, "availability", Availability(self))
 
     def _from_reply(self, value: Any, kind: OperationKind[T], key: OperationKey) -> Operation[T]:
         try:
@@ -670,6 +730,32 @@ class Client:
             return result
         except SdkError:
             return _bad()
+
+    async def resolve(self, address: str, options: RequestOptions) -> Json:
+        from .sdk_application import resolve
+        return await resolve(self, address, options)
+
+    async def capabilities_of(self, address: str, conversation_id: ConversationId | None, options: RequestOptions) -> Json:
+        from .sdk_application import capabilities_of
+        return await capabilities_of(self, address, conversation_id, options)
+
+    async def browser_binding(self, input: Mapping[str, Json], options: RequestOptions) -> Json:
+        from .sdk_application import browser_binding
+        return await browser_binding(self, input, options)
+
+    async def discover_transports(self, options: RequestOptions) -> Json:
+        """The transports this server offers, asked with the application sign-in. One request."""
+        from .sdk_application import discover_transports
+        return await discover_transports(self, options)
+
+    async def health(self, options: RequestOptions) -> Json:
+        from .sdk_application import health
+        return await health(self, options)
+
+    async def membership_invitations(self, input: Mapping[str, Json], options: RequestOptions) -> Json:
+        """One page of invitations to conversations; not the live stream of Session invitations."""
+        from .sdk_application import membership_invitations
+        return await membership_invitations(self, input, options)
 
     def incoming_invitations(self, options: RequestOptions) -> InvitationStream:
         from .sdk_incoming import InvitationStream

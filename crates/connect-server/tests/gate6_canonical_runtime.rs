@@ -49,6 +49,8 @@ mod canonical_stdio;
 mod credential_installation;
 #[path = "support/credential_issuance.rs"]
 mod credential_issuance;
+#[path = "support/installed_sdks.rs"]
+mod installed_sdks;
 #[path = "support/revision6_sdk_targets.rs"]
 mod revision6_sdk_targets;
 
@@ -1378,6 +1380,8 @@ async fn signed_typed_membership_and_read_calls_verify_receipts_and_current_auth
 
 #[path = "support/canonical_http_cases.rs"]
 mod canonical_http_cases;
+#[path = "support/shared_entries.rs"]
+mod shared_entries;
 #[path = "support/subscription_rights.rs"]
 mod subscription_rights;
 

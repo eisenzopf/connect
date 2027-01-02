@@ -9,6 +9,22 @@ import { ConnectError, recoverableReadRefusal } from "./errors.js";
 import { canonicalJson, canonicalWireJson, jsonObject, parseCanonicalJson } from "./uctp_json.js";
 import { signEnvelope, validateSigningIdentity, verifyEnvelope, } from "./uctp_signing.js";
 import { encodeEnvelope, envelope, EnvelopeReader, identifier, } from "./uctp_wire.js";
+// Preserve the scope and completeness checks that the public problem
+// intentionally omits. Only a signed refusal of one exact read qualifies.
+const busyConversationReads = new WeakSet();
+/** @internal Consumed once by the typed conversation reader. */
+export function takeBusyRead(error) {
+    return error instanceof ConnectError && busyConversationReads.delete(error);
+}
+// A typed snapshot or journal reader shares the physical writer even when
+// no media is open. Give only that one read a bounded late-reply slot.
+const sharedConversationReads = new WeakMap();
+/** @internal For typed conversation readers, never raw commands or mutations. */
+export function conversationReadOptions(timeoutMs, signal, mode = "shared") {
+    const options = { timeoutMs, signal };
+    sharedConversationReads.set(options, mode);
+    return options;
+}
 // Keep late retries of a release already accepted by its renderer out of an
 // idle event queue. Unobserved notices, changed floors and live listeners
 // still follow the normal signed event path.
@@ -64,7 +80,7 @@ function publicVideoReadyOffer(payload, scope, bridge = false) {
         !id(intent.reservation_id) || !id(intent.nonce) || !id(intent.preview_stream_id) || !id(intent.public_stream_id) || intent.preview_stream_id === intent.public_stream_id)
         return false;
     const ready = bridge ? marker.bridge_readiness : marker.public_video_readiness;
-    if (!closed(ready, bridge ? ["reservation_id", "nonce", "binding", "decoded_rtp_timestamp", "decoded_frames", "decoder_startup"] : ["reservation_id", "source_cut_id", "nonce", "binding", "decoded_frames", "decoded_keyframes", "decoder_startup"]) ||
+    if (!closed(ready, bridge ? ["reservation_id", "nonce", "binding", "decoded_rtp_timestamp", "decoded_frames", "decoder_startup"] : ["reservation_id", "source_cut_id", "nonce", "binding", "decoded_frames", "painted_frames", "decoded_keyframes", "decoder_startup"]) ||
         ready.reservation_id !== intent.reservation_id || !id(ready.nonce) || ready.nonce === intent.nonce || !positive(ready.decoded_frames))
         return false;
     if (bridge) {
@@ -72,7 +88,7 @@ function publicVideoReadyOffer(payload, scope, bridge = false) {
         if (!closed(opt, ["profile", "carrier", "presentation", "feed"]) || opt.profile !== "connect/webrtc-public-video-precut-bridge/1" || opt.carrier !== "webrtc-rtp" || opt.presentation !== "exclusive-public" || opt.feed !== "public-programme-private-decode" || !uint(ready.decoded_rtp_timestamp, 0xffffffff) || ready.decoder_startup !== "fresh-b-receiver-precut-keyframe")
             return false;
     }
-    else if (!opaque(ready.source_cut_id) || (ready.decoded_keyframes !== null && (!positive(ready.decoded_keyframes) || ready.decoded_keyframes > ready.decoded_frames)) || ready.decoder_startup !== "fresh-receiver-first-decoded-frame")
+    else if (!opaque(ready.source_cut_id) || !positive(ready.painted_frames) || ready.painted_frames > ready.decoded_frames || (ready.decoded_keyframes !== null && (!positive(ready.decoded_keyframes) || ready.decoded_keyframes > ready.decoded_frames)) || ready.decoder_startup !== "fresh-receiver-first-decoded-frame")
         return false;
     const binding = ready.binding;
     if (!closed(binding, ["stream_id", "preview_stream_id", "mid", "stream_generation", "physical_writer_incarnation", "connection_generation", "primary_ssrc", "payload_type", "clock_rate_hz", "codec"]) ||
@@ -425,7 +441,7 @@ export class BrowserClient {
         if (this.failure)
             throw this.failure;
     }
-    bound(work, until, signal, retirePhysical = true) {
+    bound(work, until, signal, retirePhysical = true, retireIdleOnTimeout = false) {
         return new Promise((resolve, reject) => {
             const abort = () => {
                 cleanup();
@@ -437,7 +453,7 @@ export class BrowserClient {
             const timer = setTimeout(() => {
                 cleanup();
                 const e = new ConnectError("timeout", "Browser request deadline; retain its logical operation ID");
-                if (retirePhysical)
+                if (retirePhysical || (retireIdleOnTimeout && !mediaOwners.has(this)))
                     this.close(e);
                 reject(e);
             }, Math.max(0, until - performance.now()));
@@ -657,7 +673,7 @@ export class BrowserClient {
                     typeof marker.operation_record_id !== "string" ||
                     !identifier(marker.operation_record_id) ||
                     (marker.profile === "connect-replacement-ready-v1" &&
-                        !jsonObject(marker.readiness)) ||
+                        !validVideoPaint(marker)) ||
                     (marker.profile === "connect-replacement-public-video-ready-v1" &&
                         (this.controlTransport !== "websocket" || !publicVideoReadyOffer(payload, scope) ||
                             this.negotiatedPublicationReceipts !== (payload.handoff_receipt_track !== undefined))) ||
@@ -757,6 +773,11 @@ export class BrowserClient {
     }
     write(frame, signed, shouldSubmit) {
         this.check();
+        if (signed && frame.type === "connection.offer") {
+            const marker = frame.payload.replacement_preparation;
+            if (jsonObject(marker) && !validVideoPaint(marker))
+                throw new ConnectError("invalid-request", "Invalid replacement video paint evidence");
+        }
         if (this.queuedWrites >= 16)
             throw new ConnectError("backpressure", "Control write queue exhausted");
         this.queuedWrites++;
@@ -797,7 +818,16 @@ export class BrowserClient {
         const until = originalReadUntil ?? performance.now() + this.timeout(options.timeoutMs);
         if (options.signal?.aborted)
             throw new ConnectError("cancelled", "Browser request cancelled before submission");
-        if (retainMediaOnReplyTimeout) {
+        const mode = sharedConversationReads.get(options);
+        const sharedRead = signed && sharedConversationReads.delete(options) &&
+            (frame.type === "conversation.subscribe" || frame.type === "conversation.get") &&
+            frame.cid !== undefined && frame.operation_id === undefined;
+        // Reserve a late-reply slot even if media commits only after dispatch.
+        // Only the invitation owner retires an idle peer at its own deadline.
+        const invitation = sharedRead && mode === "invitation" &&
+            frame.type === "conversation.get";
+        const retainPeer = retainMediaOnReplyTimeout || sharedRead;
+        if (retainPeer) {
             this.expireAbandonedReplies(Date.now());
             if (this.abandonedReplies.size + this.pending.size >= 64)
                 throw new ConnectError("backpressure", "Signed reply recovery window exhausted");
@@ -810,7 +840,7 @@ export class BrowserClient {
             reject = no;
         });
         // Attach before asynchronous signing/writing: close can reject at any await.
-        const result = this.bound(reply, until, options.signal, !retainMediaOnReplyTimeout);
+        const result = this.bound(reply, until, options.signal, !retainPeer, invitation);
         let received = false;
         void result.catch(() => { });
         this.pending.set(frame.id, {
@@ -823,12 +853,13 @@ export class BrowserClient {
         try {
             // A queued read can expire before its turn on the signed writer.
             // Drop that unsubmitted read while already submitted work keeps its ID.
-            const isolatedRead = retainMediaOnReplyTimeout && mediaOwners.has(this) && FROZEN_READ_KINDS.includes(frame.type);
+            const isolatedRead = sharedRead ||
+                (retainMediaOnReplyTimeout && mediaOwners.has(this) && FROZEN_READ_KINDS.includes(frame.type));
             const shouldSubmit = isolatedRead
                 ? () => this.pending.has(frame.id) && performance.now() < until && !options.signal?.aborted
                 : undefined;
             const write = this.write(frame, signed, shouldSubmit);
-            await this.bound(write, until, options.signal, !isolatedRead);
+            await this.bound(write, until, options.signal, !isolatedRead, invitation);
             const frames = await result;
             received = true;
             if (validateCanonical) {
@@ -861,13 +892,23 @@ export class BrowserClient {
                         reason: p.reason,
                     })
                     : undefined;
-                throw new ConnectError("refused", frame.type +
+                const refusal = new ConnectError("refused", frame.type +
                     ": " +
                     (typeof error.payload.reason === "string"
                         ? error.payload.reason
                         : typeof error.payload.message === "string"
                             ? error.payload.message
                             : "Canonical request refused"), problem);
+                if (signed && frames.length === 1 &&
+                    (frame.type === "conversation.get" || frame.type === "conversation.subscribe") &&
+                    frame.cid !== undefined && error.cid === frame.cid &&
+                    error.in_reply_to === frame.id &&
+                    error.sid === undefined && error.connid === undefined &&
+                    error.operation_id === undefined && error.expected_revision === undefined &&
+                    problem?.code === 503 && problem.category === "authorization" &&
+                    problem.reason === "authority_unavailable")
+                    busyConversationReads.add(refusal);
+                throw refusal;
             }
             return frames;
         }
@@ -877,7 +918,7 @@ export class BrowserClient {
         }
         finally {
             this.pending.delete(frame.id);
-            if (retainMediaOnReplyTimeout && !received && !this.closed)
+            if (retainPeer && !received && !this.closed)
                 this.abandonedReplies.set(frame.id, {
                     until: Date.now() + 60000,
                     cid: typeof frame.cid === "string" ? frame.cid : undefined,
@@ -971,4 +1012,26 @@ export class BrowserClient {
             this.writer?.releaseLock();
         })());
     }
+}
+// Enforce the count relation on the frozen offer before signing. Audio-only
+// readiness and the distinct pre-cut bridge decoder observation need no paint.
+function validVideoPaint(marker) {
+    let video;
+    if (marker.profile === "connect-replacement-ready-v1") {
+        if (!jsonObject(marker.readiness))
+            return false;
+        video = marker.readiness.video;
+        if (video === undefined || video === null)
+            return true;
+    }
+    else if (marker.profile === "connect-replacement-public-video-ready-v1") {
+        video = marker.public_video_readiness;
+    }
+    else
+        return true;
+    if (!jsonObject(video))
+        return false;
+    const { painted_frames: painted, decoded_frames: decoded } = video;
+    return typeof painted === "number" && Number.isSafeInteger(painted) && painted > 0 &&
+        typeof decoded === "number" && Number.isSafeInteger(decoded) && painted <= decoded;
 }

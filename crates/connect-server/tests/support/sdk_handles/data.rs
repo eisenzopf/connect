@@ -194,7 +194,7 @@ async fn exercise(recording_failure: bool) {
             let receive = target.stream_by_id("application".parse().unwrap());
             let db = rusqlite::Connection::open(&f.config.database).unwrap();
             if recording_failure {
-                db.execute_batch("CREATE TRIGGER isolated_sdk_data_record_failure BEFORE INSERT ON journal WHEN json_extract(NEW.data_json,'$.state')='completed' AND EXISTS(SELECT 1 FROM operations o WHERE o.operation_id=json_extract(NEW.data_json,'$.operation_id') AND o.command_type='message.send' AND o.connection_id='sdk-data-source') BEGIN SELECT RAISE(ABORT,'isolated SDK data completion failure'); END;").unwrap();
+                db.execute_batch("CREATE TRIGGER isolated_sdk_data_record_failure BEFORE INSERT ON durable_journal_facts WHEN json_extract(CAST(NEW.body AS TEXT),'$.data.change.finish.state')='completed' BEGIN SELECT RAISE(ABORT,'isolated SDK data completion failure'); END;").unwrap();
             }
             let clock = tokio::time::Instant::now();
             let first = send
@@ -233,15 +233,7 @@ async fn exercise(recording_failure: bool) {
                     .unwrap_err();
                 assert_eq!(competing.kind, sdk::ErrorKind::Conflict);
                 assert_eq!(competing.certainty, sdk::Certainty::Refused);
-                assert_eq!(
-                    db.query_row(
-                        "SELECT COUNT(*) FROM operations WHERE operation_id='sdk-data-competing'",
-                        [],
-                        |r| r.get::<_, u64>(0)
-                    )
-                    .unwrap(),
-                    0
-                );
+                assert_eq!(journal::mutations(&f, "sdk-data-competing"), 0);
                 audio(
                     source.stream_by_id("audio".parse().unwrap()),
                     target.stream_by_id("audio".parse().unwrap()),
@@ -321,15 +313,7 @@ async fn exercise(recording_failure: bool) {
             assert!(
                 matches!(foreign.receive_data(options()).await,Err(e) if e.kind==sdk::ErrorKind::Unsupported)
             );
-            assert_eq!(
-                db.query_row(
-                    "SELECT COUNT(*) FROM operations WHERE operation_id='foreign-native-data'",
-                    [],
-                    |r| r.get::<_, u64>(0)
-                )
-                .unwrap(),
-                0
-            );
+            assert_eq!(journal::mutations(&f, "foreign-native-data"), 0);
             send.send_data(
                 "sdk-data-message-0".parse().unwrap(),
                 NonEmpty {
@@ -363,15 +347,19 @@ async fn exercise(recording_failure: bool) {
                 .unwrap_err();
             assert_eq!(changed.kind, sdk::ErrorKind::Authentication, "{changed:?}");
             assert_eq!(changed.certainty, sdk::Certainty::Refused);
-            assert_eq!(db.query_row("SELECT COUNT(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id='sdk-data-send-0' AND o.connection_id='sdk-data-source'",[],|r|r.get::<_,u64>(0)).unwrap(),1);
-            assert_eq!(
-                db.query_row(
-                    "SELECT COUNT(*) FROM messages WHERE id='sdk-data-message-0'",
-                    [],
-                    |r| r.get::<_, u64>(0)
-                )
-                .unwrap(),
-                1
+            // The original body, one attempt and one stored message: neither
+            // the repeat nor the changed intent left anything.
+            let expected = match body(format, 0) {
+                DataPayload::Json(value) => serde_json::to_vec(&value).unwrap(),
+                DataPayload::Binary(bytes) => bytes,
+                DataPayload::Text(text) => text.into_bytes(),
+            };
+            journal::native_data(
+                &f,
+                &f.client.credential,
+                room.id().as_str(),
+                ("sdk-data-send-0", "sdk-data-source", "sdk-data-message-0"),
+                &expected,
             );
             let waiting = receive.receive_data(options());
             let ending = async {

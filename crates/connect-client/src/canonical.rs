@@ -189,12 +189,27 @@ impl CanonicalClient {
         if config.endpoint.port() == 0 {
             return Err(ClientError::Configuration);
         }
-        let deadline = Duration::from_millis(config.timeout_ms);
-        tokio::time::timeout(deadline, Self::open_inner(config))
-            .await
-            .map_err(|_| ClientError::Timeout)?
+        let until = tokio::time::Instant::now() + Duration::from_millis(config.timeout_ms);
+        let mut opening_endpoint = None;
+        let result =
+            tokio::time::timeout_at(until, Self::open_inner(config, &mut opening_endpoint))
+                .await
+                .map_err(|_| ClientError::Timeout)?;
+        if result.is_err() {
+            // A refused startup has no SDK worker to join the transport.
+            // Drop queued the QUIC close, but a one-shot helper can exit
+            // before the driver writes it. Drain this private endpoint in
+            // the remaining startup budget, preserving the original refusal.
+            if let Some(endpoint) = opening_endpoint {
+                let _ = tokio::time::timeout_at(until, endpoint.wait_idle()).await;
+            }
+        }
+        result
     }
-    async fn open_inner(mut config: CanonicalClientConfig) -> Result<Self> {
+    async fn open_inner(
+        mut config: CanonicalClientConfig,
+        opening_endpoint: &mut Option<quinn::Endpoint>,
+    ) -> Result<Self> {
         config.endpoint = NativeNetworkProfile::canonical_address(config.endpoint);
         let _ = rustls::crypto::ring::default_provider().install_default();
         let secret = bounded_file(&config.signing_private_key, 16_384)?;
@@ -251,6 +266,7 @@ impl CanonicalClient {
             .await
             .map_err(|_| ClientError::Timeout)?
             .map_err(|_| ClientError::Transport)?;
+        *opening_endpoint = Some(endpoint.clone());
         let closed = Arc::new(AtomicBool::new(false));
         let mut opening = Pending {
             connection: connected.clone(),
@@ -391,12 +407,21 @@ impl CanonicalClient {
         })
     }
     async fn write(&mut self, value: Value, signed: bool) -> Result<()> {
-        self.write_observed(value, signed, &mut false).await
+        self.write_observed(value, signed, &mut false, None)
+            .await
+            .map(|_| ())
     }
     /// `sent` turns true with the first byte the transport accepts, and stays
     /// so if this write then fails or is dropped. While it is false the peer
-    /// cannot have seen any part of this frame.
-    async fn write_observed(&mut self, value: Value, signed: bool, sent: &mut bool) -> Result<()> {
+    /// cannot have seen any part of this frame. Ok(false) means the read
+    /// deadline passed before the first byte and the peer is still usable.
+    async fn write_observed(
+        &mut self,
+        value: Value,
+        signed: bool,
+        sent: &mut bool,
+        until: Option<tokio::time::Instant>,
+    ) -> Result<bool> {
         let value = if signed {
             self.signer
                 .sign(&value)
@@ -410,13 +435,29 @@ impl CanonicalClient {
         framed.extend_from_slice(&raw);
         let mut pending = self.pending()?;
         self.native_video.outgoing(checked.original())?;
-        tokio::time::timeout(self.deadline, async {
-            // Only controlled unit fixtures can hold this ORIGINAL write.
-            #[cfg(test)]
-            if let Some(pause) = &self.write_pause {
-                pause.enter().await;
+        let submitted = tokio::time::timeout(self.deadline, async {
+            let first = async {
+                #[cfg(test)]
+                if let Some(pause) = &self.write_pause {
+                    pause.enter().await;
+                }
+                self.writer.write(&framed).await
+            };
+            // Quinn's single write is cancellation safe. Once it accepts
+            // bytes the worker must finish the frame under its transport
+            // deadline, even if the caller's lease ends in the meantime.
+            let accepted = match until {
+                Some(limit) if tokio::time::Instant::now() >= limit => return Ok(false),
+                Some(limit) => tokio::select! {
+                    biased;
+                    _ = tokio::time::sleep_until(limit) => return Ok(false),
+                    result = first => result,
+                },
+                None => first.await,
             }
-            let mut rest = framed.as_slice();
+            .map_err(|_| ClientError::Transport)?;
+            *sent |= accepted > 0;
+            let mut rest = &framed[accepted..];
             while !rest.is_empty() {
                 let accepted = self
                     .writer
@@ -426,12 +467,12 @@ impl CanonicalClient {
                 *sent |= accepted > 0;
                 rest = &rest[accepted..];
             }
-            Ok::<(), ClientError>(())
+            Ok::<bool, ClientError>(true)
         })
         .await
         .map_err(|_| ClientError::Timeout)??;
         pending.complete = true;
-        Ok(())
+        Ok(submitted)
     }
     /// Sends one typed command with a fresh envelope ID/timestamp. Persist the
     /// operation ID and intent before calling; successful send is not acceptance.
@@ -1122,7 +1163,7 @@ fn check_reply_scope(
     Ok(())
 }
 mod calls;
-mod records;
+pub(crate) mod records;
 mod trust;
 pub use records::{CanonicalRecord, CanonicalRecordPage, CanonicalRecordSelector, RecordTlsConfig};
 mod capabilities;

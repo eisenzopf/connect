@@ -2,7 +2,7 @@
 use super::*;
 
 impl ExternalAttempt {
-    pub(super) fn takeover(stamp: &CutAttempt) -> Self {
+    pub(crate) fn takeover(stamp: &CutAttempt) -> Self {
         let original = &stamp.original;
         Self {
             // Unlike the private idempotency key, this exact attempt ID is
@@ -30,16 +30,17 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
         // sent; the fresh check, when needed, runs in the same blocking step.
         let original = plan.attempt.original.clone();
         let (accepted, credential, fresh, native) = {
-            let live = self.lock();
-            match live.get(&original) {
-                Some(entry) => (
-                    entry.accepted.clone(),
-                    entry.credential.clone(),
-                    entry.fresh_at_switch,
-                    entry.scope.native.is_some() || entry.telephone.is_some(),
-                ),
-                None => (None, String::new(), false, false),
-            }
+            let mut live = self.lock();
+            let Some(entry) = live.get_mut(&original).filter(|entry| entry.slot == slot) else {
+                return;
+            };
+            entry.cut_issued = true;
+            (
+                entry.accepted.clone(),
+                entry.credential.clone(),
+                entry.fresh_at_switch,
+                entry.scope.native.is_some() || entry.telephone.is_some(),
+            )
         };
         let snapshot = self.snapshot(Some(&original));
         let me = self.me.clone();
@@ -120,10 +121,14 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
                         self.release_terminal(original);
                         DurableOutcome::Refused
                     }
-                    Ok(Accept::Conflict) => {
+                    Ok(reason @ (Accept::Conflict | Accept::Capacity)) => {
                         self.capacity().release(original);
                         if let Some(entry) = self.lock().get_mut(original) {
-                            entry.settle_accept(Some(ReplaceRefusal::Conflict));
+                            entry.settle_accept(Some(if reason == Accept::Capacity {
+                                ReplaceRefusal::Capacity
+                            } else {
+                                ReplaceRefusal::Conflict
+                            }));
                         }
                         self.release_terminal(original);
                         DurableOutcome::Refused
@@ -168,6 +173,15 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
                         return DurableOutcome::AwaitingIntent;
                     }
                     let finish = match effect {
+                        Effect::Settle {
+                            state: connect_session_runtime::ReceiptState::Cancelled,
+                            ..
+                        } if entry.cut_issued => Finish::Failed {
+                            // A cancelled preparation after issue has a
+                            // definitive negative answer. Published and
+                            // uncertain outcomes never select this branch.
+                            problem: connect_media::replace::FinishProblem::NotPublished,
+                        },
                         Effect::Settle { state, .. } => {
                             finish_for(state, entry.result_json.get().cloned())
                         }

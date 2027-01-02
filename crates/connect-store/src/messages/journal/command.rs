@@ -166,22 +166,12 @@ impl Store {
             }
             Operation::MessageReceipt { message_id, .. } => {
                 audience::require_original(tx, actor, cid, ContentKind::Message, message_id)?;
-                let sender = match index
+                let (sender, source) = index
                     .0
                     .read()
                     .map_err(storage)?
-                    .messages
-                    .get(message_id)
-                    .map(|(_, row)| row.actor.clone())
-                {
-                    Some(sender) => sender,
-                    None => {
-                        let source = reports::External::load(tx, cid, message_id, &current)?;
-                        let sender = source.sender.clone();
-                        external = Some(source);
-                        sender
-                    }
-                };
+                    .receipt_source(cid, message_id, &current)?;
+                external = source;
                 if sender.identity == actor.identity_id
                     || !actor.permits_recipient(&sender.identity)
                 {

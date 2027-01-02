@@ -88,6 +88,7 @@ impl Dialog {
             line: Arc::new(super::line::Line {
                 policy: Arc::downgrade(&runtime.media).into(),
                 private: weak.clone().into(),
+                controller: OnceLock::new(),
                 routes: Arc::new(Routes::default()),
                 connection: root.candidate.clone(),
                 generation: handle.prepared_binding().generation(),
@@ -98,9 +99,16 @@ impl Dialog {
                 credential: permit.leg.account.witness.clone(),
                 session: Arc::downgrade(session).into(),
                 stop: runtime.stop.child_token(),
+                tone_start: runtime.stop.child_token(),
+                tone_order: Default::default(),
                 endpoint: root.endpoint.clone(),
                 issued: permit.generation,
-                active: OnceLock::new(),
+                stay: OnceLock::new(),
+                codec: negotiated.clone(),
+                projection: OnceLock::new(),
+                origin: OnceLock::new(),
+                retirement: Default::default(),
+                release: Default::default(),
                 context: self.context.clone(),
                 membership: permit.leg.membership.clone(),
                 host: Arc::downgrade(&runtime).into(),
@@ -113,6 +121,7 @@ impl Dialog {
             binding: OnceLock::new(),
             activating: Mutex::new(()),
         });
+        audio.line.retirement.bind(&audio.line.stop);
         audio
             .line
             .register(&runtime.media)
@@ -120,6 +129,11 @@ impl Dialog {
         let controller = self
             .context
             .prepare_media_controller(runtime.media.clone(), 4, &audio)
+            .map_err(|_| Error::forbidden())?;
+        audio
+            .line
+            .controller
+            .set(Arc::downgrade(&controller).into())
             .map_err(|_| Error::forbidden())?;
         controller
             .change_with_held(
@@ -209,7 +223,13 @@ impl Audio {
             .map_err(|_| StreamControlError::Authority)?;
         let leg = &self.control.permit.leg;
         let target = &self.control.target;
-        let old = active(&leg.pair.source).map_err(|_| StreamControlError::Authority)?;
+        let old = active(
+            leg.pair
+                .source
+                .device()
+                .map_err(|_| StreamControlError::Authority)?,
+        )
+        .map_err(|_| StreamControlError::Authority)?;
         if target.principal.is_expired()
             || target.principal.subject != leg.route.identity_id
             || target.member.identity() != old.member.identity()

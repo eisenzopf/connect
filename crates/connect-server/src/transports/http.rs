@@ -61,7 +61,7 @@ impl Listener {
         config: &crate::hosting::HttpsListenerConfig,
         service: Arc<Service>,
         discovery: connect_protocol::canonical_discovery::TransportDiscovery,
-        mut tls: rustls::ServerConfig,
+        tls: rustls::ServerConfig,
     ) -> anyhow::Result<Self> {
         let listener = tokio::net::TcpListener::bind(config.bind).await?;
         let address = listener.local_addr()?;
@@ -163,7 +163,7 @@ impl Listener {
                 super::hosting_policy::admit,
             ))
             .with_state(state);
-        tls.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let tls = super::http_record_io::https(tls);
         let token = stop.clone();
         let component = match config.surface {
             crate::hosting::HttpSurface::Application => "https-application",
@@ -175,7 +175,7 @@ impl Listener {
             let io = super::http_record_io::GuardedListener {
                 listener,
                 cancellation: token.clone(),
-                tls: Some(Arc::new(tls)),
+                tls: Some(tls),
                 handshakes,
                 connections,
             };

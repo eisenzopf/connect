@@ -1298,22 +1298,24 @@ async fn a_session_share_never_reaches_a_record_finished_after_its_reader_left()
         },
     );
     let service = crate::Service::new(f.store.clone());
-    // The reader's removal is still being published when this runs under
-    // load, and the Store then refuses the save as busy. The batch does not
-    // carry the code, so repeat only on what that refusal looks like here:
-    // one intent examined, refused and not stored, and still pending. Any
-    // other answer is taken as it is. With a limit.
-    let end = std::time::Instant::now() + Duration::from_secs(10);
-    let stored = loop {
-        let batch = service.finalize_record_outcomes(1).await.unwrap();
-        let refused = (batch.examined, batch.stored, batch.failed) == (1, 0, 1)
-            && f.store.pending_record_intents(1).unwrap() == [uuid.clone()];
-        if !refused || std::time::Instant::now() >= end {
-            break batch.stored;
+    // A removal can still be publishing. Retry only named contention and
+    // only after a release, including one racing the refusal.
+    let end = tokio::time::Instant::now() + Duration::from_secs(10);
+    let batch = loop {
+        let scope = f.store.release_scope();
+        let batch = scope
+            .scoped(service.finalize_record_outcomes(1))
+            .await
+            .unwrap();
+        if !batch.only_authority_busy() {
+            break batch;
         }
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert!(tokio::time::Instant::now() < end, "record remained busy");
+        tokio::time::timeout_at(end, scope.busy())
+            .await
+            .expect("record authority was not released");
     };
-    assert_eq!(stored, 1);
+    assert_eq!((batch.examined, batch.stored, batch.failed), (1, 1, 0));
     let refused = settled(|| {
         f.store.execute(
             &late,
@@ -1605,5 +1607,54 @@ async fn record_context_chat_custody_blocks_erasure_and_changed_record_starts_fr
             .unwrap()
             .state,
         connect_protocol::ContextRecordState::Deleted
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn record_finalization_reports_a_busy_writer_and_recovers_on_release() {
+    use connect_store::{AuthorityMode, AuthorityScope, AuthorityWait};
+    let f = Fixture::new().await;
+    let conversation_id = f.scope.conversation_id().to_string();
+    f.store
+        .execute(
+            &f.credential,
+            &Operation::SessionCancel {
+                request_id: "cancel-before-finalization".into(),
+                conversation_id: conversation_id.clone(),
+                session_id: f.scope.session_id().to_string(),
+            },
+        )
+        .unwrap();
+    let original = f.store.pending_record_intents(1).unwrap();
+    assert_eq!(original.len(), 1);
+    let service = crate::Service::new(f.store.clone());
+    let read = f
+        .store
+        .acquire_authority(
+            &[AuthorityScope::conversation(&conversation_id, AuthorityMode::Read).unwrap()],
+            &AuthorityWait::new(Duration::from_secs(2)),
+        )
+        .unwrap();
+    let scope = f.store.release_scope();
+    let batch = scope
+        .scoped(service.finalize_record_outcomes(1))
+        .await
+        .unwrap();
+    assert_eq!((batch.examined, batch.stored, batch.failed), (1, 0, 1));
+    assert!(batch.only_authority_busy());
+    assert!(!format!("{batch:?}").contains(original[0].as_str()));
+    let released = scope.busy();
+    drop(read);
+    tokio::time::timeout(Duration::from_secs(2), released)
+        .await
+        .unwrap();
+    assert_eq!(f.store.pending_record_intents(1).unwrap(), original);
+    let stored = service.finalize_record_outcomes(1).await.unwrap();
+    assert_eq!((stored.examined, stored.stored, stored.failed), (1, 1, 0));
+    assert!(stored.refusal_codes.is_empty());
+    assert!(f.store.pending_record_intents(1).unwrap().is_empty());
+    assert_eq!(
+        f.records().list_for_session(&f.scope).await.unwrap().len(),
+        1
     );
 }

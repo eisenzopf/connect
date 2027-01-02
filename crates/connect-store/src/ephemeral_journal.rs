@@ -406,16 +406,18 @@ impl Store {
                 "record-retention",
                 self.apply_startup_record_retention(&owner),
             )?;
-            // A caller can supply Session capacity before opening the durable
-            // writer. Reconstruct any such early count with the restored
-            // task and membership owners visible before recovering workers.
-            let book = owner.facts().session_budget();
-            if book.activated() {
+            // Complete the capacity fold before admitting any requests, even
+            // when no Session capacity was supplied before writer startup.
+            // Earlier counts predate the restored task and membership owners.
+            {
+                let book = owner.facts().session_budget();
                 let mut c = recovering("capacity-writer", self.connection())?;
                 let tx = c
                     .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                     .map_err(|_| Error::storage())?;
-                book.invalidate_occupancy();
+                if book.activated() {
+                    book.invalidate_occupancy();
+                }
                 recovering("capacity", book.activate(&tx))?;
                 tx.commit().map_err(|_| Error::storage())?;
             }

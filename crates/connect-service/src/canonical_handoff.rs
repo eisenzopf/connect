@@ -203,6 +203,22 @@ fn preflight_read<T>(record: &str, phase: &'static str, result: Result<T>) -> Re
     })
 }
 
+// Only the normal return of the original managed worker can supply
+// this proof. A cancelled waiter, another in-flight Store worker or a
+// possibly issued Begin must leave the original in recovery.
+fn take_unstarted_lease<T>(
+    mut lease: Arc<T>,
+    entered: bool,
+    stopped: bool,
+    error: &Error,
+) -> Option<Arc<T>> {
+    if !entered || stopped || error.code == "reconciliation-required" {
+        return None;
+    }
+    Arc::get_mut(&mut lease)?;
+    Some(lease)
+}
+
 fn preflight_timeout() -> Error {
     Error::new(
         "preflight-timeout",
@@ -427,9 +443,7 @@ impl Runtime {
         let phones = if session_owner.is_some() {
             Vec::new()
         } else {
-            self.media
-                .scene_sip_origins(&command.session_id)
-                .map_err(denied)?
+            self.scene_phones(&command.session_id)?
         };
         let store = &self.media.store;
         let initial_read = || {
@@ -831,8 +845,24 @@ impl Runtime {
         };
         // RT-7: the Session owner follows the reserved handoff and decides
         // before the durable Begin.
-        let owner_shadow =
-            self.follow_handoff_in_owner(followed_tenant.as_deref(), &command, &followed_pair);
+        let owner_shadow = self.follow_handoff_in_owner(
+            followed_tenant.as_deref(),
+            &command,
+            &followed_pair,
+            &record,
+            context.consultation_record_id.as_deref(),
+        );
+        #[cfg(feature = "test-support")]
+        if let (Some(consultation), Some(row)) = (
+            context.consultation_record_id.as_deref(),
+            owner_shadow
+                .as_ref()
+                .and_then(|shadow| shadow.linked_admission),
+        ) {
+            self.media
+                .switch_faults
+                .consultation_decided(consultation, row);
+        }
         *stage = HandoffStage::Publication;
         let until = self.managed_publication_cutoff(
             &record,
@@ -840,17 +870,23 @@ impl Runtime {
         )?;
         let pin = permit.worker_pin();
         let lease = Arc::new(lease);
+        let mut entered = false;
+        // Kept until the record, or until this task ends for any other reason.
+        // Whatever this task still reserves is released before it.
+        let held_turn = std::sync::OnceLock::new();
         let execution = permit
             .run(lease.clone(), until, |lease, until| {
+                entered = true;
                 self.commit_prepared_handoff(
                     &sid,
                     principal,
                     plan,
                     lease,
                     until,
-                    pin,
+                    pin.clone(),
                     parties.clone(),
                     owner_shadow.clone(),
+                    &held_turn,
                 )
             })
             .await;
@@ -861,11 +897,42 @@ impl Runtime {
                     && error.code != "reconciliation-required"
                 {
                     self.settle_withdrawn_handoff(lease, &parties).await?;
+                } else if context.consultation_record_id.is_none()
+                    && lease.session_owner_reservation().is_none()
+                {
+                    // Errors after a possible dispatch are reconciliation-required.
+                    // Once Begin is confirmed, the worker returns a typed Outcome.
+                    // Store rechecks the precise, unlinked Reserve under its writer.
+                    if let Some(original) =
+                        take_unstarted_lease(lease, entered, self.stop.is_cancelled(), &error)
+                    {
+                        // Only retry the exact refusal. The switch is never reissued.
+                        let refused = retry_metadata(&self.media.store, &self.stop, || {
+                            let store = self.media.store.clone();
+                            let original = original.clone();
+                            let pin = pin.clone();
+                            handoff_store_call("settle_unstarted", move || {
+                                let _pin = pin;
+                                store.refuse_unstarted_native_handoff(&original)
+                            })
+                        })
+                        .await?;
+                        if refused {
+                            if let Some(shadow) = &owner_shadow {
+                                shadow.settle(false);
+                            }
+                            tracing::debug!(target:"connect_service::canonical_handoff",
+                                %record, code=%error.code, "Unstarted handoff recorded as failed");
+                            // No Accepted preflight remains to disposition.
+                            return Ok(());
+                        }
+                    }
                 }
                 return Err(error);
             }
             Ok(done) => done,
         };
+        drop(pin);
         *stage = HandoffStage::Settlement;
         // Declared first, so dropped last: the revision this handoff holds is
         // given back before its Session is told to end.
@@ -917,6 +984,20 @@ impl Runtime {
                 half: published,
             } => {
                 half = published;
+                // The exact physical answer is in custody. Core's role and
+                // writer have been released, but the Session has not seen it.
+                #[cfg(feature = "test-support")]
+                if let Some(consultation) = &context.consultation_record_id {
+                    let _ = self
+                        .media
+                        .await_replacement_projection_for_test(
+                            &format!("linked-handoff-report:{consultation}"),
+                            false,
+                            tokio::time::Instant::now() + Duration::from_secs(25),
+                            &self.stop,
+                        )
+                        .await;
+                }
                 if let Some(shadow) = &owner_shadow {
                     if let Some(transfer) = outcome.media.participant_handoff.as_ref().filter(|t| {
                         t.session == sid
@@ -924,22 +1005,26 @@ impl Runtime {
                             && (t.outgoing_role.is_some()
                                 || t.retired.iter().any(|id| id.as_str() == followed_pair.0))
                     }) {
-                        shadow.settle_handoff([
-                            (
-                                transfer.outgoing.as_str(),
-                                transfer.outgoing_epoch,
-                                transfer.outgoing_role.as_ref().map(role),
-                            ),
-                            (
-                                transfer.incoming.as_str(),
-                                transfer.incoming_epoch,
-                                Some(role(&transfer.incoming_role)),
-                            ),
-                        ]);
+                        shadow.settle_observed(
+                            true,
+                            Some([
+                                (
+                                    transfer.outgoing.as_str(),
+                                    transfer.outgoing_epoch,
+                                    transfer.outgoing_role.as_ref().map(role),
+                                ),
+                                (
+                                    transfer.incoming.as_str(),
+                                    transfer.incoming_epoch,
+                                    Some(role(&transfer.incoming_role)),
+                                ),
+                            ]),
+                            parties.candidate(&followed_pair.1),
+                        );
                     } else {
-                        shadow.settle(true);
+                        shadow.settle_observed(true, None, parties.candidate(&followed_pair.1));
                     }
-                    held_record = Some(shadow.hold_for_record(record.as_str()));
+                    held_record = Some(shadow.hold_for_record(&command.operation_id));
                 }
                 if let Some(consultation) = &context.consultation_record_id {
                     let id = crate::canonical_consultation::live::original(&record)?;
@@ -1029,6 +1114,8 @@ impl Runtime {
         tenant: Option<&str>,
         command: &TransitionCommand,
         (outgoing, incoming): &(String, String),
+        record: &str,
+        link: Option<&str>,
     ) -> Option<Arc<crate::session_runtime::shadow_replace::ShadowReplace>> {
         use connect_protocol::transitions::{RoleScope, TransitionIntent};
         use connect_session_runtime::{Disposition, RoleScope as OwnerScope};
@@ -1051,15 +1138,16 @@ impl Runtime {
                 default_revision: 0,
             },
         };
-        crate::session_runtime::shadow_replace::ShadowReplace::follow_transfer(
+        crate::session_runtime::shadow_replace::ShadowReplace::follow_transfer_with_consultation(
             owner,
             tenant,
             &command.session_id,
-            &command.operation_id,
+            record,
             outgoing,
             incoming,
             disposition,
             scope,
+            link,
         )
     }
     /// End a reserved handoff whose switch can never be made.
@@ -1225,6 +1313,30 @@ impl Runtime {
     }
 }
 
+#[cfg(feature = "test-support")]
+impl crate::Service {
+    /// Retain the original admission witness only. A later connection with
+    /// this public ID cannot supply the answer, even after peer teardown.
+    pub fn handoff_admission_fence_for_test(
+        &self,
+        session: &str,
+        participant: &str,
+        connection: &str,
+    ) -> Option<impl Fn() -> bool + Send + Sync + 'static> {
+        let runtime = self.canonical_runtime.get()?;
+        let scene = runtime.media.scene_entries(session).ok()?;
+        let mut admissions = scene.values().filter(|entry| {
+            entry.origin.connection_id() == connection
+                && entry.origin.participant_id() == participant
+        });
+        let origin = admissions.next()?.origin.clone();
+        if admissions.next().is_some() || origin.session_offer_custody() != Some(true) {
+            return None;
+        }
+        Some(move || origin.session_offer_fenced())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1310,6 +1422,30 @@ mod tests {
         }
         let waiting = plan_error(ParticipantControlError::Media(StreamControlError::NotReady));
         assert_eq!(waiting.code, "not-ready");
+    }
+
+    #[test]
+    fn only_the_returned_original_worker_can_refuse_an_unsent_handoff() {
+        let denied = Error::forbidden();
+        let uncertain = Error::new("reconciliation-required", "Begin may have been issued");
+        let lease = Arc::new(7);
+        assert_eq!(
+            take_unstarted_lease(lease.clone(), true, false, &denied),
+            None
+        );
+        assert_eq!(
+            take_unstarted_lease(Arc::new(7), false, false, &denied),
+            None
+        );
+        assert_eq!(take_unstarted_lease(Arc::new(7), true, true, &denied), None);
+        assert_eq!(
+            take_unstarted_lease(Arc::new(7), true, false, &uncertain),
+            None
+        );
+        assert_eq!(
+            take_unstarted_lease(lease, true, false, &denied),
+            Some(Arc::new(7))
+        );
     }
 
     #[tokio::test]

@@ -51,6 +51,11 @@ extended when capture begins. Lost allocation or media responses require
 original-operation recovery; the SDK does not allocate another target or
 reconnect to start a new movement.
 
+A move hands over sound and picture, not data. After `completion`, the new Device
+unmutes its own data Stream with a connection `unmute` update and subscribes again
+to the data Streams it reads; its readers subscribe to the new Stream. See
+[the replacement contract](../../contracts/device-replacement.md).
+
 The advanced `BrowserMediaPeer.beginReplacementConnection` exposes the same
 separation as `prepared` and `completed` promises. Completion checks the original
 record, scope, target Device/Endpoint, retained/retired Connections and negotiated
@@ -675,8 +680,8 @@ One client-owned snapshot read may continue under its separate, fixed two-second
 deadline. A subsequent wait drains any earlier read and performs a fresh
 current-authorized read; an abandoned result is never delivered as cached
 permission. Repeated short waits cannot create parallel reads or reset that
-original physical read's deadline. A permanent transport stall still retires
-the physical connection at the owned deadline.
+original physical read's deadline. A stall retires that physical connection
+at the deadline only if it has no committed media owner at that instant.
 
 Physical retirement or explicit reconnect clears its old notification metadata.
 A late read from an old physical cannot populate the new inbox. Reconnect never
@@ -758,8 +763,14 @@ typed; `data` retains the canonical tagged JSON fact. The returned fact and its
 nested JSON are immutable. Notifications do not replace this durable journal.
 
 Each physical client permits eight event readers. Each reader owns at most one
-finite two-second transport read, asks for one fact with `live: false`, and polls
-an idle journal at 25 ms intervals within the caller's finite wait budget. Local
+finite two-second transport read and asks for one fact with `live: false`.
+An idle reader waits on a shared signed subscription. A pushed hint wakes a
+fresh authorized read. A complete signed `503 authorization/authority_unavailable`
+on a snapshot, finite read, subscription or renewal allows one fresh request for
+the same page or cursor. The original deadline applies, including the current
+lease expiry on renewal. A partial answer, denial or timeout never triggers
+this retry. A further refusal reaches the reader without advancing its cursor.
+Local
 timeout, abort or close settles that wait without consuming a fact or closing
 the shared physical connection. Any abandoned read is drained before a fresh
 current-authorized read from the last unconsumed position; its old result is
@@ -1428,6 +1439,20 @@ ARM checks and old-SDK counterexample are recorded in
 these checks do not qualify a real browser/network matrix cell.
 
 
+### Video handover and the first paint
+
+Keep the incumbent playing during preparation. The SDK draws a full frame on a
+detached canvas from the actual target decoder, verifies that it produced
+pixels, then discards the bitmap. The signed video readiness observation
+includes `painted_frames`. Each selected receiver must supply its own proof.
+The WebRTC preview cannot satisfy the [public receiver requirement](../../contracts/webrtc-public-video.md#paint-before-switching-video).
+
+For an early WebRTC render, keep displaying the old surface until
+`onReplacementVideo`. The SDK calls it after successfully drawing the first
+eligible public frame for the signed release. A private draw, an operation
+status or an audio selection cannot cause this callback. Public timing
+still includes any gap between the old and new displayed frames.
+
 ### Native replacement decoder readiness
 
 The WebTransport/native-datagram replacement path keeps its original source
@@ -1438,7 +1463,7 @@ revision 2 are different phases.
 
 The SDK now waits for three actual 960-sample WebCodecs Opus outputs and, for
 an explicitly mapped incoming video stream, a complete keyframe that actually
-produces a 640×360 WebCodecs output. Decoded silence is eligible. Mapped native
+produces a 640×360 WebCodecs output and paints to a private staging surface. Decoded silence is eligible. Mapped native
 video requires `nativeVideoFeedback: true` so the actual output is bound to its
 current signed source epoch. A socket, packet, keyframe input, sender counter or
 completed operation cannot substitute for decoded output. Decoder input/output
