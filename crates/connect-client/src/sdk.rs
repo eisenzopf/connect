@@ -28,6 +28,7 @@ mod administration;
 mod application_calls;
 mod application_reads;
 mod availability;
+mod calls;
 mod capabilities;
 mod codec_reconciliation;
 mod configuration;
