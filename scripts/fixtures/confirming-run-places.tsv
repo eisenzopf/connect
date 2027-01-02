@@ -112,7 +112,6 @@ connect-server--first_run	guest
 connect-server--first_run_schema_boundary	guest
 connect-server--gate3_media_authorization	guest
 connect-server--gate3_media_faults	guest
-connect-server--gate3_sdk_media_helper	guest
 connect-server--gate3_sip_media	guest
 connect-server--gate3_sip_webrtc	guest
 connect-server--gate3_webrtc_media	guest

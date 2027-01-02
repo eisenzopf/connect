@@ -968,6 +968,18 @@ known whether the product still does this.
 - `vapi_routes_reject_video_before_media_attachment_and_keep_audio_supported` in `connect-store` `video_binding`: drives the Store without the running service, which answers "Session host is unavailable" in the test's own set-up; what it guarded (RIGHTS: an assistant route is refused for video before any media is attached, and still works for audio) is shown today by connect-service--video_binding :: vapi_routes_reject_video_before_media_attachment_and_keep_audio_supported
 - `video_bindings_are_atomic_unique_idempotent_and_reusable_after_disconnect` in `connect-store` `video_binding`: drives the Store without the running service, which answers "Session host is unavailable" in the test's own set-up; what it guarded (one device per person and call is bound for video, a repeat changes nothing, the place is free again after the device left) is shown today by connect-service--video_binding :: video_bindings_are_atomic_unique_idempotent_and_reusable_after_disconnect
 
+## A test of a command of the 0.1 server, taken out on 2 January 2027
+
+- `gate3_sdk_media_helper` (`connect-server`), the whole program: `native_language_helper_carries_raw_audio_over_real_quic`.
+  The command it starts, `connect media-stdio`, belongs to the 0.1 server and the current server refuses it by name
+  and points to `connect sdk-stdio`. The test also fails earlier, in its own set-up: it asks a Store beside no running
+  service for a login. Newer tests named and required by name, not proven by a planted fault:
+  `cli::retired::tests::every_line_names_its_command_and_what_it_points_to` (connect-server--lib) for the refusal; for
+  sound through an SDK's media process
+  `sdk_handles::media_ipc::managed_media_channel_authenticates_original_custody_bounds_inflight_and_closes_while_control_lives`
+  and `sdk_handles::media::public_sdk_native_rtp_publisher_routes_independently_decoded_audio_video_and_keeps_control_live`
+  (connect-server--gate6_canonical_runtime).
+
 ## Linux ARM64 platform decisions
 
 The [owner's decision](gate-6-refocus-decision.md) covers the specific platform
