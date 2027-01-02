@@ -46,7 +46,7 @@ async fn python_sdk_inbox_functions_match_http() {
     let (arguments, operation) = read(json!("not-a-cursor"), 50, 0);
     s.refused_as_http("member", "Client.inbox.read", arguments, operation, "invalid-request")
         .await;
-    let (arguments, _) = read(Value::Null, 50, 5001);
+    let (arguments, _) = read(Value::Null, 50, i64::from(u32::MAX) + 1);
     s.not_sent("Client.inbox.read", arguments).await;
     s.finish(&["Client.inbox.read"]).await;
 }

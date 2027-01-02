@@ -288,12 +288,12 @@ class Inbox:
     _client: Client
 
     async def read(self, input: Mapping[str, Json], options: RequestOptions) -> Json:
-        """One page. The server holds the request for at most wait_ms (0 to 5000)."""
+        """One page. wait_ms is how long the server may hold the request for something new."""
         value = _fields(input, ("limit", "wait_ms"), ("cursor",), False)
         cursor = value.get("cursor")
         return await _operate(self._client, {"op": "inbox", "cursor": None if cursor is None else _text(cursor, False),
                                              "limit": _whole(value["limit"], False, _U32),
-                                             "wait_ms": _whole(value["wait_ms"], False, 5001)}, _read(options), False)
+                                             "wait_ms": _whole(value["wait_ms"], False, _U32)}, _read(options), False)
 
 
 @dataclass(frozen=True, repr=False)
