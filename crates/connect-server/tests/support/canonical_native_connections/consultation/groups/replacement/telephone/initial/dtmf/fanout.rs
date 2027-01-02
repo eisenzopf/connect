@@ -134,7 +134,10 @@ async fn answered(algorithm: &str) -> (Fixture, [PeerSip; 2], CanonicalClient, S
     wait_native_operation(&f, &f.client.credential, &room.id, "fanout-native-offer").await;
     (f, [first, second], client, room.id)
 }
-async fn second_phone(mut configured: ConfiguredInitial) -> (ConfiguredInitial, PeerSip, String) {
+
+pub(in super::super) async fn second_phone(
+    mut configured: ConfiguredInitial,
+) -> (ConfiguredInitial, PeerSip, String) {
     let peer = PeerSip::with_audio_for_user(Some(0), "+14155550124").await;
     *peer.ledger.lock().unwrap() = Some(configured.f.config.database.clone());
     let store = &configured.f.server.store;

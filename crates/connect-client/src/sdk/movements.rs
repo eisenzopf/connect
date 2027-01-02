@@ -75,10 +75,20 @@ pub struct HandoffRoleChange {
     pub target_participant: ParticipantId,
     pub cleanup: HandoffCleanup,
 }
+/// Why a confirmed handoff left the Conversation's roles as they were. The
+/// Session itself was handed over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ConversationRolesNotApplied {
+    ConversationChanged,
+    RequesterNotManager,
+}
 #[derive(Clone, Debug)]
 pub struct HandoffResult {
     pub topology: TopologyChange,
     pub role_change: Option<HandoffRoleChange>,
+    /// Set only when the request asked for Conversation roles and none changed.
+    pub conversation_roles_not_applied: Option<ConversationRolesNotApplied>,
 }
 #[derive(Clone, Debug)]
 pub struct MoveBindingObservation {
@@ -116,6 +126,13 @@ struct WireHandoff {
     #[serde(flatten)]
     topology: WireTopology,
     native_handoff: Option<HandoffRoleChange>,
+    conversation_roles: Option<WireConversationRoles>,
+    conversation_roles_reason: Option<ConversationRolesNotApplied>,
+}
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum WireConversationRoles {
+    NotApplied,
 }
 #[derive(Deserialize)]
 struct WireMove {
@@ -184,17 +201,35 @@ fn positive(n: u64) -> bool {
     (1..=9_007_199_254_740_991).contains(&n)
 }
 fn handoff(value: &Value, key: &OperationKey) -> Result<WireHandoff> {
-    bounded(value, key, &["native_handoff"])?;
+    bounded(
+        value,
+        key,
+        &[
+            "native_handoff",
+            "conversation_roles",
+            "conversation_roles_reason",
+        ],
+    )?;
     if key.command != "session.handoff" {
         return Err(bad(key, true));
     }
     let w: WireHandoff = serde_json::from_value(value.clone()).map_err(|_| bad(key, true))?;
     validate_topology(&w.topology, key, None)?;
+    let kept = w.conversation_roles.is_some();
+    if kept != w.conversation_roles_reason.is_some()
+        || kept
+            && (w.topology.conversation_revision.is_some()
+                || w.native_handoff
+                    .as_ref()
+                    .is_none_or(|change| change.role_scope != HandoffRoleScope::Conversation))
+    {
+        return Err(bad(key, true));
+    }
     if let Some(change) = &w.native_handoff {
         if !positive(change.participant_revision)
             || change.source_participant == change.target_participant
             || (change.role_scope == HandoffRoleScope::Conversation)
-                != w.topology.conversation_revision.is_some()
+                != (w.topology.conversation_revision.is_some() || kept)
             || (change.outgoing == Outgoing::Leave) != (change.cleanup == HandoffCleanup::Pending)
         {
             return Err(bad(key, true));
@@ -399,7 +434,8 @@ pub(super) fn validate_completion(
             }
             let scope = match role {
                 HandoffRole::Session => {
-                    if w.topology.conversation_revision.is_some() {
+                    if w.topology.conversation_revision.is_some() || w.conversation_roles.is_some()
+                    {
                         return Err(bad(key, true));
                     }
                     HandoffRoleScope::Session
@@ -407,8 +443,9 @@ pub(super) fn validate_completion(
                 HandoffRole::Conversation {
                     expected_conversation_revision,
                 } => {
-                    if w.topology.conversation_revision.map(|v| v.get())
-                        != expected_conversation_revision.get().checked_add(1)
+                    if w.conversation_roles.is_none()
+                        && w.topology.conversation_revision.map(|v| v.get())
+                            != expected_conversation_revision.get().checked_add(1)
                     {
                         return Err(bad(key, true));
                     }
@@ -530,6 +567,7 @@ pub(super) fn decode_handoff(
     Ok(HandoffResult {
         topology: topology(&w.topology, &s),
         role_change: w.native_handoff,
+        conversation_roles_not_applied: w.conversation_roles_reason,
     })
 }
 pub(super) fn decode_move(value: Value, client: &Client, key: &OperationKey) -> Result<MoveResult> {

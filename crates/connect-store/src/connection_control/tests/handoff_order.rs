@@ -91,6 +91,21 @@ fn complete_watched(
     edges: &[[&Arc<NativeMediaOrigin>; 2]],
     look: impl FnOnce(),
 ) -> Vec<Route> {
+    let (receipt, routes) = switch(f, sources, origin, closed, revision, edges, look);
+    f.store.complete_native_handoff(&receipt).unwrap().unwrap();
+    routes
+}
+
+/// Up to the recorded switch. The handoff itself is not completed yet.
+fn switch(
+    f: &Fixture,
+    sources: &[Arc<NativeMediaOrigin>],
+    origin: &NativeHandoffOrigin,
+    closed: Option<&NativeMediaOrigin>,
+    revision: u64,
+    edges: &[[&Arc<NativeMediaOrigin>; 2]],
+    look: impl FnOnce(),
+) -> (crate::NativeHandoffApplied, Vec<Route>) {
     let mut plan = handoff_custody::plan(f, sources, origin, OutgoingDisposition::Observe);
     if let Some(closed) = closed {
         plan["receivers"][closed.runtime_connection_id()] = json!([]);
@@ -136,8 +151,7 @@ fn complete_watched(
     let receipt = attempt.applied(observed, metadata).unwrap();
     look();
     f.store.record_native_handoff_applied(&receipt).unwrap();
-    f.store.complete_native_handoff(&receipt).unwrap().unwrap();
-    routes
+    (receipt, routes)
 }
 
 pub(super) fn hears(store: &Store, target: &NativeMediaOrigin, source: &NativeMediaOrigin) -> bool {
@@ -366,4 +380,41 @@ async fn a_later_handoff_ends_what_an_older_one_let_its_observer_hear() {
         assert!(route.admit().is_err());
         assert!(!hears(&next.store, to, from), "the restart revived a grant");
     }
+}
+
+/// The switch is recorded, and the connections it was made with are checked
+/// once more. One that ended since is still that connection. Another turn, a
+/// later membership or another person on it is not.
+#[tokio::test]
+async fn a_connection_of_the_running_call_counts_only_as_the_switch_found_it() {
+    let (f, mut offers) = call().await;
+    f.engage_session();
+    let people: Vec<_> = offers.iter().map(|o| o.origin().clone()).collect();
+    let sources = [0, 1, 2, 3].map(|person| people[person].clone());
+    let handoff = admit(&f, &sources, 0, "direct", |_| true);
+    let (receipt, _) = switch(&f, &sources, &handoff, None, 1, &[], || {});
+    let counts = |person: usize, change: fn(&mut serde_json::Value)| {
+        let id = people[person].connection_id();
+        let answer = f.store.handoff_leg_for_test(&receipt, id, change);
+        answer.unwrap()
+    };
+    let as_found = |_: &mut serde_json::Value| {};
+    let later_turn = |leg: &mut serde_json::Value| {
+        leg["generation"] = json!(leg["generation"].as_u64().unwrap() + 1);
+    };
+    let later_member = |leg: &mut serde_json::Value| {
+        leg["membership_epoch"] = json!(leg["membership_epoch"].as_u64().unwrap() + 1);
+    };
+    let someone_else = |leg: &mut serde_json::Value| leg["participant_id"] = json!("someone");
+    for person in 0..3 {
+        assert!(counts(person, as_found));
+        assert!(!counts(person, later_turn));
+        assert!(!counts(person, later_member));
+        assert!(!counts(person, someone_else));
+    }
+    offers.remove(2).retire();
+    assert!(counts(2, as_found), "it ended after the switch");
+    assert!(!counts(2, later_member), "ended, and of a later membership");
+    let done = f.store.complete_native_handoff(&receipt).unwrap();
+    assert_eq!(done.unwrap().state, OperationState::Completed);
 }
