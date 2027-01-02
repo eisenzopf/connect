@@ -82,6 +82,8 @@ impl Store {
         if guard.covers(&derive()?) {
             Ok(guard)
         } else {
+            // It has changed already. A recording attempt may ask again now.
+            crate::installation_ownership::native_work_changed();
             Err(Error::new(
                 "authority-busy",
                 "Authority changed during admission",

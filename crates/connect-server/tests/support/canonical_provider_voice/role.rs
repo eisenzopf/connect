@@ -7,6 +7,9 @@ use connect_protocol::{
     session_control::{Action, Request},
 };
 
+#[path = "waits.rs"]
+mod waits;
+
 /// `unsupported-feature` of the server, as the SDK names every 501.
 const UNSUPPORTED: &str = "unsupported-command";
 
