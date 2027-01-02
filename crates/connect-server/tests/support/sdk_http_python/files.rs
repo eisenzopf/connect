@@ -799,7 +799,21 @@ async fn raw_bytes(s: &mut Stage, cid: &str) {
     );
     assert_eq!(refusal.operation["id"], "py-append-over");
     // One byte over the server's chunk bound, below its body limit: sent, and
-    // refused by the server on both paths.
+    // refused by the server on both paths. A file that has no byte yet, so
+    // that the size is what the server judges.
+    let file = s
+        .call(
+            "member",
+            "Conversation.files.begin",
+            json!({"conversation_id":cid,"operation_id":"py-over-begin","input":{"name":"over.bin",
+                "media_type":"application/octet-stream","size":40 * 1024,
+                "sha256":hex::encode(Sha256::digest(&whole[..40 * 1024])),"to":"all"}}),
+        )
+        .await
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let (arguments, operation) = (
         json!({"conversation_id":cid,"operation_id":"py-append-33k","file_id":file,"offset":0,"data":STANDARD.encode(&whole[..32 * 1024 + 1])}),
         json!({"op":"artifact_append","request_id":"py-append-33k","conversation_id":cid,"artifact_id":file,"offset":0,"data":STANDARD.encode(&whole[..32 * 1024 + 1])}),

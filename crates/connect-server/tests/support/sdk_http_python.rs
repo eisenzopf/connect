@@ -9,7 +9,10 @@ use connect_client::{
     conversations::CreateRequest,
     sdk,
 };
-use std::{path::PathBuf, process::Stdio};
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 #[path = "sdk_http_python/availability.rs"]
@@ -40,6 +43,55 @@ mod tasks;
 mod wave3;
 
 const IGNORED: &str = "CONNECT_GATE6_PYTHON_APPLICATION";
+
+/// Set to `files-finish` for one run that must fail: `Conversation.files.finish`
+/// then sends the delete operation, in a temporary copy of the installed
+/// package, and `python_sdk_files_functions_match_http` turns red. A counting
+/// run must not have it set.
+const PLANT: &str = "CONNECT_GATE6_PYTHON_APPLICATION_PLANT";
+
+/// Copies the installed package beside the test's other temporary files,
+/// plants the one fault in the copy and answers a starter that puts the copy
+/// before the installed package and then runs the consumer unchanged.
+fn planted(interpreter: &Path, consumer: &Path, temp: &Path) -> PathBuf {
+    let found = std::process::Command::new(interpreter)
+        .args(["-I", "-c", "import connect_sdk, os; print(os.path.dirname(connect_sdk.__file__))"])
+        .output()
+        .unwrap();
+    assert!(found.status.success(), "the installed package was not found");
+    let installed = PathBuf::from(String::from_utf8(found.stdout).unwrap().trim());
+    let copies = temp.join("planted-package");
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                if entry.file_name() != "__pycache__" {
+                    copy(&entry.path(), &to.join(entry.file_name()));
+                }
+            } else {
+                std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+            }
+        }
+    }
+    copy(&installed, &copies.join("connect_sdk"));
+    let module = copies.join("connect_sdk").join("sdk_application.py");
+    let source = std::fs::read_to_string(&module).unwrap();
+    let (right, wrong) = (r#"{"op": "artifact_finish", "request_id""#, r#"{"op": "artifact_delete", "request_id""#);
+    assert_eq!(source.matches(right).count(), 1, "the line to plant the fault in");
+    std::fs::write(&module, source.replace(right, wrong)).unwrap();
+    let starter = temp.join("planted-consumer.py");
+    std::fs::write(
+        &starter,
+        format!(
+            "import runpy, sys\nsys.path.insert(0, {copies:?})\n# the consumer accepts a package only below the prefix\nsys.prefix = {copies:?}\nimport connect_sdk\nassert connect_sdk.__file__.startswith({copies:?})\nsys.argv[0] = {consumer:?}\nrunpy.run_path({consumer:?}, run_name=\"__main__\")\n",
+            copies = copies.to_str().unwrap(),
+            consumer = consumer.to_str().unwrap(),
+        ),
+    )
+    .unwrap();
+    starter
+}
 
 /// What the package told its caller about a refused call.
 #[derive(Debug, Clone, PartialEq)]
@@ -176,6 +228,15 @@ impl Stage {
         )
         .unwrap();
         let stderr = f.temp.path().join("python-application.stderr");
+        // The freeze step's proof that this program can fail: with the
+        // switch set the consumer runs against a COPY of the installed
+        // package in which one function sends another operation. The
+        // installed package and the consumer are not touched.
+        let script = match std::env::var(PLANT).ok().as_deref() {
+            None | Some("") => script,
+            Some("files-finish") => planted(&interpreter, &script, f.temp.path()),
+            Some(other) => panic!("{PLANT} knows the fault files-finish only, not {other}"),
+        };
         let mut child = tokio::process::Command::new(interpreter)
             .arg("-I")
             .arg(&script)
