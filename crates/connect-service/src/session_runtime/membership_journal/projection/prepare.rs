@@ -451,7 +451,7 @@ impl Views {
                 return Err(Refusal::Forbidden);
             }
         }
-        let manager_end = matches!(&request.action, Action::End { .. })
+        let not_present = matches!(&request.action, Action::End { .. } | Action::Upgrade { .. })
             && !prior
                 .and_then(|s| s.participants.get(&issuer.participant))
                 .is_some_and(|m| {
@@ -530,7 +530,7 @@ impl Views {
             charged: false,
             codec: a.codec.as_ref().map(|p| p.reference()),
             retention: a.record_retention.clone(),
-            manager_end,
+            not_present,
             reservation: self.reserve(a.initial, participants)?,
             recipients,
             key,

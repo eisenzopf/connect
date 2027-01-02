@@ -989,6 +989,88 @@ fn policy_uses_the_actual_engagement_and_rejects_grace_before_reserving_a_write(
     }
 }
 
+/// Anybody present adds media to a running call. A codec, and everything
+/// before media starts or in grace, stays with a manager.
+#[test]
+fn a_present_member_adds_media_only_while_the_call_runs() {
+    let (r, slot) = setup();
+    commit(&r, slot, open(&["guest", "pending"]));
+    commit(
+        &r,
+        slot,
+        command("guest", "accept", 0, MembershipAction::Accept),
+    );
+    let adds = |who, id, rev| {
+        let action = MembershipAction::Parameters { codec: false };
+        command(who, id, rev, action)
+    };
+    let refused = |request, expected| {
+        let answer = r.stage_membership(slot, 6, request);
+        assert!(matches!(answer, Err(e) if e == expected));
+    };
+    refused(adds("guest", "early", 1), Refusal::Forbidden);
+
+    let host = p("host");
+    let connection = crate::ConnectionId::new("device").unwrap();
+    r.turn(slot, 4, |s| {
+        s.attach(connection.clone(), host.clone()).unwrap();
+        let generation = s.attachment(&connection).unwrap().generation;
+        assert!(s.public_flow(&connection, &host, 1, generation).unwrap());
+        s.confirm_member_start("c1", "s1", 1).unwrap();
+    })
+    .unwrap();
+    for who in ["pending", "stranger"] {
+        refused(adds(who, "not-present", 1), Refusal::Forbidden);
+    }
+    let codec = MembershipAction::Parameters { codec: true };
+    refused(command("guest", "codec", 1, codec), Refusal::Forbidden);
+
+    let added = commit(&r, slot, adds("guest", "screen", 1));
+    assert_eq!(added.revision, 2);
+    assert!(added.effects.is_empty() && added.releases.is_empty());
+    // Its own sender repeats it without being a manager.
+    let replay = || r.stage_membership(slot, 7, adds("guest", "screen", 1));
+    assert!(matches!(
+        replay(),
+        Ok(MembershipStage::Replay { revision: 2 })
+    ));
+
+    r.turn(slot, 8, |s| s.detach_device(&connection)).unwrap();
+    refused(adds("guest", "grace", 2), Refusal::Forbidden);
+    refused(adds("host", "grace", 2), Refusal::WrongState);
+    assert!(matches!(
+        replay(),
+        Ok(MembershipStage::Replay { revision: 2 })
+    ));
+}
+
+#[test]
+fn a_member_who_left_adds_nothing_to_the_running_call() {
+    let (r, slot) = setup();
+    commit(&r, slot, open(&["guest"]));
+    commit(
+        &r,
+        slot,
+        command("guest", "accept", 0, MembershipAction::Accept),
+    );
+    let host = p("host");
+    let connection = crate::ConnectionId::new("device").unwrap();
+    r.turn(slot, 4, |s| {
+        s.attach(connection.clone(), host.clone()).unwrap();
+        let generation = s.attachment(&connection).unwrap().generation;
+        assert!(s.public_flow(&connection, &host, 1, generation).unwrap());
+        s.confirm_member_start("c1", "s1", 1).unwrap();
+    })
+    .unwrap();
+    let leave = MembershipAction::Leave { target: p("guest") };
+    commit(&r, slot, command("guest", "leave", 1, leave));
+    let action = MembershipAction::Parameters { codec: false };
+    assert!(matches!(
+        r.stage_membership(slot, 6, command("guest", "late", 2, action)),
+        Err(Refusal::Forbidden)
+    ));
+}
+
 fn paired(r: &Runtime, slot: SlotRef, guests: &[&str]) -> (MembershipStamp, MembershipStage) {
     let stamp = write(r, slot, open(guests));
     let consent = r
