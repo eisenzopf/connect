@@ -86,8 +86,11 @@ def time_limits(repo):
     return limits
 
 
-# Programs that need more than the default main-thread stack.
-ENVIRONMENT = {("connect-server", "gate6_canonical_runtime"): {"RUST_MIN_STACK": "67108864"}}
+# Programs whose test threads need more than the default stack of 2 MiB in an unoptimised build.
+ENVIRONMENT = {
+    ("connect-installation-conformance", "orchestration_qualification"): {"RUST_MIN_STACK": "67108864"},
+    ("connect-server", "gate6_canonical_runtime"): {"RUST_MIN_STACK": "67108864"},
+}
 
 
 def command(crate, program, threads):
