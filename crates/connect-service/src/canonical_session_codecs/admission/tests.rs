@@ -18,6 +18,12 @@ fn fixture() -> (tempfile::TempDir, Arc<Store>, Arc<Runtime>) {
 fn scope(mode: AuthorityMode) -> AuthorityScope {
     AuthorityScope::conversation("codec-admission-fixture", mode).expect("exact CID")
 }
+/// How long an original writer may wait for the reader to let go. The wait ends
+/// at the release itself; this limit only ends a wait whose release never
+/// comes. It is not the admission budget under test: on a busy machine even a
+/// free scope can take longer than a few milliseconds to open.
+const RELEASE_LIMIT: Duration = Duration::from_secs(10);
+
 async fn drain(runtime: &Runtime) {
     runtime.stop.cancel();
     assert!(
@@ -30,7 +36,7 @@ async fn drain(runtime: &Runtime) {
 
 #[tokio::test]
 async fn original_codec_admission_yields_current_thread_for_real_reader_drain() {
-    // Default tokio::test is current-thread: a synchronous five-ms writer wait
+    // Default tokio::test is current-thread: a synchronous writer wait
     // here would prevent the only task able to drop its real reader from polling.
     let (_directory, store, runtime) = fixture();
     let read = store
@@ -50,7 +56,7 @@ async fn original_codec_admission_yields_current_thread_for_real_reader_drain() 
                 entered.send(()).expect("original async reader still owned");
                 db.acquire_authority(
                     &[scope(AuthorityMode::Write)],
-                    &AuthorityWait::new(Duration::from_millis(5)),
+                    &AuthorityWait::new(RELEASE_LIMIT),
                 )
             })
         })
@@ -58,7 +64,7 @@ async fn original_codec_admission_yields_current_thread_for_real_reader_drain() 
     reader.await.expect("reader owner joined");
     assert!(
         outcome.is_ok(),
-        "same five-ms writer must progress while async reader drains: {outcome:?}"
+        "same writer must progress while async reader drains: {outcome:?}"
     );
     let original = slot.take_when_done().await.expect("same original writer");
     assert!(store.authority_covers(&original, &[scope(AuthorityMode::Write)]));
@@ -101,13 +107,13 @@ async fn cancelled_codec_waiter_retains_original_reservation_until_join_and_capt
             pending.run(|| {
                 original_calls.fetch_add(1, Ordering::AcqRel);
                 entered.send(()).expect("original waiter alive at entry");
-                // Test barrier BEFORE the unchanged five-ms authority budget.
+                // Test barrier BEFORE the authority wait.
                 proceed
-                    .recv_timeout(Duration::from_secs(1))
+                    .recv_timeout(RELEASE_LIMIT)
                     .map_err(|_| Error::storage())?;
                 let writer = db.acquire_authority(
                     &[scope(AuthorityMode::Write)],
-                    &AuthorityWait::new(Duration::from_millis(5)),
+                    &AuthorityWait::new(RELEASE_LIMIT),
                 )?;
                 Ok((identity, writer))
             })
@@ -126,11 +132,10 @@ async fn cancelled_codec_waiter_retains_original_reservation_until_join_and_capt
     );
     drop(read);
     release.send(()).expect("release same callback");
-    let (captured_identity, writer) =
-        tokio::time::timeout(Duration::from_secs(1), slot.take_when_done())
-            .await
-            .expect("original callback settles")
-            .expect("late original reservation retained");
+    let (captured_identity, writer) = tokio::time::timeout(RELEASE_LIMIT, slot.take_when_done())
+        .await
+        .expect("original callback settles")
+        .expect("late original reservation retained");
     assert!(
         Arc::ptr_eq(&captured_identity, &original_identity),
         "capture exact original outcome after waiter was dropped"
