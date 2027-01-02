@@ -52,8 +52,9 @@ pub(super) fn details(
     serde_json::to_value(observed).map_err(|_| Error::storage())
 }
 
-/// The engine, or a step before it, reported that the issued gate change did
-/// not happen. Only the exact attempt that was issued can carry this.
+/// The engine, or a step before it, reported that the issued change of gates
+/// or of the selected voices did not happen. Only the exact attempt that was
+/// issued can carry this.
 #[derive(Clone)]
 pub(in crate::session_runtime::offer_journal) struct GateRefusal {
     attempt: std::sync::Weak<Attempt>,
@@ -78,8 +79,9 @@ impl GateRefusal {
 }
 
 impl Open {
-    /// Record an issued gate change that did not happen. `conflict` says that
-    /// somebody else's step took its revision, so it can be asked again.
+    /// Record an issued change of gates or of the selected voices that did not
+    /// happen. `conflict` says that somebody else's step took its revision, so
+    /// it can be asked again.
     pub(crate) fn gates_refused(
         &self,
         journal: Arc<dyn JournalWriter>,

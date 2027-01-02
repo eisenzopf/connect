@@ -146,9 +146,9 @@ fn plan_refusal(error: NativeOfferError) -> Error {
     }
 }
 
-/// Why the engine did not change the gates.
+/// Why the engine did not carry out a change that was noted as issued.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Unchanged {
+pub(super) enum Unchanged {
     /// Another step took the revision this command names.
     Conflict,
     Refused,
@@ -158,6 +158,12 @@ enum Unchanged {
 
 impl From<NativeOfferError> for Unchanged {
     fn from(error: NativeOfferError) -> Self {
+        Self::from(&error)
+    }
+}
+
+impl From<&NativeOfferError> for Unchanged {
+    fn from(error: &NativeOfferError) -> Self {
         match error {
             NativeOfferError::Conflict | NativeOfferError::RevisionConflict { .. } => {
                 Self::Conflict
