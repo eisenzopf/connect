@@ -363,11 +363,11 @@ async fn signed_offer_counts_durable_and_store_work_through_retirement() {
         appends.writes
     );
     assert_eq!(other_writes, 0, "durable writes outside the journal");
-    assert_eq!(
-        report.sql.select, 0,
-        "warm offer, retirement or signed snapshot fell back to SQL {:?}",
-        report.all_shapes
-    );
+    // The live observer reads its deliveries after a saved fact woke it.
+    // It reads them once per page for each of the three checks of that page.
+    // Nothing else in an offer, a retirement or a snapshot may read by SQL.
+    let steps = &report.step_shapes;
+    check_listener_reads(steps, report.sql.select, appends.observed);
 }
 
 fn check_installed_binding(f: &Fixture, pilot: &PilotRun) {
@@ -411,5 +411,44 @@ fn check_installed_binding(f: &Fixture, pilot: &PilotRun) {
     assert_eq!(
         binding.inclusive_sql.statements, 0,
         "binding verification touched SQLite"
+    );
+}
+
+/// The three places where one page of a live listener reads its deliveries.
+const PAGE_READS: [&str; 3] = [
+    "crates/connect-store/src/peer_authority/admission.rs:412",
+    "crates/connect-store/src/peer_authority/admission.rs:421",
+    "crates/connect-store/src/events/mod.rs:441",
+];
+const DELIVERIES: &str =
+    "SELECT f.seq,f.subject_kind,f.body,f.occurred_ms,f.revision,d.projection,";
+
+/// A saved fact wakes the live listener, which then reads a page. Each page may
+/// read the deliveries once in each of its three places, and there is at most
+/// one page for each append and one more. Every other read counts as a fault.
+fn check_listener_reads(steps: &[(String, String, u64)], selects: u64, appends: u64) {
+    let count = |place: &str, begins: &str| -> u64 {
+        steps
+            .iter()
+            .filter(|(step, shape, _)| step == place && shape.starts_with(begins))
+            .map(|(_, _, n)| n)
+            .sum()
+    };
+    let mut allowed = 0;
+    for place in PAGE_READS {
+        let (pages, reads) = (count(place, "BEGIN "), count(place, DELIVERIES));
+        assert!(
+            pages <= appends + 1,
+            "{pages} listener pages for {appends} appends at {place}: {steps:?}"
+        );
+        assert!(
+            reads <= pages,
+            "{reads} delivery reads in {pages} listener pages at {place}: {steps:?}"
+        );
+        allowed += reads;
+    }
+    assert_eq!(
+        selects, allowed,
+        "warm offer, retirement or signed snapshot fell back to SQL {steps:?}"
     );
 }
