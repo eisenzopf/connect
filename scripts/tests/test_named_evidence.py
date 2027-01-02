@@ -449,7 +449,9 @@ class NamedEvidence(unittest.TestCase):
         for crate, program in must:  # also one that nothing else names
             self.assertIn(" ".join(runner.command(crate, program, 1)), listing)
         self.assertIn(("connect-server", "gate6_canonical_webtransport"), must)
-        self.assertEqual(runner.ENVIRONMENT[("connect-server", "gate6_canonical_runtime")], {"RUST_MIN_STACK": "67108864"})
+        for program in (("connect-server", "gate6_canonical_runtime"),
+                        ("connect-installation-conformance", "orchestration_qualification")):
+            self.assertEqual(runner.ENVIRONMENT[program], {"RUST_MIN_STACK": "67108864"})
         for line in cargo:
             found = re.search(r'-p (\S+)(?: --features (\S+))?', line)
             self.assertEqual(found.group(2) or "", runner.FEATURES.get(found.group(1), ""), line)
