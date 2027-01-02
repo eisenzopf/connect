@@ -15,6 +15,8 @@
 
 #[path = "telephone/handoff.rs"]
 mod handoff;
+#[path = "telephone/live_listener.rs"]
+mod live_listener;
 #[path = "../support/invite_peer.rs"]
 mod invite_peer;
 #[path = "replace_harness.rs"]

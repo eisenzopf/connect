@@ -369,6 +369,8 @@ impl Service {
             .journal_changes
             .set(self.changed.clone())
             .map_err(|_| Error::storage())?;
+        let signal: Arc<dyn connect_store::StoreChangeSignal> = self.changed.clone();
+        self.store.register_store_changes(&signal)?;
         self.store
             .install_routed_assistant_hosts(&self.runtime.endpoints)?;
         self.canonical_runtime

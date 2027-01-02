@@ -341,7 +341,18 @@ pub fn runtime_transition_journal() -> connect_durable::TransitionJournal {
 /// worker writes the shared journal outside of a Store connection.
 #[must_use]
 pub struct RuntimeJournalUnit {
-    _change: crate::authority_facts::Change,
+    change: Option<crate::authority_facts::Change>,
+    owner: std::sync::Arc<crate::installation_ownership::InstallationOwnership>,
+    growth: Option<u64>,
+}
+
+/// The commit or rollback was reported and nothing is held any more, so a
+/// reader that is told now can read what was added.
+impl Drop for RuntimeJournalUnit {
+    fn drop(&mut self) {
+        drop(self.change.take());
+        self.owner.announce_journal(self.growth);
+    }
 }
 
 impl crate::Store {
@@ -371,7 +382,9 @@ impl crate::Store {
             None => crate::installation_ownership::InstallationOwnership::for_store(&self.path)?,
         };
         Ok(RuntimeJournalUnit {
-            _change: crate::authority_facts::Change::begin(Some(owner)),
+            change: Some(crate::authority_facts::Change::begin(Some(owner.clone()))),
+            growth: owner.journal_growth(),
+            owner,
         })
     }
 

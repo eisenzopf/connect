@@ -28,6 +28,8 @@ struct State {
     runs: Vec<(i64, i64)>, // first Session sequence, ordinary prefix
     uncertain: Option<usize>,
     fenced: bool,
+    /// Counts the commits that added something to read.
+    growth: u64,
     /// Rooms whose saved content the open transaction may take away.
     lost: Vec<(usize, Option<i64>)>,
 }
@@ -86,6 +88,7 @@ impl State {
     // SQLite releases the WAL write lock before invoking rollback_hook.
     fn committed(&mut self, id: usize) {
         if let Some(t) = self.tentative.filter(|t| t.proposed && t.connection == id) {
+            self.growth += u64::from(t.next.high > self.ordinary.high);
             self.ordinary = t.next;
             self.tentative = None;
         }
@@ -169,6 +172,7 @@ impl JournalOrder {
         {
             return Err(Error::Storage);
         }
+        state.growth += u64::from(previous.high > state.ordinary.high);
         state.ordinary = previous;
         state.tentative = None;
         state.uncertain = None;
@@ -286,6 +290,7 @@ impl JournalOrder {
             }
             match recovered {
                 Some(Ok(recovered)) => {
+                    state.growth += u64::from(recovered.high > state.ordinary.high);
                     state.ordinary = recovered;
                     state.uncertain = None;
                 }
@@ -301,6 +306,12 @@ impl JournalOrder {
         }
     }
 
+    /// Differs once a commit added an entry since the earlier answer. A
+    /// reader's own bookkeeping adds none, so it never looks like news.
+    pub fn growth(&self) -> u64 {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).growth
+    }
+
     pub(super) fn writer_high(&self, c: &Connection) -> Result<i64> {
         let mut state = self.lock()?;
         Self::resolve_previous(&mut state, c, 0, 0)?;
@@ -311,8 +322,10 @@ impl JournalOrder {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         state.committed(id);
         if let Some(high) = high {
+            state.growth += u64::from(high > state.ordinary.high);
             state.ordinary.high = high;
         }
+        state.growth += u64::from(!runs.is_empty());
         for &(first, anchor) in runs {
             state.push(first, anchor);
         }

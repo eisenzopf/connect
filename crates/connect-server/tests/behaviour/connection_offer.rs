@@ -909,6 +909,9 @@ async fn a_killed_server_restarts_after_a_handoff_was_admitted() {
     a_killed_server_restarts_after("session.handoff").await;
 }
 
+#[path = "live_listener.rs"]
+mod live_listener;
+
 /// A third member's connection is offered, answered, made ready and retired
 /// while host and guest talk. None of that signaling may block or disturb the
 /// established audio.

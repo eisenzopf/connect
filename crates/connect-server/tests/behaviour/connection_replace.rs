@@ -1748,6 +1748,8 @@ mod moved_device_ends;
 #[path = "replacement_candidate.rs"]
 mod replacement_candidate;
 
+#[path = "replace_live_listener.rs"]
+mod replace_live_listener;
 #[path = "replacement_refusals.rs"]
 mod replacement_refusals;
 #[path = "replacement_stop.rs"]

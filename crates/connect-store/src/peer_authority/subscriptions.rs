@@ -15,6 +15,12 @@ pub struct PeerSubscriptionRead {
     pub terminal: bool,
 }
 impl PeerSubscriptionSource {
+    pub fn conversation(&self) -> &str {
+        match &self.request.command {
+            PeerCommand::Subscription(command) => &command.conversation_id,
+            _ => "",
+        }
+    }
     pub fn expires_at(&self) -> i64 {
         self.expires_at
     }
