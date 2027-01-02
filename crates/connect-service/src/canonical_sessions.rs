@@ -1214,13 +1214,10 @@ impl crate::canonical_runtime::Runtime {
                         (&ended, silenced.filter(|(_, _, sound)| sound.stopped()))
                     {
                         // Its people were cut off already. A silent call that
-                        // nobody ends would be worse than one without a record
-                        // yet: hang up, and the empty Session ends by itself.
-                        let sid = rvoip_core::ids::SessionId::from_string(session);
-                        let _ = runtime
-                            .core
-                            .end_session(sid, rvoip_core::adapter::EndReason::Normal)
-                            .await;
+                        // nobody ends would be worse than one that records
+                        // another reason: the server ends it as its own, and
+                        // that end is kept until the Store takes it.
+                        runtime.end_half_switched(&session);
                     }
                     let _ = tx.send(ended);
                 })?;
