@@ -79,6 +79,8 @@ mod canonical_replacement;
 mod initial_telephone;
 pub mod invite_expiry;
 mod telephone_replacement;
+#[cfg(feature = "test-support")]
+pub use initial_telephone::projection_hold::{PhoneHearsHold, PhoneHearsStep};
 pub use initial_telephone::InitialTelephoneRoute;
 pub use telephone_replacement::TelephoneReplacementRoute;
 mod consultation_init;

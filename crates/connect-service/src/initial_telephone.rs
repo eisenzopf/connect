@@ -3,6 +3,8 @@ mod answer;
 mod changes;
 pub(crate) mod policy;
 mod private_candidate;
+#[cfg(feature = "test-support")]
+pub(crate) mod projection_hold;
 mod write;
 use crate::{
     canonical_runtime::Runtime, HostedSessionJob, Service, SessionInitialization,
@@ -1109,6 +1111,14 @@ impl Runner {
                         rvoip_core::staged_streams::audio_subscriptions::AudioSubscription::Participant(
                             ParticipantId::from_string(participant.clone()),
                         );
+                    #[cfg(feature = "test-support")]
+                    projection_hold::at(
+                        projection_hold::PhoneHearsStep::BeforeItsChange,
+                        leg,
+                        &controller,
+                        before,
+                    )
+                    .await;
                     let result = runtime.core.change_staged_audio_subscriptions(
                         &sid, &leg.connection(), before,
                         rvoip_core::staged_streams::audio_subscriptions::AudioSubscriptionChange::Subscribe(vec![selection]),
@@ -1116,7 +1126,12 @@ impl Runner {
                     ).await;
                     match result {
                         Ok(after) if after == before + 1 => before,
-                        Err(_) if controller.revision() == before => {
+                        // Core refuses before it changes anything, so a refusal
+                        // is certain. Somebody else may have moved the revision
+                        // meanwhile. The next turn reads every right and the
+                        // revision again. What moved it is later than this
+                        // turn's arming, so its event starts that turn.
+                        Err(_) => {
                             open.busy = true;
                             continue;
                         }
@@ -1128,6 +1143,14 @@ impl Runner {
                         }
                     }
                 };
+                #[cfg(feature = "test-support")]
+                projection_hold::at(
+                    projection_hold::PhoneHearsStep::BeforeItsRecord,
+                    leg,
+                    &controller,
+                    before + 1,
+                )
+                .await;
                 let store = runtime.media.store.clone();
                 let saved = origin.clone();
                 let selected = participant.clone();

@@ -1,6 +1,7 @@
 //! The agent of a phone caller changes to another device of their own, or may
 //! not. The phone is live throughout, called once, and hears nothing of it.
 use super::*;
+use connect_service::{PhoneHearsHold, PhoneHearsStep};
 use native_cut::ChangeOfDevice;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -23,6 +24,8 @@ pub(in super::super) enum Case {
     ChangesAgain,
     TalksInPrivate,
     HandsOver,
+    /// The switch lands while the phone asks Core to hear somebody else.
+    WhileThePhoneAsks,
     /// The one who was asked in private and took the call over changes device,
     /// and the giver has left.
     ByTheNewAgent,
@@ -51,6 +54,7 @@ pub(super) fn case(signal: &str) -> Option<Case> {
         "device-changes-again" => Case::ChangesAgain,
         "device-then-private-talk" => Case::TalksInPrivate,
         "device-then-hands-over" => Case::HandsOver,
+        "device-while-the-phone-asks" => Case::WhileThePhoneAsks,
         "device-by-the-new-agent" => Case::ByTheNewAgent,
         "device-by-the-former-agent" => Case::ByTheFormerAgent,
         "device-by-a-latecomer" => Case::ByALatecomer,
@@ -105,6 +109,10 @@ async fn production_agent_of_a_phone_caller_hands_over_after_changing_device() {
     run("device-then-hands-over").await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_phone_caller_stays_when_the_switch_lands_in_the_phones_own_step() {
+    run("device-while-the-phone-asks").await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_new_agent_of_a_phone_caller_changes_device() {
     run("device-by-the-new-agent").await;
 }
@@ -143,7 +151,10 @@ impl Case {
     }
     /// The colleague is only a member yet, and free to be asked in private.
     pub(super) fn before_any_preparation(self) -> bool {
-        matches!(self, Self::PrivateTalkMeanwhile | Self::TalksInPrivate)
+        matches!(
+            self,
+            Self::PrivateTalkMeanwhile | Self::TalksInPrivate | Self::WhileThePhoneAsks
+        )
     }
     pub(super) fn after_the_handoff(self) -> bool {
         matches!(
@@ -567,6 +578,26 @@ pub(super) async fn exercise(
             both_hear(&phone, &mut peers, who, &[]).await;
             is_refused_a_private_talk(&f, &mut peers, phone_connection, cid).await;
             peers[TAKES].live = false;
+            both_hear(&phone, &mut peers, who, &[]).await;
+        }
+        Case::WhileThePhoneAsks => {
+            // The colleague was invited and has no sound yet, so the phone
+            // asks for them at every event, and Core refuses it each time.
+            let hold = f
+                .server
+                .service
+                .hold_phone_hears_for_test(phone_connection, PhoneHearsStep::BeforeItsChange);
+            changes(
+                &f,
+                &phone,
+                &mut peers,
+                (who, &[]),
+                phone_connection,
+                cid,
+                471,
+            )
+            .await;
+            assert_eq!(*hold.borrow(), PhoneHearsHold::Moved);
             both_hear(&phone, &mut peers, who, &[]).await;
         }
         Case::HandsOver => {

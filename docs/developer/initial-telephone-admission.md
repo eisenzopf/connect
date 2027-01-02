@@ -99,8 +99,11 @@ source exists. Core still checks current pair authority for selection and every
 packet. The successful revision change is recorded as an immutable
 `initial_telephone_receive_projections` fact, with original Participant/epoch,
 before/after revisions and actual resource observation. Metadata retry is exact
-and never triggers another Core write. A changed revision after an uncertain
-result stops the call rather than applying a second mutation. Current Connection
+and never triggers another Core write. A change that Core refused has changed
+nothing, also when another change of the call moved the revision meanwhile, such
+as an agent who goes on with another device: the phone's call stays, and the next
+turn reads the rights and the revision again. A successful change with any other
+revision than the next one stops the call. Current Connection
 stream revision and journal facts advance; the original completion remains a
 historical observation. Later unrelated members are not silently added to this
 fixed receive intent.
