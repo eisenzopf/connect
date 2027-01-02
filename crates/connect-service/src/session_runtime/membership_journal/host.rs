@@ -68,6 +68,10 @@ pub(crate) struct Host {
     pub(super) ahead: switch_turn::Ahead,
 }
 
+/// The named fault point between a command's lookup and its turn.
+#[cfg(test)]
+pub(in crate::session_runtime) const PUT_AWAY_AFTER_LOOKUP: &str = "session.command/put-away";
+
 /// The named fault point after an end's private attempt is committed.
 #[cfg(any(test, feature = "fault-injection"))]
 pub const END_AFTER_ISSUE: &str = "session.end/after-issue";
@@ -513,6 +517,15 @@ impl Host {
             if owner.read(slot, |s| s.can_release()).unwrap_or(false) {
                 let _ = owner.turn(slot, |_| ((), Vec::new()));
             }
+        }
+    }
+
+    /// A test lets the last holder go right after a command looked this slot up.
+    #[cfg(test)]
+    pub(super) fn put_away_for_test(&self, slot: SlotRef, operation: &str) {
+        if connect_durable::fault::hit(PUT_AWAY_AFTER_LOOKUP, operation) {
+            let owner = self.owner.upgrade().unwrap();
+            owner.close(slot).unwrap();
         }
     }
 

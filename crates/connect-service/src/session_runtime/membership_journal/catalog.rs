@@ -666,7 +666,7 @@ impl Writer {
         admitted: &Admission,
         session: &SessionId,
         generation: u64,
-    ) -> Result<(), Refusal> {
+    ) -> Result<Option<SlotRef>, Refusal> {
         let directory = &admitted.directory;
         if self.end_unresolved(directory.tenant_k, admitted.session_k) {
             return Err(Refusal::Unavailable);
@@ -676,7 +676,7 @@ impl Writer {
             session: session.clone(),
         };
         if !self.bind_address(&key, directory, admitted.session_k, false)? {
-            return Ok(());
+            return Ok(None);
         }
         match self.runtime.resolve(&key) {
             Ok(slot) => {
@@ -689,7 +689,7 @@ impl Writer {
                         directory.conversation_k,
                         admitted.session_k,
                     ] {
-                    Ok(())
+                    Ok(Some(slot))
                 } else {
                     Err(Refusal::WrongScope)
                 };
@@ -712,8 +712,8 @@ impl Writer {
         );
         tokio::time::timeout_at(expires, activation)
             .await
-            .map_err(|_| Refusal::Unavailable)??;
-        Ok(())
+            .map_err(|_| Refusal::Unavailable)?
+            .map(Some)
     }
 }
 
