@@ -64,6 +64,12 @@ Get a certificate that covers every public host name you use. Put the
 certificate and its private key where only the `connect` account can read them.
 A PEM chain starts with the server's own certificate.
 
+Do not add `[record_https]` to a hosted configuration. In this version the
+record address works only on a local installation with its own self-signed
+certificate, and a server with a PEM chain refuses to start when it is
+configured. Call records up to 128 KiB are delivered in the answer; a larger one
+is answered 503 `record_delivery_unavailable`.
+
 The TLS certificate and the server's **signing key** are different things. TLS
 identifies the host. The signing key signs the server's replies, and clients pin
 its public half. Never copy a new pin from an unverified connection.
