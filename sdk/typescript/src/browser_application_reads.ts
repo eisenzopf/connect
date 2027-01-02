@@ -13,6 +13,12 @@ import type {
     MessageId,
     ParticipantId,
 } from "./sdk_identity.js";
+import { applicationProblem } from "./application_problems.js";
+import type {
+    ApplicationByteAddress,
+    ApplicationBytes,
+    ApplicationOperationBody,
+} from "./application_functions.js";
 export interface BrowserApplicationReadOptions {
     readonly url: string;
     readonly transport: "http-json";
@@ -80,6 +86,21 @@ export function applicationReadOrigin(value: string): string {
         fail("invalid-request");
     return value;
 }
+/** What `GET /v2/discovery` states. It is configuration, not a grant. */
+export interface BrowserTransportDiscovery {
+    readonly profile: "connect/2";
+    readonly max_control_envelope_bytes: number;
+    readonly max_physical_peers: number;
+    readonly webtransport?: {
+        readonly url: string;
+        readonly origin_required: true;
+        readonly datagrams: "per-session";
+    } | null;
+    readonly websocket?: {
+        readonly url: string;
+        readonly origin_required: true;
+    } | null;
+}
 /** Independently disposable HTTPS reads. No canonical credential or framing is reused. */
 export class BrowserApplicationReads {
     readonly #cleanup = new BrowserTasks();
@@ -93,6 +114,452 @@ export class BrowserApplicationReads {
         for (const read of this.#active.keys()) read.abort();
         await Promise.all(this.#active.values());
         await this.#cleanup.join();
+    }
+    /** Ask the page for this device's short-lived application sign-in and
+     * check it. Shared by the receipt read and the named functions. */
+    async sign(
+        signal: AbortSignal,
+        budget: BrowserDeadline,
+        physicalEpoch: number,
+        check: () => void,
+    ): Promise<{
+        readonly profile: BrowserApplicationReadOptions;
+        readonly authorized: () => void;
+    }> {
+        check();
+        const supplied = await this.resolve!(
+            Object.freeze({
+                signal,
+                timeoutMs: budget.remaining(),
+                identityId: this.identityId,
+                deviceId: this.deviceId,
+                physicalEpoch,
+            }),
+        );
+        check();
+        if (!supplied || typeof supplied !== "object")
+            fail("invalid-request");
+        const profile = {
+            url: supplied.url,
+            transport: supplied.transport,
+            identityId: supplied.identityId,
+            deviceId: supplied.deviceId,
+            browserOrigin: supplied.browserOrigin,
+            credential: supplied.credential,
+            expiresAt: supplied.expiresAt,
+        };
+        applicationReadOrigin(profile.url);
+        if (
+            profile.transport !== "http-json" ||
+            profile.identityId !== this.identityId ||
+            profile.deviceId !== this.deviceId ||
+            globalThis.isSecureContext !== true ||
+            profile.browserOrigin !== globalThis.location?.origin ||
+            !graphic(profile.credential, 256) ||
+            !Number.isSafeInteger(profile.expiresAt)
+        )
+            fail("invalid-request");
+        const authorized = () => {
+            check();
+            if (profile.expiresAt <= Date.now() / 1000)
+                fail("authentication");
+        };
+        return { profile, authorized };
+    }
+    /** One request under the page's sign-in, for the named functions. The
+     * answer is read whole within the caller's time and at most 2 MiB. */
+    async #once<T>(
+        options: { timeoutMs: number; signal?: AbortSignal },
+        physicalEpoch: number,
+        current: () => void,
+        send: (
+            origin: string,
+        ) => { readonly path: string; readonly init: RequestInit },
+        decode: (response: Response, body: Uint8Array) => T,
+        sending?: () => void,
+    ): Promise<T> {
+        if (
+            !options ||
+            !Number.isFinite(options.timeoutMs) ||
+            options.timeoutMs < 1 ||
+            options.timeoutMs > 60000
+        )
+            fail("invalid-request");
+        current();
+        if (!this.resolve) fail("unsupported");
+        if (this.#active.size >= 8) fail("conflict");
+        const controller = new AbortController(),
+            signal = AbortSignal.any([
+                controller.signal,
+                ...(options.signal ? [options.signal] : []),
+            ]),
+            budget = new BrowserDeadline(options.timeoutMs);
+        let finished!: () => void;
+        this.#active.set(
+            controller,
+            new Promise<void>((resolve) => {
+                finished = resolve;
+            }),
+        );
+        const check = () => {
+            current();
+            budget.remaining();
+            if (signal.aborted) fail("cancelled");
+        };
+        try {
+            return await budget.run(async () => {
+                const { profile, authorized } = await this.sign(
+                    signal,
+                    budget,
+                    physicalEpoch,
+                    check,
+                );
+                authorized();
+                const request = send(profile.url);
+                const headers = new Headers(request.init.headers);
+                headers.set("Authorization", "Bearer " + profile.credential);
+                // From here on the server may have the request.
+                sending?.();
+                const response = await this.#cleanup.track(
+                    fetch(profile.url + request.path, {
+                        ...request.init,
+                        headers,
+                        credentials: "omit",
+                        redirect: "error",
+                        cache: "no-store",
+                        referrerPolicy: "no-referrer",
+                        signal,
+                    }),
+                );
+                try {
+                    authorized();
+                    if (
+                        response.redirected ||
+                        !response.body ||
+                        (response.status >= 300 && response.status < 400)
+                    )
+                        fail();
+                    const reader = response.body.getReader(),
+                        chunks: Uint8Array[] = [];
+                    let cancelling: Promise<void> | undefined;
+                    const cancelBody = () => {
+                        cancelling ??= this.#cleanup.track(
+                            reader.cancel().finally(() => reader.releaseLock()),
+                        );
+                    };
+                    signal.addEventListener("abort", cancelBody, {
+                        once: true,
+                    });
+                    if (signal.aborted) cancelBody();
+                    let size = 0;
+                    try {
+                        for (;;) {
+                            const next = await reader.read();
+                            authorized();
+                            if (next.done) break;
+                            size += next.value.length;
+                            if (size > 2 * 1024 * 1024) fail();
+                            chunks.push(next.value);
+                        }
+                    } finally {
+                        signal.removeEventListener("abort", cancelBody);
+                        cancelBody();
+                    }
+                    const bytes = new Uint8Array(size);
+                    let offset = 0;
+                    for (const chunk of chunks) {
+                        bytes.set(chunk, offset);
+                        offset += chunk.length;
+                    }
+                    return decode(response, bytes);
+                } finally {
+                    if (response.body && !response.body.locked)
+                        this.#cleanup.track(response.body.cancel());
+                }
+            }, signal);
+        } catch (error) {
+            if (error instanceof ConnectError) throw error;
+            throw new ConnectError(
+                "transport-uncertain",
+                "Application service unavailable",
+            );
+        } finally {
+            controller.abort();
+            this.#active.delete(controller);
+            finished();
+        }
+    }
+    /** The server's JSON answer: its outcome, or its refusal as the public
+     * problem of the shared table. The refusal's text is not kept. */
+    #outcome(response: Response, body: Uint8Array): Json {
+        // A body the server could not read as its request type is refused
+        // by its framework before any handler runs, in plain text: nothing
+        // was done. Only the fact is kept, as the public invalid request.
+        if (
+            (response.status === 400 ||
+                response.status === 415 ||
+                response.status === 422) &&
+            response.headers.get("content-type")?.split(";", 1)[0].trim() !==
+                "application/json"
+        )
+            throw new ConnectError(
+                "refused",
+                "Application request refused",
+                applicationProblem("invalid-request"),
+                response.status,
+            );
+        const value = parseCanonicalJson(body, 2 * 1024 * 1024);
+        if (
+            !jsonObject(value) ||
+            !closed(value, ["profile", "result"]) ||
+            value.profile !== "connect-control/1" ||
+            !jsonObject(value.result)
+        )
+            fail();
+        const result = value.result;
+        if (Object.hasOwn(result, "Err")) {
+            if (
+                !closed(result, ["Err"]) ||
+                !jsonObject(result.Err) ||
+                typeof result.Err.code !== "string" ||
+                typeof result.Err.message !== "string"
+            )
+                fail();
+            throw new ConnectError(
+                "refused",
+                "Application request refused",
+                applicationProblem(result.Err.code),
+                response.status,
+            );
+        }
+        if (
+            response.status !== 200 ||
+            !closed(result, ["Ok"]) ||
+            !jsonObject(result.Ok) ||
+            !closed(result.Ok, ["kind", "data"])
+        )
+            fail();
+        return result.Ok;
+    }
+    /** One `GET /v2/discovery`: the transports this deployment offers, as the
+     * server states them. The answer installs no trust and grants nothing. */
+    discovery(
+        options: { timeoutMs: number; signal?: AbortSignal },
+        physicalEpoch: number,
+        current: () => void,
+    ): Promise<BrowserTransportDiscovery> {
+        return this.#once(
+            options,
+            physicalEpoch,
+            current,
+            () => ({ path: "/v2/discovery", init: { method: "GET" } }),
+            (response, bytes) => {
+                if (bytes.byteLength > 8192) fail();
+                const value = parseCanonicalJson(bytes, 8192);
+                if (!jsonObject(value)) fail();
+                if (response.status !== 200) {
+                    const problem = value.problem;
+                    if (
+                        response.status < 400 ||
+                        !closed(value, ["profile", "problem"]) ||
+                        value.profile !== "connect/2" ||
+                        !jsonObject(problem) ||
+                        !closed(problem, ["code", "category", "reason"]) ||
+                        !natural(problem.code) ||
+                        typeof problem.category !== "string" ||
+                        typeof problem.reason !== "string" ||
+                        !/^[a-z_]{1,64}$/.test(problem.category) ||
+                        !/^[a-z_]{1,64}$/.test(problem.reason)
+                    )
+                        fail();
+                    throw new ConnectError(
+                        "refused",
+                        "Application request refused",
+                        Object.freeze({
+                            code: problem.code as number,
+                            category: problem.category as string,
+                            reason: problem.reason as string,
+                        }),
+                        response.status,
+                    );
+                }
+                const endpoint = (v: Json | undefined, scheme: string, names: readonly string[]) => {
+                    if (v === undefined || v === null) return true;
+                    if (
+                        !closed(v, names) ||
+                        !jsonObject(v) ||
+                        v.origin_required !== true ||
+                        !graphic(v.url, 2048) ||
+                        !URL.canParse(v.url as string)
+                    )
+                        return false;
+                    const url = new URL(v.url as string);
+                    return (
+                        url.protocol === scheme &&
+                        !!url.hostname &&
+                        !url.username &&
+                        !url.password &&
+                        !url.search &&
+                        !url.hash &&
+                        url.port !== "0"
+                    );
+                };
+                const known = [
+                    "profile",
+                    "max_control_envelope_bytes",
+                    "max_physical_peers",
+                    "webtransport",
+                    "websocket",
+                ];
+                const wt = value.webtransport;
+                if (
+                    !Object.keys(value).every((k) => known.includes(k)) ||
+                    value.profile !== "connect/2" ||
+                    !natural(value.max_control_envelope_bytes) ||
+                    (value.max_control_envelope_bytes as number) < 1 ||
+                    (value.max_control_envelope_bytes as number) > 1048576 ||
+                    !natural(value.max_physical_peers) ||
+                    (value.max_physical_peers as number) < 1 ||
+                    (value.max_physical_peers as number) > 1024 ||
+                    !endpoint(wt, "https:", ["url", "origin_required", "datagrams"]) ||
+                    (jsonObject(wt) && wt.datagrams !== "per-session") ||
+                    !endpoint(value.websocket, "wss:", ["url", "origin_required"])
+                )
+                    fail();
+                return value as unknown as BrowserTransportDiscovery;
+            },
+        );
+    }
+    /** One `POST /v1/operations`. Answers the outcome `{kind, data}`. */
+    operation(
+        body: ApplicationOperationBody,
+        options: { timeoutMs: number; signal?: AbortSignal },
+        physicalEpoch: number,
+        current: () => void,
+        sending?: () => void,
+    ): Promise<Json> {
+        let text: string;
+        try {
+            text = canonicalJson(body as Json, 65536);
+        } catch {
+            return Promise.reject(
+                new ConnectError("invalid-request", "Operation refused"),
+            );
+        }
+        return this.#once(
+            options,
+            physicalEpoch,
+            current,
+            () => ({
+                path: "/v1/operations",
+                init: {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: text,
+                },
+            }),
+            (response, bytes) => this.#outcome(response, bytes),
+            sending,
+        );
+    }
+    /** The address of a file's bytes. A link's path must be this file's own
+     * path with one token; it is never kept, printed or put into an error. */
+    #bytesPath(address: ApplicationByteAddress, query: URLSearchParams): string {
+        const file = `/v1/conversations/${encodeURIComponent(address.conversationId)}/artifacts/${encodeURIComponent(address.fileId)}`;
+        if (!identifier(address.conversationId) || !identifier(address.fileId))
+            fail("invalid-request");
+        if (address.link === undefined) return `${file}?${query}`;
+        const path = address.link.path;
+        if (
+            address.link.conversation_id !== address.conversationId ||
+            address.link.artifact_id !== address.fileId ||
+            typeof path !== "string" ||
+            // The server reads a link of at most 8192 characters.
+            path.length > 8192 ||
+            !path.startsWith(file + "/links/") ||
+            !/^[A-Za-z0-9._~-]+$/.test(
+                path.slice(file.length + "/links/".length),
+            )
+        )
+            fail("invalid-request");
+        return `${path}?${query}`;
+    }
+    download(
+        address: ApplicationByteAddress & { readonly limit: number },
+        options: { timeoutMs: number; signal?: AbortSignal },
+        physicalEpoch: number,
+        current: () => void,
+    ): Promise<ApplicationBytes> {
+        return this.#once(
+            options,
+            physicalEpoch,
+            current,
+            () => ({
+                path: this.#bytesPath(
+                    address,
+                    new URLSearchParams({
+                        offset: String(address.offset),
+                        limit: String(address.limit),
+                    }),
+                ),
+                init: { method: "GET" },
+            }),
+            (response, bytes) => {
+                if (response.status !== 200) {
+                    this.#outcome(response, bytes);
+                    return fail();
+                }
+                const offset = Number(response.headers.get("x-connect-offset")),
+                    eof = response.headers.get("x-connect-eof");
+                if (
+                    !Number.isSafeInteger(offset) ||
+                    offset !== address.offset ||
+                    (eof !== "true" && eof !== "false") ||
+                    response.headers.get("content-type")?.split(";", 1)[0] !==
+                        "application/octet-stream" ||
+                    bytes.byteLength > address.limit
+                )
+                    fail();
+                return Object.freeze({
+                    data: bytes,
+                    offset,
+                    eof: eof === "true",
+                });
+            },
+        );
+    }
+    upload(
+        address: ApplicationByteAddress & {
+            readonly data: Uint8Array;
+            readonly requestId: string;
+        },
+        options: { timeoutMs: number; signal?: AbortSignal },
+        physicalEpoch: number,
+        current: () => void,
+        sending?: () => void,
+    ): Promise<Json> {
+        const data = Uint8Array.from(address.data);
+        return this.#once(
+            options,
+            physicalEpoch,
+            current,
+            () => ({
+                path: this.#bytesPath(
+                    address,
+                    new URLSearchParams({
+                        request_id: address.requestId,
+                        offset: String(address.offset),
+                    }),
+                ),
+                init: {
+                    method: "PUT",
+                    headers: { "Content-Type": "application/octet-stream" },
+                    body: data.buffer,
+                },
+            }),
+            (response, bytes) => this.#outcome(response, bytes),
+            sending,
+        );
     }
     async receipts(
         cid: ConversationId,
@@ -133,44 +600,12 @@ export class BrowserApplicationReads {
         };
         try {
             return await budget.run(async () => {
-                check();
-                const supplied = await this.resolve!(
-                    Object.freeze({
-                        signal,
-                        timeoutMs: budget.remaining(),
-                        identityId: this.identityId,
-                        deviceId: this.deviceId,
-                        physicalEpoch,
-                    }),
+                const { profile, authorized } = await this.sign(
+                    signal,
+                    budget,
+                    physicalEpoch,
+                    check,
                 );
-                check();
-                if (!supplied || typeof supplied !== "object")
-                    fail("invalid-request");
-                const profile = {
-                    url: supplied.url,
-                    transport: supplied.transport,
-                    identityId: supplied.identityId,
-                    deviceId: supplied.deviceId,
-                    browserOrigin: supplied.browserOrigin,
-                    credential: supplied.credential,
-                    expiresAt: supplied.expiresAt,
-                };
-                applicationReadOrigin(profile.url);
-                if (
-                    profile.transport !== "http-json" ||
-                    profile.identityId !== this.identityId ||
-                    profile.deviceId !== this.deviceId ||
-                    globalThis.isSecureContext !== true ||
-                    profile.browserOrigin !== globalThis.location?.origin ||
-                    !graphic(profile.credential, 256) ||
-                    !Number.isSafeInteger(profile.expiresAt)
-                )
-                    fail("invalid-request");
-                const authorized = () => {
-                    check();
-                    if (profile.expiresAt <= Date.now() / 1000)
-                        fail("authentication");
-                };
                 const observations: BrowserDeliveryObservation[] = [],
                     groups = new Set<string>(),
                     cursors = new Set<string>();

@@ -63,11 +63,14 @@ export class SdkSession {
     id;
     connections;
     conversationId;
+    /** One page of the Session's observations over application HTTP. */
+    observations;
     constructor(context, id) {
         this.context = context;
         this.id = id;
         this.conversationId = context.cid;
         this.connections = context.connections(id);
+        this.observations = context.observations(id);
         Object.freeze(this);
     }
     codecReconciliation() {

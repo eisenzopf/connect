@@ -91,15 +91,19 @@ export class SdkHelper {
         try {
             duration(options);
             const raw = action.type === "raw_request";
-            const bytes = Buffer.from(canonicalJson(action, raw ? 2 * 1024 * 1024 : 1024 * 1024, raw || this.administrative ? 40 : 32, raw ? 1100000 : 100000));
+            // One file chunk of at most 1 MiB travels as base64 on this line.
+            const chunk = action.type === "application_bytes";
+            const bytes = Buffer.from(canonicalJson(action, raw || chunk ? 2 * 1024 * 1024 : 1024 * 1024, raw || this.administrative ? 40 : 32, raw ? 1100000 : 100000));
             if (bytes.length >
                 (action.type === "raw_request"
                     ? 1024 * 1024 + 1024
-                    : this.administrative
-                        ? 65536 + 1024
-                        : 63 * 1024))
+                    : chunk
+                        ? 1536 * 1024
+                        : this.administrative
+                            ? 65536 + 1024
+                            : 63 * 1024))
                 throw new Error();
-            captured = parseCanonicalJson(bytes, raw ? 2 * 1024 * 1024 : 1024 * 1024, raw || this.administrative ? 40 : 32, raw ? 1100000 : 100000);
+            captured = parseCanonicalJson(bytes, raw || chunk ? 2 * 1024 * 1024 : 1024 * 1024, raw || this.administrative ? 40 : 32, raw ? 1100000 : 100000);
         }
         catch {
             throw new NodeSdkError("validation", mutation ? "not-submitted" : "read-only", key);
@@ -218,13 +222,15 @@ export class SdkHelper {
                 profile: this.wireProfile,
                 id: job.id,
                 request: { timeout_ms: remaining, action: job.action },
-            }, job.action.type === "raw_request"
+            }, job.action.type === "raw_request" ||
+                job.action.type === "application_bytes"
                 ? 2 * 1024 * 1024
                 : 1024 * 1024, job.action.type === "raw_request" || this.administrative
                 ? 40
                 : 32, job.action.type === "raw_request" ? 1100000 : 100000) + "\n";
             if (Buffer.byteLength(line) >
-                (job.action.type === "raw_request"
+                (job.action.type === "raw_request" ||
+                    job.action.type === "application_bytes"
                     ? 2 * 1024 * 1024
                     : this.administrative
                         ? 128 * 1024
@@ -377,9 +383,15 @@ export class SdkHelper {
                     throw new Error();
                 // The trusted SDK's operation must agree with our captured intent.
                 // Null is allowed for failures before Rust constructed its key.
+                // A named application call has no key here: Rust builds it
+                // from the caller's own request id inside the operation.
+                const named = job.action.type === "application" ||
+                    job.action.type === "application_bytes";
                 if (e.operation !== null &&
-                    canonicalJson(e.operation) !==
-                        canonicalJson(wireKey(job.key)))
+                    (named
+                        ? !applicationKey(e.operation)
+                        : canonicalJson(e.operation) !==
+                            canonicalJson(wireKey(job.key))))
                     throw new Error();
                 const p = e.problem;
                 if (p !== null &&
@@ -399,7 +411,7 @@ export class SdkHelper {
                     ? job.mutation
                         ? "not-submitted"
                         : "read-only"
-                    : e.certainty, job.key, p === null
+                    : e.certainty, named ? applicationKey(e.operation) : job.key, p === null
                     ? undefined
                     : p, errorObservation(job, e));
             }
@@ -479,6 +491,31 @@ export class SdkHelper {
                 abort();
         });
     }
+}
+function applicationKey(value) {
+    if (!object(value, ["operationId", "command", "scope"]) ||
+        typeof value.operationId !== "string" ||
+        !value.operationId ||
+        typeof value.command !== "string" ||
+        !object(value.scope, ["conversationId", "sessionId", "connectionId"]) ||
+        Object.values(value.scope).some((id) => id !== null && typeof id !== "string"))
+        return undefined;
+    const scope = value.scope;
+    return Object.freeze({
+        operationId: value.operationId,
+        command: value.command,
+        scope: Object.freeze({
+            ...(scope.conversationId === null
+                ? {}
+                : { conversationId: scope.conversationId }),
+            ...(scope.sessionId === null
+                ? {}
+                : { sessionId: scope.sessionId }),
+            ...(scope.connectionId === null
+                ? {}
+                : { connectionId: scope.connectionId }),
+        }),
+    });
 }
 function wireKey(key) {
     return key

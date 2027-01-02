@@ -109,6 +109,11 @@ interface Context {
         sid: SessionId,
         options: CanonicalRequestOptions,
     ): Promise<SdkSessionSnapshot>;
+    observations(
+        sid: SessionId,
+    ): ReturnType<
+        typeof import("./application_functions.js").applicationSessionObservations
+    >;
 }
 function invalid(): never {
     throw new NodeSdkError("validation", "not-submitted");
@@ -183,12 +188,15 @@ export function bindCodecWork(session: SdkSession, operation: CodecOperation) {
 export class SdkSession {
     readonly connections: SdkConnections;
     readonly conversationId: ConversationId;
+    /** One page of the Session's observations over application HTTP. */
+    readonly observations: ReturnType<Context["observations"]>;
     constructor(
         private readonly context: Context,
         readonly id: SessionId,
     ) {
         this.conversationId = context.cid;
         this.connections = context.connections(id);
+        this.observations = context.observations(id);
         Object.freeze(this);
     }
     codecReconciliation(): CodecOperation | undefined {

@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::collections::BTreeMap;
 pub mod administrative;
+mod application;
 mod connection;
 pub mod media;
 pub mod media_ipc;
@@ -125,6 +126,28 @@ pub enum Action {
         input: MoveRequest,
     },
     CapabilitiesRefresh,
+    /// One `POST /v1/operations` body, sent once and answered as it is.
+    /// Parsed inside the verb: a body that is no operation is refused, and
+    /// the helper lives on.
+    Application {
+        operation: Value,
+    },
+    /// One chunk of a file on the raw byte routes. The values are checked
+    /// inside the verb, as for `application`.
+    ApplicationBytes {
+        direction: Value,
+        conversation_id: Value,
+        artifact_id: Value,
+        #[serde(default)]
+        link: Option<Value>,
+        offset: Value,
+        #[serde(default)]
+        limit: Option<Value>,
+        #[serde(default)]
+        data: Option<Value>,
+        #[serde(default)]
+        request_id: Option<Value>,
+    },
     ConsultationReturn {
         reference: Value,
         expected_revision: TopologyRevision,
@@ -327,6 +350,36 @@ pub async fn execute(client: &Client, request: Request) -> Result<Value> {
                 .return_to_retained(expected_revision, mutation.options(options))
                 .await?
                 .reference_json())
+        }
+        Action::Application { operation } => {
+            application::execute(client, operation, options).await
+        }
+        Action::ApplicationBytes {
+            direction,
+            conversation_id,
+            artifact_id,
+            link,
+            offset,
+            limit,
+            data,
+            request_id,
+        } => {
+            let mut chunk = serde_json::Map::new();
+            for (name, value) in [
+                ("direction", Some(direction)),
+                ("conversation_id", Some(conversation_id)),
+                ("artifact_id", Some(artifact_id)),
+                ("link", link),
+                ("offset", Some(offset)),
+                ("limit", limit),
+                ("data", data),
+                ("request_id", request_id),
+            ] {
+                if let Some(value) = value {
+                    chunk.insert(name.into(), value);
+                }
+            }
+            application::bytes(client, Value::Object(chunk), options).await
         }
         Action::CapabilitiesRefresh => {
             serde_json::to_value(client.capabilities().refresh(options).await?)
