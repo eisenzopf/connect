@@ -64,6 +64,10 @@ connect-server--gate4_native_media_revocation
 connect-server--gate6_canonical_runtime
 connect-server--gate6_canonical_webtransport
 connect-server--gate6_events
+connect-server--gate6_sdk_http_browser
+connect-server--gate6_sdk_http_node
+connect-server--gate6_sdk_http_python
+connect-server--gate6_sdk_http_rust
 connect-server--gate6_video_feedback
 connect-server--gate6_voice_worker
 connect-server--lib

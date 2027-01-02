@@ -105,9 +105,13 @@ def packages(output, build_python, ffmpeg):
              'PYTHON': wheel['python'], 'PYTHON_CONSUMER': wheel['consumer'],
              'PYTHON_MOVEMENT_CONSUMER': wheel['movement_consumer'], 'PYTHON_ADMIN_CONSUMER': wheel['administrative_consumer'],
              'PYTHON_CONSULT_CONSUMER': wheel['consultation_consumer'], 'PYTHON_CUSTODY_CONSUMER': wheel['custody_consumer'],
-             'PYTHON_VIEW_CONSUMER': wheel['view_consumer']}
+             'PYTHON_VIEW_CONSUMER': wheel['view_consumer'],
+             # The SDK-HTTP programs (gate6_sdk_http_node, _python) take their consumers from the same installations.
+             'NODE_APPLICATION_CONSUMER': kit['application_consumer'],
+             'PYTHON_APPLICATION_CONSUMER': wheel['application_consumer']}
     environment = {f'CONNECT_GATE6_{name}': str(ROOT / path) for name, path in files.items()}
-    environment |= {'CONNECT_GATE6_INSTALLED_SDKS': '1', 'CONNECT_GATE6_AV_FIXTURES': str(output / 'codec'),
+    environment |= {'CONNECT_GATE6_INSTALLED_SDKS': '1', 'CONNECT_GATE6_PYTHON_APPLICATION': '1',
+                    'CONNECT_GATE6_AV_FIXTURES': str(output / 'codec'),
                     'CONNECT_GATE6_FFMPEG': media['ffmpeg'], 'CONNECT_GATE6_ICE_DIAGNOSTICS': '1',
                     # Unoptimized test futures outgrow the default test thread.
                     'RUST_MIN_STACK': '67108864'}

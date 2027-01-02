@@ -14,6 +14,7 @@ HOOK = "python3 scripts/check-gate6-incoming-calls.py --carried-by G6-100 --refu
 AV_PROGRAM = ("connect-server", "gate6_canonical_webtransport")
 AV_LOG = ".local/gate-6/system-components/cases.log"
 LOGS = (incoming_calls.REFUSAL_LOG, AV_LOG)
+SDK_HTTP_LOGS = ".local/gate-6/sdk-http/"
 
 
 def components():
@@ -146,7 +147,10 @@ def verify_av(folder, summary, selectors, commit, hashes):
 
 
 def digests(folder, exceptions, commit, tree):
-    required = [(name, row[3]) for (_, _, name), row in exceptions.items() if row[0] == "ignored-by-design"]
+    # The SDK-HTTP logs are not written by this mode's hook: scripts/check-gate6-sdk-http.py writes them from the
+    # installed SDK run, and the final check reads each of them itself and fails when one is missing.
+    required = [(name, row[3]) for (_, _, name), row in exceptions.items()
+                if row[0] == "ignored-by-design" and not row[3].startswith(SDK_HTTP_LOGS)]
     if set(path for _, path in required) != set(LOGS):
         raise SystemExit("guest dedicated checks do not match the committed exceptions")
     hashes = {}

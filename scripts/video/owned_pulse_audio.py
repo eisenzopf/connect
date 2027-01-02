@@ -14,12 +14,15 @@ import time
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output', type=Path, required=True)
+# The caller of a long command (a whole checker with many tests) names its own limit. The default is unchanged.
+parser.add_argument('--limit-seconds', type=int, default=1200, help='time limit of the command, 1 to 21600')
 parser.add_argument('command', nargs=argparse.REMAINDER)
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[2]
 output = args.output.resolve()
 assert platform.system() == 'Linux' and os.environ.get('CONNECT_GATE6_OWNED_BROWSER_CONTAINER') == '1'
 assert output.is_relative_to(root / '.local') and args.command[:1] == ['--'] and len(args.command) > 1
+assert 1 <= args.limit_seconds <= 21600, 'The limit is 1 to 21600 seconds'
 output.mkdir(parents=True, mode=0o700, exist_ok=False)
 home = output / 'home'
 home.mkdir(mode=0o700)
@@ -43,7 +46,8 @@ for name in ('XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME', 'XDG_RUNTIME_
     environment.pop(name, None)
 report = dict(scope='Owned anonymous container software output; no physical audio or personal daemon.', passed=False,
     binary_sha256=hashlib.file_digest(binary.open('rb'), 'sha256').hexdigest(),
-    version=subprocess.check_output([str(binary), '--version'], text=True).strip())
+    version=subprocess.check_output([str(binary), '--version'], text=True).strip(),
+    command_limit_seconds=args.limit_seconds)
 with (output / 'pulse.log').open('xb') as log:
     pulse = subprocess.Popen([str(binary), '-n', '--daemonize=no', '--exit-idle-time=-1',
         '--disable-shm=yes', '--use-pid-file=no', '--log-target=stderr', '--log-level=warning',
@@ -54,7 +58,7 @@ with (output / 'pulse.log').open('xb') as log:
             assert pulse.poll() is None and time.monotonic() < deadline, 'Owned audio startup failed'
             time.sleep(.025)
         report['startup_socket_created'] = True
-        result = subprocess.run(args.command[1:], env=environment, timeout=1200)
+        result = subprocess.run(args.command[1:], env=environment, timeout=args.limit_seconds)
         report['command_exit_code'] = result.returncode
         report['passed'] = result.returncode == 0
     finally:

@@ -160,6 +160,10 @@ connect-server--gate6_provider_dispatch	guest
 connect-server--gate6_provisioning	guest
 connect-server--gate6_replacement_video	guest
 connect-server--gate6_routing	guest
+connect-server--gate6_sdk_http_browser	guest
+connect-server--gate6_sdk_http_node	guest
+connect-server--gate6_sdk_http_python	guest
+connect-server--gate6_sdk_http_rust	guest
 connect-server--gate6_signed_artifact_task	guest
 connect-server--gate6_user_assurance	guest
 connect-server--gate6_video_feedback	guest

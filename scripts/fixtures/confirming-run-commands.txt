@@ -53,7 +53,14 @@ python3 scripts/run-gate6-sdk-tests.py sdk/tests/*.test.mjs
 cargo build --locked --offline -p connect-server --features test-support,fault-injection --example connector_host
 # G6-100 is a label the incoming-call check copies into its report; it decides nothing. The check has no
 # Gate 6 row of its own yet; when it has one, this line changes by a patch.
-python3 scripts/run-named-evidence.py --place guest --delete-programs --out .local/gate-6/named-evidence --before-final 'python3 scripts/check-gate6-incoming-calls.py --carried-by G6-100 --refusal-only'
+# The installed SDK check (G6-070) with the four SDK-HTTP programs, each test alone against the installed
+# packages, inside the gate's browser image, on a docker network of its own with no way out. scripts/gate6-sdk-step-19.sh names the image,
+# the Chrome wrapper and the sound wrapper's limit (--limit-seconds 10800); nothing of it is chosen at the run.
+# The tests of gate6_sdk_http_node, _python and _browser are ignored in an ordinary run; their evidence is this
+# run, from which scripts/check-gate6-sdk-http.py writes the dedicated logs before the final check and refuses
+# a planted fault, another limit, another commit, a missing or extra test and packages that differ from the tree.
+sh scripts/gate6-sdk-step-19.sh sdk-011
+python3 scripts/run-named-evidence.py --place guest --delete-programs --out .local/gate-6/named-evidence --before-final 'python3 scripts/check-gate6-incoming-calls.py --carried-by G6-100 --refusal-only' --before-final 'python3 scripts/check-gate6-sdk-http.py --sdk-results .local/gate-6/sdk-011'
 python3 scripts/check-named-evidence-ran.py --final --results .local/gate-6/named-evidence --results .local/gate-6/named-evidence-cloud
 # Very last: no step of the run may have changed a tracked file or left a file that is not ignored (some
 # gate checks rewrite their evidence record when run without arguments; a changed record changes what the
