@@ -594,6 +594,16 @@ impl Views {
         Ok(())
     }
 
+    /// Somebody of this Session, for a record that the server makes on its own
+    /// when everybody was removed from the conversation.
+    pub(super) fn witness(&self, sid: &str) -> Result<i64, Refusal> {
+        let state = self.state.read().map_err(|_| Refusal::Unavailable)?;
+        let key = state.names.get(sid).copied().flatten();
+        key.and_then(|key| state.sessions.get(&key))
+            .and_then(|live| live.participants.values().map(|p| p.member.principal).min())
+            .ok_or(Refusal::WrongScope)
+    }
+
     pub(crate) fn withdraw(
         &self,
         directory: &Directory,
