@@ -444,11 +444,14 @@ async fn a_new_device_that_goes_away_before_the_switch_leaves_three_people_as_th
     let mut room = room().await;
     let (command, target) = room.prepare("new-device-gone").await;
     let candidate = target.connection_id();
-    let (done, during) = while_talking(&mut room.call.remote, &mut room.third, async {
-        target.client.shutdown().await.unwrap();
-        wait_terminal(&mut room.status, &command).await
-    })
-    .await;
+    // A gap may also come a little after the move has ended.
+    let tail = Duration::from_secs(1);
+    let (done, during) =
+        while_talking_with_tail(&mut room.call.remote, &mut room.third, tail, async {
+            target.client.shutdown().await.unwrap();
+            wait_terminal(&mut room.status, &command).await
+        })
+        .await;
     assert_ne!(state_of(&done), "completed", "{done:?}");
     assert!(done.result.is_none(), "{done:?}");
     assert!(during.max_gap <= MAX_PRE_CUT_GAP, "{:?}", during.max_gap);

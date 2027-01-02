@@ -255,6 +255,54 @@ async fn a_new_device_hears_only_silence_and_is_not_heard_before_its_move_comple
     .await;
 }
 
+/// A move that is called off once the new device has everything it needs. The
+/// device may not say "ready" afterwards, hears nobody and is heard by nobody,
+/// and the old device goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_device_stays_silent_both_ways_after_its_move_was_cancelled() {
+    let host = start().await;
+    let mut call = establish_call(&host).await;
+    let (reader, _) = host.device(&host.owner.identity_id, "replace-reader", &[]);
+    let (new, endpoint) = host.device(&host.owner.identity_id, "replace-new", LISTENS);
+    let revision = topology_revision(&reader, &call.cid).await;
+    let command = replace_command("called-off", &call.cid, revision, &endpoint);
+    let mut controller = Controller::open(&host, REPLACE_OPS).await;
+    let mut target = Target::open(&new).await;
+    prepare(&mut controller, &mut target, &command).await;
+    let (done, old) = while_talking(&mut call.remote, &mut call.old, async {
+        let reply = controller
+            .http
+            .request_value(
+                "operation.cancel",
+                json!({"operation_id":command.operation_id}),
+                CommandScope {
+                    operation_id: Some("called-off-cancel".into()),
+                    ..source_scope(&call.cid)
+                },
+            )
+            .await
+            .unwrap();
+        reply.ack().unwrap();
+        wait_terminal(&mut controller, &command).await
+    })
+    .await;
+    assert_eq!(state_of(&done), "cancelled", "{:?}", done.problem);
+    assert!(old.heard >= 10, "the old device heard {}", old.heard);
+    assert!(old.max_gap <= MAX_PRE_CUT_GAP, "{:?}", old.max_gap);
+
+    let late = target.confirm_ready().await;
+    assert!(late.is_err(), "a late ready word was taken: {late:?}");
+    let mut new = target.party();
+    let so_far = received_so_far(&mut new.client).await;
+    assert!(so_far.sound.is_empty(), "sound reached the new device");
+    silent(&mut call.remote, &mut new, "the new device hears").await;
+    drain(&mut call.remote).await;
+    silent(&mut new, &mut call.remote, "the new device is heard").await;
+    talking(&mut call.remote, &mut call.old, "after the late word").await;
+    assert_eq!(topology_revision(&reader, &call.cid).await, revision);
+    close(host, vec![new.client, call.old.client, call.remote.client]).await;
+}
+
 /// The new device loses part of its access while the other person is
 /// talking. No sound of the call ever reaches it, neither before nor after,
 /// and the old device goes on hearing the other person without a gap.
