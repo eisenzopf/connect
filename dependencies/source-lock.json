@@ -4711,6 +4711,12 @@
       "path": "patches/rvoip/connect-sip-end-during-invite-calls-the-phone-off.patch",
       "sha256": "99fbb1dc2605ca559480269b7ce994b78d0bd4b8625b50f3afcbbc9cdbc21de5",
       "source": "An outbound route that ends while its INVITE dispatch is still under way calls the phone off. Its cleanup waited for nothing and could look before the cancelled activation had named the admitted call; it then sent no CANCEL, the phone rang on and the end was reported as uncertain. It now waits, at most 2 s, until the activation has named the call or given the dispatch up."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-early-reinvite-answer-completes.patch",
+      "sha256": "912c2eb964649a3101dcfd46916a90dc755a14cdf530ccd23e7df7484e67dece",
+      "source": "The 200 to our own re-INVITE completes the change also when it is handled before the send has returned. The call's lane notes the pending offer and its transaction only after the send; an answer handled earlier found none, was ACKed and dropped as a repeat, and a hold, resume or codec change never ended. Its handler now reads the call again behind that lane while a re-INVITE of the call is tracked."
     }
   ]
 }
