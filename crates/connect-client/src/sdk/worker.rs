@@ -49,6 +49,8 @@ struct NativeConnection {
 type NativeCache = std::collections::BTreeMap<ConnectionId, NativeConnection>;
 pub(super) struct Shared {
     pub(super) authority_expires: chrono::DateTime<chrono::Utc>,
+    /// The record origin pinned by the configuration; see `sdk/records.rs`.
+    pub(super) records: crate::canonical::records::RecordDownload,
     pub(super) invitations: Arc<super::invitations::Inbox>,
     pub(super) operations: Arc<super::operation_hints::Hints>,
     requests: mpsc::Sender<Command>,
@@ -173,6 +175,7 @@ impl Shared {
         let authority_expires = peer
             .sdk_authority_expires()
             .map_err(|e| Error::transport(e, None))?;
+        let records = peer.record_downloader();
         // Reserve the sole native reader BEFORE starting any new child owner.
         let io = peer
             .start_owned_native_io()
@@ -510,6 +513,7 @@ impl Shared {
         });
         Ok(Arc::new(Self {
             authority_expires,
+            records,
             invitations,
             operations,
             requests,

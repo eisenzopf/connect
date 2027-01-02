@@ -4,6 +4,7 @@ import { canonicalJson, parseCanonicalJson, jsonObject, } from "./uctp_json.js";
 import { identifier } from "./uctp_wire.js";
 import { SdkHelper, NodeSdkError, object } from "./sdk_helper.js";
 import { createAdministrativeOperations, } from "./node_sdk.js";
+import { nodeAdministrationRoutes } from "./node_routes.js";
 const commands = new WeakMap();
 function freeze(value) {
     if (value && typeof value === "object") {
@@ -27,6 +28,11 @@ export class NodeAdministrativeClient {
     executable;
     operationOwner;
     operations;
+    credentials;
+    enrollments;
+    incomingContacts;
+    delegations;
+    records;
     constructor(config) {
         const captured = {
             config: config?.config,
@@ -39,6 +45,12 @@ export class NodeAdministrativeClient {
             restore: this.operationOwner.restore,
             recover: this.operationOwner.recover,
         });
+        const routes = nodeAdministrationRoutes(this.helper);
+        this.credentials = routes.credentials;
+        this.enrollments = routes.enrollments;
+        this.incomingContacts = routes.incomingContacts;
+        this.delegations = routes.delegations;
+        this.records = routes.records;
     }
     validate(value, reference) {
         let bytes;

@@ -154,6 +154,9 @@ enum Command {
         #[arg(long)]
         reference: bool,
     },
+    /// One enrollment claim read from standard input, for a package that has
+    /// no client yet; opens no configuration and signs in nowhere.
+    SdkEnrollmentClaim,
     /// Explicit trusted backend SDK; participant helper has no provisioning path.
     SdkAdminStdio {
         #[arg(long)]
@@ -462,6 +465,7 @@ async fn main() -> Result<()> {
         Command::SdkValidateProvisioning { reference } => {
             connect_server::cli::sdk_stdio::validate_provisioning(reference).await?
         }
+        Command::SdkEnrollmentClaim => connect_server::cli::sdk_stdio::enrollment_claim().await?,
         Command::SdkAdminStdio { config } => {
             connect_server::cli::sdk_stdio::serve_administrative(&config).await?
         }

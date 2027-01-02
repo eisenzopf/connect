@@ -109,6 +109,16 @@ interface Context {
         sid: SessionId,
         options: CanonicalRequestOptions,
     ): Promise<SdkSessionSnapshot>;
+    observations(
+        sid: SessionId,
+    ): ReturnType<
+        typeof import("./application_functions.js").applicationSessionObservations
+    >;
+    recordings(sid: SessionId): {
+        readonly fetch: ReturnType<
+            typeof import("./node_routes.js").nodeRecordingFetch
+        >;
+    };
 }
 function invalid(): never {
     throw new NodeSdkError("validation", "not-submitted");
@@ -183,12 +193,18 @@ export function bindCodecWork(session: SdkSession, operation: CodecOperation) {
 export class SdkSession {
     readonly connections: SdkConnections;
     readonly conversationId: ConversationId;
+    /** One page of the Session's observations over application HTTP. */
+    readonly observations: ReturnType<Context["observations"]>;
+    /** The Session's recording: one signed fetch for one call. */
+    readonly recordings: ReturnType<Context["recordings"]>;
     constructor(
         private readonly context: Context,
         readonly id: SessionId,
     ) {
         this.conversationId = context.cid;
         this.connections = context.connections(id);
+        this.observations = context.observations(id);
+        this.recordings = context.recordings(id);
         Object.freeze(this);
     }
     codecReconciliation(): CodecOperation | undefined {

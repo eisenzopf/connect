@@ -39,6 +39,88 @@ impl ApplicationClient {
     }
 }
 
+impl ApplicationClient {
+    /// One approval request. Keep the complete request: an exact repeat under
+    /// the same operation ID answers with the same offer.
+    pub async fn approve_enrollment_with_cancel(
+        &mut self,
+        mut request: connect_protocol::enrollment::EnrollmentRequest,
+        cancellation: CancellationToken,
+    ) -> Result<connect_protocol::enrollment::EnrollmentOffer> {
+        if cancellation.is_cancelled() {
+            return Err(ClientError::Cancelled);
+        }
+        self.record_config()?;
+        request.normalize().map_err(sanitized_error)?;
+        let body = serde_json::to_vec(&request).map_err(|_| ClientError::Protocol)?;
+        let mut offer: connect_protocol::enrollment::EnrollmentOffer = self
+            .transact("/v2/enrollments", body, 0, cancellation, enrollment_answer)
+            .await?;
+        // The offer's own rules, and the request it answers, are checked here
+        // so that an answer for another approval is never handed on.
+        if offer.normalize().is_err() || offer.request != request {
+            return Err(ClientError::Protocol);
+        }
+        Ok(offer)
+    }
+
+    /// One revocation request for one enrollment.
+    pub async fn revoke_enrollment_with_cancel(
+        &mut self,
+        enrollment_id: &str,
+        operation_id: &str,
+        cancellation: CancellationToken,
+    ) -> Result<connect_protocol::enrollment::EnrollmentRevocation> {
+        if cancellation.is_cancelled() {
+            return Err(ClientError::Cancelled);
+        }
+        self.record_config()?;
+        for value in [enrollment_id, operation_id] {
+            connect_protocol::transitions::id(value).map_err(sanitized_error)?;
+        }
+        // The identifier alphabet allows these; an HTTP address would change them.
+        if matches!(enrollment_id, "." | "..") {
+            return Err(ClientError::Application(connect_protocol::Error::new(
+                "invalid-request",
+                "Enrollment cannot be represented as an HTTP route",
+            )));
+        }
+        let body = serde_json::to_vec(&connect_protocol::enrollment::EnrollmentRevokeRequest {
+            operation_id: operation_id.into(),
+        })
+        .map_err(|_| ClientError::Protocol)?;
+        let revoked: connect_protocol::enrollment::EnrollmentRevocation = self
+            .transact(
+                &format!("/v2/enrollments/{enrollment_id}/revoke"),
+                body,
+                0,
+                cancellation,
+                enrollment_answer,
+            )
+            .await?;
+        if revoked.enrollment_id != enrollment_id || !revoked.revoked {
+            return Err(ClientError::Protocol);
+        }
+        Ok(revoked)
+    }
+}
+
+fn enrollment_answer<T: serde::de::DeserializeOwned>(
+    status: reqwest::StatusCode,
+    bytes: &[u8],
+) -> Result<T> {
+    let response: connect_protocol::enrollment::EnrollmentResponse<T> =
+        serde_json::from_slice(bytes).map_err(|_| ClientError::Protocol)?;
+    if response.profile != connect_protocol::enrollment::PROFILE {
+        return Err(ClientError::Protocol);
+    }
+    let result = response.result.map_err(sanitized_error)?;
+    if status != reqwest::StatusCode::OK {
+        return Err(ClientError::Protocol);
+    }
+    Ok(result)
+}
+
 // normalize() validates every interpolated identifier before route construction.
 fn route(command: &ProvisioningCommand) -> Result<String> {
     let target = match command {

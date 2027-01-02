@@ -16,13 +16,32 @@ impl ApplicationClient {
     pub async fn issue_user_delegation_with_cancel(
         &mut self,
         expected_user_id: &str,
+        request: UserDelegationRequest,
+        cancel: CancellationToken,
+    ) -> Result<UserDelegationOutcome> {
+        if expected_user_id.is_empty() || expected_user_id.len() > 128 {
+            return Err(ClientError::Configuration);
+        }
+        let issued = self
+            .issue_user_delegation_as_answered(request, cancel)
+            .await?;
+        // The caller named the person; an answer for anybody else is not theirs.
+        if issued.user_id != expected_user_id {
+            return Err(ClientError::Protocol);
+        }
+        Ok(issued)
+    }
+    /// The same one request without a person named by the caller: the server
+    /// names the person from the credential, and that name is returned.
+    pub async fn issue_user_delegation_as_answered(
+        &mut self,
         mut request: UserDelegationRequest,
         cancel: CancellationToken,
     ) -> Result<UserDelegationOutcome> {
         if cancel.is_cancelled() {
             return Err(ClientError::Cancelled);
         }
-        if self.task_profile || expected_user_id.is_empty() || expected_user_id.len() > 128 {
+        if self.task_profile {
             return Err(ClientError::Configuration);
         }
         request.normalize().map_err(sanitized_error)?;
@@ -37,7 +56,8 @@ impl ApplicationClient {
             if !status.is_success()
                 || result.operation_id != request.operation_id
                 || result.identity_id != request.identity_id
-                || result.user_id != expected_user_id
+                || result.user_id.is_empty()
+                || result.user_id.len() > 128
                 || result.operations != request.operations
                 || result.recipients != request.recipients
                 || result.expires_at != request.expires_at

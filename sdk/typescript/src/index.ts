@@ -96,6 +96,8 @@ export type { SdkDeliveryObservation } from "./node_receipts.js";
 export type { SdkValidatedEnvelope, SdkRawCanonical } from "./node_raw.js";
 
 export { NodeAdministrativeClient } from "./node_administration.js";
+export { NodeEnrollment } from "./node_routes.js";
+export type { RecordingDelivery, RecordingReference } from "./node_routes.js";
 export type { SdkTrustedProvisioningCommand } from "./node_administration.js";
 
 export type {
