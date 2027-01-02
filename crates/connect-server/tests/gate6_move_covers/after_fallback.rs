@@ -294,9 +294,14 @@ impl Browser {
             panic!("not over UDP");
         };
         assert!(connection.close_reason().is_none());
+        let cut = Instant::now();
         network.cut.cancel();
         let lost = tokio::time::timeout(SOON, connection.closed()).await;
-        assert_eq!(lost.unwrap(), quinn::ConnectionError::TimedOut);
+        // Nobody told it: it took the client's own idle time. The WebTransport
+        // library then closes what is left, which may hide the first reason.
+        assert!(cut.elapsed() > Duration::from_secs(1), "{lost:?}");
+        use quinn::ConnectionError::{LocallyClosed, TimedOut};
+        assert!(matches!(lost, Ok(TimedOut | LocallyClosed)), "{lost:?}");
         self.line = over_websocket(&self.config, websocket).await;
         self.sign_in().await;
     }
@@ -577,11 +582,20 @@ async fn two_people_talk() -> Call {
         intent: "conference".into(),
         capabilities: capabilities.clone(),
     };
-    old.session_command(request("fallback-invite", invite))
-        .await
-        .unwrap();
+    // A call that does not exist yet has no revision.
+    let mut invite = request("fallback-invite", invite);
+    invite.expected_revision = None;
+    old.session_command(invite).await.unwrap();
     let accept = request("fallback-accept", Action::Accept { capabilities });
     retained.session_command(accept).await.unwrap();
+    // Both read what they are told of it before they offer their sound.
+    let told = async {
+        retained.receive_session_invitation().await.unwrap();
+        while old.receive().await.unwrap().kind() != "session.accept" {}
+    };
+    tokio::time::timeout(SOON, told)
+        .await
+        .expect("both are told");
     let offer = replace_support::offer_audio;
     let old_handle = offer(&mut old, &room.id, "offer-old", PRIMARY, "codec-monitor").await;
     let retained_handle = offer(&mut retained, &room.id, "offer-kept", REMOTE, "codec-voice").await;
