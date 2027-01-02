@@ -1379,7 +1379,13 @@ fn native_connection_projection_rechecks_slot_generation_instead_of_replaying_re
                 .code,
             "forbidden"
         ),
-        Err(error) => assert_eq!(error.code, "forbidden"),
+        // Changed on 2027-01-01: the new request under the released connection's name is refused
+        // at admission, before anything could be shown, because the name stays reserved. The code
+        // for that is "conflict", where this test expected "forbidden".
+        Err(error) => assert_eq!(
+            (error.code.as_str(), error.message.as_str()),
+            ("conflict", "Connection name is already reserved")
+        ),
     }
 }
 
