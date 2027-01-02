@@ -498,7 +498,7 @@ fn reserved_move(db: &rusqlite::Connection, floor: i64, operation: &str) -> Opti
                           AND done.seq<m.cut AND x.seq IN (issue.seq,done.seq)
                           AND (issue.subject_kind,issue.subject_k)=(done.subject_kind,done.subject_k))),
                 (SELECT count(*) FROM recent r
-                 JOIN moves m ON r.seq>m.seq AND r.original_seq=m.offer
+                 JOIN moves m ON r.seq>m.cut AND r.original_seq=m.offer
                   AND (r.tenant_k,r.actor_k,r.conversation_k,r.session_k,r.subject_kind,r.subject_k)
                     = (m.tenant_k,m.actor_k,m.conversation_k,m.session_k,13,m.device)
                  WHERE r.kind=3 AND r.terminal=1 AND r.to_owner=1 AND r.revision=m.ready_rev
@@ -694,4 +694,69 @@ async fn signed_device_move_late_readiness_after_cancel_retains_the_incumbent_du
     let _ = call.old.client.shutdown().await;
     let _ = call.remote.client.shutdown().await;
     host.finish().await;
+}
+
+/// Once the cut is issued, the end of the old device and the result of the move
+/// are two saves without an order between them. Either order is judged as
+/// strictly as the other, and an end before the cut is no such drain.
+#[test]
+fn the_old_device_may_end_before_the_result_of_the_move_but_not_before_its_cut() {
+    let journal = |cut: i64, retired: i64, result: i64| {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!(
+            "../../connect-durable/migrations/013_session_journal.sql"
+        ))
+        .unwrap();
+        db.execute_batch(&format!(
+            "INSERT INTO durable_journal_facts VALUES
+             (1,1,2,3,13,5,1,2,1,1,9,'replace-old-offer',zeroblob(32),1,NULL,0,x'01'),
+             (2,1,2,3,13,5,2,4,1,2,9,NULL,NULL,1,2,0,x'01'),
+             (3,1,2,3,13,5,3,5,1,3,9,NULL,NULL,1,2,0,x'01'),
+             (4,1,2,3,13,5,3,7,1,4,9,NULL,NULL,1,NULL,0,x'01'),
+             (5,1,2,3,12,6,1,2,1,5,9,'move',zeroblob(32),5,NULL,0,x'01'),
+             ({cut},1,2,3,12,6,2,4,1,6,9,NULL,NULL,5,{cut},0,x'01'),
+             ({result},1,2,3,12,6,3,5,1,7,9,NULL,NULL,5,{cut},1,x'01'),
+             ({retired},1,2,3,13,5,3,3,1,8,9,NULL,NULL,1,NULL,1,x'01');
+             INSERT INTO durable_journal_deliveries VALUES (1,9,1,1),(3,9,1,1),(4,9,1,2),
+             (4,10,2,2),({result},9,1,1),({retired},9,1,2),({retired},10,2,2);"
+        ))
+        .unwrap();
+        db
+    };
+    for (retired, result) in [(7, 8), (8, 7)] {
+        let db = journal(6, retired, result);
+        let verify = || reserved_move(&db, 4, "move");
+        assert_eq!(verify(), Some((0, 1)), "{retired} {result}");
+        assert_eq!(reserved_move(&db, 4, "different"), None);
+        for damage in [
+            "DELETE FROM durable_journal_deliveries WHERE seq=RESULT",
+            "DELETE FROM durable_journal_deliveries WHERE seq=RETIRED",
+            "DELETE FROM durable_journal_deliveries WHERE seq=RETIRED AND recipient_k=10",
+            "UPDATE durable_journal_deliveries SET recipient_k=999 WHERE seq=RESULT",
+            "UPDATE durable_journal_deliveries SET membership_epoch=2 WHERE seq=RESULT",
+            "UPDATE durable_journal_deliveries SET projection=2 WHERE seq=RESULT",
+            "INSERT INTO durable_journal_deliveries VALUES (RESULT,10,2,1)",
+            "UPDATE durable_journal_facts SET tenant_k=99 WHERE seq>4",
+            "UPDATE durable_journal_facts SET actor_k=12 WHERE seq=RETIRED",
+            "UPDATE durable_journal_facts SET subject_k=999 WHERE seq=RETIRED",
+            "UPDATE durable_journal_facts SET subject_k=999 WHERE seq=4",
+            "UPDATE durable_journal_facts SET kind=7,terminal=0 WHERE seq=RETIRED",
+            "UPDATE durable_journal_facts SET kind=1,original_seq=RETIRED,mutation_id='drain',digest=zeroblob(32) WHERE seq=RETIRED",
+            "UPDATE durable_journal_facts SET terminal=0 WHERE seq=RETIRED; UPDATE durable_journal_facts SET terminal=1 WHERE seq=3",
+            "UPDATE durable_journal_deliveries SET membership_epoch=3 WHERE seq=RETIRED AND recipient_k=10",
+            "UPDATE durable_journal_deliveries SET projection=1 WHERE seq=RETIRED",
+            "DELETE FROM durable_journal_facts WHERE seq=4",
+        ] {
+            let damage = damage
+                .replace("RESULT", &result.to_string())
+                .replace("RETIRED", &retired.to_string());
+            db.execute_batch("SAVEPOINT damage").unwrap();
+            db.execute_batch(&damage).unwrap();
+            assert_eq!(verify(), None, "{damage}");
+            db.execute_batch("ROLLBACK TO damage; RELEASE damage").unwrap();
+        }
+        assert_eq!(verify(), Some((0, 1)), "{retired} {result}");
+    }
+    let too_early = journal(7, 6, 8);
+    assert_eq!(reserved_move(&too_early, 4, "move"), None);
 }

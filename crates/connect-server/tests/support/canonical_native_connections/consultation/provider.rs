@@ -920,21 +920,23 @@ pub(super) async fn case(
             &mut primary_sequence,
         ))
         .await;
-        command.expected_revision = f
-            .server
-            .store
-            .session_view(&context_key, &cid, &command.session_id)
-            .unwrap()
-            .topology_revision;
+        command.expected_revision = unless_busy(|| {
+            f.server
+                .store
+                .session_view(&context_key, &cid, &command.session_id)
+        })
+        .unwrap()
+        .topology_revision;
     }
     let profile=PrivateVapiProfile{observations:if mode==Case::AutomaticAiCaller {Some(observation_sources::configuration(&f,&context_key))}else{None},api_base:format!("{base}/").parse().unwrap(),websocket_origin:format!("{}/",fixture.websocket_base.clone().unwrap_or_else(||base.replace("http:","ws:"))).parse().unwrap(),loopback_fixture:true,model:"designated-fixture-model".into(),application_prompt:"You are the application's private consultant. Keep the discussion within this private call.".into()};
     if mode == Case::AutomaticJoin {
-        let revision = f
-            .server
-            .store
-            .session_view(&context_key, &cid, &command.session_id)
-            .unwrap()
-            .topology_revision;
+        let revision = unless_busy(|| {
+            f.server
+                .store
+                .session_view(&context_key, &cid, &command.session_id)
+        })
+        .unwrap()
+        .topology_revision;
         let pid = f
             .server
             .store
@@ -1220,11 +1222,12 @@ pub(super) async fn case(
             &native_endpoint,
             &private_config.identity_id,
         );
-        let session = f
-            .server
-            .store
-            .session_view(&context_key, &cid, &command.session_id)
-            .unwrap();
+        let session = unless_busy(|| {
+            f.server
+                .store
+                .session_view(&context_key, &cid, &command.session_id)
+        })
+        .unwrap();
         assert_eq!(session.topology_revision, command.expected_revision + 2);
     }
     if mode == Case::AutomaticMissingContext {
@@ -1976,12 +1979,13 @@ pub(super) async fn case(
             return;
         }
         let owner = f.server.store.authenticate(&f.client.credential).unwrap();
-        let revision = f
-            .server
-            .store
-            .session_view(&owner.credential_id, &cid, &command.session_id)
-            .unwrap()
-            .topology_revision;
+        let revision = unless_busy(|| {
+            f.server
+                .store
+                .session_view(&owner.credential_id, &cid, &command.session_id)
+        })
+        .unwrap()
+        .topology_revision;
         let candidate = format!("pvc_{}", record_id.as_str());
         let mut retired = vec![candidate.as_str()];
         if mode == Case::AutomaticRemoteEof {

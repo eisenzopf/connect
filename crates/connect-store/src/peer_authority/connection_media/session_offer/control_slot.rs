@@ -1,5 +1,6 @@
 //! One accepted control per physical connection. A worker lost after the
-//! irreversible boundary leaves the slot closed, even on task cancellation.
+//! irreversible boundary leaves the slot closed, even on task cancellation,
+//! for everything but the end of the connection.
 use super::*;
 use crate::session_lifecycle::Capture;
 use connect_durable as durable;
@@ -12,13 +13,17 @@ pub use answered::AnsweredOffer;
 /// without advancing the stream revision if no port needed replacement.
 #[derive(Clone, Default)]
 pub(super) struct ControlState {
-    pub(super) ice: Option<String>,
+    pub(super) ice: Option<IceSlot>,
     pub(super) capture: Option<Arc<Capture>>,
     pub(super) held: Option<Weak<OfferAudience>>,
     /// Set while `held` has done its work and only its result is not saved
     /// yet.
     owed: Option<Arc<OwedResult>>,
-    /// The one command an owed result lets pass: ending this connection.
+    /// Some command ended and nobody can say what it did. Ending the
+    /// connection does not need to know. Nothing else may follow it.
+    pub(super) lost: bool,
+    /// The one command that an owed or a lost result lets pass: ending this
+    /// connection.
     pub(super) ending: Option<Weak<OfferAudience>>,
     pub(super) selector: Option<Arc<str>>,
     pub(super) hint: Option<Arc<connect_protocol::native_streams::ReconciliationHint>>,
@@ -30,6 +35,17 @@ pub(super) struct ControlState {
     /// that was never seen it counts that gap too. A renewal that has begun
     /// compares it, to tell their steps from an own control.
     pub(super) moved: u64,
+}
+
+/// The ICE restart that owns this connection. Its own journal says when it has
+/// ended, also if that is known only later.
+#[derive(Clone)]
+pub(super) struct IceSlot {
+    pub(super) record: String,
+    /// Nobody works on it past this time, whether it was settled or not.
+    pub(super) until: i64,
+    /// It works no more, or was cancelled, and nobody can say what it did.
+    pub(super) lost: bool,
 }
 
 /// Who waits for a result that is not saved yet, and who asks for it.
@@ -196,7 +212,7 @@ impl Active {
 impl ControlState {
     /// Some control of this connection has not ended yet.
     pub(super) fn open(&self) -> bool {
-        self.held.is_some() || self.ending.is_some() || self.ice.is_some()
+        self.held.is_some() || self.ending.is_some() || self.ice.is_some() || self.lost
     }
 
     /// The answer to whoever needs this connection without an open control.
@@ -228,14 +244,21 @@ impl ControlState {
         self.parked.is_empty() && known.checked_add(1) == Some(revision)
     }
 
-    /// An owed result changes nothing anymore, so it must not keep a person
-    /// from hanging up. Everything else waits for it.
+    /// Whatever is still open here works no more, as far as anybody can know.
+    fn idle(&self, now: i64) -> bool {
+        let control = self.held.is_none() || self.owed.is_some() || self.lost;
+        let ice = self
+            .ice
+            .as_ref()
+            .is_none_or(|ice| ice.lost || now >= ice.until);
+        control && ice
+    }
+
+    /// An owed result changes nothing anymore, and a lost one may never come,
+    /// so neither may keep a person from hanging up. Everything else waits.
     fn admits(&self, command: Command) -> bool {
         !self.open()
-            || (command == Command::End
-                && self.owed.is_some()
-                && self.ending.is_none()
-                && self.ice.is_none())
+            || (command == Command::End && self.ending.is_none() && self.idle(crate::now()))
     }
 }
 
@@ -269,10 +292,17 @@ impl Drop for ControlSlot {
             if free {
                 control.held = None;
                 self.active.settle(&mut control);
+            } else {
+                control.lost = true;
             }
-        } else if own(&control.ending) && free {
+        } else if own(&control.ending) {
             control.ending = None;
-            self.active.settle(&mut control);
+            if free {
+                self.active.settle(&mut control);
+            } else {
+                // This end is lost itself. The person may ask for another.
+                control.lost = true;
+            }
         }
     }
 }
@@ -304,7 +334,7 @@ impl PreparedControl {
             {
                 return Err(Error::forbidden());
             }
-            if control.held.is_some() {
+            if control.open() {
                 control.ending = Some(audience.clone());
             } else {
                 control.held = Some(audience.clone());

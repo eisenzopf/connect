@@ -27,7 +27,7 @@ pub(super) fn readiness(
     cid: &str,
     connection: &str,
 ) -> (ConnectionState, Vec<StreamState>) {
-    try_readiness(f, cid, connection).unwrap()
+    unless_busy(|| try_readiness(f, cid, connection)).unwrap()
 }
 
 /// The same, with the Store's refusal of the read left to the caller.

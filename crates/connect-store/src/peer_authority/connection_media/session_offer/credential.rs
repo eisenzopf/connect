@@ -33,7 +33,7 @@ impl Active {
             return Err(Error::forbidden());
         }
         let control = self.control.lock().map_err(|_| Error::storage())?;
-        if control.held.is_some() || control.ending.is_some() {
+        if control.held.is_some() || control.ending.is_some() || control.lost {
             return Err(control.busy("authority-busy"));
         }
         let known = next.control.lock().map_err(|_| Error::storage())?.moved;

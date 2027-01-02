@@ -1,14 +1,18 @@
 //! A public Session owns the only subscription attempt. The adapter
 //! performs the actual selection. Retrying settlement never re-enters it.
+use super::update::Unchanged;
 use super::*;
 use crate::canonical_media::streams::{PendingFormats, StreamInvocation};
 use crate::canonical_native::{Reply, Saving};
+use crate::lock_release;
 use connect_protocol::native_streams::SelectionObservation;
 use connect_session_runtime::connection::OfferOutcome;
 use control::{Armed, Start};
 use engine::Engine;
+use rvoip_core::staged_streams::metadata_release;
 use rvoip_uctp::v2::{
     auth_dispatch::DispatchError,
+    native::CanonicalNativeAdapter,
     native_negotiation::NativeOfferError,
     native_subscriptions::{NativeSubscriptionOutcome, NativeSubscriptionPlan},
 };
@@ -46,6 +50,15 @@ fn refused(error: NativeOfferError) -> Error {
         | NativeOfferError::Confirmation
         | NativeOfferError::CleanupUnconfirmed
         | NativeOfferError::Dispatch(_) => Error::forbidden(),
+    }
+}
+
+/// For a change that is made in one last step, or not at all.
+fn changed_nothing(error: &Error) -> Unchanged {
+    if error.code == "conflict" {
+        Unchanged::Conflict
+    } else {
+        Unchanged::Refused
     }
 }
 
@@ -115,6 +128,8 @@ struct Selection<'a> {
     id: ConnectionId,
     deadline: Instant,
     attempted: bool,
+    /// What is known about an attempt that returned an error.
+    unchanged: Unchanged,
     formats: Option<PendingFormats>,
     observation: Option<
         Arc<rvoip_core::staged_streams::subscription_observation::SubscriptionCommitObservation>,
@@ -154,6 +169,7 @@ impl Runtime {
             armed,
             id,
             attempted: false,
+            unchanged: Unchanged::Unknown,
             formats: None,
             observation: None,
             disclosure: Disclosure::Original(a),
@@ -230,6 +246,11 @@ impl Selection<'_> {
             });
             (outcome, bindings)
         });
+        #[cfg(feature = "test-support")]
+        let committed = committed.map(|(outcome, bindings)| {
+            let lost = super::selection_probe::watch(self.runtime, plan).is_some_and(|p| p.lost);
+            (outcome, bindings.filter(|_| !lost))
+        });
         let pending = match committed {
             // The effect happened but cannot be described completely.
             Ok((_, None)) => open.settle(store.clone(), OfferOutcome::Unknown)?,
@@ -249,7 +270,10 @@ impl Selection<'_> {
             Err(error) => {
                 tracing::debug!(code=%error.code,attempted=self.attempted,"Session subscription stopped");
                 let outcome = if self.attempted {
-                    OfferOutcome::Unknown
+                    match self.unchanged {
+                        Unchanged::Unknown => OfferOutcome::Unknown,
+                        _ => OfferOutcome::Refused,
+                    }
                 } else if let Disclosure::PreparationFailed(observed) = &self.disclosure {
                     Disclosure::broker_outcome(
                         *observed,
@@ -261,7 +285,13 @@ impl Selection<'_> {
                 } else {
                     self.armed.refused()
                 };
-                if matches!(outcome, OfferOutcome::Refused) {
+                if self.attempted && outcome == OfferOutcome::Refused {
+                    // A refusal that changed nothing is a definite result.
+                    // Told as unknown it would close this connection to every
+                    // later command, the next mute and its end included.
+                    open.gates_refused(store.clone(), self.unchanged == Unchanged::Conflict)
+                        .or_else(|_| open.settle(store.clone(), OfferOutcome::Unknown))?
+                } else if matches!(outcome, OfferOutcome::Refused) {
                     open.selection_refused(store.clone(), plan, &error.code)?
                 } else {
                     open.settle(store.clone(), outcome)?
@@ -374,10 +404,12 @@ impl Selection<'_> {
         self.armed.check(self.runtime, &a, &self.physical)?;
         invocation.selection_current()?;
         self.committing(&invocation)?;
+        self.issued().await;
         let revision = self
             .runtime
             .rtc_select(&session, &self.id, &plan, &a, &invocation, self.deadline)
-            .await?;
+            .await
+            .inspect_err(|error| self.unchanged = changed_nothing(error))?;
         Ok(NativeSubscriptionOutcome {
             revision,
             resources_changed: false,
@@ -423,17 +455,77 @@ impl Selection<'_> {
         invocation.selection_current()?;
         let a = a.clone();
         self.committing(&invocation)?;
-        let result = native
-            .subscribe_native_media(
-                &self.runtime.core,
-                &self.id,
-                a,
-                invocation.clone(),
-                self.deadline,
-            )
-            .await
-            .map_err(refused)?;
+        self.issued().await;
+        #[cfg(feature = "test-support")]
+        selection_probe::occupy_route(self.runtime, &self.armed.prepared, &native, &self.id);
+        let result =
+            self.select_native(&native, a, &invocation)
+                .await
+                .map_err(|(unchanged, error)| {
+                    self.unchanged = unchanged;
+                    error
+                })?;
         self.formats = invocation.pending_formats();
         Ok(result)
+    }
+
+    /// Noted as issued, and the engine has not been asked yet.
+    async fn issued(&self) {
+        #[cfg(feature = "test-support")]
+        update_probe::pause(
+            self.runtime,
+            &self.armed.prepared,
+            update_probe::UpdateStep::Issued,
+        )
+        .await;
+    }
+
+    /// The adapter asks for the connection's route once more before it
+    /// changes anything, and only tries those locks. One in use is no
+    /// verdict on the command. This waits for that holder to let go, asks
+    /// the present rights again and goes on.
+    ///
+    /// This selection keeps every port, so Core makes one routing change as
+    /// the last step that can fail. Each refusal therefore changed nothing.
+    async fn select_native(
+        &self,
+        native: &Arc<CanonicalNativeAdapter>,
+        a: Arc<AuthorizedEnvelope>,
+        invocation: &Arc<StreamInvocation>,
+    ) -> std::result::Result<NativeSubscriptionOutcome, (Unchanged, Error)> {
+        let call = a.invocation_cancellation();
+        let stops = [
+            &self.runtime.stop,
+            &self.physical.lifetime,
+            &self.armed.stop,
+            &call,
+        ];
+        let told = |error: Error| (changed_nothing(&error), error);
+        loop {
+            let (result, held) = metadata_release::recording_async(native.subscribe_native_media(
+                &self.runtime.core,
+                &self.id,
+                a.clone(),
+                invocation.clone(),
+                self.deadline,
+            ))
+            .await;
+            match result {
+                Err(NativeOfferError::Dispatch(DispatchError::StorageUnavailable))
+                    if !held.is_empty() =>
+                {
+                    #[cfg(feature = "test-support")]
+                    selection_probe::route_in_use(self.runtime, &self.armed.prepared);
+                    lock_release::released(held, &stops, Some(self.deadline))
+                        .await
+                        .map_err(|_| told(Error::forbidden()))?;
+                    self.armed
+                        .check(self.runtime, &a, &self.physical)
+                        .and_then(|()| invocation.selection_current())
+                        .map_err(told)?;
+                }
+                result => return result.map_err(|error| (Unchanged::from(&error), refused(error))),
+            }
+        }
     }
 }

@@ -558,10 +558,8 @@ async fn production_native_offer_confirms_real_resources_admits_and_retires_only
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
-    let events = f
-        .server
-        .store
-        .conversation_events(
+    let events = unless_busy(|| {
+        f.server.store.conversation_events(
             &f.server
                 .store
                 .authenticate(&f.client.credential)
@@ -573,7 +571,8 @@ async fn production_native_offer_confirms_real_resources_admits_and_retires_only
                 ..Default::default()
             },
         )
-        .unwrap();
+    })
+    .unwrap();
     assert!(events.events.iter().any(|e|matches!(&e.data,connect_protocol::events::JournalData::ConnectionReady(c) if c.connection_id=="native-connection" && c.state=="ready")));
     let batch = http
         .subscribe_conversation(
@@ -753,7 +752,7 @@ fn party_with_capabilities(
 }
 pub(super) use identities::{
     connection_stream_revision, endpoint_of, party_with_scope, session_beside, session_now,
-    session_role,
+    session_role, unless_busy,
 };
 async fn wait_slots(f: &Fixture, expected: usize) {
     let end = tokio::time::Instant::now() + Duration::from_secs(5);

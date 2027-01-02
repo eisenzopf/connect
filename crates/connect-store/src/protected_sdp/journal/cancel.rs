@@ -130,6 +130,8 @@ impl Receipt {
         let mut maps = vault.ice.0.lock().map_err(io)?;
         if next.status.terminal() {
             maps.finish(self, next.status)?;
+        } else {
+            self.lifetime.lose_ice(&b.record);
         }
         maps.names.insert(d.operation.clone());
         maps.decisions

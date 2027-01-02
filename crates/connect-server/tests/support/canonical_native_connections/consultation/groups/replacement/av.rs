@@ -950,24 +950,25 @@ fn confirmed_streams<'a>(
     // stream control can advance its receiver revision.
     let store = &f.server.store;
     let credential = store.authenticate(&f.client.credential).unwrap();
-    let current = store
-        .conversation_snapshot(
+    let current = unless_busy(|| {
+        store.conversation_snapshot(
             &credential.credential_id,
             cid,
             serde_json::from_value(json!({})).unwrap(),
         )
-        .unwrap()
-        .items
-        .into_iter()
-        .find_map(|item| match item {
-            connect_protocol::events::SnapshotItem::Connection(c)
-                if c.connection_id == candidate && c.session_id == "native-session" =>
-            {
-                Some(c)
-            }
-            _ => None,
-        })
-        .expect("published replacement connection");
+    })
+    .unwrap()
+    .items
+    .into_iter()
+    .find_map(|item| match item {
+        connect_protocol::events::SnapshotItem::Connection(c)
+            if c.connection_id == candidate && c.session_id == "native-session" =>
+        {
+            Some(c)
+        }
+        _ => None,
+    })
+    .expect("published replacement connection");
     assert_eq!(current.state, "ready");
     assert_eq!(receipt["connection_id"], current.connection_id);
     assert_eq!(receipt["generation"], current.generation);

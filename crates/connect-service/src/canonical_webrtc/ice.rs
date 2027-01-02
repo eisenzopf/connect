@@ -734,3 +734,19 @@ async fn settle_original(store: &Store, outcome: CapturedStreamOutcome) {
         tracing::warn!(code=%error.code,"ICE result remains unconfirmed");
     }
 }
+
+#[cfg(feature = "fault-injection")]
+impl crate::Service {
+    /// The next ICE restart does its work, and the save of its result fails.
+    pub fn lose_ice_result_for_test(&self) -> Option<()> {
+        use connect_durable::session_journal::{Phase, SUBJECT_ICE};
+        let owner = self.canonical_runtime.get()?.session_owner.get()?;
+        let journal = &owner.membership.get()?.journal;
+        journal.fault_fail_next_commit(|facts| {
+            facts.iter().any(|fact| {
+                fact.subject_kind == SUBJECT_ICE && matches!(fact.phase, Phase::Settlement { .. })
+            })
+        });
+        Some(())
+    }
+}

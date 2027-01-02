@@ -884,11 +884,12 @@ async fn private_candidate_case_with_auxiliary_checks(
         (&remote_snapshot_key, false),
     ] {
         let key = f.server.store.authenticate(key).unwrap().credential_id;
-        let snapshot = f
-            .server
-            .store
-            .conversation_snapshot(&key, &cid, Default::default())
-            .unwrap();
+        let snapshot = unless_busy(|| {
+            f.server
+                .store
+                .conversation_snapshot(&key, &cid, Default::default())
+        })
+        .unwrap();
         let raw = serde_json::to_value(snapshot).unwrap();
         assert_eq!(
             raw["items"]
