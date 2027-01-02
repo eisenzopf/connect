@@ -22,6 +22,7 @@ pub mod inbox;
 pub mod membership;
 pub mod receipts;
 pub mod tasks;
+pub mod wave3;
 
 pub struct Fixture {
     _temp: tempfile::TempDir,

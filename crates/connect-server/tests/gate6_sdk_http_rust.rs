@@ -38,6 +38,8 @@ async fn rust_sdk_tasks_functions_match_http() {
     let f = Fixture::new().await;
     sdk_application::tasks::run(&f).await;
     f.server.shutdown().await.unwrap();
+    // Wave 3 of the same group, on a server of its own.
+    sdk_application::wave3::task_access::functions_match_http().await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rust_sdk_context_functions_match_http() {
@@ -62,6 +64,8 @@ async fn rust_sdk_directory_functions_match_http() {
     let f = Fixture::new().await;
     sdk_application::directory::run(&f).await;
     f.server.shutdown().await.unwrap();
+    // Wave 3 of the same group, on a server of its own.
+    sdk_application::wave3::directory::functions_match_http().await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rust_sdk_membership_functions_match_http() {
@@ -211,4 +215,16 @@ async fn rust_sdk_file_read_is_refused_while_a_file_check_is_held() {
     agent.close(wait()).await.unwrap();
     reviews.close(wait()).await.unwrap();
     f.server.shutdown().await.unwrap();
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rust_sdk_administration_functions_match_http() {
+    sdk_application::wave3::administration::functions_match_http().await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rust_sdk_records_functions_match_http() {
+    sdk_application::wave3::records::functions_match_http().await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rust_sdk_enrollment_functions_match_http() {
+    sdk_application::wave3::enrollment::functions_match_http().await;
 }
