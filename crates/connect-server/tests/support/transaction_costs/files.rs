@@ -233,8 +233,8 @@ async fn a_file_costs_one_append_per_decision_and_repeats_are_none() {
             mine.run(publish),
         )
         .await;
-    // This client does not know the code "digest-mismatch". The journal has it.
-    because(result, "Protocol");
+    // The refusal reaches the caller under its own name, and the journal has it.
+    because(result, "digest-mismatch");
     let journal = rusqlite::Connection::open(&f.config.database).unwrap();
     let saved: u32 = journal
         .query_row(
