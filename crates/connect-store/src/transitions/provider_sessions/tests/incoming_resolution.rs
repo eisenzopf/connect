@@ -403,3 +403,76 @@ fn fresh_resolution_uses_the_same_aggregate_receipt_budget_as_discovery() {
     assert_eq!(q.capture(receipts).unwrap_err().code, "capacity-exceeded");
     assert_eq!(counts(&f), before);
 }
+
+/// The Session in which this incoming call is taken, known before it is saved.
+fn taken_in(f: &Fixture, ingress: &str) -> String {
+    let key = [
+        ingress,
+        &f.policy.provider,
+        &f.policy.route_reference,
+        &f._ids[0],
+        RESOURCE,
+    ];
+    format!("pinsession_{}", hex::encode(Sha256::digest(key.join("\0"))))
+}
+/// Each of the two people is being given another role, one after the other.
+/// The call is saved only once neither is.
+fn waits_for_both_roles<T>(f: &Fixture, cid: &str, sid: &str, save: impl Fn() -> Result<T>) -> T {
+    let members = f.store.membership_snapshot(&f.keys[0], cid).unwrap();
+    let person = |index: usize| {
+        let mut all = members.participants.iter();
+        let member = all.find(|p| p.identity_id == f._ids[index]).unwrap();
+        member.participant_id.clone()
+    };
+    for index in [0, 1] {
+        let role = f.store.change_provider_role(cid, sid, &person(index));
+        let role = role.unwrap().unwrap();
+        let error = save().map(drop).unwrap_err();
+        assert_eq!(error.code, "authority-busy", "person {index}");
+        assert_eq!(f.imported(), 0, "person {index}");
+        drop(role);
+    }
+    // Somebody who is not in the call does not hold it up.
+    let _third = f.store.change_provider_role(cid, sid, &person(2)).unwrap();
+    let saved = save().unwrap();
+    for index in [0, 1] {
+        let refused = f.store.change_provider_role(cid, sid, &person(index));
+        assert_eq!(refused.err().unwrap().code, "unsupported-feature");
+    }
+    saved
+}
+#[test]
+fn an_incoming_call_is_saved_only_while_nobody_in_it_is_given_a_role() {
+    let f = Fixture::incoming();
+    let w = f.worker();
+    let p = incoming_policy(&f, &w, "first");
+    let scan = f
+        .store
+        .begin_provider_voice_scan(&w, &p, &manifest())
+        .unwrap();
+    let since = scan.query().unwrap().since;
+    let captured = scan
+        .capture(vec![incoming_receipt(since, RESOURCE, "in-progress")])
+        .unwrap();
+    let sid = taken_in(&f, "first");
+    let saved = waits_for_both_roles(&f, &p.conversation_id, &sid, || {
+        f.store.record_provider_voice_scan(&captured)
+    });
+    assert_eq!(saved.imported, 1);
+    assert_eq!(saved.calls[0].session_id(), sid);
+}
+#[test]
+fn a_picked_up_call_is_saved_only_while_nobody_in_it_is_given_a_role() {
+    let (f, w, contact) = setup();
+    let candidate = &contact.candidates[1];
+    let first = candidate.conversation_id == f.request.conversation_id;
+    let sid = taken_in(&f, if first { "first" } else { "second" });
+    let captured = capture(
+        ticket(&f, &w, selection(&contact, 1, "pick-up")),
+        "in-progress",
+    );
+    let saved = waits_for_both_roles(&f, &candidate.conversation_id, &sid, || {
+        f.store.record_incoming_voice_resolution(&captured)
+    });
+    assert_eq!(saved.origin.unwrap().session_id(), sid);
+}
