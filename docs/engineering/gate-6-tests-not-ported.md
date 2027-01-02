@@ -862,6 +862,39 @@ from [listener retirement](../../crates/connect-server/tests/support/listener_re
 Both `retirement::only_connection_refused_proves_a_listener_closed` and
 `retirement::an_accepting_listener_is_observed_as_open` must pass on Linux.
 
+## Retired tests on the old SDK client (v0.1.1)
+
+The owner said on 1 January 2027 that no test should use the old SDK clients (`ConnectClient` in Rust,
+`NativeClient` and `HttpClient` in Python and TypeScript). The 21 tests below use `ConnectClient` and are red
+because the server answers its conversation commands with `unsupported-command`. They stay in the repository
+until the first change after v0.1.1, which deletes them with the lists that name their files, and they are not
+run as evidence. For the old client itself it is not known whether the product still does this; what a test
+guarded is stood for today by the tests named on its line, each required by name in the same run. They were
+chosen by reading and none was proven by a planted fault. Where no newer
+test is named, the proof is owed and the line says so.
+
+- `duplicate_composition_is_rejected_before_worker_claims` in `connect-server` `connector_template`: owed: the port to the current client from draft PR 78
+- `final_callback_before_attempt_response_retains_answer_once` in `connect-server` `connector_template`: owed: the port to the current client from draft PR 78
+- `independent_incoming_replay_checks_current_expiry_and_external_binding` in `connect-server` `connector_template`: owed: the port to the current client from draft PR 78
+- `invalid_or_unready_composition_cannot_persist_contracts_or_claim_work` in `connect-server` `connector_template`: owed: the port to the current client from draft PR 78
+- `normalized_host_receipts_preserve_sources_terminal_order_and_current_authority` in `connect-server` `connector_template`: owed: the port to the current client from draft PR 78
+- `receive_only_manifest_retains_ingress_but_fails_outbound_before_claim_or_provider_call` in `connect-server` `connector_template`: owed: the port to the current client from draft PR 78
+- `template_context_and_independent_contact_survive_host_and_adapter_restart` in `connect-server` `connector_template`: owed: the port to the current client from draft PR 78
+- `unknown_effect_is_not_repeated_after_worker_and_adapter_restart` in `connect-server` `connector_template`: owed: the port to the current client from draft PR 78
+- `wrong_attempt_receipt_preserves_original_uncertainty_and_exact_id_reconciliation` in `connect-server` `connector_template`: owed: the port to the current client from draft PR 78
+- `failed_result_commit_updates_health_and_preserves_uncertain_work_without_resend` in `connect-server` `entry_connector`: owed: the port to the current client from draft PR 78
+- `independent_context_adapter_uses_composition_only_and_survives_restart` in `connect-server` `entry_connector`: owed: the port to the current client from draft PR 78
+- `installed_task_host_keeps_sms_callbacks_separate_from_control_and_requires_signature` in `connect-server` `gate4_vapi_host_webhook`: owed: no newer test is named
+- `two_native_clients_recover_messages_and_receive_wait_boundary_insert` in `connect-server` `native_messaging`: newer tests named, not proven by a planted fault: `canonical_signed_send_shares_receipt_with_control_and_history_is_ordered_and_scoped` (connect-service--gate6_canonical_dispatch), `dropping_initial_event_wait_preserves_the_one_owned_subscription_and_ack_boundary` (connect-client--lib): two signed clients, send and read in order, a waiting reader gets the next fact
+- `deadline_closes_peer_without_hidden_retries_or_new_logical_ids` in `connect-server` `sdk_facade`: newer tests named, not proven by a planted fault: `incomplete_exchange_deadline_retires_all_active_exchanges` (connect-client--lib), `a_write_that_expires_before_its_first_byte_is_not_submitted` (connect-client--lib): a deadline ends the exchange, nothing is sent again under a new name
+- `typed_facade_and_cancellation_preserve_durable_ids_and_cursors` in `connect-server` `sdk_facade`: newer tests named, not proven by a planted fault: `cancelling_while_parked_preserves_the_original_cursor` (connect-client--lib), `native_data_send_cancellation_preserves_original_uncertainty_and_recovers_without_resubmission` (connect-client--lib): a cancelled call keeps its name and its cursor
+- `conversation_headers_match_payload_and_legacy_missing_headers_still_work` in `connect-server` `transport_parity`: the promise is gone: the old wire with optional headers is refused as a whole (unsupported-command); the current commands carry the conversation in the signed body
+- `every_positive_operation_fixture_executes_on_both_transports` in `connect-server` `transport_parity`: newer tests named, not proven by a planted fault: `canonical_http_sdk_uses_shared_commands_receipts_membership_and_cursor_facts` (connect-server--gate6_canonical_runtime): the same commands over HTTP and the signed connection give the same receipts; the old fixture file itself is no longer valid input
+- `large_escaped_pages_fit_wire_budget_and_resume_without_skipping` in `connect-server` `transport_parity`: newer tests named, not proven by a planted fault: `canonical_conversation_family_preserves_policy_roles_pagination_and_close_recovery` (connect-service--gate6_canonical_dispatch), `event_count_and_byte_overflow_report_resync_without_advancing_unreturned_cursor_or_stalling_control` (connect-client--lib): pages resume without a gap and an oversized page does not move the cursor; NOT covered: bodies with many escaped characters at the size limit
+- `native_and_ws_share_state_replay_authority_and_notifications` in `connect-server` `transport_parity`: newer tests named, not proven by a planted fault: `canonical_http_sdk_uses_shared_commands_receipts_membership_and_cursor_facts` (connect-server--gate6_canonical_runtime), `canonical_send_replays_through_control_and_history_filters_share_current_policy` (connect-service--gate6_messages), `independent_http3_signed_control_and_reconnect_share_native_receipt_eddsa` (connect-server--gate6_canonical_webtransport): two entries share state, replay and rights
+- `expiry_and_identity_scoped_cursors_apply_to_both_active_transports` in `connect-server` `transport_pressure`: newer tests named, not proven by a planted fault: `event_resync_authority_and_scope_shape_failures_retire_only_the_reader_with_its_original_cursor` (connect-client--lib), `actual_tcp_idle_signed_peers_retire_for_store_key_device_credential_identity_root_and_key_expiry` (connect-service--gate6_store_peer_authority): an expired login ends its connections; a cursor of another identity is refused
+- `stalled_readers_are_bounded_and_healthy_peer_recovers_all_journal_pages` in `connect-server` `transport_pressure`: newer tests named, not proven by a planted fault: `event_count_and_byte_overflow_report_resync_without_advancing_unreturned_cursor_or_stalling_control` (connect-client--lib), `invitation_count_and_byte_overflow_refuses_retained_work_without_stalling_other_control` (connect-client--lib): a reader that does not read is bounded and does not stall the others
+
 ## Linux ARM64 platform decisions
 
 The [owner's decision](gate-6-refocus-decision.md) covers the specific platform
