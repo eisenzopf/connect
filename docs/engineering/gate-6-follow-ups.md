@@ -335,7 +335,8 @@ Store unit tests ported off the old device-move set-up (28 December)
   (P3).
 - Device moves that the repair for listeners does not cover: beside somebody who may only listen and
   did not choose to hear the person who moves, and to or from a phone beside somebody who may only
-  listen.
+  listen. With a phone the answer is 501 `unsupported_feature` before any phone rings, and a phone
+  that already holds the call keeps it.
 - A programme with a third person on a phone: a test. Somebody who joins while a call sits on a
   moved-to phone is not heard.
 - A move saved as "unknown" keeps people silent; a refused save of a move waits for the next write
