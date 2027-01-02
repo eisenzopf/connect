@@ -599,6 +599,7 @@ impl Runner {
             admitted: OnceLock::new(),
             dtmf_registration: OnceLock::new(),
             tone_order: Default::default(),
+            unrecorded: Default::default(),
             #[cfg(feature = "test-support")]
             watcher_turns: Default::default(),
             #[cfg(feature = "test-support")]
@@ -1119,6 +1120,7 @@ impl Runner {
                         before,
                     )
                     .await;
+                    leg.unrecorded.begin();
                     let result = runtime.core.change_staged_audio_subscriptions(
                         &sid, &leg.connection(), before,
                         rvoip_core::staged_streams::audio_subscriptions::AudioSubscriptionChange::Subscribe(vec![selection]),
@@ -1132,6 +1134,7 @@ impl Runner {
                         // revision again. What moved it is later than this
                         // turn's arming, so its event starts that turn.
                         Err(_) => {
+                            leg.unrecorded.end(&runtime.media.store, origin);
                             open.busy = true;
                             continue;
                         }
@@ -1154,7 +1157,13 @@ impl Runner {
                 let store = runtime.media.store.clone();
                 let saved = origin.clone();
                 let selected = participant.clone();
-                let ready = policy::Ready { leg: leg.clone() };
+                // The record names the step this phone took. Somebody may
+                // have moved the revision on since, and that is no doubt
+                // about the step.
+                let ready = policy::Received {
+                    leg: leg.clone(),
+                    after: before + 1,
+                };
                 // One capture serves one attempt.
                 let held = runtime.media.store.release_scope();
                 let attempt = held.clone();
@@ -1173,6 +1182,7 @@ impl Runner {
                 .await?;
                 match recorded {
                     Ok(()) => {
+                        leg.unrecorded.end(&runtime.media.store, origin);
                         *pending_projection = None;
                         projected.insert(participant.clone());
                     }

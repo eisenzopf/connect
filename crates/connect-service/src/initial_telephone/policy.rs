@@ -4,7 +4,7 @@ pub(super) mod snapshots;
 use crate::{authentication::StoreValidator, canonical_runtime::Runtime};
 use connect_store::{
     InitialTelephoneMediaOrigin, InitialTelephoneMediaRead, InitialTelephoneRead,
-    InitialTelephoneSignaling,
+    InitialTelephoneSignaling, Store,
 };
 use rvoip_core::staged_streams::ControlResult;
 use rvoip_core::{
@@ -125,6 +125,7 @@ pub(crate) struct Leg {
     pub admitted: OnceLock<ParticipantObservation>,
     pub dtmf_registration: OnceLock<String>,
     pub(crate) tone_order: crate::canonical_native_dtmf::order::Order,
+    pub(crate) unrecorded: Unrecorded,
     #[cfg(feature = "test-support")]
     pub(crate) watcher_turns: std::sync::atomic::AtomicU64,
     /// A test keeps the watcher from looking, to show what holds without it.
@@ -652,6 +653,81 @@ impl connect_store::InitialTelephoneRuntimeObservation for Ready {
     }
     fn rights(&self) -> Option<Arc<dyn connect_store::RuntimeTelephoneRights>> {
         Some(Arc::new(snapshots::Rights::of(&self.leg)))
+    }
+}
+/// One step of the watcher: from `after - 1` this phone began to hear somebody.
+/// Nothing else can have taken that step, so later revisions leave it true.
+/// It records what happened; each packet still has its own current guard.
+pub(crate) struct Received {
+    pub leg: Arc<Leg>,
+    pub after: u64,
+}
+impl connect_store::InitialTelephoneRuntimeObservation for Received {
+    fn observe(&self) -> connect_protocol::Result<connect_store::InitialTelephoneReadyObservation> {
+        let mut value = self.leg_ready().observe()?;
+        if value.stream_revision < self.after {
+            return Err(Error::forbidden());
+        }
+        value.stream_revision = self.after;
+        Ok(value)
+    }
+    fn rights(&self) -> Option<Arc<dyn connect_store::RuntimeTelephoneRights>> {
+        self.leg_ready().rights()
+    }
+}
+impl Received {
+    fn leg_ready(&self) -> Ready {
+        Ready {
+            leg: self.leg.clone(),
+        }
+    }
+}
+/// The Store follows this phone's revision step by step. While a step of the
+/// watcher is not recorded yet, a change of device beside the phone cannot be
+/// followed, so its own step waits here and follows right after the record.
+#[derive(Default)]
+pub(crate) struct Unrecorded(std::sync::Mutex<Option<Vec<(u64, u64)>>>);
+impl Unrecorded {
+    /// Before Core is asked: a change of device may come right behind it.
+    pub(super) fn begin(&self) {
+        self.steps().get_or_insert_with(Vec::new);
+    }
+    pub(super) fn end(&self, store: &Store, phone: &InitialTelephoneMediaOrigin) {
+        for step in self.steps().take().into_iter().flatten() {
+            follow(store, phone, step);
+        }
+    }
+    /// Core switched somebody beside this phone to another device.
+    pub(crate) fn moved(
+        &self,
+        store: &Store,
+        phone: &InitialTelephoneMediaOrigin,
+        (before, after): (u64, u64),
+    ) {
+        let mut steps = self.steps();
+        match steps.as_mut() {
+            Some(waiting)
+                if !waiting.is_empty()
+                    || store
+                        .observe_phone_beside_move(phone, before, after)
+                        .is_err() =>
+            {
+                waiting.push((before, after));
+            }
+            Some(_) => {}
+            None => follow(store, phone, (before, after)),
+        }
+    }
+    fn steps(&self) -> std::sync::MutexGuard<'_, Option<Vec<(u64, u64)>>> {
+        self.0.lock().unwrap_or_else(|held| held.into_inner())
+    }
+}
+fn follow(store: &Store, phone: &InitialTelephoneMediaOrigin, (before, after): (u64, u64)) {
+    if let Err(error) = store.observe_phone_beside_move(phone, before, after) {
+        tracing::error!(
+            code = error.code,
+            "A completed move left the phone's stream revision behind"
+        );
     }
 }
 impl connect_store::PrivateInitialTelephoneRuntimeObservation for Ready {

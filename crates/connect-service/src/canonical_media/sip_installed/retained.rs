@@ -225,19 +225,15 @@ impl Retained {
     pub(in crate::canonical_media) fn follow(
         &self,
         store: &connect_store::Store,
-        (before, after): (u64, u64),
+        step: (u64, u64),
     ) {
-        let followed = self
+        let phone = self
             .leg
             .upgrade()
-            .and_then(|leg| leg.origin().ok())
-            .ok_or_else(connect_protocol::Error::forbidden)
-            .and_then(|phone| store.observe_phone_beside_move(&phone, before, after));
-        if let Err(error) = followed {
-            tracing::error!(
-                code = error.code,
-                "A completed move left the phone's stream revision behind"
-            );
+            .and_then(|leg| leg.origin().ok().map(|origin| (leg, origin)));
+        match phone {
+            Some((leg, origin)) => leg.unrecorded.moved(store, &origin, step),
+            None => tracing::error!("A completed move no longer finds the phone beside it"),
         }
     }
 
