@@ -118,7 +118,7 @@ pub struct Phone {
     clock: Instant,
     pub media: UdpSocket,
     media_target: Arc<Mutex<Option<SocketAddr>>>,
-    networks: &'static [&'static str],
+    pub networks: &'static [&'static str],
     task: tokio::task::JoinHandle<()>,
 }
 impl Drop for Phone {
@@ -198,6 +198,7 @@ impl Phone {
                 let mut data = [0; 16384];
                 let mut other = [0; 16384];
                 let mut original = None;
+                let mut counted = std::collections::HashSet::new();
                 loop {
                     // The carrier's Contact may be another address of its own.
                     let (wire, received) = tokio::select! {
@@ -245,11 +246,29 @@ impl Phone {
                                     }
                                     let ack = acknowledgment(&response, address, media_at);
                                     let _ = wire.send_to(ack.as_bytes(), from).await;
+                                } else if method == "INVITE" && response.status.as_u16() >= 300 {
+                                    // A refusal is acknowledged too (RFC 3261
+                                    // 17.1.1.3), or the server repeats it for
+                                    // 32 s beside our later requests.
+                                    let ack = refusal_acknowledgment(&response, from);
+                                    let _ = wire.send_to(ack.as_bytes(), from).await;
                                 }
-                                responses
-                                    .lock()
-                                    .unwrap()
-                                    .push((method, response.status.as_u16()));
+                                // A repeated final answer is the same answer:
+                                // each request of a call counts once.
+                                let request = (
+                                    response
+                                        .raw_header_value(&HeaderName::CallId)
+                                        .unwrap_or_default()
+                                        .trim()
+                                        .to_owned(),
+                                    value.trim().to_owned(),
+                                );
+                                if response.status.as_u16() < 200 || counted.insert(request) {
+                                    responses
+                                        .lock()
+                                        .unwrap()
+                                        .push((method, response.status.as_u16()));
+                                }
                             }
                             continue;
                         }
@@ -696,18 +715,39 @@ impl Phone {
     }
     /// Send one audible 20 ms PCMU frame to the server.
     pub async fn speak(&self) {
+        self.say(&marked_frame()).await;
+    }
+    /// Send one 20 ms PCMU frame with these samples.
+    pub async fn say(&self, samples: &[u8]) {
+        let now = (self.clock.elapsed().as_micros() * 8 / 1000) as u32;
+        self.speak_frame(samples, now).await;
+    }
+    /// The same, stamped with `time`.
+    pub async fn speak_frame(&self, samples: &[u8], time: u32) {
         let Some(target) = *self.media_target.lock().unwrap() else {
             return;
         };
         let sequence = self.rtp_sequence.fetch_add(1, Ordering::Relaxed);
         let mut packet = vec![0x80, 0];
         packet.extend_from_slice(&sequence.to_be_bytes());
-        packet.extend_from_slice(
-            &((self.clock.elapsed().as_micros() * 8 / 1000) as u32).to_be_bytes(),
-        );
+        packet.extend_from_slice(&time.to_be_bytes());
         packet.extend_from_slice(&0x7068_6f6eu32.to_be_bytes());
-        packet.extend_from_slice(&marked_frame());
+        packet.extend_from_slice(samples);
         let _ = self.media.send_to(&packet, target).await;
+    }
+    /// The next audible PCMU frame that the phone receives.
+    pub async fn hear(&self) -> Vec<u8> {
+        let mut bytes = [0; 4096];
+        loop {
+            let (n, _) = self.media.recv_from(&mut bytes).await.unwrap();
+            if let Some(payload) = rtp_payload(&bytes[..n]).filter(|p| audible(p)) {
+                return payload.to_vec();
+            }
+        }
+    }
+    /// Where the server takes this phone's sound, once a call has an answer.
+    pub fn server_audio(&self) -> Option<SocketAddr> {
+        *self.media_target.lock().unwrap()
     }
     /// Count audible PCMU frames the phone receives within `duration`.
     pub async fn listen(&self, duration: Duration) -> usize {
@@ -758,6 +798,21 @@ fn audio_port(sdp: &str) -> Option<u16> {
         .next()?
         .parse()
         .ok()
+}
+
+/// Our ACK for a refusal of an INVITE of ours. It belongs to the refused
+/// request: the same Via branch, request line and CSeq number, no body.
+fn refusal_acknowledgment(response: &rvoip_sip_core::Response, server: SocketAddr) -> String {
+    let header = |name: HeaderName| response.raw_header_value(&name).unwrap_or_default();
+    let cseq = header(HeaderName::CSeq);
+    let sequence = cseq.split_whitespace().next().unwrap_or("1").to_owned();
+    format!(
+        "ACK sip:connect@{server} SIP/2.0\r\nVia: {via}\r\nMax-Forwards: 70\r\nFrom: {from}\r\nTo: {to}\r\nCall-ID: {call}\r\nCSeq: {sequence} ACK\r\nContent-Length: 0\r\n\r\n",
+        via = header(HeaderName::Via),
+        from = header(HeaderName::From),
+        to = header(HeaderName::To),
+        call = header(HeaderName::CallId),
+    )
 }
 
 /// Our ACK for the server's 2xx. It always carries the phone's media, which
@@ -840,6 +895,17 @@ pub fn provision_phone(
     identity: &str,
     account: Scope,
 ) -> (String, connect_store::IssuedCredential) {
+    let names = ("behaviour-telephone", ROUTE_REFERENCE, PHONE_NUMBER);
+    provision_named_phone(host, names, identity, account)
+}
+
+/// As above, when a test needs a second telephone.
+pub fn provision_named_phone(
+    host: &Host,
+    (name, route, number): (&str, &str, &str),
+    identity: &str,
+    account: Scope,
+) -> (String, connect_store::IssuedCredential) {
     let store = host.server().store.clone();
     let admin = store.authenticate(&host.admin).unwrap();
     let ProvisioningOutcome::Identity {
@@ -849,8 +915,8 @@ pub fn provision_phone(
         .execute_provisioning(
             &admin.credential_id,
             ProvisioningCommand::Identity {
-                operation_id: "behaviour-telephone-route-owner".into(),
-                alias: "behaviour-telephone-route-owner".into(),
+                operation_id: format!("{name}-route-owner"),
+                alias: format!("{name}-route-owner"),
                 kind: IdentityKind::System,
                 display_name: None,
             },
@@ -866,17 +932,17 @@ pub fn provision_phone(
         .execute_provisioning(
             &route_key.id,
             ProvisioningCommand::Endpoint {
-                operation_id: "behaviour-telephone-endpoint".into(),
+                operation_id: format!("{name}-endpoint"),
                 identity_id: identity.into(),
                 device: DeviceSpec {
-                    id: "behaviour-phone".into(),
+                    id: format!("{name}-phone"),
                     kind: "telephone".into(),
                     platform: "behaviour-test".into(),
                 },
                 transport: EndpointTransport::Telephone,
-                address: PHONE_NUMBER.into(),
+                address: number.into(),
                 capabilities: vec!["audio".into()],
-                secret_ref: Some(ROUTE_REFERENCE.into()),
+                secret_ref: Some(route.into()),
             },
         )
         .unwrap()
@@ -887,7 +953,7 @@ pub fn provision_phone(
         .execute_provisioning(
             &route_key.id,
             ProvisioningCommand::VerifyEndpoint {
-                operation_id: "behaviour-telephone-verified".into(),
+                operation_id: format!("{name}-verified"),
                 endpoint_id: endpoint_id.clone(),
                 expected_revision: 0,
                 evidence_ref: "behaviour-test".into(),

@@ -30,6 +30,13 @@ use connect_protocol::provisioning::{ProvisioningCommand, ProvisioningOutcome};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{mpsc, oneshot, Mutex, OwnedSemaphorePermit, Semaphore};
 
+mod functions;
+pub use functions::{
+    ApproveEnrollment, DeleteRecord, GetIncomingContact, IssueScopedCredential,
+    IssueUserDelegation, ListIncomingContacts, RedactRecord, RejectIncomingContact,
+    ResolveIncomingContact,
+};
+
 #[derive(Clone)]
 pub struct TrustedProvisioningCommand {
     command: ProvisioningCommand,
@@ -206,11 +213,12 @@ pub(super) fn application_error(error: crate::ClientError, key: Option<&Operatio
     }
 }
 struct Submission {
-    command: ProvisioningCommand,
-    key: OperationKey,
+    call: functions::Call,
+    /// Absent for a read: nothing was changed and nothing is uncertain.
+    key: Option<OperationKey>,
     expires: tokio::time::Instant,
     signal: CancellationToken,
-    reply: oneshot::Sender<Result<ProvisioningOutcome>>,
+    reply: oneshot::Sender<Result<functions::Answer>>,
     _slot: OwnedSemaphorePermit,
 }
 struct OwnedApplication {
@@ -247,7 +255,7 @@ impl OwnedApplication {
                     if native.is_closed() && !request.signal.is_cancelled() {
                         let _ = request
                             .reply
-                            .send(Err(native.error(Some(&request.key), false)));
+                            .send(Err(native.error(request.key.as_ref(), false)));
                         continue;
                     }
                     let kind = if tokio::time::Instant::now() >= request.expires {
@@ -258,22 +266,23 @@ impl OwnedApplication {
                     let _ =
                         request
                             .reply
-                            .send(Err(Error::request(kind, Some(&request.key), false)));
+                            .send(Err(Error::request(kind, request.key.as_ref(), false)));
                     continue;
                 }
                 // Only closing this owned client cancels started HTTP IO. A caller losing
                 // its wait never abandons this exchange or changes its original operation ID.
-                let result = application
-                    .provision_with_cancel(request.command, stopping.clone())
+                let result = request
+                    .call
+                    .send(&mut application, stopping.clone())
                     .await
-                    .map_err(|e| application_error(e, Some(&request.key)));
+                    .map_err(|e| application_error(e, request.key.as_ref()));
                 let _ = request.reply.send(result);
             }
             receive.close();
             while let Some(request) = receive.recv().await {
                 let _ = request.reply.send(Err(Error::request(
                     ErrorKind::Cancelled,
-                    Some(&request.key),
+                    request.key.as_ref(),
                     false,
                 )));
             }
@@ -289,30 +298,32 @@ impl OwnedApplication {
     }
     async fn submit(
         &self,
-        command: ProvisioningCommand,
-        key: &OperationKey,
+        call: functions::Call,
+        key: Option<&OperationKey>,
         options: RequestOptions,
-    ) -> Result<ProvisioningOutcome> {
-        options.validate()?;
+    ) -> Result<functions::Answer> {
+        options
+            .validate()
+            .map_err(|e| Error::request(e.kind, key, false))?;
         if self.closed.load(Ordering::Acquire) || options.signal.is_cancelled() {
-            return Err(Error::request(ErrorKind::Cancelled, Some(key), false));
+            return Err(Error::request(ErrorKind::Cancelled, key, false));
         }
         if self.native_closed.is_closed() {
-            return Err(self.native_closed.error(Some(key), false));
+            return Err(self.native_closed.error(key, false));
         }
         let expires = tokio::time::Instant::now() + options.timeout;
-        let slot = tokio::select! {biased;_=options.signal.cancelled()=>return Err(Error::request(ErrorKind::Cancelled,Some(key),false)),result=tokio::time::timeout_at(expires,self.slots.clone().acquire_owned())=>result.map_err(|_|Error::request(ErrorKind::Deadline,Some(key),false))?.map_err(|_|Error::request(ErrorKind::Cancelled,Some(key),false))?};
-        let permit = tokio::select! {biased;_=options.signal.cancelled()=>return Err(Error::request(ErrorKind::Cancelled,Some(key),false)),result=tokio::time::timeout_at(expires,self.requests.reserve())=>result.map_err(|_|Error::request(ErrorKind::Deadline,Some(key),false))?.map_err(|_|Error::request(ErrorKind::Cancelled,Some(key),false))?};
+        let slot = tokio::select! {biased;_=options.signal.cancelled()=>return Err(Error::request(ErrorKind::Cancelled,key,false)),result=tokio::time::timeout_at(expires,self.slots.clone().acquire_owned())=>result.map_err(|_|Error::request(ErrorKind::Deadline,key,false))?.map_err(|_|Error::request(ErrorKind::Cancelled,key,false))?};
+        let permit = tokio::select! {biased;_=options.signal.cancelled()=>return Err(Error::request(ErrorKind::Cancelled,key,false)),result=tokio::time::timeout_at(expires,self.requests.reserve())=>result.map_err(|_|Error::request(ErrorKind::Deadline,key,false))?.map_err(|_|Error::request(ErrorKind::Cancelled,key,false))?};
         let (reply, response) = oneshot::channel();
         permit.send(Submission {
-            command,
-            key: key.clone(),
+            call,
+            key: key.cloned(),
             expires,
             signal: options.signal.clone(),
             reply,
             _slot: slot,
         });
-        tokio::select! {biased;_=options.signal.cancelled()=>Err(Error::request(ErrorKind::Cancelled,Some(key),true)),result=tokio::time::timeout_at(expires,response)=>result.map_err(|_|Error::request(ErrorKind::Deadline,Some(key),true))?.map_err(|_|Error::request(ErrorKind::TransportUncertain,Some(key),true))?}
+        tokio::select! {biased;_=options.signal.cancelled()=>Err(Error::request(ErrorKind::Cancelled,key,true)),result=tokio::time::timeout_at(expires,response)=>result.map_err(|_|Error::request(ErrorKind::Deadline,key,true))?.map_err(|_|Error::request(ErrorKind::TransportUncertain,key,true))?}
     }
     async fn close(&self, options: RequestOptions) -> Result<()> {
         options.validate()?;
@@ -410,10 +421,17 @@ impl AdministrativeClient {
         if options.extensions.as_ref().is_some_and(|e| !e.is_empty()) {
             return Err(Error::request(ErrorKind::Unsupported, Some(&key), false));
         }
-        let outcome = self
+        let functions::Answer::Provisioned(outcome) = self
             .application
-            .submit(command.command, &key, options.request)
-            .await?;
+            .submit(
+                functions::Call::Provision(Box::new(command.command)),
+                Some(&key),
+                options.request,
+            )
+            .await?
+        else {
+            return Err(Error::request(ErrorKind::Protocol, Some(&key), true));
+        };
         let value = serde_json::to_value(outcome)
             .map_err(|_| Error::request(ErrorKind::Protocol, Some(&key), true))?;
         (kind.decode)(value, &self.control, &key).map_err(|mut e| {

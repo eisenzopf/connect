@@ -4,7 +4,7 @@ use super::membership_change::{talk, talk_as, Frames};
 use super::*;
 
 /// Both people hear each other now, not only in frames that were waiting.
-async fn both_hear(hears: &mut [Frames; 2]) {
+pub(super) async fn both_hear(hears: &mut [Frames; 2]) {
     for (rx, sign) in hears.iter_mut().zip([-1, 1]) {
         while rx.try_recv().is_ok() {}
         audible(rx, sign).await;
@@ -13,12 +13,26 @@ async fn both_hear(hears: &mut [Frames; 2]) {
 
 /// A second credential for the same device and signing key, for `seconds`.
 fn successor(f: &Fixture, config: &CanonicalClientConfig, seconds: i64) -> String {
+    successor_who_may(f, config, seconds, &[])
+}
+
+/// The same, for these operations too.
+pub(super) fn successor_who_may(
+    f: &Fixture,
+    config: &CanonicalClientConfig,
+    seconds: i64,
+    operations: &[&str],
+) -> String {
     let store = &f.server.store;
     let actor = store.authenticate(&config.credential).unwrap();
+    let mut scope = actor.scope.clone();
+    scope
+        .operations
+        .extend(operations.iter().map(|name| (*name).to_owned()));
     let next = store
         .issue(
             &actor.identity_id,
-            actor.scope.clone(),
+            scope,
             chrono::Utc::now().timestamp() + seconds,
         )
         .unwrap();
@@ -51,7 +65,7 @@ fn successor(f: &Fixture, config: &CanonicalClientConfig, seconds: i64) -> Strin
 }
 
 /// The first person no longer hears or is heard, at most `within` from now.
-async fn cut_off(hears: &mut [Frames; 2], within: Duration) {
+pub(super) async fn cut_off(hears: &mut [Frames; 2], within: Duration) {
     let [gone, stays] = hears;
     let quiet = Duration::from_millis(300);
     tokio::time::timeout(within, async {
@@ -188,8 +202,23 @@ async fn a_browser_cannot_reuse_an_operation_for_another_intent() {
         assert_eq!(answer.kind(), "error", "{:?}", answer.original());
         answers.push(answer.original()["payload"]["code"].clone());
     }
-    // A name that belongs to another kind of command is not even readable.
-    assert_eq!(answers, [403, 403, 409]);
+    // These are the caller's own names on its own connection, so each is told
+    // that the name is in use. Nothing is changed and nothing else is told.
+    assert_eq!(answers, [409, 409, 409]);
+    // The other person learns nothing of it: a name that exists is refused
+    // to them exactly as one that never did.
+    let mut told = vec![];
+    for name in ["rtc-listen-0", "rtc-offer-0", "rtc-never-used"] {
+        let off = json!({"strm_ids":["rtc-audio-1"]});
+        let request = scoped(cid, 0, "stream.unsubscribe", name, 2, off);
+        let id = talk.sockets[1].send(request, true).await;
+        let answer = talk.sockets[1].read().await;
+        assert_eq!(answer.original()["in_reply_to"], id);
+        assert_eq!(answer.kind(), "error", "{:?}", answer.original());
+        told.push(answer.original()["payload"].clone());
+    }
+    assert_eq!(told[0]["code"], 403, "{told:?}");
+    assert!(told.iter().all(|t| *t == told[0]), "{told:?}");
     peer.close().await.unwrap();
     assert_eq!(record(f, &f.client, "rtc-listen-0"), done);
     both_hear(&mut talk.hears).await;

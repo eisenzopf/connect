@@ -79,7 +79,11 @@ def main():
     os.environ.setdefault('RUST_MIN_STACK', '67108864')
     os.environ.setdefault('CARGO_BUILD_JOBS', '1')
     if sdk:
-        runpy.run_path(str(SCRIPTS / 'check-gate-6-sdks.py'))['verify_evidence'](sdk)
+        tool = runpy.run_path(str(SCRIPTS / 'check-gate-6-sdks.py'))
+        tool['verify_evidence'](sdk)
+        # Every start of the one SDK test that may be started again stays visible to the reviewer of this receipt.
+        starts = tool['repeat'].told(json.loads((sdk / 'result.json').read_bytes())['tests'])
+        print(*starts, sep='\n', flush=True)
     tx = runpy.run_path(str(SCRIPTS / 'check-session-runtime-transactions.py'))
     cases = assignments(tx['WIRE_CHECKS'], tx['MEDIA_PROOFS'],
                         tx['read']('docs/developer/connect-runtime-change-review.json'),
@@ -96,6 +100,8 @@ def main():
         run(directory, binary, cases, sdk, source)
     require(git('rev-parse', 'HEAD') == source and not git('status', '--porcelain'), 'Wire source changed')
     receipt = project(directory, cases, json.loads((sdk / 'result.json').read_bytes()) if sdk else None)
+    if sdk:
+        receipt['sdk_starts'] = starts
     (folder / 'review.json').write_text(json.dumps(receipt, indent=2) + '\n')
     require(all(row['result'] == 'Passed' for g in receipt['groups'].values() for row in g['checks']),
             'Failed wire checks remain open')

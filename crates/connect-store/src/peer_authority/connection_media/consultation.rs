@@ -300,7 +300,7 @@ impl NativeConsultationRead {
                 .iter()
                 .filter_map(move |member| match member {
                     ConsultationMediaOrigin::Native(native) => {
-                        Some((phone.cut_peer(), native.clone()))
+                        Some((phone.cut_peer()?, native.clone()))
                     }
                     ConsultationMediaOrigin::Sip(_) => None,
                 })

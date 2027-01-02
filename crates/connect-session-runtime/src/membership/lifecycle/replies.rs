@@ -16,6 +16,11 @@ pub struct PendingInvitation {
 }
 
 impl PendingInvitation {
+    /// The Session revision that issued this invitation.
+    pub fn issued_revision(&self) -> u64 {
+        self.source.revision
+    }
+
     pub(super) fn matches(
         &self,
         participant: &ParticipantId,
@@ -83,7 +88,10 @@ impl SessionMembership {
         })
     }
 
-    fn reply_source<'a>(&self, target: &'a Presence) -> Result<&'a Arc<InvitationSource>, Refusal> {
+    pub(super) fn reply_source<'a>(
+        &self,
+        target: &'a Presence,
+    ) -> Result<&'a Arc<InvitationSource>, Refusal> {
         let source = target.invitation.as_ref().ok_or(Refusal::WrongState)?;
         if !self.current_issuer(&source.issuer, &source.issuer_member) {
             return Err(Refusal::Forbidden);

@@ -364,6 +364,26 @@ async fn with_live_media<F: std::future::Future>(
         }
     }
 }
+/// Read what reached each device during a long silence. The first silent
+/// frame after a talk still fades its last sound out, within a millisecond.
+/// Left unread, that frame would be charged to whoever talks next.
+async fn read_silence(peers: &mut [Peer]) {
+    use rvoip_uctp::substrate::unpack_rtp_datagram;
+    for peer in peers.iter_mut().filter(|p| p.live && p.handle != 0) {
+        let mut loud = 0;
+        let quiet = Duration::from_millis(100);
+        while let Ok(bytes) =
+            tokio::time::timeout(quiet, peer.client.receive_native_media_datagram()).await
+        {
+            let bytes = bytes.unwrap();
+            let packet = unpack_rtp_datagram(&bytes).unwrap();
+            assert_eq!(packet.stream_local_id, peer.handle);
+            let samples = packet.rtp.payload.iter();
+            loud += samples.filter(|b| !matches!(**b, 0xff | 0x7f)).count();
+        }
+        assert!(loud <= 8, "{} heard {loud} samples in a silence", peer.id);
+    }
+}
 async fn begin(
     f: &Fixture,
     peers: &mut [Peer],
@@ -633,6 +653,7 @@ struct NativeProbeSequence {
     receiver: usize,
     /// Its place in the talk, counted by the sender from zero.
     number: usize,
+    arrived: tokio::time::Instant,
     handle: u16,
     sequence: u32,
     decoded_samples: usize,
@@ -807,6 +828,7 @@ async fn observe_audio(
                     original_sequences.push(NativeProbeSequence {
                         receiver: i,
                         number: frame_number(&packet.rtp.payload),
+                        arrived: tokio::time::Instant::now(),
                         handle: packet.stream_local_id,
                         sequence: packet.seq,
                         decoded_samples: pcm.len(),
@@ -823,7 +845,11 @@ async fn observe_audio(
                     if !allowed.contains(&i) {
                         eprintln!(
                             "native-audio-boundary-failure {}",
-                            json!({"probe":audio_probe_category(name),"source_index":source,"receiver_index":i,"allowed_indices":allowed,"sent_packets":sent_packets,"received_packets":received_packets[i],"non_silent_packets":counts[i]+1})
+                            json!({"probe":audio_probe_category(name),"source_index":source,"receiver_index":i,"allowed_indices":allowed,"sent_packets":sent_packets,"received_packets":received_packets[i],"non_silent_packets":counts[i]+1,
+                                "stream":packet.stream_local_id,"sequence":packet.seq,"stamp":packet.rtp.timestamp,
+                                // A frame of this talk carries its number. Any other
+                                // sound shows its own pattern in the bytes.
+                                "frame_number":frame_number(&packet.rtp.payload),"payload":&packet.rtp.payload[..]})
                         );
                     }
                     assert!(
@@ -1423,3 +1449,6 @@ mod sdk_movements;
 
 #[path = "groups/later_guest.rs"]
 mod later_guest;
+
+#[path = "groups/kept_sound.rs"]
+mod kept_sound;

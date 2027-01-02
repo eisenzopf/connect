@@ -854,6 +854,98 @@ fn dtmf_recipient_selection_uses_held_named_grants_without_freezing_or_retaining
 
 #[test]
 fn dtmf_signal_only_source_and_receiver_keep_pair_ceilings_without_media_grants() {
+    signal_only_pair(false);
+}
+
+/// The consent itself names key presses only, so the renewal must accept it.
+#[test]
+fn dtmf_flows_between_two_connections_renewed_with_key_press_permission_only() {
+    signal_only_pair(true);
+}
+
+/// Renews the sign-in of one connection through the original refresh.
+fn renewed(
+    s: &Signals,
+    binding: &mut PeerAuthorityRequest,
+    actor: usize,
+    origin: &Arc<crate::NativeMediaOrigin>,
+    scope: crate::Scope,
+) -> (String, Arc<crate::NativeMediaOrigin>) {
+    let next = super::credential_refresh::bind_scoped_successor(&s.f, binding, actor, scope);
+    let (proof, plan) =
+        s.f.store
+            .admit_native_credential_refresh(
+                binding,
+                std::slice::from_ref(origin),
+                &AuthorityWait::new(Duration::from_secs(1)),
+            )
+            .unwrap();
+    let attempt =
+        s.f.store
+            .prepare_native_credential_refresh(&plan, &proof, &format!("signal-rotation-{actor}"))
+            .unwrap();
+    s.f.store
+        .begin_native_credential_refresh(&attempt, &plan, &proof)
+        .unwrap();
+    let completed = attempt
+        .applied(std::collections::BTreeMap::from([(
+            origin.offer_record_id().into(),
+            2,
+        )]))
+        .unwrap();
+    s.f.store
+        .record_native_credential_refresh_applied(&completed)
+        .unwrap();
+    drop(proof);
+    let refreshed = plan.targets()[0].next().clone();
+    (next, refreshed)
+}
+
+/// A key that waits while its recipient renews the sign-in belongs to the old
+/// sign-in: it ends unsent, and the next key reaches the renewed connection.
+#[test]
+fn a_key_that_waits_through_a_renewal_ends_unsent_and_the_next_key_arrives() {
+    let mut s = registered_fixture(true, 1, true);
+    let waiting = freeze(&s);
+    assert!(s
+        .f
+        .store
+        .try_native_dtmf_read(&waiting.targets()[0])
+        .is_ok());
+    let mut binding = s.f.enrolled_request(1, "renewed-recipient");
+    let scope = s.f.store.revalidate(&s.f.keys[1]).unwrap().scope;
+    let (next, refreshed) = renewed(&s, &mut binding, 1, &s.targets[0], scope);
+    assert!(s
+        .f
+        .store
+        .try_native_dtmf_read(&waiting.targets()[0])
+        .is_err());
+    assert_eq!(evidence(&s, "Start"), 0);
+    s.f.store
+        .try_record_native_dtmf_outcome(&waiting.targets()[0], D::NotStarted)
+        .unwrap();
+    assert_eq!(
+        s.f.store.finish_native_dtmf(&waiting).unwrap().state,
+        OperationState::Failed
+    );
+
+    s.f.keys[1] = next;
+    s.targets[0] = refreshed;
+    let PeerCommand::NativeStream(wire) = &mut s.request.command else {
+        unreachable!()
+    };
+    wire.operation_id = "key-after-renewal".into();
+    let proof = admit(&s.f, &s.request).unwrap();
+    s.lease =
+        s.f.store
+            .prepare_session_signal(&s.f.keys[0], &proof)
+            .unwrap();
+    drop(proof);
+    let fresh = freeze(&s);
+    assert!(s.f.store.try_native_dtmf_read(&fresh.targets()[0]).is_ok());
+}
+
+fn signal_only_pair(consented: bool) {
     let mut s = registered_fixture(true, 2, true);
     let source_id = s.f.store.revalidate(&s.f.keys[0]).unwrap().identity_id;
     let target_id = s.f.store.revalidate(&s.f.keys[1]).unwrap().identity_id;
@@ -873,35 +965,11 @@ fn dtmf_signal_only_source_and_receiver_keep_pair_ceilings_without_media_grants(
         } else {
             vec![source_id.clone()]
         };
-        let next =
-            super::credential_refresh::bind_scoped_successor(&s.f, &mut binding, actor, scope);
-        let (proof, plan) =
-            s.f.store
-                .admit_native_credential_refresh(
-                    &binding,
-                    std::slice::from_ref(origin),
-                    &AuthorityWait::new(Duration::from_secs(1)),
-                )
-                .unwrap();
-        let attempt = s
-            .f
-            .store
-            .prepare_native_credential_refresh(&plan, &proof, &format!("signal-rotation-{actor}"))
-            .unwrap();
-        s.f.store
-            .begin_native_credential_refresh(&attempt, &plan, &proof)
-            .unwrap();
-        let completed = attempt
-            .applied(std::collections::BTreeMap::from([(
-                origin.offer_record_id().into(),
-                2,
-            )]))
-            .unwrap();
-        s.f.store
-            .record_native_credential_refresh_applied(&completed)
-            .unwrap();
-        drop(proof);
-        let refreshed = plan.targets()[0].next().clone();
+        if consented {
+            let direction = ["dtmf.send", "dtmf.receive"][actor];
+            scope.operations = vec!["connect:control".into(), direction.into()];
+        }
+        let (next, refreshed) = renewed(&s, &mut binding, actor, origin, scope);
         let permission = if actor == 0 {
             s.source = refreshed;
             s.request.credentials = vec![next.clone()];

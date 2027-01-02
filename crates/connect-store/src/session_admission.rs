@@ -16,7 +16,7 @@ use std::{
 mod access;
 mod explicit_close;
 pub(crate) use access::require_get;
-pub use access::RuntimeSessionAdmission;
+pub use access::{RuntimeSessionAdmission, RuntimeSessionIntervals};
 
 #[derive(Clone)]
 pub struct RuntimeSessionMember {
@@ -74,7 +74,7 @@ impl RuntimeSessionDirectory {
 
     /// Whether somebody answers for the rosters of this generation once a
     /// provisioning change retires it.
-    pub(crate) fn watched(&self) -> bool {
+    pub fn watched(&self) -> bool {
         self.watched.load(std::sync::atomic::Ordering::Acquire)
     }
 
@@ -96,7 +96,9 @@ impl RuntimeSessionDirectory {
 }
 
 /// Installation-scoped rendezvous for active owners. The registry does not
-/// keep any roster alive after the last service owner releases it.
+/// keep any roster alive after the last service owner releases it. It refuses
+/// nothing: the service keeps the roster of a conversation whose calls are
+/// over, and the limit on Sessions is for calls that are going on.
 #[derive(Default)]
 pub(crate) struct Directories(Mutex<HashMap<String, Weak<RuntimeSessionProvisioning>>>);
 
@@ -112,11 +114,7 @@ impl Directories {
         Ok(current.filter(RuntimeSessionDirectory::current))
     }
 
-    fn publish(
-        &self,
-        directory: RuntimeSessionDirectory,
-        max: u64,
-    ) -> Result<RuntimeSessionDirectory> {
+    fn publish(&self, directory: RuntimeSessionDirectory) -> Result<RuntimeSessionDirectory> {
         let mut slots = self.0.lock().map_err(|_| Error::storage())?;
         if let Some(live) = slots
             .get(&directory.conversation)
@@ -126,14 +124,9 @@ impl Directories {
         {
             return Ok(live);
         }
-        if slots.len() as u64 >= max {
+        // Forget what nobody holds before the list has to grow.
+        if slots.len() == slots.capacity() {
             slots.retain(|_, weak| weak.upgrade().is_some_and(|entry| entry.validity.current()));
-            if slots.len() as u64 >= max {
-                return Err(Error::new(
-                    "capacity-exceeded",
-                    "Conversation activation limit reached",
-                ));
-            }
         }
         slots.insert(directory.conversation.clone(), Arc::downgrade(&directory.0));
         Ok(directory)
@@ -246,7 +239,7 @@ impl Store {
             let Some(loaded) = loaded else {
                 return Ok(None);
             };
-            registry.publish(loaded, self.limits.sessions)?
+            registry.publish(loaded)?
         };
         if !self.authority_covers(&guard, &directory.scopes) || !directory.current() {
             return Ok(None);

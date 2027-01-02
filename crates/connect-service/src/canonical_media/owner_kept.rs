@@ -215,12 +215,13 @@ impl Kept {
 }
 
 impl owner_move::NativeMove {
-    /// The kept person is heard by the moving device. For a phone the pair
+    /// The kept person is heard by the moving device, or may only listen and so
+    /// has nothing to be heard. For a phone the pair
     /// right answers that names both people, never its right to speak alone.
     pub(super) fn hears_kept(&self) -> bool {
         match &self.sip {
             Some(sip) if self.retained.is_phone() => sip.current(),
-            _ => self.edges.remote_current(),
+            _ => self.edges.remote_current() || self.beside_silence(),
         }
     }
 

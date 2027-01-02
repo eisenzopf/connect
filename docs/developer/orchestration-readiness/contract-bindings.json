@@ -19137,7 +19137,7 @@
       "historical_local_service_record": {
         "recorded_status": "passed-recorded-local-profile",
         "report": "docs/evidence/gate-6/auxiliary-session-activation-mixed.json",
-        "report_sha256": "fa8eb6333658ba1caeb6e7219763eceaa929eb7e2798d4714c3e220a09a5c079"
+        "report_sha256": "552c0953603b1126d9d8bec7f6eaac52e2d47b2685c6cf5c64334eb698214517"
       },
       "redesign_qualification": "awaits-implementation-and-execution"
     },
@@ -19539,7 +19539,7 @@
       "historical_local_service_record": {
         "recorded_status": "passed-recorded-local-profile",
         "report": "docs/evidence/gate-6/auxiliary-session-activation-mixed.json",
-        "report_sha256": "fa8eb6333658ba1caeb6e7219763eceaa929eb7e2798d4714c3e220a09a5c079"
+        "report_sha256": "552c0953603b1126d9d8bec7f6eaac52e2d47b2685c6cf5c64334eb698214517"
       },
       "redesign_qualification": "awaits-implementation-and-execution"
     },
@@ -25750,7 +25750,7 @@
     "assigned_local_service_clauses": 61,
     "scope": "Original G6-046 local service integration under its recorded revisions and profiles. COS/G6-058 requalification requires new evidence.",
     "ledger": "docs/evidence/gate-6/auxiliary-service-completion-audit.json",
-    "sha256": "ba2a90fd46e24df2d9e6c95ab83a44f5b57a9520cc3857c9746cf91d18bb8f10"
+    "sha256": "058b1df2d5c68ed36a2b5de60a5afe38482e495d4370b4cc5c36eca4ea7d1a04"
   },
   "scope": "Implementation specification. The 27 proposed semantic rules and 12 named boundaries point to frozen source anchors and named tests for extension. Proposed selectors are implementation obligations. The 162 section mappings and locatable prose blocks give the enclosing ownership and supersession precedence. Wire/SDK and fixture assets retain their source roles. End-to-end behavior requires the relevant normal production entry and controlled counterexample.",
   "installed_router_registrations": [

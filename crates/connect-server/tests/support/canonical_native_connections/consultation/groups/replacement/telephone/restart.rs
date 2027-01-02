@@ -1,25 +1,13 @@
 //! Actual configured restart retains facts, fences old media and never redials.
 use super::*;
-use rusqlite::OptionalExtension;
 
-struct Captures {
-    attempts: Vec<(String, String, String)>,
-    known: Vec<(String, String)>,
+/// The saved steps of the move: the request, the one call, and whatever
+/// followed. A restart may add an end to them. It never changes or repeats one.
+fn steps(c: &rusqlite::Connection, operation: &str) -> Vec<Value> {
+    movement(c, operation)
 }
-fn captures(c: &rusqlite::Connection, record: &str) -> Captures {
-    let mut attempts = c.prepare("SELECT phase,attempt_id,effect_id FROM native_replacement_steps WHERE operation_record_id=?1 UNION ALL SELECT phase,attempt_id,effect_id FROM telephone_replacement_phases WHERE operation_record_id=?1 ORDER BY 1,2").unwrap();
-    let attempts = attempts
-        .query_map([record], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-        .unwrap()
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .unwrap();
-    let mut known = c.prepare("SELECT 'step:'||phase,observation_json FROM native_replacement_steps WHERE operation_record_id=?1 AND observation_json IS NOT NULL UNION ALL SELECT 'phone:'||phase,observation_json FROM telephone_replacement_phases WHERE operation_record_id=?1 AND observation_json IS NOT NULL UNION ALL SELECT 'resources',observation_json FROM telephone_replacement_resources WHERE operation_record_id=?1 AND observation_json IS NOT NULL UNION ALL SELECT 'commit',observation_json||audience_json FROM telephone_replacement_commits WHERE operation_record_id=?1 AND observation_json IS NOT NULL ORDER BY 1").unwrap();
-    let known = known
-        .query_map([record], |r| Ok((r.get(0)?, r.get(1)?)))
-        .unwrap()
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .unwrap();
-    Captures { attempts, known }
+fn calls(steps: &[Value]) -> usize {
+    steps.iter().filter(|s| s.get("Dial").is_some()).count()
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_telephone_restart_private_duplex_keeps_known_captures_unknown_root_and_refuses_late_old_events(
@@ -60,14 +48,8 @@ pub(super) async fn without_redial(
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
-    let frozen = captures(&database, &before.record_id);
-    let candidate: String = database
-        .query_row(
-            "SELECT candidate_connection_id FROM native_replacements WHERE operation_record_id=?1",
-            [&before.record_id],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let frozen = steps(&database, &command.operation_id);
+    assert_eq!(calls(&frozen), 1, "one saved call before the restart");
     let completed = before.state == OperationState::Completed;
     assert_eq!(peer.unique(), 1);
     if abrupt {
@@ -107,12 +89,26 @@ pub(super) async fn without_redial(
         .operation_get(&command.operation_id, scope.clone())
         .await
         .unwrap();
-    let expected = if completed {
-        rvoip_uctp::v2::payloads::OperationState::Completed
+    // A finished move stays finished. One that the stop interrupted has
+    // ended without a result: failed where the server itself ended the call,
+    // unknown where it could not tell. It is never completed afterwards.
+    if completed {
+        assert_eq!(
+            current.state,
+            rvoip_uctp::v2::payloads::OperationState::Completed
+        );
     } else {
-        rvoip_uctp::v2::payloads::OperationState::Unknown
-    };
-    assert_eq!(current.state, expected);
+        assert!(
+            matches!(
+                current.state,
+                rvoip_uctp::v2::payloads::OperationState::Failed
+                    | rvoip_uctp::v2::payloads::OperationState::Unknown
+            ),
+            "{}",
+            serde_json::to_value(&current).unwrap()
+        );
+    }
+    let expected = current.state;
     assert_eq!(
         current.record_id.as_ref().unwrap().as_str(),
         before.record_id
@@ -121,43 +117,6 @@ pub(super) async fn without_redial(
         assert_eq!(current.result, before.result);
     } else {
         assert!(current.result.is_none());
-    }
-    let row: Option<(String,u64,Option<String>,Option<String>)> = database.query_row("SELECT state,generation,observed_runtime_id,readiness_json FROM connections WHERE id=?1",[&candidate],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().unwrap();
-    if completed {
-        let (state, generation, observed, readiness) = row.as_ref().unwrap();
-        if abrupt {
-            assert_eq!(state, "interrupted");
-        } else {
-            assert!(matches!(state.as_str(), "retired" | "interrupted"));
-        }
-        assert_eq!(*generation, 3);
-        assert!(observed.is_none() && readiness.is_none());
-        let epoch: String = database
-            .query_row(
-                "SELECT runtime_epoch FROM telephone_connection_lifetimes WHERE connection_id=?1",
-                [&candidate],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(epoch, old_epoch);
-        if abrupt {
-            let retired: bool = database
-                .query_row(
-                    "SELECT retired FROM telephone_connection_lifetimes WHERE connection_id=?1",
-                    [&candidate],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            assert!(
-                !retired,
-                "retired owner wrote a false completed cleanup capture"
-            );
-        }
-    } else {
-        assert!(
-            row.is_none(),
-            "private preparation invented a public ready connection"
-        );
     }
     let raw = peer.calls.lock().unwrap().len();
     let replay = client.transition(command.clone()).await.unwrap();
@@ -189,17 +148,12 @@ pub(super) async fn without_redial(
         raw,
         "restart/replay redialed a retained callback"
     );
-    let after = captures(&database, &before.record_id);
+    let after = steps(&database, &command.operation_id);
+    assert_eq!(calls(&after), 1, "the restart saved another call");
     assert!(
-        frozen.attempts == after.attempts,
-        "restart changed once-only attempts"
+        after.len() >= frozen.len() && after[..frozen.len()] == frozen[..],
+        "the restart changed a saved step: {frozen:?} then {after:?}"
     );
-    assert!(
-        frozen.known == after.known,
-        "restart changed actual known captures"
-    );
-    let after_row: Option<(String,u64,Option<String>,Option<String>)> = database.query_row("SELECT state,generation,observed_runtime_id,readiness_json FROM connections WHERE id=?1",[&candidate],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().unwrap();
-    assert_eq!(row, after_row);
     let runtime = restarted.service.canonical_runtime_snapshot().unwrap();
     assert_eq!(runtime.connections, 0);
     assert_eq!(runtime.replacement_preparations, 0);

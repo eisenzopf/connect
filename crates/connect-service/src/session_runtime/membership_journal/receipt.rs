@@ -105,7 +105,15 @@ impl<P: FnOnce(SlotRef, Decision, i64) -> Result<(), Refusal> + Send + 'static> 
         handle: Handle,
     ) {
         match outcome {
-            Ok(done) => self.committed(done.value, done.cost),
+            Ok(done) => {
+                #[cfg(feature = "fault-injection")]
+                if let (Some(loss), Phase::Immediate { mutation_id, .. }) =
+                    (&self.loss, &self.facts[self.parent].phase)
+                {
+                    loss.hold_saved_for_test(mutation_id);
+                }
+                self.committed(done.value, done.cost)
+            }
             Err(Storage::Storage | Storage::Closed) if self.sequence() > 0 => {
                 // This call runs on the dedicated writer thread. Retain a weak
                 // handle here so dropping the last Durable cannot join itself.

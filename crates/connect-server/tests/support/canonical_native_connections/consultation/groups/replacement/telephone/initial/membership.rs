@@ -45,8 +45,18 @@ async fn people_coming_and_going_never_hang_up_a_dialled_phone() {
     };
     let admission = journal::Admission::arm(&f, &room.id, &invite.session_id);
     let database = rusqlite::Connection::open(&f.config.database).unwrap();
-    client.session_command(invite).await.unwrap();
+    let sent =
+        crate::canonical_native_connections::signed_invite(&mut client, &invite).await;
     admission.wait(&database, false).await;
+    // The caller hears that the phone accepted, before anything about media.
+    crate::canonical_native_connections::acceptance_relay(
+        &mut client,
+        &invite,
+        &phone.participant_id,
+        &json!({"audio":["g.711-mu"]}),
+        vec![sent.request],
+    )
+    .await;
     let answer = crate::canonical_native_connections::negotiate_av(&mut client, &room.id, "steady-offer", "steady-native", json!([
         {"id":"steady-voice","kind":"audio","direction":"sendonly","codec_preferences":["g.711-mu"]}
     ])).await;

@@ -2,18 +2,25 @@
 //! before dispatch or interrupt a completed write before its outcome is saved.
 use super::Listener;
 use crate::canonical_sip_signal::SipLeg;
-use rvoip_core::staged_streams::DtmfSourceLockForTest;
+use rvoip_core::{
+    ids::SessionId, orchestrator::Orchestrator, staged_streams::DtmfSourceLockForTest,
+};
 use rvoip_uctp::v2::native_dtmf::NativeDtmfObservation;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 /// Where the next tone's deliveries meet the test.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToneStop {
+    /// Hold no lock, but let no tone read its recipients yet.
+    Reading,
     /// Hold this source lock once both deliveries are about to prepare.
     /// `None` is the flow's signal lock.
     Preparing(Option<DtmfSourceLockForTest>),
     /// Hold this source lock once both deliveries have prepared.
     Writing(Option<DtmfSourceLockForTest>),
+    /// Hold Core's record of the call's people when a tone is about to seal
+    /// its source and audience.
+    Capturing,
     /// Hold no lock, but let no prepared delivery continue.
     Prepared,
     /// A successful SIP write has dropped its leases but has not yet settled.
@@ -129,11 +136,16 @@ impl ToneGate {
         self.open.cancel();
     }
     fn hold(&self, observed: &NativeDtmfObservation, lock: Option<DtmfSourceLockForTest>) {
+        let observed = observed.clone();
+        self.hold_with(move |held| observed.with_source_lock_for_test(lock, held));
+    }
+    /// Hold what `lock` holds while it runs its argument, once, until released.
+    fn hold_with(&self, lock: impl FnOnce(&mut dyn FnMut()) + Send + 'static) {
         self.started.get_or_init(|| {
-            let (observed, released) = (observed.clone(), self.released.clone());
+            let released = self.released.clone();
             let (held, ready) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
-                observed.with_source_lock_for_test(lock, || {
+                lock(&mut || {
                     held.send(()).unwrap();
                     let done = released.0.lock().unwrap();
                     drop(released.1.wait_while(done, |done| !*done).unwrap());
@@ -141,6 +153,26 @@ impl ToneGate {
             });
             ready.recv().unwrap();
         });
+    }
+    pub(super) async fn reading(&self) {
+        if self.stop == ToneStop::Reading {
+            self.met.add_permits(1);
+            self.open.cancelled().await;
+        }
+    }
+    pub(super) fn capturing(&self, core: &Arc<Orchestrator>, session: &SessionId) {
+        if self.stop == ToneStop::Capturing {
+            let (core, session) = (core.clone(), session.clone());
+            self.hold_with(move |held| {
+                core.with_participant_model_state_exclusion_for_test(&session, held)
+                    .unwrap();
+            });
+        }
+    }
+    pub(super) fn capture_refused(&self) {
+        if self.stop == ToneStop::Capturing {
+            self.met.add_permits(1);
+        }
     }
     pub(super) async fn preparing(&self, observed: &NativeDtmfObservation) {
         if let ToneStop::Preparing(lock) = self.stop {
@@ -155,7 +187,10 @@ impl ToneGate {
     }
     pub(super) async fn prepared(&self, observed: &NativeDtmfObservation) {
         match self.stop {
-            ToneStop::Preparing(_) | ToneStop::GatewaySettling => {}
+            ToneStop::Reading
+            | ToneStop::Capturing
+            | ToneStop::Preparing(_)
+            | ToneStop::GatewaySettling => {}
             ToneStop::Writing(lock) => {
                 self.both.wait().await;
                 self.hold(observed, lock);

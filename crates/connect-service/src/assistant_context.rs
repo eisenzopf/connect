@@ -47,6 +47,30 @@ impl AssistantContextRead {
     }
 }
 impl Service {
+    /// Server composition only. Who in this Session is on a telephone that a
+    /// move put on the call. Such a line carries sound between the two people
+    /// of the move only, so whoever joins later cannot hear it. The answer is
+    /// participant IDs, and the host compares it with its own group. No SQL.
+    pub fn participants_on_moved_telephones(
+        &self,
+        conversation: &str,
+        session: &str,
+    ) -> Result<Vec<String>> {
+        let Some(owner) = self
+            .canonical_runtime
+            .get()
+            .and_then(|runtime| runtime.session_owner.get())
+        else {
+            return Ok(Vec::new());
+        };
+        Ok(owner
+            .published_telephones(session)?
+            .into_iter()
+            .filter(|phone| phone.conversation == conversation)
+            .map(|phone| phone.target.participant_id)
+            .collect())
+    }
+
     /// Protected initial provider selection; holds the actual native source
     /// and current endpoint policy together before any provider I/O.
     pub fn routed_assistant_context_read(

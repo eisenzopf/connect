@@ -174,11 +174,12 @@ fn connections(page: &Value) -> Value {
 }
 /// The connections that the server's own snapshot lists for this credential.
 fn recorded(f: &Fixture, credential: &str, cid: &str) -> Value {
-    let page = f
-        .server
-        .store
-        .conversation_snapshot(credential, cid, Default::default())
-        .unwrap();
+    let page = unless_busy(|| {
+        f.server
+            .store
+            .conversation_snapshot(credential, cid, Default::default())
+    })
+    .unwrap();
     connections(&serde_json::to_value(page).unwrap())
 }
 fn message(id: &str, to: connect_client::MessageAudience) -> Value {

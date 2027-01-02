@@ -204,7 +204,9 @@ impl<'a> Subject<'a> {
                 if r.audience.is_some() =>
             {
                 let mut scopes = r.scopes_in(AuthorityMode::Read)?;
-                if r.command.name() != intent.command.name() {
+                if r.command.name() != intent.command.name()
+                    && r.command != RuntimeConnectionCommand::Offer
+                {
                     let origin = r
                         .audience
                         .as_ref()

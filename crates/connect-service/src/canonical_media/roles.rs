@@ -313,13 +313,21 @@ impl Runtime {
                 Ok(false) => {}
                 Err(_) => return false,
             }
-            let Ok(read) = self.media.store.try_native_media_read(&entry.origin, None) else {
-                return false;
+            // A connection left with signals only still has a role to change.
+            let facts = if entry.origin.signals_only() {
+                let Ok(view) = self.media.store.try_session_role_view(&entry.origin) else {
+                    return false;
+                };
+                native_facts(&view)
+            } else {
+                let Ok(read) = self.media.store.try_native_media_read(&entry.origin, None) else {
+                    return false;
+                };
+                if !read.current() {
+                    return false;
+                }
+                native_facts(read.target())
             };
-            if !read.current() {
-                return false;
-            }
-            let facts = native_facts(read.target());
             (serial, facts, entry.session_attachment().map(Some))
         } else {
             let Ok(Some(entry)) = self.media.telephone_target(id) else {

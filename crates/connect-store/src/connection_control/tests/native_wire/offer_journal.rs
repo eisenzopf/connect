@@ -312,6 +312,44 @@ fn live_scope(f: &Fixture, prepared: &crate::PreparedOffer) {
     );
 }
 
+/// A caller lacking a right is told "forbidden". What the Session does not
+/// carry for anybody is unsupported.
+fn offer_refusals_name_what_is_missing(
+    intent: &connect_protocol::connection_control::OfferIntent,
+    current: &crate::runtime_membership::NativeMember,
+) {
+    let session = &current.session.session;
+    let refusal = |session: &connect_protocol::session_control::SessionView,
+                   endpoint: &[String],
+                   accepted: &serde_json::Value| {
+        crate::connection_control::check_profile(intent, session, endpoint, accepted)
+            .unwrap_err()
+            .code
+    };
+    let endpoint: Vec<String> = vec!["audio".into(), "video".into()];
+    let kind = intent.offer["streams_offered"][0]["kind"].as_str().unwrap();
+    // This caller's own endpoint, medium and codec.
+    assert_eq!(refusal(session, &[], &current.accepted), "forbidden");
+    let mut accepted = current.accepted.as_ref().clone();
+    accepted[kind] = serde_json::json!(["another-codec"]);
+    assert_eq!(refusal(session, &endpoint, &accepted), "forbidden");
+    accepted.as_object_mut().unwrap().remove(kind);
+    assert_eq!(refusal(session, &endpoint, &accepted), "forbidden");
+    // Nobody in this Session could be served these.
+    let mut other = session.clone();
+    other.capabilities_offer.as_mut().unwrap()[kind] = serde_json::json!(["another-codec"]);
+    assert_eq!(
+        refusal(&other, &endpoint, &current.accepted),
+        "unsupported-media-profile"
+    );
+    other = session.clone();
+    other.media.retain(|medium| medium != kind);
+    assert_eq!(
+        refusal(&other, &[], &current.accepted),
+        "unsupported-media-profile"
+    );
+}
+
 fn preparation_while_locked(
     f: &Fixture,
     proof: &crate::PeerAuthorityGuard,
@@ -359,13 +397,7 @@ fn preparation_while_locked(
         &current.accepted,
     )
     .unwrap();
-    assert!(crate::connection_control::check_profile(
-        intent,
-        &current.session.session,
-        &[],
-        &current.accepted
-    )
-    .is_err());
+    offer_refusals_name_what_is_missing(intent, &current);
     current
 }
 

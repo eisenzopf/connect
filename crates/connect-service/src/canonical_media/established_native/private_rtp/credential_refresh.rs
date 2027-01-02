@@ -94,20 +94,39 @@ pub(super) fn admit(
 ) -> ControlResult<Arc<dyn MediaAuthorityLease + Sync>> {
     match route {
         PrivateRoute::Signed(route) => {
-            let packet = route
-                .authority
-                .admit()
-                .map_err(|_| StreamControlError::Authority)?;
+            let Ok(packet) = route.authority.admit() else {
+                // A change of the Session is being saved. What was said in
+                // private may wait for this private route and for no other.
+                let waits = route.lease.epoch.paused()
+                    && route
+                        .authority
+                        .paused_binding()
+                        .is_some_and(|packet| packet.matches(transport, binding, source));
+                return Err(if waits {
+                    scope.paused_by(route.lease.epoch.clone())
+                } else {
+                    StreamControlError::Authority
+                });
+            };
             if !route.lease.epoch.current() || !packet.matches(transport, binding, source) {
                 return Err(StreamControlError::Authority);
             }
             Ok(route.lease.clone())
         }
         PrivateRoute::Sip(route) => route.packet.admit(scope, source, transport, binding),
-        PrivateRoute::Credentials(routes) => routes
-            .iter()
-            .find_map(|route| admit(route, scope, source, transport, binding).ok())
-            .ok_or(StreamControlError::Authority),
+        PrivateRoute::Credentials(routes) => {
+            let mut refusal = StreamControlError::Authority;
+            for route in routes.iter() {
+                match admit(route, scope, source, transport, binding) {
+                    Err(StreamControlError::MetadataBusy) => {
+                        refusal = StreamControlError::MetadataBusy;
+                    }
+                    Err(_) => {}
+                    admitted => return admitted,
+                }
+            }
+            Err(refusal)
+        }
     }
 }
 

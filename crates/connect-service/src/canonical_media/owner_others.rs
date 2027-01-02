@@ -198,6 +198,13 @@ fn attachment(id: &ConnectionId) -> Result<Attachment> {
     Attachment::new(id.as_str()).map_err(|_| Error::forbidden())
 }
 
+fn beside_a_listener() -> Error {
+    Error::new(
+        "unsupported-operation",
+        "A phone cannot take over, or be left, while the person who stays may only listen",
+    )
+}
+
 impl NativeMove {
     /// Audio and mapped pictures in the ordinary call, to a device that is not
     /// a telephone. Every other kind of move still refuses a further listener
@@ -243,6 +250,11 @@ impl NativeMove {
         {
             return Ok(());
         }
+        // A phone is no part of a move beside somebody without a voice, and the
+        // switch refuses it. Say so before anybody's phone rings.
+        if self.edges.remote_silent() {
+            return Err(beside_a_listener());
+        }
         let owner = runtime.session_owner.get().ok_or_else(Error::forbidden)?;
         owner
             .read(self.slot, |s| self.phone_moves_alone_in(s))
@@ -261,6 +273,17 @@ impl NativeMove {
             ));
         }
         Ok(())
+    }
+
+    /// The person who stays may only listen by now. The INVITE asks it once more,
+    /// because their role may have changed since the move was admitted.
+    pub(super) fn kept_listens(&self, s: &Session) -> bool {
+        self.ends().is_ok_and(|[_, kept, _]| {
+            s.attachment(&kept).is_some_and(|a| {
+                s.listens_only(&kept, &a.participant, a.membership_epoch)
+                    .is_some()
+            })
+        })
     }
 
     fn ends(&self) -> Result<[Attachment; 3]> {

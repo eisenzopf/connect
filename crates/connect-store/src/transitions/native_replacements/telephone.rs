@@ -1,7 +1,7 @@
 //! Administrator-owned callback policy. This contains references, never secrets.
 use super::*;
 mod runtime;
-pub(crate) use runtime::{ProjectionPurpose, TelephoneRoute};
+pub(crate) use runtime::{ProjectionPurpose, TelephoneProjection, TelephoneRoute};
 pub use runtime::{
     TelephoneAudioResources, TelephoneConnectionRuntimeObservation, TelephoneConnectionSnapshot,
     TelephoneMediaOrigin, TelephoneMediaRead, TelephoneNativeMediaRead, TelephoneNativeSignalRead,

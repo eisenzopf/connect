@@ -2,13 +2,47 @@
 use super::received::privacy::{settled, signal, signal_scope};
 use super::received::{send_info, send_rfc};
 use super::*;
-use rusqlite::params;
 use rvoip_uctp::v2::Scope as WireScope;
 
 #[derive(Clone, Copy)]
 pub(super) enum RetainedCall<'a> {
     Initial,
     Established(&'a OperationRecord),
+}
+
+/// The move that brought the phone into the call is over, and the phone now
+/// stands on its own: connected in the second generation, in the place of a
+/// device that is gone.
+pub(super) fn prior_move(f: &Fixture, moved: &OperationRecord, phone: &str) -> Value {
+    let now = identities::connection_now(f, phone).expect("the phone is connected");
+    assert_eq!((now.generation, now.state.as_str()), (2, "ready"));
+    let replaced = moved.connection_id.as_deref().unwrap();
+    assert_eq!(now.replaces.as_deref(), Some(replaced));
+    let replaced = identities::connection_now(f, replaced);
+    assert!(
+        replaced.as_ref().is_none_or(|old| old.state == "retired"),
+        "{replaced:?}"
+    );
+    json!({"record_id":moved.record_id,"generation":now.generation,"state":now.state})
+}
+
+/// The identity and participant of whoever is on this phone. A phone that
+/// somebody moved to keeps the person who moved.
+pub(super) fn person_on(f: &Fixture, call: RetainedCall<'_>, phone: &str) -> (String, String) {
+    match call {
+        RetainedCall::Initial => live_row(
+            f,
+            "SELECT identity_id,participant_id FROM current_native_connections WHERE id=?1",
+            [phone],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ),
+        RetainedCall::Established(_) => (
+            f.client.identity_id.clone(),
+            identities::connection_now(f, phone)
+                .expect("the phone is connected")
+                .participant_id,
+        ),
+    }
 }
 
 pub(super) async fn exercise(
@@ -30,7 +64,7 @@ pub(super) async fn exercise(
             "sip-initial", "initial-sip", 1, "consult-retained-initial-sip", "return-retained-initial-sip", None,
         ),
         RetainedCall::Established(moved) => (
-            moved.result.as_ref().unwrap()["connection_id"].as_str().unwrap().to_owned(), "sip-established", "established-sip", 2,
+            moved.result.as_ref().unwrap()["connection_id"].as_str().unwrap().to_owned(), "sip-established", "installed-sip", 2,
             "consult-retained-established-sip", "return-retained-established-sip", Some(moved.record_id.as_str()),
         ),
     };
@@ -43,27 +77,11 @@ pub(super) async fn exercise(
             Some(source.as_str())
         }
     };
-    let prior_move = if let Some(record) = moved_record {
-        let (controller_revoked,expires): (bool,i64) = db.query_row("SELECT k.revoked,n.expires_at FROM native_replacements n JOIN credentials k ON k.id=n.credential_id WHERE n.operation_record_id=?1",[record],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-        let source_credential_refused = matches!(f.server.store.authenticate(&f.client.credential),Err(error) if error.code == "unauthorized");
-        let preparation_expired = chrono::Utc::now().timestamp() > expires;
-        let lifetime_current: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM telephone_connection_lifetimes l JOIN connections c ON c.id=l.connection_id AND c.generation=l.generation AND c.observed_runtime_id=l.runtime_epoch WHERE l.operation_record_id=?1 AND l.connection_id=?2 AND l.generation=2 AND l.retired=0 AND c.state IN ('ready','active'))",params![record,phone],|r|r.get(0)).unwrap();
-        assert!(
-            controller_revoked
-                && source_credential_refused
-                && preparation_expired
-                && lifetime_current
-        );
-        json!({"controller_revoked":controller_revoked,"source_credential_refused":source_credential_refused,"preparation_expired":preparation_expired,"lifetime_current":lifetime_current})
-    } else {
-        Value::Null
+    let prior_move = match call {
+        RetainedCall::Initial => Value::Null,
+        RetainedCall::Established(moved) => prior_move(f, moved, &phone),
     };
-    let phone_identity: String = live_row(
-        f,
-        "SELECT identity_id FROM current_native_connections WHERE id=?1",
-        [&phone],
-        |r| r.get(0),
-    );
+    let (phone_identity, _) = person_on(f, call, &phone);
     let key = f
         .server
         .store

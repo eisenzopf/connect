@@ -30,7 +30,7 @@ async function fixture(run, nativeFirefoxVideo=false) {
         async resume(){this.state='running';}
         async close(){this.state='closed';this.closed++;}
         createOscillator(){return {frequency:{},connect(){},start(){},stop(){this.onended?.();},disconnect(){}};}
-        createGain(){const events=[];gains.push(events);return {gain:{setValueAtTime:(value,time)=>events.push({value,time})},connect(){},disconnect(){}};}
+        createGain(){const events=[];gains.push(events);return {gain:{setValueAtTime:(value,time)=>events.push({value,time}),linearRampToValueAtTime:(value,time)=>events.push({value,time,ramp:true})},connect(){},disconnect(){}};}
         createMediaStreamDestination(){throw Error('No unused source destination or master tracks');}
     }
     class NativeVideo extends EventTarget {
@@ -175,6 +175,13 @@ test('two device moves retain source masters, identity and the original programm
     assert.equal(programme.videoCaptureMode,'caller-owned-canvas');assert.deepEqual(f.canvasCaptures,[]);
     assert.equal(programme.deadlineMs-programme.originMs,62000);assert.ok(Object.isFrozen(programme));
     assert.deepEqual(f.gains.slice(1),Array(5).fill(f.gains[0]));
+    // Every level change is a ramp of 5 ms around the marker's time, never a step.
+    const levels=f.gains[0].filter(event=>event.time>=programme.audioOriginSeconds);assert.equal(programme.audioRampMs,5);
+    let level=levels[0].value,ramps=0;
+    for(const [index,event]of levels.entries())if(event.ramp){
+        assert.ok(Math.abs(event.time-levels[index-1].time-.005)<1e-9);level=event.value;ramps++;
+    }else assert.equal(event.value,level,'No level ever jumps');
+    assert.ok(ramps>100);assert.equal(ramps%2,0);
     f.tick(programme.originMs,programme.audioOriginSeconds);
     f.owner.retireConnection('original-0');
     assert.ok(f.captures[0].closed);assert.ok(f.owner.sources.every(source=>source.ownerLive()));

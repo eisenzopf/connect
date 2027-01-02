@@ -27,6 +27,37 @@ async fn production_initial_sip_native_credential_begin_busy_keeps_the_original_
     run("mixed-credential-begin-busy").await;
 }
 
+/// The answer about this origin. A lock in use right now says nothing about it,
+/// neither that it may select a route nor that it may not, so wait for the release.
+async fn reconciliation(
+    store: &connect_store::Store,
+    origin: &connect_store::NativeMediaOrigin,
+) -> connect_protocol::Result<connect_store::NativeReconciliationRead> {
+    loop {
+        let (read, mut wait) = connect_store::Store::contended_attempt(|| {
+            store.try_native_reconciliation_read(origin)
+        });
+        match read {
+            Err(error) if error.code == "authority-busy" && wait.blocked() => {
+                time::timeout(Duration::from_secs(1), wait.released())
+                    .await
+                    .expect("the lock that refused the read was released")
+            }
+            settled => return settled,
+        }
+    }
+}
+
+async fn refused(
+    store: &connect_store::Store,
+    origin: &connect_store::NativeMediaOrigin,
+) -> String {
+    match reconciliation(store, origin).await {
+        Ok(_) => panic!("this origin may still select a route"),
+        Err(error) => error.code,
+    }
+}
+
 async fn run(signal: &str) {
     initial_selected_signal_case(
         false,
@@ -124,14 +155,15 @@ pub(in super::super) async fn exercise(
         // original, even though the in-memory Begin no longer needs SQLite.
         let actor = store.authenticate(&f.client.credential).unwrap();
         let mut scope = actor.scope.clone();
-        scope.operations.retain(|op| op != "connection.offer");
+        // Key presses alone renew a connection, so the refused successor
+        // may neither offer nor send or receive them.
+        const NEEDED: [&str; 3] = ["connection.offer", "dtmf.send", "dtmf.receive"];
+        scope.operations.retain(|op| !NEEDED.contains(&op.as_str()));
         let denied = store
             .issue(&actor.identity_id, scope, actor.expires_at)
             .unwrap();
-        assert!(!store
-            .authenticate(&denied.token)
-            .unwrap()
-            .permits("connection.offer"));
+        let successor = store.authenticate(&denied.token).unwrap();
+        assert!(!NEEDED.iter().any(|op| successor.permits(op)));
         crate::canonical_native_connections::dtmf::bind_fixture_successor(
             f,
             &f.client,
@@ -141,7 +173,7 @@ pub(in super::super) async fn exercise(
         let refused = client.refresh_credential(denied.token).await;
         assert!(
             matches!(refused, Err(ClientError::Application(ref problem)) if problem.code == "forbidden"),
-            "a successor without connection.offer must fail before physical cut"
+            "a successor that may neither offer nor use key presses must fail before physical cut"
         );
         assert!(Arc::ptr_eq(&original, &live()));
         check_storage(&sql);
@@ -296,11 +328,11 @@ pub(in super::super) async fn exercise(
     let applied = live();
     // Even when its bearer remains valid, the predecessor can no longer
     // select a route. A narrower successor cannot regain that right either.
-    assert!(store.try_native_reconciliation_read(&original).is_err());
+    assert_eq!(refused(&store, &original).await, "forbidden");
     if remove_subscription {
-        assert!(store.try_native_reconciliation_read(&applied).is_err());
+        assert_eq!(refused(&store, &applied).await, "forbidden");
     } else {
-        let signer = store.try_native_reconciliation_read(&applied).unwrap();
+        let signer = reconciliation(&store, &applied).await.unwrap();
         assert!(signer.current());
         assert_eq!(signer.credential_metadata().actor.credential_id, next.id);
     }
@@ -332,7 +364,7 @@ pub(in super::super) async fn exercise(
         let admin = store.authenticate(&f.admin).unwrap();
         store.revoke(&admin, &next.id).unwrap();
         assert!(store.authenticate(&next.token).is_err());
-        assert!(store.try_native_reconciliation_read(&applied).is_err());
+        assert_eq!(refused(&store, &applied).await, "forbidden");
         assert!(store.revalidate(&old.credential_id).is_ok());
         assert!(store.revalidate(phone_credential).is_ok());
         observe(

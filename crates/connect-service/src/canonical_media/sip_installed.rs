@@ -82,25 +82,34 @@ impl Visibility {
 }
 
 impl Epoch {
-    fn ready(&self) -> bool {
+    fn installed(&self) -> bool {
         !self.stop.is_cancelled()
             && !self.target_port.is_retired()
             && self
                 .source_port
                 .as_ref()
                 .is_none_or(|source| !source.is_retired())
-            && self.authority.current()
+    }
+    fn ready(&self) -> bool {
+        self.installed() && self.authority.current()
+    }
+    fn visible(&self) -> bool {
+        self.cut.as_ref().is_none_or(Visibility::published) && self.credential.current()
     }
     fn selected(&self) -> bool {
-        self.ready()
-            && self.cut.as_ref().is_none_or(Visibility::published)
-            && self.credential.current()
+        self.ready() && self.visible()
     }
 }
 
 impl PacketEpoch for Epoch {
     fn current(&self) -> bool {
         self.source_may_publish && self.selected()
+    }
+    fn paused(&self) -> bool {
+        self.source_may_publish
+            && self.installed()
+            && self.visible()
+            && !self.authority.is_terminal()
     }
 }
 
@@ -603,12 +612,15 @@ impl PacketRoutes {
             _ => return Err(StreamControlError::Authority),
         };
         let paths = self.paths.snapshot().map_err(denied)?;
-        let route = paths
-            .routes(direction, key)
-            .iter()
-            .find(|route| route.accepts(scope, source, transport, binding))
-            .ok_or(StreamControlError::Authority)?;
-        Ok(route.lease.clone())
+        let mut refusal = StreamControlError::Authority;
+        for route in paths.routes(direction, key) {
+            match route.admit(scope, source, transport, binding) {
+                Ok(lease) => return Ok(lease),
+                Err(StreamControlError::MetadataBusy) => refusal = StreamControlError::MetadataBusy,
+                Err(_) => {}
+            }
+        }
+        Err(refusal)
     }
 
     pub(crate) fn current_publish_role(&self) -> Option<String> {
@@ -755,14 +767,20 @@ impl Installed {
         transport: Transport,
         binding: &ReadyMediaBinding,
     ) -> Admit {
-        if self.accepts(scope, source, transport, binding) {
+        if !self.names(scope, source, transport, binding) {
+            Err(StreamControlError::Authority)
+        } else if self.lease.epoch.current() {
             Ok(self.lease.clone())
+        } else if self.lease.epoch.paused() {
+            // A change of the Session is being saved. The packet may wait for
+            // it, within its own age.
+            Err(scope.paused_by(self.lease.epoch.clone()))
         } else {
             Err(StreamControlError::Authority)
         }
     }
 
-    fn accepts(
+    fn names(
         &self,
         scope: &MediaScope<'_>,
         source: Option<&MediaSource>,
@@ -789,7 +807,6 @@ impl Installed {
                 }
                 _ => false,
             }
-            && self.lease.epoch.current()
     }
 
     fn matches_request(&self, request: &Requested<'_>) -> bool {

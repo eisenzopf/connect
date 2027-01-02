@@ -66,7 +66,9 @@ impl Input {
             source.trust_certificate = path;
         }
         source.endpoint = native_endpoint;
-        source.timeout_ms = 400;
+        // One phase waits this long for a server that never answers; the
+        // others need it for a real admission on a busy machine.
+        source.timeout_ms = 3000;
         // A contact template does not need its old signer to be present/readable.
         source.signing_private_key = f.temp.path().join("absent-parent-signer.der");
         let template = f.temp.path().join("contact.toml");
@@ -175,7 +177,28 @@ fn counts(f: &Fixture) -> (u64, u64, u64, u64) {
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
-    c.query_row("SELECT (SELECT COUNT(*) FROM credentials),(SELECT COUNT(*) FROM operations),(SELECT COUNT(*) FROM devices),(SELECT COUNT(*) FROM peer_signing_keys)",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap()
+    // Today's journal keeps one decision per installation step: the
+    // credential, the device's endpoint and its signing key. Together with
+    // the later withdrawal of the key they stand where the old test counted
+    // operations.
+    let decisions = |kind: Option<&str>| -> u64 {
+        c.query_row(
+            "SELECT COUNT(*) FROM durable_journal_facts
+             WHERE json_extract(CAST(body AS TEXT),'$.decision.kind') IN
+                   ('credential.issue','endpoint.provision','signing-key.enroll',
+                    'signing-key.revoke')
+               AND (?1 IS NULL OR json_extract(CAST(body AS TEXT),'$.decision.kind')=?1)",
+            [kind],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    (
+        decisions(Some("credential.issue")),
+        decisions(None),
+        decisions(Some("endpoint.provision")),
+        decisions(Some("signing-key.enroll")),
+    )
 }
 fn exactly_one(f: &Fixture, before: (u64, u64, u64, u64)) {
     assert_eq!(

@@ -364,6 +364,27 @@ impl InstallationOwnership {
             }
         }
     }
+    /// Where the journal stands, for [`Self::announce_journal`].
+    pub(crate) fn journal_growth(&self) -> Option<u64> {
+        Some(self.session_writer.get()?.journal_order.growth())
+    }
+    /// Tell the waiting readers when the journal grew since `before`. Call it
+    /// after the writer released what a read needs.
+    pub(crate) fn announce_journal(&self, before: Option<u64>) {
+        if self.journal_growth() == before {
+            return;
+        }
+        let signals: Vec<_> = self
+            .change_signals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect();
+        for signal in signals {
+            signal.journal_grew();
+        }
+    }
     pub(crate) fn facts(&self) -> &crate::authority_facts::Facts {
         &self.facts
     }

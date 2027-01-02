@@ -5,12 +5,14 @@ use super::*;
 use connect_protocol::transitions::OperationRecord;
 
 pub struct OperationDelivery {
-    binding: PeerAuthorityRequest,
+    /// The signed Get itself, so that its read can be admitted anew.
+    get: PeerAuthorityRequest,
     issuer: String,
     operation: String,
     record: String,
     conversation: Option<String>,
     session: Option<String>,
+    connection: Option<String>,
     scopes: Vec<AuthorityScope>,
     pins: RuntimeCredentialWitness,
     membership: Option<crate::runtime_membership::Generation>,
@@ -21,11 +23,38 @@ impl PeerAuthorityGuard {
     /// The marker permits only a wake. It cannot disclose a result, execute a
     /// command, or authorize a second Get.
     pub fn operation_delivery(&self, record: &OperationRecord) -> Result<OperationDelivery> {
+        self.wake_for(Original {
+            operation: &record.operation_id,
+            record: &record.record_id,
+            conversation: &record.conversation_id,
+            session: &record.session_id,
+            connection: &record.connection_id,
+        })
+    }
+
+    /// The same wake under this newly admitted proof of the same Get.
+    pub fn renewed_operation_delivery(
+        &self,
+        previous: &OperationDelivery,
+    ) -> Result<OperationDelivery> {
+        if !previous.asked_by(&self.request) || self.metadata.actor.identity_id != previous.issuer {
+            return Err(Error::forbidden());
+        }
+        self.wake_for(Original {
+            operation: &previous.operation,
+            record: &previous.record,
+            conversation: &previous.conversation,
+            session: &previous.session,
+            connection: &previous.connection,
+        })
+    }
+
+    fn wake_for(&self, record: Original<'_>) -> Result<OperationDelivery> {
         let PeerCommand::Operation(claim) = &self.request.command else {
             return Err(Error::forbidden());
         };
         let actor = &self.metadata.actor;
-        if !matches!(&claim.action, OperationAction::Get { operation_id } if operation_id == &record.operation_id)
+        if !matches!(&claim.action, OperationAction::Get { operation_id } if operation_id == record.operation)
             || !self.current()
             || self.request.credentials.as_slice() != [actor.credential_id.clone()]
             || self.key.identity_id != actor.identity_id
@@ -35,11 +64,11 @@ impl PeerAuthorityGuard {
                 .replacement_record()
                 .or(self.offer_record())
                 .or(self.session_end_record())
-                .is_some_and(|id| id != record.record_id)
+                .is_some_and(|id| id != record.record)
             || [
-                (&claim.conversation_id, &record.conversation_id),
-                (&claim.session_id, &record.session_id),
-                (&claim.connection_id, &record.connection_id),
+                (&claim.conversation_id, record.conversation),
+                (&claim.session_id, record.session),
+                (&claim.connection_id, record.connection),
             ]
             .iter()
             .any(|(expected, actual)| expected.is_some() && expected != actual)
@@ -64,15 +93,14 @@ impl PeerAuthorityGuard {
         if !self.current() || !pins.current() {
             return Err(Error::forbidden());
         }
-        let mut binding = self.request.clone();
-        binding.command = PeerCommand::Binding;
         Ok(OperationDelivery {
-            binding,
+            get: self.request.clone(),
             issuer: actor.identity_id.clone(),
-            operation: record.operation_id.clone(),
-            record: record.record_id.clone(),
-            conversation: record.conversation_id.clone(),
-            session: record.session_id.clone(),
+            operation: record.operation.into(),
+            record: record.record.into(),
+            conversation: record.conversation.clone(),
+            session: record.session.clone(),
+            connection: record.connection.clone(),
             scopes: self._scopes.read_scopes(),
             pins,
             membership: self.membership.clone(),
@@ -80,7 +108,32 @@ impl PeerAuthorityGuard {
     }
 }
 
+/// The operation that one Get read.
+struct Original<'a> {
+    operation: &'a str,
+    record: &'a str,
+    conversation: &'a Option<String>,
+    session: &'a Option<String>,
+    connection: &'a Option<String>,
+}
+
 impl OperationDelivery {
+    pub fn conversation(&self) -> Option<&str> {
+        self.conversation.as_deref()
+    }
+
+    /// The Get to admit again once `current` has ended.
+    pub fn signed_get(&self) -> &PeerAuthorityRequest {
+        &self.get
+    }
+
+    fn asked_by(&self, request: &PeerAuthorityRequest) -> bool {
+        request.credentials == self.get.credentials
+            && request.device == self.get.device
+            && request.key_id == self.get.key_id
+            && request.algorithm == self.get.algorithm
+    }
+
     pub fn matches(&self, change: &crate::OperationStateChange) -> bool {
         self.issuer == change.owner_id
             && self.operation == change.operation_id
@@ -111,10 +164,7 @@ impl OperationDelivery {
         wait: &AuthorityWait,
     ) -> Result<Arc<AuthorityGuardSet>> {
         if !matches!(route.command, PeerCommand::Binding)
-            || route.credentials != self.binding.credentials
-            || route.device != self.binding.device
-            || route.key_id != self.binding.key_id
-            || route.algorithm != self.binding.algorithm
+            || !self.asked_by(route)
             || recipient != self.issuer
             || !self.current()
             || !self.pins.current_in(store)

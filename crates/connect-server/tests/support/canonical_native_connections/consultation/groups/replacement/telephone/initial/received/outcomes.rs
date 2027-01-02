@@ -83,17 +83,8 @@ pub(in super::super) async fn exercise(
     .unwrap()
     .unwrap();
     let revoked_ms = revocation.elapsed().as_millis();
-    until(|| {
-        db.query_row(
-            "SELECT count(*) FROM initial_telephone_answers WHERE retired_at IS NOT NULL",
-            [],
-            |r| r.get::<_, u64>(0),
-        )
-        .unwrap()
-            == 1
-    })
-    .await;
-    assert!(peer.methods.lock().unwrap().contains(&Method::Bye));
+    until(|| peer.methods.lock().unwrap().contains(&Method::Bye)).await;
+    until(|| phones_connected(f) == 0).await;
     let mut next = Box::pin(async {
         for _ in 0..128 {
             let frame = native.client.receive().await.unwrap();

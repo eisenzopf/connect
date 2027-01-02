@@ -26,6 +26,16 @@ export class NodeSdkError extends CanonicalError {
         this.name = "NodeSdkError";
     }
 }
+/** A line that carries one file piece of at most 1 MiB as base64. */
+function chunkLine(action) {
+    const operation = action.operation;
+    return action.type === "application_bytes" ||
+        (action.type === "application" &&
+            typeof operation === "object" &&
+            operation !== null &&
+            !Array.isArray(operation) &&
+            ["artifact_append", "artifact_link_append"].includes(operation.op));
+}
 /** Internal framing only. The Rust SDK owns trust, journals and typed behavior. */
 export class SdkHelper {
     child;
@@ -91,15 +101,20 @@ export class SdkHelper {
         try {
             duration(options);
             const raw = action.type === "raw_request";
-            const bytes = Buffer.from(canonicalJson(action, raw ? 2 * 1024 * 1024 : 1024 * 1024, raw || this.administrative ? 40 : 32, raw ? 1100000 : 100000));
+            // One file chunk of at most 1 MiB travels as base64 on this line.
+            // The same holds for the two operations that append to a file.
+            const chunk = chunkLine(action);
+            const bytes = Buffer.from(canonicalJson(action, raw || chunk ? 2 * 1024 * 1024 : 1024 * 1024, raw || this.administrative ? 40 : 32, raw ? 1100000 : 100000));
             if (bytes.length >
                 (action.type === "raw_request"
                     ? 1024 * 1024 + 1024
-                    : this.administrative
-                        ? 65536 + 1024
-                        : 63 * 1024))
+                    : chunk
+                        ? 1536 * 1024
+                        : this.administrative
+                            ? 65536 + 1024
+                            : 63 * 1024))
                 throw new Error();
-            captured = parseCanonicalJson(bytes, raw ? 2 * 1024 * 1024 : 1024 * 1024, raw || this.administrative ? 40 : 32, raw ? 1100000 : 100000);
+            captured = parseCanonicalJson(bytes, raw || chunk ? 2 * 1024 * 1024 : 1024 * 1024, raw || this.administrative ? 40 : 32, raw ? 1100000 : 100000);
         }
         catch {
             throw new NodeSdkError("validation", mutation ? "not-submitted" : "read-only", key);
@@ -218,13 +233,14 @@ export class SdkHelper {
                 profile: this.wireProfile,
                 id: job.id,
                 request: { timeout_ms: remaining, action: job.action },
-            }, job.action.type === "raw_request"
+            }, job.action.type === "raw_request" ||
+                chunkLine(job.action)
                 ? 2 * 1024 * 1024
                 : 1024 * 1024, job.action.type === "raw_request" || this.administrative
                 ? 40
                 : 32, job.action.type === "raw_request" ? 1100000 : 100000) + "\n";
             if (Buffer.byteLength(line) >
-                (job.action.type === "raw_request"
+                (job.action.type === "raw_request" || chunkLine(job.action)
                     ? 2 * 1024 * 1024
                     : this.administrative
                         ? 128 * 1024
@@ -299,7 +315,9 @@ export class SdkHelper {
                 return;
             }
             const part = chunk.subarray(start, newline < 0 ? chunk.length : newline);
-            if ((!this.active && !this.readers.size) || this.bytes + part.length > 2 * 1024 * 1024) {
+            // One record of up to 16 MiB travels as base64 in the answer of
+            // `record_download`, and in no other answer.
+            if ((!this.active && !this.readers.size) || this.bytes + part.length > this.replyBound()) {
                 this.fence("protocol");
                 return;
             }
@@ -314,11 +332,20 @@ export class SdkHelper {
             start = newline + 1;
         }
     }
+    replyBound() {
+        return this.active?.action.type === "record_download"
+            ? 24 * 1024 * 1024
+            : 2 * 1024 * 1024;
+    }
     reply(bytes) {
         try {
             const large = this.active?.action.type === "raw_request" ||
                 Array.from(this.readers.values()).some(job => job.action.type === "events_poll");
-            const v = parseCanonicalJson(bytes, 2 * 1024 * 1024, large || this.administrative ? 40 : 32, large ? 1100000 : 100000);
+            // Only a record's bytes make a line above 2 MiB. Such a line is
+            // read as plain JSON; its shape is checked below and by the caller.
+            const v = bytes.length > 2 * 1024 * 1024
+                ? JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes))
+                : parseCanonicalJson(bytes, 2 * 1024 * 1024, large || this.administrative ? 40 : 32, large ? 1100000 : 100000);
             if (!object(v, ["profile", "id", "phase", "result"]) ||
                 v.profile !== this.wireProfile ||
                 typeof v.id !== "string" ||
@@ -329,6 +356,8 @@ export class SdkHelper {
                 throw new Error();
             const job = this.readers.get(v.id) ?? this.active;
             if (!job?.sent || job.id !== v.id)
+                throw new Error();
+            if (job.action.type !== "record_download" && bytes.length > 2 * 1024 * 1024)
                 throw new Error();
             if (large && job.action.type !== "raw_request" && job.action.type !== "events_poll") {
                 // A concurrent event lease cannot enlarge another action's limits.
@@ -377,9 +406,21 @@ export class SdkHelper {
                     throw new Error();
                 // The trusted SDK's operation must agree with our captured intent.
                 // Null is allowed for failures before Rust constructed its key.
+                // A named application call has no key here: Rust builds it
+                // from the caller's own request id inside the operation.
+                const named = [
+                    "application",
+                    "application_bytes",
+                    "application_route",
+                    "administration_http",
+                    "recording_fetch",
+                    "record_download",
+                ].includes(job.action.type);
                 if (e.operation !== null &&
-                    canonicalJson(e.operation) !==
-                        canonicalJson(wireKey(job.key)))
+                    (named
+                        ? !ownKey(job.action, applicationKey(e.operation))
+                        : canonicalJson(e.operation) !==
+                            canonicalJson(wireKey(job.key))))
                     throw new Error();
                 const p = e.problem;
                 if (p !== null &&
@@ -399,7 +440,7 @@ export class SdkHelper {
                     ? job.mutation
                         ? "not-submitted"
                         : "read-only"
-                    : e.certainty, job.key, p === null
+                    : e.certainty, named ? applicationKey(e.operation) : job.key, p === null
                     ? undefined
                     : p, errorObservation(job, e));
             }
@@ -479,6 +520,60 @@ export class SdkHelper {
                 abort();
         });
     }
+}
+/** A refusal of a named line may name only the request that was sent: its
+ * operation id, and its conversation where both name one. A line that sent
+ * no operation id (a read) is answered without a key. */
+function ownKey(action, key) {
+    if (!key)
+        return false;
+    const part = (value) => typeof value === "object" && value !== null && !Array.isArray(value)
+        ? value
+        : {};
+    const operation = part(action.operation);
+    // An operation names its id as request_id; a membership change as
+    // operation_id inside its request; a task command one level deeper.
+    const sent = action.type === "application"
+        ? (operation.request_id ??
+            part(operation.request).operation_id ??
+            part(part(operation.request).command).request_id)
+        : action.type === "application_bytes"
+            ? action.request_id
+            : part(action.mutation).operation_id;
+    const conversation = action.type === "application"
+        ? (operation.conversation_id ??
+            part(operation.request).conversation_id)
+        : action.conversation_id;
+    return (typeof sent === "string" &&
+        key.operationId === sent &&
+        (key.scope.conversationId === undefined ||
+            typeof conversation !== "string" ||
+            key.scope.conversationId === conversation));
+}
+export function applicationKey(value) {
+    if (!object(value, ["operationId", "command", "scope"]) ||
+        typeof value.operationId !== "string" ||
+        !value.operationId ||
+        typeof value.command !== "string" ||
+        !object(value.scope, ["conversationId", "sessionId", "connectionId"]) ||
+        Object.values(value.scope).some((id) => id !== null && typeof id !== "string"))
+        return undefined;
+    const scope = value.scope;
+    return Object.freeze({
+        operationId: value.operationId,
+        command: value.command,
+        scope: Object.freeze({
+            ...(scope.conversationId === null
+                ? {}
+                : { conversationId: scope.conversationId }),
+            ...(scope.sessionId === null
+                ? {}
+                : { sessionId: scope.sessionId }),
+            ...(scope.connectionId === null
+                ? {}
+                : { connectionId: scope.connectionId }),
+        }),
+    });
 }
 function wireKey(key) {
     return key

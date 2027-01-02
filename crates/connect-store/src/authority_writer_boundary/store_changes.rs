@@ -134,6 +134,9 @@ pub trait StoreChangeSignal: Send + Sync {
     /// Something was committed, whatever it was. A command that changed no row
     /// may announce itself too.
     fn committed(&self) {}
+    /// The journal has something new to read. Unlike `committed`, a read
+    /// never causes this.
+    fn journal_grew(&self) {}
     /// Only a policy worker currently waiting on blockers asks for these.
     fn wants_conversation_changes(&self) -> bool {
         false

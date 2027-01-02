@@ -41,6 +41,22 @@ impl HeldConnection {
             && (now.credential_epoch() > 0
                 || now.binding.credentials.last().map(String::as_str) == Some(credential))
     }
+    /// The same connection under the login that is just being staged for it, if
+    /// `next` is that. Anything else leaves the published one in place.
+    pub(in crate::peer_authority::connection_media) fn renewed_by(
+        self,
+        next: &NativeMediaOrigin,
+    ) -> Self {
+        let staged = next.rtp_credential_projection.is_some()
+            && next.same_session_lease(&self.0)
+            && next.credential_epoch() == self.0.credential_epoch() + 1
+            && next.credential_matches();
+        if staged {
+            Self(Arc::new(next.clone()))
+        } else {
+            self
+        }
+    }
     pub(crate) fn private_parent(&self) -> Result<Option<&str>> {
         Ok(self.active()?.view.private_consultation.as_deref())
     }
@@ -327,6 +343,55 @@ pub(crate) fn held_port_live(
     }))
 }
 
+/// Whether a switch that already happened may name this captured port: it is
+/// live, it is ending, or it ended. `None` means that the Store issued it.
+///
+/// Somebody who is being removed loses the port first, and it ends a moment
+/// later. In this order of asking, no moment in between is missed. Nobody gets
+/// a right from the answer.
+pub(crate) fn held_port_took_part(
+    c: &Connection,
+    session: &str,
+    id: &str,
+    runtime_connection: &str,
+    generation: u64,
+    member: (&str, u64),
+) -> Result<Option<bool>> {
+    if held_port_was_ready(c, session, id, runtime_connection, generation, member)?
+        || held_port_ended(c, session, id, runtime_connection)?
+    {
+        return Ok(Some(true));
+    }
+    held_port_live(c, session, id, runtime_connection, generation, member)
+}
+
+/// Whether the owner still lists this exact port, though its member, login or
+/// device may have lost it already. One that never was ready does not count.
+fn held_port_was_ready(
+    c: &Connection,
+    session: &str,
+    id: &str,
+    runtime_connection: &str,
+    generation: u64,
+    (participant, epoch): (&str, u64),
+) -> Result<bool> {
+    let Some(owner) = crate::authority_facts::active_owner(c) else {
+        return Ok(false);
+    };
+    crate::authority_facts::used_process_state();
+    Ok(owner
+        .session_offers
+        .lookup(session, id)?
+        .is_some_and(|now| {
+            now.runtime_connection_id() == runtime_connection
+                && now.generation() == generation
+                && now.participant_id() == participant
+                && now.membership_epoch() == epoch
+                // Set with the first readiness, for every audience.
+                && now.session_active().is_some_and(|port| port.revision().is_ok())
+        }))
+}
+
 /// The connection that now serves the slot of `id`: itself, or the last device
 /// that replaced it. The owner carries a slot's connections forward.
 pub(in crate::peer_authority::connection_media) fn held_occupant(
@@ -480,18 +545,19 @@ impl SessionOffers {
         Ok(None)
     }
 
-    /// The revision a captured audience change starts from, when this exact
-    /// receiver is still the published one. A late result records without it.
+    /// Whether a captured audience change starts from the present revision of
+    /// this exact receiver. A late result records without it.
     pub(crate) fn receiver(
         &self,
         session: &str,
         id: &str,
         generation: u64,
         runtime_connection: &str,
-    ) -> Option<u64> {
+        previous: u64,
+    ) -> Option<bool> {
         let origin = self.lookup(session, id).ok().flatten()?;
         (origin.generation() == generation && origin.runtime_connection_id() == runtime_connection)
-            .then(|| origin.session_active()?.revision().ok())?
+            .then(|| origin.session_active()?.reached(previous).ok())?
     }
 
     /// An audience change that the journal accepted moves the same receiver
@@ -507,17 +573,12 @@ impl SessionOffers {
         // A connection that is gone has no revision to follow.
         let _ = self.with_current(session, id, |origin| {
             let active = origin.session_active().ok_or_else(Error::forbidden)?;
-            let mut control = active.control.lock().unwrap_or_else(|p| p.into_inner());
-            let moved = active
-                .stream_revision
-                .compare_exchange(from, to, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok();
-            if moved {
-                control.moved += to.saturating_sub(from);
-                let mut streams = active.streams.lock().unwrap_or_else(|p| p.into_inner());
-                streams.audience(from, to, gates);
-                drop(streams);
-                drop(control);
+            let step = control_slot::Step {
+                before: from,
+                after: to,
+                gates: Some(gates.to_vec()),
+            };
+            if active.follow_audience(step)? {
                 active.revision_changed.notify(usize::MAX);
             }
             Ok(())

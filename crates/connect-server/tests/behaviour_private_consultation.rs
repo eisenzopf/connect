@@ -29,7 +29,7 @@ use serde_json::{json, Value};
 use std::{
     path::Path,
     sync::{
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicU64, AtomicU8, Ordering},
         Arc, Mutex,
     },
     time::Duration,

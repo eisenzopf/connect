@@ -99,6 +99,47 @@ async fn complete(
     );
     r
 }
+/// Other work has the database for a moment, just when the tone looks up who
+/// hears it. The sender gets no refusal, and the key arrives once.
+#[cfg(feature = "test-support")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_native_dtmf_waits_for_a_busy_database_and_arrives_once() {
+    let mut s = fixture("EdDSA", true).await;
+    let gate =
+        s.f.server
+            .service
+            .stop_tones_for_test(connect_service::ToneStop::Reading)
+            .unwrap();
+    let store = s.f.server.store.clone();
+    let holder = tokio::spawn(async move {
+        gate.met(1).await;
+        tokio::task::spawn_blocking(move || {
+            store
+                .with_primary_sql_held_for_test(|| {
+                    gate.release();
+                    std::thread::sleep(Duration::from_millis(300));
+                })
+                .unwrap()
+        })
+        .await
+        .unwrap();
+    });
+    let scope = capabilities::scope(&s.cid, "signal-database-busy", 2);
+    s.clients[1]
+        .send_native_dtmf(scope, "7", 100, "info")
+        .await
+        .unwrap();
+    holder.await.unwrap();
+    let frame = received(&mut s.clients[0], "signal-database-busy").await;
+    assert_eq!(frame.original()["payload"]["digits"], "7");
+    let original = complete(&s, "signal-database-busy").await;
+    let recipients = original.result.unwrap()["recipients"].clone();
+    assert_eq!(recipients.as_array().unwrap().len(), 1);
+    assert_eq!(recipients[0]["frame_id"], frame.id());
+    barrier_without_signal(&mut s.clients[0]).await;
+    drop(s.clients);
+    s.f.server.shutdown().await.unwrap();
+}
 #[cfg(feature = "test-support")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::await_holding_lock)] // Deliberate actual Core metadata contention.
@@ -1129,6 +1170,58 @@ async fn barrier_without_signal(client: &mut CanonicalClient) {
     }
     panic!("missing private signal barrier")
 }
+/// The consultant's private leg is there, and the agent still talks in public.
+/// Neither may send the other a key before the switch.
+pub(super) async fn before_switch(f: &Fixture, probes: &mut [CanonicalClient], cid: &str) {
+    // Private consultant, primary, retained remote, public consultant.
+    let operation = "signal-before-switch";
+    let scope = capabilities::scope(
+        cid,
+        operation,
+        settled_stream_revision(f, "codec-target").await,
+    );
+    probes[1]
+        .send_native_dtmf(scope, "4", 100, "info")
+        .await
+        .unwrap();
+    received(&mut probes[2], operation).await;
+    let mut http = CanonicalHttpClient::open(canonical_http_config(f))
+        .await
+        .unwrap();
+    let outcome = http_settled(&mut http, f, cid, operation).await;
+    barrier_without_signal(&mut probes[0]).await;
+    tokio::time::timeout(Duration::from_secs(3), received(&mut probes[3], operation))
+        .await
+        .expect("the consultant hears the public call on the old device");
+    let mut early = capabilities::scope(
+        cid,
+        "signal-early-consultant",
+        settled_stream_revision(f, "private-consultant").await,
+    );
+    early.connection_id = Some("private-consultant".into());
+    let sent = probes[0].send_native_dtmf(early, "5", 100, "info").await;
+    for _ in 0..3 {
+        for probe in probes.iter_mut() {
+            barrier_without_signal(probe).await;
+        }
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+    assert!(
+        sent.as_ref()
+            .map_or(true, |op| op.state != OperationState::Completed),
+        "a key was sent from the private leg before the switch: {sent:?}"
+    );
+    assert_eq!(outcome.state, OperationState::Completed);
+    let summary = outcome.result.unwrap();
+    assert!(
+        summary["recipients"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["connection_id"] != "private-consultant"),
+        "the private leg counts as a listener of the public call: {summary}"
+    );
+}
 pub(super) async fn private(
     f: &Fixture,
     probes: &mut [CanonicalClient],
@@ -1270,6 +1363,20 @@ pub(super) fn bind_fixture_successor(
         .unwrap();
 }
 
+/// The revision of the media credential under which a signal was sent.
+fn credential_revision(f: &Fixture, operation: &str) -> u64 {
+    rusqlite::Connection::open(&f.config.database)
+        .unwrap()
+        .query_row(
+            signal_evidence!(
+                "SELECT json_extract(sent,'$.credential_revision') FROM signals WHERE operation_id=?1"
+            ),
+            [operation],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
 #[tokio::test]
 async fn production_owned_audio_refresh_keeps_signed_reader_and_current_signal_authority() {
     for algorithm in ["EdDSA", "ES256"] {
@@ -1344,21 +1451,14 @@ async fn production_owned_audio_refresh_keeps_signed_reader_and_current_signal_a
             .unwrap();
         received(&mut s.clients[0], "signal-after-repeat-refresh").await;
         received(&mut s.clients[1], "signal-after-repeat-refresh").await;
-        let sql = rusqlite::Connection::open(&s.f.config.database).unwrap();
-        let observed:(String,u64,u64,String,String,u64)=sql.query_row("SELECT b.state,b.epoch,b.core_credential_revision,b.previous_credential_id,b.credential_id,b.stream_revision FROM native_media_credential_bindings b JOIN operations o ON o.record_id=b.parent_record_id WHERE o.connection_id='signal-refresh-owned'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).unwrap();
-        assert_eq!(
-            observed,
-            ("applied".into(), 1, 2, actor.credential_id, issued.id, 1)
-        );
-        let epochs: u64 = sql
-            .query_row(
-                "SELECT count(*) FROM native_media_credential_bindings",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(epochs, 1);
-        drop(sql);
+        // One rotation of the media credential, and the repeat added none: the
+        // server saved both signals under the same second revision.
+        for operation in ["signal-after-refresh", "signal-after-repeat-refresh"] {
+            assert_eq!(credential_revision(&s.f, operation), 2, "{operation}");
+        }
+        let listed = listed_connection(&s.f, &s.cid, "signal-refresh-owned").await;
+        assert_eq!(listed["generation"], 1);
+        assert_eq!(listed["stream_revision"], 1);
         audio.shutdown().await.unwrap();
         drop(s.clients);
         s.f.server.shutdown().await.unwrap();
@@ -1471,19 +1571,14 @@ async fn production_native_refresh_retains_actual_decoded_rtp_after_original_exp
                 )
                 .unwrap();
         bind_fixture_successor(&s.f, &s.f.client, &next.id, "bind-long-rtp-refresh");
-        let facts = || {
-            rusqlite::Connection::open(&s.f.config.database).unwrap().query_row(
-                "SELECT generation,endpoint_id,participant_id,membership_epoch,json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id='codec-target'",[],
-                |r|Ok((r.get::<_,u64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,u64>(3)?,r.get::<_,u64>(4)?))
-            ).unwrap()
-        };
-        let before = facts();
-        assert_eq!(before.4, 2);
+        let before = listed_connection(&s.f, &s.cid, "codec-target").await;
+        assert_eq!(before["stream_revision"], 2);
         {
             let (source, target) = s.clients.split_at_mut(1);
             codecs::decoded_audio(&source[0], &mut target[0], s.sh, 0, s.th, 0, 120_000).await;
         }
-        let authentication = s.clients[1].refresh_credential(next.token).await.unwrap();
+        let renewed = next.token.clone();
+        let authentication = s.clients[1].refresh_credential(renewed).await.unwrap();
         assert_eq!(authentication.identity_id, actor.identity_id);
         let after = chrono::DateTime::from_timestamp(expiry, 0).unwrap()
             + chrono::Duration::milliseconds(200);
@@ -1491,6 +1586,7 @@ async fn production_native_refresh_retains_actual_decoded_rtp_after_original_exp
             tokio::time::sleep(wait).await;
         }
         assert!(s.f.server.store.authenticate(&short.token).is_err());
+        s.f.client.credential = next.token;
         // Remove unread historical packets. The second independent FFmpeg
         // decode must observe newly transmitted audio through the same handles.
         for _ in 0..256 {
@@ -1509,14 +1605,22 @@ async fn production_native_refresh_retains_actual_decoded_rtp_after_original_exp
             codecs::decoded_audio(&source[0], &mut target[0], s.sh, 0, s.th, 0, 240_000).await;
         }
         assert_eq!(
-            facts(),
+            listed_connection(&s.f, &s.cid, "codec-target").await,
             before,
             "credential refresh changed the logical media model"
         );
-        let sql = rusqlite::Connection::open(&s.f.config.database).unwrap();
-        let observed:(String,u64,u64,u64)=sql.query_row("SELECT state,epoch,core_credential_revision,stream_revision FROM native_media_credential_bindings",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
-        assert_eq!(observed, ("applied".into(), 1, 2, 2));
-        drop(sql);
+        // Exactly one rotation of the media credential.
+        s.clients[1]
+            .send_native_dtmf(
+                capabilities::scope(&s.cid, "signal-after-rtp-refresh", 2),
+                "3",
+                100,
+                "info",
+            )
+            .await
+            .unwrap();
+        received(&mut s.clients[0], "signal-after-rtp-refresh").await;
+        assert_eq!(credential_revision(&s.f, "signal-after-rtp-refresh"), 2);
         drop(s.clients);
         s.f.server.shutdown().await.unwrap();
     }

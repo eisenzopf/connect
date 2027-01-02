@@ -44,6 +44,16 @@ pub(crate) struct RoleGrant {
     formats: Arc<Formats>,
 }
 
+/// How a packet path reads a right while a change of its Session is saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reading {
+    /// The right is in force now. Only this admits a packet.
+    InForce,
+    /// The right has not ended. It may be paused and resume unchanged, so a
+    /// packet can wait for it within its own age.
+    MayResume,
+}
+
 impl RoleGrant {
     pub(crate) fn watch_media(&self, watch: &mut crate::media_authorization::Watch) {
         watch.generation(&self.role);
@@ -58,6 +68,15 @@ impl RoleGrant {
     }
     pub(crate) fn terminal(&self) -> bool {
         !self.role.current() || !self.presence.life.current() || !self.formats_current()
+    }
+    /// This person still appears in the Session, in whatever role. A read
+    /// that the Store holds for a phone ends with that appearance even when
+    /// nothing was written, as when an end waits for its record.
+    pub(crate) fn appears(&self) -> bool {
+        self.presence.life.current()
+    }
+    pub(crate) fn watch_appearance(&self, watch: &mut crate::media_authorization::Watch) {
+        watch.generation(&self.presence.life);
     }
     fn formats_current(&self) -> bool {
         self.formats.values().all(Generation::current)
@@ -188,7 +207,11 @@ impl Presence {
         self.roles.load().grant.clone()
     }
     pub(crate) fn active(&self) -> bool {
-        !self.suspended.load(Ordering::Acquire) && self.life.current()
+        self.holds(Reading::InForce)
+    }
+    pub(super) fn holds(&self, reading: Reading) -> bool {
+        (reading == Reading::MayResume || !self.suspended.load(Ordering::Acquire))
+            && self.life.current()
     }
     // Only a watcher arriving during a write allocates a latch. Packet
     // checks remain atomic. Writer and watcher serialize the second check
@@ -397,10 +420,68 @@ impl Session {
                 lost.push(pid.clone());
             }
         }
+        self.without(&lost, projected, withdrawals)
+    }
+
+    /// True if anybody lost their media by this.
+    pub(super) fn silence(
+        &mut self,
+        who: Option<&str>,
+        withdrawals: &mut Withdrawals,
+    ) -> Result<bool> {
+        let epoch = match who {
+            Some(pid) => self.original.get(pid).ok_or_else(Error::forbidden)?.epoch,
+            None => 0,
+        };
+        self.silent.insert(who.map(Into::into), epoch);
+        let mut lost = Vec::new();
+        for (pid, prior) in &self.original {
+            if who.is_some_and(|id| id != pid) {
+                continue;
+            }
+            if prior.kind == connect_protocol::provisioning::IdentityKind::Ai {
+                self.transfer_assistant(pid, prior, None, withdrawals);
+            }
+            if let Some(role) = &prior.present_role {
+                let presence = prior.presence(self, role);
+                withdrawals.invalidate(&presence.life);
+                presence.settle(withdrawals);
+                lost.push(pid.clone());
+            }
+        }
+        Ok(self.without(&lost, true, withdrawals))
+    }
+
+    /// The roster that replaces `old` still names people who go. They stay
+    /// silent in it until their departure is recorded.
+    pub(super) fn keep_silent(&mut self, old: &Session) {
+        for (who, epoch) in &old.silent {
+            match who {
+                None => {
+                    for member in self.original.values_mut() {
+                        member.present_role = None;
+                    }
+                }
+                Some(pid) => {
+                    let Some(member) = self
+                        .original
+                        .get_mut(pid)
+                        .filter(|m| m.active && m.epoch == *epoch && m.present_role.is_some())
+                    else {
+                        continue;
+                    };
+                    member.present_role = None;
+                }
+            }
+            self.silent.insert(who.clone(), *epoch);
+        }
+    }
+
+    fn without(&mut self, lost: &[String], projected: bool, withdrawals: &mut Withdrawals) -> bool {
         if lost.is_empty() {
             return false;
         }
-        for pid in &lost {
+        for pid in lost {
             if let Some(member) = self.original.get_mut(pid) {
                 member.present_role = None;
                 if projected {
@@ -413,6 +494,7 @@ impl Session {
         self.withdraw_controls(withdrawals);
         self.status_reads.take();
         self.connection_ends.take();
+        self.offers.take();
         self.controls.take();
         for grant in [self.enrollment.take(), self.audience.take()]
             .into_iter()
@@ -536,16 +618,17 @@ pub struct RuntimeTelephoneRole {
 }
 
 impl RuntimeTelephoneRole {
-    pub(super) fn exact(&self, expected: &Arc<Presence>) -> bool {
+    pub(super) fn exact(&self, expected: &Arc<Presence>, reading: Reading) -> bool {
         Arc::ptr_eq(expected, &self.physical)
-            && self.physical.active()
+            && self.physical.holds(reading)
             && self.roles.grant.current()
     }
 
     /// Recheck the exact Session observation immediately around a role turn.
     /// A later compatible, unrelated change need not interrupt packet flow.
     pub fn observed(&self) -> bool {
-        self.exact(&self.physical) && Arc::ptr_eq(&self.roles, &self.physical.roles.load())
+        self.exact(&self.physical, Reading::InForce)
+            && Arc::ptr_eq(&self.roles, &self.physical.roles.load())
     }
 
     pub fn role(&self) -> &str {

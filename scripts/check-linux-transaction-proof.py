@@ -26,6 +26,8 @@ LEDGER = runpy.run_path(str(ROOT / 'scripts/check-transaction-ledger.py'))
 require = LEDGER['require']
 fingerprint = LEDGER['MASTER']['fingerprint']
 
+CLOSURE = runpy.run_path(str(ROOT / 'scripts/check-transaction-closure.py'))
+
 LIMITS = dict(resident_sql_reads=0, transient_writes=0, replay_writes=0, idle_probes=0,
               max_data_writes_per_append=2, max_fresh_precommit_checks=1)
 METRICS = {
@@ -63,6 +65,7 @@ def inputs():
     source = (DEV / 'session-runtime-transactions.html').read_text()
     raw = re.search(r'<script type="application/json" id="map">(.*?)</script>', source, re.S)
     data['tx'] = json.loads(raw[1], object_pairs_hook=unique)['tx']
+    data['closed'] = CLOSURE['closure']()
     with (DEV / 'connect-top-down-validation.csv').open(newline='') as stream:
         data['index'] = unique([(r['code'], dict(page=r['page'], original=r['original'], kind=r['kind'],
                                                title=r['title'], status=r['status'],
@@ -96,6 +99,7 @@ def examples(linux):
 def collect(data):
     ids, plan, index = data['ids'], data['plan'], data['index']
     ledger, expected = data['ledger'], data['expected']
+    closed = data['closed']
     require(fingerprint(expected) == ledger['runtime_contract_review']['validation_requirements_sha256']
             and fingerprint(data['journal']) == expected['journal_sha256']
             and fingerprint(data['tx']) == expected['transactions_sha256'], 'Reviewed scope changed')
@@ -129,7 +133,7 @@ def collect(data):
         finding = audit['transactions'][key]
         edit = plan['transactions'][key]
         status = finding['status']
-        require(status in ('conflict', 'partial') and entry['status'] == status.title()
+        require(status in ('conflict', 'partial') and entry['status'] == closed.get(tx, (status.title(),))[0]
                 and entry['original'] == 'TX/' + key and entry['title'] == title, 'Audit mismatch ' + tx)
         reqs = ['CO-R' + i.zfill(3) for i in numbers.split()]
         sdk = [ids_by_key['SDK/' + name] for name, m in expected['methods'].items() if m['flow'] == key]
@@ -160,7 +164,8 @@ def collect(data):
         proposed = {k: edit[k] for k in ('positive', 'negative', 'recovery')}
         require(all(v.strip() for v in [*proposed.values(), finding['verify']]), 'Missing scenario ' + tx)
         rows[tx] = dict(title=title, flow=key, owner=edit['owner'], historical_status=status,
-                        linux_status='Open', verified_receipts=[], audit_challenge=finding['verify'],
+                        linux_status=closed[tx][0] if tx in closed else 'Open',
+                        verified_receipts=[closed[tx][1]] if tx in closed else [], audit_challenge=finding['verify'],
                         proposed_checks=proposed, requirements=reqs, sdk=sdk, active_selectors=rules,
                         metric_groups=list(METRICS), journal=branches)
     require(len(rows) == 27 and len(seen) == 67 and len(cases) == 63
@@ -278,13 +283,23 @@ writes per append including trigger work. Exact replay and transient operations 
                 if case == next(c for c in row['linux_cases'] if c['path'] == evidence.MOVED):
                     out.append(f'<p><strong>Historical results only.</strong> The '
                                f'<a href="../../{case["path"]}">moved-phone tests</a> retain their recorded '
-                               f'bodies. T2 predates the event-driven tone wait and the native takeback cases.</p>')
+                               f'bodies, apart from one call of a helper that returns more now. T2 predates the event-driven '
+                               f'tone wait and the native takeback cases.</p>')
             elif drift and case['path'] == evidence.REVOCATION:
                 if case == next(c for c in row['linux_cases'] if c['path'] == evidence.REVOCATION):
                     out.append(f'<p><strong>Historical results only.</strong> '
                                f'<a href="../../{case["path"]}">Revocation tests</a> gained cancellation and phone withdrawal '
                                f'cases at <code>{drift["change"]}</code>. The two recorded checks remain '
                                f'unchanged. Neither exercises the new ordering.</p>')
+            elif drift and case['path'] in evidence.KEPT:
+                same = [c for c in row['linux_cases'] if c['path'] == case['path']]
+                if case == same[0]:
+                    edited = [c['selector'].split('::')[-1] for c in same if 'current_test_sha256' in c['source_drift']]
+                    state = ('The recorded tests are unchanged.' if not edited else 'Edited since their run: '
+                             + ', '.join(f'<code>{escape(name)}</code>' for name in edited) + '.')
+                    out.append(f'<p><strong>Historical results only.</strong> '
+                               f'<a href="../../{case["path"]}">{escape(Path(case["path"]).name)}</a> changed at '
+                               f'<code>{drift["change"]}</code>. {escape(drift["note"])} {state}</p>')
             elif drift:
                 out.append(f'<p><strong>Historical result only.</strong> '
                            f'<a href="../../{case["path"]}">control.rs</a> changed at '
@@ -433,11 +448,13 @@ def main():
             path.write_text(text)
         require(path.read_text() == text, 'Review stale register before --write: ' + path.name)
     t = register['component_totals']
-    print(f'27 TX open, 67 JRN paths, 63 paired requirements. Linux components at their recorded revisions: '
-          f'{t["passed"]} passed, {t["failed"]} failed, {t["unrun"]} unobserved. No complete transaction qualified.')
+    done = sum(row['linux_status'] != 'Open' for row in register['transactions'].values())
+    print(f'{27 - done} TX open, 67 JRN paths, 63 paired requirements. Linux components at their recorded revisions: '
+          f'{t["passed"]} passed, {t["failed"]} failed, {t["unrun"]} unobserved. '
+          + (f'{done} transactions qualified, load owed.' if done else 'No complete transaction qualified.'))
     if args.require_qualified:
         pending = [k for k, row in register['transactions'].items()
-                   if row['linux_status'] != 'Qualified' or not row['verified_receipts']]
+                   if row['linux_status'] not in ('Qualified', CLOSURE['QUALIFIED']) or not row['verified_receipts']]
         if pending:
             raise SystemExit('No complete transaction proof for ' + ', '.join(pending))
 

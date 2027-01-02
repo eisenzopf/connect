@@ -168,12 +168,37 @@ impl Store {
     /// For a reader that holds its caller's authority and so cannot wait.
     pub(crate) fn unlisted_is_busy(error: Error) -> Error {
         if error.code == UNLISTED {
-            return Error::new(
-                "authority-busy",
-                "A completed offer is not listed yet; retry the same read",
-            );
+            return Error::new("authority-busy", crate::events::admission::UNLISTED);
         }
         error
+    }
+
+    /// Resolves once an offer of this conversation was listed or ended after
+    /// this call, and at once when none is being negotiated. A read that
+    /// holds its caller's authority calls this before its try, waits for it
+    /// when the try met an unlisted completed offer, and is taken again.
+    pub fn offer_listing_changes(
+        &self,
+        cid: &str,
+    ) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let listing = self
+            .runtime_ownership
+            .permit(&self.path)
+            .ok()
+            .flatten()
+            .and_then(|owner| owner.session_offers.listing(cid).ok().flatten());
+        async move {
+            let Some((listed, seen)) = listing else {
+                return;
+            };
+            loop {
+                let changed = listed.listen();
+                if listed.seen() != seen {
+                    return;
+                }
+                changed.await;
+            }
+        }
     }
 
     /// Repeat one read each time an offer of its conversation was listed or

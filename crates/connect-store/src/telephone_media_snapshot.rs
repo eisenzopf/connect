@@ -21,8 +21,12 @@ impl Facts {
 }
 impl SnapshotFacts for Facts {
     fn watch(&self, watch: &mut crate::media_authorization::Watch) {
-        if let Self::Pair(pair) = self {
-            pair.native().watch(watch);
+        match self {
+            Self::Unary(read) => read.watch(watch),
+            Self::Pair(pair) => {
+                pair.telephone().watch(watch);
+                pair.native().watch(watch);
+            }
         }
     }
     fn current(&self) -> bool {

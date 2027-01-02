@@ -50,7 +50,7 @@ pub(in crate::transitions) fn confirms_handoff_leg(
         return Ok(false);
     }
     // The Session owner holds an ordinary public leg, which was never prepared.
-    if let Some(live) = crate::peer_authority::held_port_live(
+    if let Some(took_part) = crate::peer_authority::held_port_took_part(
         c,
         &request.session_id,
         leg.connection_id,
@@ -62,13 +62,7 @@ pub(in crate::transitions) fn confirms_handoff_leg(
             .members
             .get(leg.participant_id)
             .is_none_or(|(_, epoch)| *epoch == leg.membership_epoch);
-        let ended = crate::peer_authority::held_port_ended(
-            c,
-            &request.session_id,
-            leg.connection_id,
-            leg.runtime_connection_id,
-        )?;
-        return Ok(owner.current() && member && (live || ended));
+        return Ok(owner.current() && member && took_part);
     }
     let Some(prepared) = crate::connection_control::preparation::get(c, leg.connection_id)? else {
         return Ok(false);

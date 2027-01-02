@@ -189,7 +189,8 @@ impl Move {
             "replaces":s.original.source,"generation":c.generation,"participant_id":c.participant_id,
             "membership_epoch":c.membership_epoch,"endpoint_id":c.endpoint_id,"device_id":s.request.device.id,
             "admitted_connection_ids":[c.connection_id],"retained_connection_ids":[s.original.retained],
-            "retired_connection_ids":[s.original.source],"native_activation":mark});
+            "retired_connection_ids":[s.original.source],"native_activation":mark,
+            "physical_readiness":{"streams":["audio"]}});
         if let Some(capture) = origin.private_successor_capture() {
             body["private_successor"] = capture;
             body["private_receiver_revisions"] = json!(actual);

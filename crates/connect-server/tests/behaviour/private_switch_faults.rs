@@ -86,6 +86,23 @@ impl Scene {
         let record = self.desk.controller.operation_get(operation, scope).await;
         serde_json::to_value(record.unwrap()).unwrap()
     }
+    /// The saved roles in this call of who hands over and who takes over.
+    async fn roles(&mut self, call: &Call) -> [String; 2] {
+        use connect_client::events::SnapshotItem;
+        let all = serde_json::from_value(json!({"limit":100})).unwrap();
+        let page = self.desk.controller.conversation_snapshot(&call.cid, all);
+        let page = page.await.unwrap();
+        assert!(!page.has_more);
+        let mut roles = std::collections::BTreeMap::new();
+        for item in page.items {
+            if let SnapshotItem::SessionParticipant(p) = serde_json::from_value(item).unwrap() {
+                if p.session_id == replace_support::SESSION {
+                    roles.insert(p.participant_id, p.role);
+                }
+            }
+        }
+        [&self.desk.primary, &self.desk.target].map(|p| roles[p].clone())
+    }
     async fn state(&mut self, call: &Call, operation: &str) -> String {
         let record = self.record(call, operation).await;
         record["state"].as_str().unwrap().to_owned()
@@ -126,6 +143,33 @@ impl Scene {
     async fn nobody_hears(&self, call: &Call) {
         on_air(call, self.voices(), self.quiet()).await;
     }
+    /// Everybody may speak for this long and nobody is heard.
+    async fn silent_for(&self, call: &Call, time: Duration) {
+        on_air(call, self.voices(), async {
+            // Packets already on the wire may still arrive.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let from = Instant::now();
+            tokio::time::sleep(time).await;
+            for heard in [&self.at_caller, &self.at_agent, &self.at_consulted] {
+                let late = heard.lock().unwrap().iter().filter(|a| a.0 > from).count();
+                assert_eq!(late, 0, "somebody is heard after the hang-up");
+            }
+        })
+        .await;
+    }
+    /// The Session as the Conversation's snapshot holds it, read over HTTP.
+    async fn session_read(&mut self, call: &Call) -> Value {
+        let snapshot = self
+            .desk
+            .controller
+            .conversation_snapshot(&call.cid, serde_json::from_value(json!({})).unwrap())
+            .await
+            .unwrap();
+        let view = serde_json::to_value(&snapshot).unwrap();
+        let items = view["items"].as_array().unwrap();
+        let session = items.iter().find(|item| item["kind"] == "session");
+        session.unwrap_or_else(|| panic!("no Session: {view}"))["data"].clone()
+    }
     /// Nobody hears anybody from now on, while others may speak.
     async fn quiet(&self) {
         // Packets already on the wire may still arrive.
@@ -162,14 +206,23 @@ impl Scene {
 /// The caller and the agent speak while `story` runs.
 pub(super) async fn on_air<T>(
     call: &Call,
+    voices: (Arc<AtomicU8>, Instant),
+    story: impl std::future::Future<Output = T>,
+) -> T {
+    on_air_counted(call, voices, &Default::default(), story).await
+}
+/// The same, and counts the sound packets that the agent sends.
+async fn on_air_counted<T>(
+    call: &Call,
     (agent, epoch): (Arc<AtomicU8>, Instant),
+    sent: &AtomicU64,
     story: impl std::future::Future<Output = T>,
 ) -> T {
     let caller = AtomicU8::new(CALLER);
     tokio::select! {
         value = story => value,
         () = speaker(&call.retained, call.retained_handle, &caller, epoch) => unreachable!(),
-        () = speaker(&call.old, call.old_handle, &agent, epoch) => unreachable!(),
+        () = counted_speaker(&call.old, call.old_handle, &agent, epoch, sent) => unreachable!(),
     }
 }
 pub(super) async fn revoke(call: &Call, token: &str) {
@@ -344,6 +397,9 @@ async fn a_handoff_that_waits_to_be_saved_works_and_then_completes() {
         let s = &mut scene;
         let leg = s.consult(&call, "consult").await;
         s.private(&leg, PRIVATE, "in private").await;
+        let before = s.roles(&call).await;
+        assert_eq!(before[1], "consultant");
+        assert_ne!(before[0], "observer");
         s.faults.hold_outcomes(true);
         s.desk.ask_hand_off(&call, &leg, "handoff").await;
         let on_leg = (&s.candidate, leg.handle, TAKEN);
@@ -351,19 +407,246 @@ async fn a_handoff_that_waits_to_be_saved_works_and_then_completes() {
             heard_at_least(&s.at_caller, TAKEN, 50, SOON, "the new speaker").await;
         })
         .await;
+        // A save that did not happen changes nobody's role.
+        assert_eq!(s.roles(&call).await, before);
         assert_eq!(s.state(&call, "handoff").await, "preparing");
         s.faults.hold_outcomes(false);
         s.desk.settled(&call, "handoff").await;
+        // Saved, who handed over only listens and who took over has their role.
+        let after = s.roles(&call).await;
+        assert_eq!(after, ["observer".to_owned(), before[0].clone()]);
         silent(&s.at_caller, &[PRIVATE], "private audio was released");
     })
     .await;
     scene.close(call).await;
 }
 
-/// The Session cannot be ended at a revision that is about to be saved. The
-/// refused request itself has the handoff saved, so asking again works.
+/// A handoff has switched and its record was refused. Storage still fails.
+async fn unsaved_handoff(call: &Call, scene: &mut Scene) {
+    let voices = scene.voices();
+    on_air(call, voices, async {
+        let s = &mut *scene;
+        let leg = s.consult(call, "consult").await;
+        s.private(&leg, PRIVATE, "in private").await;
+        s.faults.hold_outcomes(true);
+        s.desk.ask_hand_off(call, &leg, "handoff").await;
+        let on_leg = (&s.candidate, leg.handle, TAKEN);
+        speaking(on_leg, s.epoch, async {
+            heard_at_least(&s.at_caller, TAKEN, 50, SOON, "the new speaker").await;
+        })
+        .await;
+    })
+    .await;
+}
+
+/// How long a command may wait for a record that can be saved. The client
+/// itself gives up after five seconds.
+const ANSWERED: Duration = Duration::from_secs(2);
+
+/// A hang-up is asked while the record of a handoff that has switched
+/// cannot be saved. Everybody is silent at once. The answer waits for that
+/// record up to the command's own limit, which is longer than this client
+/// waits. Once storage works again the call reads as ended, and nobody has
+/// to ask for the end a second time.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_hang_up_works_once_a_waiting_handoff_can_be_saved() {
+    let (mut call, mut scene) = Scene::new().await;
+    unsaved_handoff(&call, &mut scene).await;
+    let unanswered = scene.ask_end(&mut call, "hang-up").await.unwrap_err();
+    assert!(unanswered.contains("Timeout"), "{unanswered}");
+    scene.nobody_hears(&call).await;
+    let ended = |now: &connect_client::sdk::SessionSnapshot| {
+        format!("{now:?}").contains("state: \"ended\"")
+    };
+    let before = replace_support::session_now(&call).await;
+    assert!(!ended(&before), "{before:?}");
+    scene.faults.hold_outcomes(false);
+    let until = Instant::now() + ANSWERED;
+    loop {
+        let now = replace_support::session_now(&call).await;
+        if ended(&now) {
+            break;
+        }
+        assert!(Instant::now() < until, "the call is still open: {now:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    scene.nobody_hears(&call).await;
+    scene.close_unsettled(call).await;
+}
+
+/// The same hang-up, and then nobody touches the server: no request, no
+/// login and no read for eight seconds after storage works again. The
+/// hang-up's own limit passes in that time. The first read afterwards, on a
+/// connection that was open before, shows the call as ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hang_up_behind_a_waiting_handoff_is_saved_with_nobody_looking() {
+    let (mut call, mut scene) = Scene::new().await;
+    unsaved_handoff(&call, &mut scene).await;
+    let unanswered = scene.ask_end(&mut call, "hang-up").await.unwrap_err();
+    assert!(unanswered.contains("Timeout"), "{unanswered}");
+    scene.faults.hold_outcomes(false);
+    let returned = chrono::Utc::now().timestamp();
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    let read = chrono::Utc::now().timestamp();
+    let snapshot = scene
+        .desk
+        .controller
+        .conversation_snapshot(&call.cid, serde_json::from_value(json!({})).unwrap())
+        .await
+        .unwrap();
+    let view = serde_json::to_value(&snapshot).unwrap();
+    let session = view["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["kind"] == "session")
+        .unwrap_or_else(|| panic!("no Session: {view}"));
+    println!(
+        "storage returned at {returned}, read at {read}, Session {} updated at {}",
+        session["data"]["state"], session["data"]["updated_at"]
+    );
+    assert_eq!(session["data"]["state"], "ended", "{session}");
+    scene.close_unsettled(call).await;
+}
+
+/// Storage fails for longer than the hang-up's own limit of ten seconds, so
+/// no waiting command is left when it works again. The server then ends the
+/// call as its own. Nobody is heard from the hang-up on. With storage back
+/// and nothing happening, nothing notices: the end is saved at the next
+/// request, so the read after the first one shows the call as ended. The
+/// other person cannot hang up a second time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hang_up_ends_the_call_after_storage_failed_for_longer_than_its_limit() {
+    let (mut call, mut scene) = Scene::new().await;
+    unsaved_handoff(&call, &mut scene).await;
+    let asked = Instant::now();
+    let unanswered = scene.ask_end(&mut call, "hang-up").await.unwrap_err();
+    assert!(unanswered.contains("Timeout"), "{unanswered}");
+    let outage = Duration::from_secs(12).saturating_sub(asked.elapsed());
+    scene.silent_for(&call, outage).await;
+    scene.faults.hold_outcomes(false);
+    println!("storage returned {:?} after the hang-up", asked.elapsed());
+    scene.silent_for(&call, Duration::from_secs(8)).await;
+    let first = scene.session_read(&call).await;
+    println!("the first read shows the Session {}", first["state"]);
+    scene.silent_for(&call, Duration::from_secs(2)).await;
+    let second = scene.session_read(&call).await;
+    println!(
+        "the second read shows the Session {} for the reason {}",
+        second["state"], second["ended_reason"]
+    );
+    assert_eq!(second["state"], "ended", "{second}");
+    let revision = second["topology_revision"].as_u64().unwrap();
+    let end = Action::End {
+        reason_code: 200,
+        reason: "finished".into(),
+    };
+    let again = call
+        .retained
+        .session_command(request(&call.cid, "second-hang-up", revision, end))
+        .await
+        .map(drop)
+        .map_err(|error| format!("{error:?}"));
+    println!("the other person's hang-up afterwards: {again:?}");
+    assert!(again.unwrap_err().contains("\"forbidden\""));
+    scene.silent_for(&call, Duration::from_secs(1)).await;
+    scene.close_unsettled(call).await;
+}
+
+/// Somebody leaves in the same state, and storage fails for longer than the
+/// leave's limit. The one who left hears nobody from then on and the others
+/// go on talking. The leave itself is not recorded. The other person can
+/// still end the call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn leaving_while_storage_fails_for_long_leaves_the_call_to_the_others() {
+    let (mut call, mut scene) = Scene::new().await;
+    unsaved_handoff(&call, &mut scene).await;
+    let revision = replace_support::topology_revision(&call).await;
+    let leave = Action::Leave {
+        participant_id: scene.desk.primary.clone(),
+    };
+    let unanswered = call
+        .old
+        .session_command(request(&call.cid, "leave", revision, leave))
+        .await
+        .map(drop)
+        .unwrap_err();
+    assert!(
+        format!("{unanswered:?}").contains("Timeout"),
+        "{unanswered:?}"
+    );
+    let heard = |arrivals: &Arrivals, from: Instant| {
+        let all = arrivals.lock().unwrap();
+        all.iter().filter(|a| a.0 > from).count()
+    };
+    let voices = scene.voices();
+    for (part, time) in [("while storage fails", 7), ("after storage works", 8)] {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let from = Instant::now();
+        let wait = tokio::time::sleep(Duration::from_secs(time));
+        on_air(&call, voices.clone(), wait).await;
+        let left = heard(&scene.at_agent, from);
+        let other = heard(&scene.at_consulted, from);
+        println!("{part}: the one who left heard {left} packets, the consulted person {other}");
+        assert_eq!(left, 0, "the one who left hears the call {part}");
+        assert!(other > 50, "the others lost each other {part}: {other}");
+        scene.faults.hold_outcomes(false);
+    }
+    let revision = replace_support::topology_revision(&call).await;
+    let end = Action::End {
+        reason_code: 200,
+        reason: "finished".into(),
+    };
+    call.retained
+        .session_command(request(&call.cid, "caller-ends", revision, end))
+        .await
+        .unwrap();
+    let ended = scene.session_read(&call).await;
+    assert_eq!(ended["state"], "ended", "{ended}");
+    scene.close_unsettled(call).await;
+}
+
+/// The record of a handoff was refused and storage works again. A hang-up is
+/// answered the first time it is asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hang_up_is_answered_after_a_handoff_whose_record_was_refused() {
+    let (mut call, mut scene) = Scene::new().await;
+    unsaved_handoff(&call, &mut scene).await;
+    scene.faults.hold_outcomes(false);
+    let asked = Instant::now();
+    scene.ask_end(&mut call, "hang-up").await.unwrap();
+    assert!(asked.elapsed() < ANSWERED, "{:?}", asked.elapsed());
+    scene.nobody_hears(&call).await;
+    scene.close(call).await;
+}
+
+/// The same for somebody who leaves the call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn leaving_works_once_a_waiting_handoff_can_be_saved() {
+    let (mut call, mut scene) = Scene::new().await;
+    unsaved_handoff(&call, &mut scene).await;
+    scene.faults.hold_outcomes(false);
+    let revision = replace_support::topology_revision(&call).await;
+    let leave = Action::Leave {
+        participant_id: scene.desk.primary.clone(),
+    };
+    let asked = Instant::now();
+    let left = call
+        .old
+        .session_command(request(&call.cid, "leave", revision, leave))
+        .await;
+    assert!(left.is_ok(), "{:?}", left.err());
+    assert!(asked.elapsed() < ANSWERED, "{:?}", asked.elapsed());
+    scene.close(call).await;
+}
+
+/// The consulted person is removed while the handoff that made them the
+/// speaker waits to be saved. The removal is answered and the person is
+/// silent at once, but its record waits behind that switch. The removal's
+/// own request has the handoff saved, so the removal is saved too, without
+/// anybody asking how the handoff ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removal_is_saved_once_a_waiting_handoff_can_be_saved() {
     let (mut call, mut scene) = Scene::new().await;
     let voices = scene.voices();
     on_air(&call, voices, async {
@@ -373,24 +656,81 @@ async fn a_hang_up_works_once_a_waiting_handoff_can_be_saved() {
         s.faults.hold_outcomes(true);
         s.desk.ask_hand_off(&call, &leg, "handoff").await;
         let on_leg = (&s.candidate, leg.handle, TAKEN);
+        let heard_after = |from: Instant| {
+            of(&s.at_caller, TAKEN)
+                .iter()
+                .filter(|at| **at > from)
+                .count()
+        };
         speaking(on_leg, s.epoch, async {
             heard_at_least(&s.at_caller, TAKEN, 50, SOON, "the new speaker").await;
+            // The Store can save again, and nothing but the removal comes.
+            s.faults.hold_outcomes(false);
+            let asked = Instant::now();
+            s.desk.remove_consulted(&call).await;
+            let took = asked.elapsed();
+            assert!(
+                took < Duration::from_secs(2),
+                "the removal was answered after {took:?}"
+            );
+            println!("the removal behind the waiting handoff was answered after {took:?}");
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let from = Instant::now();
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert_eq!(heard_after(from), 0, "a removed speaker was heard");
         })
         .await;
+        // The removal is saved without anybody asking how the handoff ended:
+        // the Conversation shows the person as no longer active.
+        let until = Instant::now() + Duration::from_secs(3);
+        loop {
+            let snapshot = s
+                .desk
+                .controller
+                .conversation_snapshot(&call.cid, serde_json::from_value(json!({})).unwrap())
+                .await
+                .unwrap();
+            let view = serde_json::to_value(&snapshot).unwrap();
+            // Somebody removed is no longer listed, or listed as not active.
+            let items = view["items"].as_array().unwrap();
+            let removal = items.iter().any(|item| {
+                item["kind"] == "operation"
+                    && item["data"]["operation_id"] == "remove-consultant"
+                    && item["data"]["state"] == "completed"
+            });
+            let gone = removal
+                && !items.iter().any(|item| {
+                    item["kind"] == "participant"
+                        && item["data"]["participant_id"] == s.desk.target.as_str()
+                        && item["data"]["active"] == true
+                });
+            if gone {
+                break;
+            }
+            assert!(Instant::now() < until, "the removal was not saved: {view}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        silent(&s.at_caller, &[PRIVATE], "private audio was released");
     })
     .await;
-    let refused = scene.ask_end(&mut call, "too-early").await.unwrap_err();
-    assert!(refused.contains("\"conflict\""), "{refused}");
-    scene.faults.hold_outcomes(false);
-    let until = Instant::now() + SOON;
-    let mut turn = 0;
-    while let Err(error) = scene.ask_end(&mut call, &format!("hang-up-{turn}")).await {
-        assert!(Instant::now() < until, "{error}");
-        turn += 1;
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    // The call can be ended whatever became of the handoff's own record.
+    scene.hang_up(&mut call).await;
+    // The switch was applied, so that record is saved as done. It is checked
+    // last, so that a record left open hides nothing of the above.
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        let record = scene.record(&call, "handoff").await;
+        let state = record["state"].as_str().unwrap();
+        if state == "completed" {
+            break;
+        }
+        assert_eq!(state, "preparing", "{record}");
+        if Instant::now() > until {
+            panic!("the handoff behind the removal stays \"preparing\": {record}");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    scene.nobody_hears(&call).await;
-    scene.close(call).await;
+    scene.close_unsettled(call).await;
 }
 
 /// The new speaker loses permission after the switch and before the handoff
@@ -1101,10 +1441,26 @@ async fn a_hold_that_cannot_be_lifted_ends_the_session() {
 /// Stop at the real Store admission boundary, before the HTTP worker that
 /// could submit this follower to Core. The private device then ends its own
 /// connection. Only the durable cancellation can prove non-publication.
+///
+/// The server gives the call back as soon as the private device is gone, and
+/// the agent isn't asked. What the agent says from then on is public by
+/// contract, so the mark of the private talk has to end before it. The server
+/// waits at that point while the agent goes on in private. The agent then goes
+/// over to the next mark, and the server continues once the last private
+/// packet has reached it. The caller must never hear the private mark, and the
+/// next one only after the server has continued.
 async fn cancelled_after_departure(handoff: bool) {
     let (call, mut scene) = Scene::new().await;
     let mut events = scene.faults.watch_consultations();
-    on_air(&call, scene.voices(), async {
+    let sent = AtomicU64::new(0);
+    let arrived = || {
+        let service = &call.f.server.service;
+        service
+            .native_packets_arrived_for_test(replace_support::SESSION, PRIMARY)
+            .unwrap()
+    };
+    let earlier = arrived();
+    on_air_counted(&call, scene.voices(), &sent, async {
         let leg = scene.consult(&call, "consult").await;
         scene
             .private(&leg, PRIVATE, "private before departure")
@@ -1159,6 +1515,7 @@ async fn cancelled_after_departure(handoff: bool) {
         )
         .await;
         assert_eq!(live(&call, &leg.record), Some(phase));
+        let giving_back = scene.faults.hold_next_give_back();
         scene.desk.cancel(&call, &operation).await;
         decided(&mut events, &leg.record, row, SOON).await;
         let ended = scene.desk.ended(&call, &operation, "cancelled").await;
@@ -1170,6 +1527,29 @@ async fn cancelled_after_departure(handoff: bool) {
             Duration::from_secs(12),
         )
         .await;
+        tokio::time::timeout(SOON, giving_back.reached())
+            .await
+            .expect("the server never came to give the call back");
+        // All the packets sent so far, and `more` after them, have reached the
+        // server. They arrive in the order in which they were sent.
+        let all_arrived = async |more: u64| {
+            let wanted = earlier + sent.load(Ordering::Acquire) + more;
+            let until = Instant::now() + SOON;
+            while arrived() < wanted {
+                assert!(Instant::now() < until, "{} of {wanted}", arrived());
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        // The agent talks on in private for a while, and nobody has told them.
+        all_arrived(15).await;
+        scene.agent.store(AGAIN, Ordering::Release);
+        all_arrived(0).await;
+        silent(
+            &scene.at_caller,
+            &[PRIVATE, CONSULTED, AGAIN],
+            "before the call is given back",
+        );
+        giving_back.release();
         scene.public(AGAIN, "original call after departure").await;
         silent(&scene.at_caller, &[PRIVATE, CONSULTED], "private traffic");
         silent(&scene.at_consulted, &[AGAIN, CALLER], "departed consultant");

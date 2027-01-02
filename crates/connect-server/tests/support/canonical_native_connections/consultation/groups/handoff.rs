@@ -242,11 +242,98 @@ async fn production_native_private_handoff_commits_roles_and_retains_remote_audi
         handoff_case(disposition, role_scope, false).await;
     }
 }
+/// A private consultation does not start the call: before the Session is
+/// active, a public handoff out of it is refused (connect.yaml,
+/// ORCH-HANDOFF/begin-linked-heard asks for an active engagement), and the
+/// private consultation goes on. Kept by the owner's decision of 2026-12-29.
 #[tokio::test]
 async fn production_initial_activation_after_public_handoff_uses_observed_private_flow_without_new_packets(
 ) {
     handoff_case(OutgoingDisposition::Leave, RoleScope::Session, true).await;
 }
+/// The refused handoff changes nothing: the Session is still accepted and not
+/// started, nobody moved, and exactly the consulted pair hears each other.
+async fn early_handoff_refused(
+    f: &Fixture,
+    context: &Value,
+    peers: &mut [Peer],
+    controller: &mut CanonicalHttpClient,
+    group: &Group,
+    command: TransitionCommand,
+) {
+    let cid = command.conversation_id.clone();
+    let session = unstarted(f, &cid).await;
+    // The refusal says why, to a caller who may hand the call over. Repeating
+    // the command changes nothing, and neither attempt is recorded.
+    for _ in 0..2 {
+        let refused = controller.transition(command.clone()).await.unwrap_err();
+        assert!(
+            matches!(&refused, ClientError::Application(error) if error.code == "not-ready"),
+            "{refused:?}"
+        );
+    }
+    let database = rusqlite::Connection::open(&f.config.database).unwrap();
+    let kept: u64 = database
+        .query_row(
+            "SELECT COUNT(*) FROM durable_journal_facts
+             WHERE mutation_id=?1 OR instr(CAST(body AS TEXT),?1)>0",
+            [&command.operation_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, 0, "a refused handoff left something in the journal");
+    drop(database);
+    let consultation = status(f, &group.key.id, &group.command.operation_id).await;
+    assert_eq!(consultation.state, OperationState::Completed);
+    assert_eq!(consultation.record_id, group.record);
+    for (source, heard_by, phase) in [
+        (PA, &[CA][..], "early-handoff-refused-private-forward"),
+        (CA, &[PA][..], "early-handoff-refused-private-reverse"),
+        (RA, &[][..], "early-handoff-refused-remote-held"),
+    ] {
+        handoff_probe(f, context, peers, source, heard_by, phase).await;
+    }
+    assert_eq!(unstarted(f, &cid).await, session);
+    let runtime = f.server.service.canonical_runtime_snapshot().unwrap();
+    assert_eq!(runtime.connections, 3, "{runtime:?}");
+}
+
+/// The members of a Session that was accepted and has not started, with the
+/// connections whose flow counts towards its start.
+async fn unstarted(f: &Fixture, cid: &str) -> Value {
+    let (view, flows, start) = tokio::time::timeout(
+        Duration::from_secs(5),
+        f.server
+            .service
+            .session_activation_for_test(cid, "native-session", 2),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        view.state, "accepted",
+        "a private consultation is not public group readiness"
+    );
+    assert!(start.is_none());
+    // The consultant is heard in private only, so theirs does not count.
+    assert_eq!(
+        flows.iter().map(|f| f.connid.as_str()).collect::<Vec<_>>(),
+        ["codec-source", "codec-target"]
+    );
+    let database = rusqlite::Connection::open_with_flags(
+        &f.config.database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    assert!(
+        !participants::observed_lifecycle(&database, cid)
+            .iter()
+            .any(|e| matches!(e, connect_protocol::events::JournalData::SessionStarted(_))),
+        "the Session has a saved start"
+    );
+    serde_json::to_value((view, flows)).unwrap()
+}
+
 async fn handoff_case(
     disposition: OutgoingDisposition,
     role_scope: RoleScope,
@@ -711,6 +798,7 @@ async fn handoff_case_with_pilot(
             .await;
             assert_eq!(observed["record_id"], group.record);
         }
+        read_silence(&mut peers).await;
         handoff_probe(
             &f,
             &case_context,
@@ -730,33 +818,6 @@ async fn handoff_case_with_pilot(
         )
         .await;
     }
-    let initial_flows = if initial_activation {
-        let (view, flows, start) = tokio::time::timeout(
-            Duration::from_secs(5),
-            f.server
-                .service
-                .session_activation_for_test(&cid, "native-session", 3),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert_eq!(
-            view.state, "accepted",
-            "a private consultation is not public group readiness"
-        );
-        assert!(start.is_none());
-        assert_eq!(flows.len(), 3);
-        assert_eq!(
-            flows
-                .iter()
-                .map(|flow| flow.connid.as_str())
-                .collect::<std::collections::BTreeSet<_>>(),
-            peers.iter().map(|peer| peer.id.as_str()).collect()
-        );
-        Some(flows)
-    } else {
-        None
-    };
     let target_op = format!("offer-{}", peers[CA].id);
     let policy = peers[CA]
         .client
@@ -819,6 +880,22 @@ async fn handoff_case_with_pilot(
             ("consultation_record_id".into(), json!(group.record)),
         ]),
     };
+    if initial_activation {
+        early_handoff_refused(
+            &f,
+            &case_context,
+            &mut peers,
+            &mut controller,
+            &group,
+            command,
+        )
+        .await;
+        for p in peers {
+            p.client.shutdown().await.unwrap();
+        }
+        f.server.shutdown().await.unwrap();
+        return;
+    }
     if disposition == OutgoingDisposition::Observe && role_scope == RoleScope::Session {
         let corpus = transfer_traces();
         let negative = &corpus["refusal"];
@@ -947,6 +1024,7 @@ async fn handoff_case_with_pilot(
         assert_eq!(pending.expires_at, admitted.expires_at);
         assert_eq!(pending.expected_revision, admitted.expected_revision);
         assert_eq!(pending.revision, admitted.revision);
+        read_silence(&mut peers).await;
         handoff_probe(
             &f,
             &case_context,
@@ -975,7 +1053,6 @@ async fn handoff_case_with_pilot(
     let held_record = if role_scope == RoleScope::Session
         && sdk_algorithm.is_none()
         && !mcp
-        && !initial_activation
         && !transport_recovery
     {
         let pause = f
@@ -1164,11 +1241,7 @@ async fn handoff_case_with_pilot(
             };
             (sdk_probe, mcp_probe, record)
         };
-        if initial_activation {
-            // This separate contract intentionally proves historical observed flow
-            // without sending another packet before public activation.
-            control.await
-        } else if let Some(pilot) = pilot {
+        if let Some(pilot) = pilot {
             pilot_audio::observe(pilot, &mut peers, control).await
         } else {
             with_live_media(
@@ -1253,53 +1326,6 @@ async fn handoff_case_with_pilot(
             Ok(current) => assert!(!current),
             Err(error) => assert_eq!(error.code, "forbidden"),
         }
-    }
-    if let Some(before) = initial_flows {
-        let (view, flows, start) = tokio::time::timeout(
-            Duration::from_secs(5),
-            f.server
-                .service
-                .session_activation_for_test(&cid, "native-session", 2),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert_eq!(view.state, "active");
-        let start = start.expect("promotion must reuse previously observed flow without new input");
-        let surviving = before
-            .into_iter()
-            .filter(|flow| flow.connid != peers[PA].id)
-            .collect::<Vec<_>>();
-        assert_eq!(flows, surviving);
-        assert_eq!(start.active_connections, surviving);
-        assert_eq!(
-            start
-                .participants_present
-                .iter()
-                .collect::<std::collections::BTreeSet<_>>(),
-            std::collections::BTreeSet::from([&peers[RA].participant, &peers[CA].participant])
-        );
-        assert_eq!(
-            start
-                .active_connections
-                .iter()
-                .map(|c| c.connid.as_str())
-                .collect::<std::collections::BTreeSet<_>>(),
-            std::collections::BTreeSet::from([peers[RA].id.as_str(), peers[CA].id.as_str()])
-        );
-        let db = rusqlite::Connection::open_with_flags(
-            &f.config.database,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .unwrap();
-        let starts = participants::observed_lifecycle(&db, &cid)
-            .into_iter()
-            .filter_map(|event| match event {
-                connect_protocol::events::JournalData::SessionStarted(fact) => Some(fact),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(starts, [start]);
     }
     let result = record.result.as_ref().unwrap();
     assert_eq!(result["retained_connection_ids"], json!([peers[RA].id]));

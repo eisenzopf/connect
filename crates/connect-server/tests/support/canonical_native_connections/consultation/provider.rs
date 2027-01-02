@@ -23,6 +23,8 @@ use tokio::sync::mpsc;
 mod context_phases;
 #[path = "provider/handoff.rs"]
 mod handoff;
+#[path = "provider/hidden_receipt.rs"]
+pub(super) mod hidden_receipt;
 #[path = "provider/initialization_failure.rs"]
 mod initialization_failure;
 #[path = "provider/live.rs"]
@@ -553,6 +555,7 @@ pub(super) async fn case(
     mut command: TransitionCommand,
     admitted: Option<String>,
     mode: Case,
+    mut hidden: Option<hidden_receipt::HiddenReceipt>,
 ) {
     let mut followup_revision = None;
     let acknowledge = !matches!(mode, Case::MissingAck | Case::WrongAck);
@@ -917,21 +920,23 @@ pub(super) async fn case(
             &mut primary_sequence,
         ))
         .await;
-        command.expected_revision = f
-            .server
-            .store
-            .session_view(&context_key, &cid, &command.session_id)
-            .unwrap()
-            .topology_revision;
+        command.expected_revision = unless_busy(|| {
+            f.server
+                .store
+                .session_view(&context_key, &cid, &command.session_id)
+        })
+        .unwrap()
+        .topology_revision;
     }
     let profile=PrivateVapiProfile{observations:if mode==Case::AutomaticAiCaller {Some(observation_sources::configuration(&f,&context_key))}else{None},api_base:format!("{base}/").parse().unwrap(),websocket_origin:format!("{}/",fixture.websocket_base.clone().unwrap_or_else(||base.replace("http:","ws:"))).parse().unwrap(),loopback_fixture:true,model:"designated-fixture-model".into(),application_prompt:"You are the application's private consultant. Keep the discussion within this private call.".into()};
     if mode == Case::AutomaticJoin {
-        let revision = f
-            .server
-            .store
-            .session_view(&context_key, &cid, &command.session_id)
-            .unwrap()
-            .topology_revision;
+        let revision = unless_busy(|| {
+            f.server
+                .store
+                .session_view(&context_key, &cid, &command.session_id)
+        })
+        .unwrap()
+        .topology_revision;
         let pid = f
             .server
             .store
@@ -1217,11 +1222,12 @@ pub(super) async fn case(
             &native_endpoint,
             &private_config.identity_id,
         );
-        let session = f
-            .server
-            .store
-            .session_view(&context_key, &cid, &command.session_id)
-            .unwrap();
+        let session = unless_busy(|| {
+            f.server
+                .store
+                .session_view(&context_key, &cid, &command.session_id)
+        })
+        .unwrap();
         assert_eq!(session.topology_revision, command.expected_revision + 2);
     }
     if mode == Case::AutomaticMissingContext {
@@ -1663,6 +1669,10 @@ pub(super) async fn case(
         ).unwrap();
         assert_eq!(private_messages, 1);
         drop(c);
+        if let Some(hidden) = &mut hidden {
+            let when = "during the consultation";
+            Box::pin(hidden.check(&f, record_id.as_str(), when)).await;
+        }
         let primary_history = clients[1]
             .history(&cid, serde_json::from_value(json!({})).unwrap())
             .await
@@ -1969,12 +1979,13 @@ pub(super) async fn case(
             return;
         }
         let owner = f.server.store.authenticate(&f.client.credential).unwrap();
-        let revision = f
-            .server
-            .store
-            .session_view(&owner.credential_id, &cid, &command.session_id)
-            .unwrap()
-            .topology_revision;
+        let revision = unless_busy(|| {
+            f.server
+                .store
+                .session_view(&owner.credential_id, &cid, &command.session_id)
+        })
+        .unwrap()
+        .topology_revision;
         let candidate = format!("pvc_{}", record_id.as_str());
         let mut retired = vec![candidate.as_str()];
         if mode == Case::AutomaticRemoteEof {
@@ -2014,6 +2025,11 @@ pub(super) async fn case(
                 std::panic::resume_unwind(original)
             }
         };
+        if let Some(hidden) = &mut hidden {
+            Box::pin(hidden.check(&f, record_id.as_str(), "after the return")).await;
+            let secrets = [record_id.as_str(), candidate.as_str()];
+            Box::pin(hidden.public_notices(&f, 2, &secrets, "after an assistant's return")).await;
+        }
         if mode == Case::AutomaticAiCaller {
             let returned = returned.as_ref().unwrap();
             followup_revision = Some(returned["result"]["session_revision"].as_u64().unwrap());

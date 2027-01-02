@@ -73,6 +73,10 @@ interface Context {
     readonly kinds: Kinds;
     mutate<T>(sid: SessionId, action: JsonObject, kind: SdkOperationKind<T>, options: SdkMutationOptions, via?: import("./node_connections.js").ConnectionId): Promise<SdkOperation<T>>;
     refresh(sid: SessionId, options: CanonicalRequestOptions): Promise<SdkSessionSnapshot>;
+    observations(sid: SessionId): ReturnType<typeof import("./application_functions.js").applicationSessionObservations>;
+    recordings(sid: SessionId): {
+        readonly fetch: ReturnType<typeof import("./node_routes.js").nodeRecordingFetch>;
+    };
 }
 export declare function createSessions(context: Context): SdkSessions;
 type CodecOperation = SdkOperation<import("./sdk_codec_reconciliation.js").SdkCodecReconciliationOutcome>;
@@ -84,6 +88,10 @@ export declare class SdkSession {
     readonly id: SessionId;
     readonly connections: SdkConnections;
     readonly conversationId: ConversationId;
+    /** One page of the Session's observations over application HTTP. */
+    readonly observations: ReturnType<Context["observations"]>;
+    /** The Session's recording: one signed fetch for one call. */
+    readonly recordings: ReturnType<Context["recordings"]>;
     constructor(context: Context, id: SessionId);
     codecReconciliation(): CodecOperation | undefined;
     refresh(options: CanonicalRequestOptions): Promise<SdkSessionSnapshot>;

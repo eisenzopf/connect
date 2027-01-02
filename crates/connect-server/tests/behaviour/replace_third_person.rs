@@ -3,6 +3,9 @@
 //! only.
 use super::*;
 
+#[path = "numbered_sound.rs"]
+mod numbered_sound;
+
 const THIRD: &str = "replace-third";
 
 struct Room {
@@ -258,6 +261,90 @@ async fn the_person_who_stays_still_hears_the_third_after_a_move() {
     room.close(moved).await;
 }
 
+/// The participant behind this connection, as anyone in the call reads it.
+async fn participant_of(room: &mut Room, connection: &str) -> String {
+    use connect_protocol::events::SnapshotItem;
+    let query = serde_json::from_value(serde_json::json!({"limit":100})).unwrap();
+    let cid = room.call.cid.clone();
+    let client = &mut room.call.old.client;
+    let page = client.conversation_snapshot(&cid, query).await.unwrap();
+    page.items
+        .into_iter()
+        .find_map(|item| match serde_json::from_value(item).unwrap() {
+            SnapshotItem::Connection(c) if c.connection_id == connection => Some(c.participant_id),
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// Somebody else in the call may only listen at this moment. Both the others
+/// had chosen to hear them. The move goes on, and the muted person is heard
+/// again by everybody who chose them as soon as they may speak.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_muted_third_person_does_not_stop_a_move_and_is_heard_again_after_it() {
+    let mut room = room_where(600, true).await;
+    let person = participant_of(&mut room, THIRD).await;
+    let cid = room.call.cid.clone();
+    only_listens(&room.host, &room.reader, &cid, person.clone()).await;
+    silent(&mut room.third, &mut room.call.remote, "muted before").await;
+    let mut moved = move_call(&mut room).await;
+    talking(&mut room.call.remote, &mut moved, "after the move").await;
+    silent(&mut room.third, &mut room.call.remote, "muted→remote").await;
+    silent(&mut room.third, &mut moved, "muted→moved").await;
+    drain(&mut room.third).await;
+    assert!(
+        hears(&mut room.call.remote, &mut room.third).await,
+        "remote→muted"
+    );
+    give_role(&room.host, &room.reader, &cid, person, "speaker").await;
+    for listener in [&mut room.call.remote, &mut moved] {
+        let mut heard = false;
+        for _ in 0..3 {
+            drain(listener).await;
+            heard |= hears(&mut room.third, listener).await;
+        }
+        assert!(heard, "the third again at {}", listener.connection);
+    }
+    room.close(moved).await;
+}
+
+/// The one who moves may only listen at this moment, and the person who stays
+/// had chosen them as a person and not one device of theirs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_muted_person_who_was_chosen_as_a_person_moves_and_is_heard_again() {
+    let mut room = room(600).await;
+    let cid = room.call.cid.clone();
+    let owner = room.call.owner_participant.clone();
+    let revision = listening_revision(&room.reader, &cid, REMOTE).await;
+    subscribe_to(
+        &mut room.call.remote.client,
+        &cid,
+        REMOTE,
+        "remote-chose-the-person",
+        revision,
+        &serde_json::json!([{"from_participant":owner,"kinds":["audio"]}]),
+        &pcmu_capabilities(),
+    )
+    .await;
+    only_listens(&room.host, &room.reader, &cid, owner.clone()).await;
+    let mut moved = move_call(&mut room).await;
+    silent(&mut moved, &mut room.call.remote, "muted→remote").await;
+    drain(&mut moved).await;
+    assert!(
+        hears(&mut room.call.remote, &mut moved).await,
+        "remote→muted"
+    );
+    give_role(&room.host, &room.reader, &cid, owner, "speaker").await;
+    let mut heard = false;
+    for _ in 0..3 {
+        drain(&mut room.call.remote).await;
+        heard |= hears(&mut moved, &mut room.call.remote).await;
+    }
+    assert!(heard, "the moved person again");
+    silent(&mut room.call.old, &mut room.call.remote, "old→remote").await;
+    room.close(moved).await;
+}
+
 /// The new device leaves the call and its owner joins again on a third one.
 /// The people who stayed hear each other all the time, and the owner again
 /// once they are back.
@@ -383,4 +470,50 @@ third_person! {
     a_third_person_revoked_during_the_move_is_not_heard: lost_during_the_move Revoked,
     a_third_person_who_expires_during_the_move_is_not_heard: lost_during_the_move Expired,
     a_new_device_that_loses_listening_during_the_move_never_takes_the_call: lost_during_the_move Deaf,
+}
+
+/// After a move the third person is removed, and the Store takes three frames
+/// to settle what it has saved. The moved device and the remote person lose no
+/// sound of each other meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removal_after_a_move_costs_those_who_stay_no_sound() {
+    use numbered_sound::*;
+    let mut room = room(600).await;
+    let mut moved = move_call(&mut room).await;
+    talking(&mut room.call.remote, &mut moved, "after the move").await;
+    drain(&mut moved).await;
+    drain(&mut room.call.remote).await;
+
+    let mut both = [&mut moved, &mut room.call.remote];
+    let mut heard = [Vec::new(), Vec::new()];
+    let talk = async {
+        let mut sent = 0;
+        let mut tick = tokio::time::interval(AUDIO_FRAME_PERIOD);
+        let until = Instant::now() + Duration::from_millis(20 * FRAMES as u64 + 500);
+        loop {
+            let [one, two] = &mut both;
+            let (who, bytes) = tokio::select! {
+                _ = tokio::time::sleep_until(until) => break,
+                _ = tick.tick() => {
+                    if sent < FRAMES {
+                        send_numbered(one, sent);
+                        send_numbered(two, sent);
+                        sent += 1;
+                    }
+                    continue;
+                }
+                bytes = one.client.receive_native_media_datagram() => (0, bytes),
+                bytes = two.client.receive_native_media_datagram() => (1, bytes),
+            };
+            heard[who].extend(heard_number(&bytes.unwrap()));
+        }
+    };
+    let removal = removed_slowly(&room.host, &room.call.cid, &room.third_identity);
+    tokio::join!(talk, removal);
+    let [by_moved, by_remote] = heard;
+    assert_all_heard([
+        ("the moved device", by_moved),
+        ("the remote person", by_remote),
+    ]);
+    room.close(moved).await;
 }

@@ -681,6 +681,14 @@ async fn private_candidate_case_with_auxiliary_checks(
         },
         payload_extensions: Default::default(),
     };
+    let plain = return_to_public && auxiliary.is_none() && !recording_outage && !verify_records;
+    let mut hidden = if plain || provider == Some(provider::Case::Return) {
+        let caller = &f.peer.identity_id;
+        let watch = provider::hidden_receipt::HiddenReceipt::watch(&f, caller, &cid);
+        Some(Box::pin(watch).await)
+    } else {
+        None
+    };
     let mcp_probe = if mcp_algorithm.is_some() {
         Some(crate::canonical_mcp::TransitionProbe::submit(&f, &command, &credential.token).await)
     } else {
@@ -738,6 +746,7 @@ async fn private_candidate_case_with_auxiliary_checks(
             command,
             admitted,
             provider_case,
+            hidden,
         ))
         .await;
         return;
@@ -875,11 +884,12 @@ async fn private_candidate_case_with_auxiliary_checks(
         (&remote_snapshot_key, false),
     ] {
         let key = f.server.store.authenticate(key).unwrap().credential_id;
-        let snapshot = f
-            .server
-            .store
-            .conversation_snapshot(&key, &cid, Default::default())
-            .unwrap();
+        let snapshot = unless_busy(|| {
+            f.server
+                .store
+                .conversation_snapshot(&key, &cid, Default::default())
+        })
+        .unwrap();
         let raw = serde_json::to_value(snapshot).unwrap();
         assert_eq!(
             raw["items"]
@@ -922,6 +932,9 @@ async fn private_candidate_case_with_auxiliary_checks(
                  AND json_type(CAST(NEW.body AS TEXT),'$.data.change.applied')='text'
                  BEGIN SELECT RAISE(ABORT,'fixture captured recording unavailable'); END;"
             )).unwrap();
+        }
+        if dtmf_algorithm.is_some() {
+            super::dtmf::before_switch(&f, &mut probes, &cid).await;
         }
         controller.transition(command.clone()).await.unwrap();
         if recording_outage {
@@ -1211,6 +1224,10 @@ async fn private_candidate_case_with_auxiliary_checks(
                 mcp_algorithm.is_some(),
             )
             .await;
+            if let Some(hidden) = &mut hidden {
+                let secrets = [origin.record_id(), "private-consultant"];
+                Box::pin(hidden.public_notices(&f, 2, &secrets, "after a person's return")).await;
+            }
             wait_slots(&f, 2).await;
             // Current order is remote, primary, retired candidate, retired public context.
             if let Some(algorithm) = capability_algorithm {

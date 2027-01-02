@@ -8,10 +8,37 @@ async fn production_moved_sip_dtmf_refresh_preserves_queued_epoch_and_fresh_bidi
         telephone_case_profile(Stop::DtmfRefresh, true, algorithm).await;
     }
 }
+/// What a renewed sign-in must not change about the connection, and who signs
+/// for it now.
+fn binding(f: &Fixture) -> (serde_json::Value, String, u64) {
+    let store = &f.server.store;
+    let origin = store
+        .held_origin_for_test("native-session", "codec-source")
+        .unwrap();
+    let (signer, revision) = store.held_signer_for_test(&origin).unwrap();
+    let now = identities::connection_now(f, "codec-source").unwrap();
+    let facts = json!({
+        "connection_id":origin.connection_id(),
+        "record_id":origin.offer_record_id(),
+        "runtime":origin.runtime_connection_id(),
+        "generation":origin.generation(),
+        "participant_id":origin.participant_id(),
+        "membership_epoch":origin.membership_epoch(),
+        "endpoint_id":now.endpoint_id,
+        "stream_revision":revision,
+    });
+    (facts, signer, origin.credential_epoch())
+}
 fn successor(f: &Fixture, algorithm: &str) -> (String, String, String, serde_json::Value) {
     use base64::Engine;
-    let db = rusqlite::Connection::open(&f.config.database).unwrap();
-    let (old,key,device):(String,String,String)=db.query_row("SELECT credential_id,key_id,device_id FROM native_admission_sources WHERE connection_id='codec-source'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+    let (facts, old, epoch) = binding(f);
+    assert_eq!(epoch, 0);
+    let device = identities::connection_now(f, "codec-source")
+        .unwrap()
+        .device_id;
+    // The one key that this device enrolled.
+    let key = device.replace("native-party-device-", "native-party-key-");
+    assert_ne!(key, device);
     let actor = f.server.store.revalidate(&old).unwrap();
     let grant = f
         .server
@@ -35,7 +62,6 @@ fn successor(f: &Fixture, algorithm: &str) -> (String, String, String, serde_jso
             &key,
         )
         .unwrap();
-    let facts:serde_json::Value=db.query_row("SELECT json_object('connection_id',n.connection_id,'record_id',n.operation_record_id,'generation',n.generation,'participant_id',n.participant_id,'membership_epoch',n.membership_epoch,'endpoint_id',n.endpoint_id,'stream_revision',json_extract(c.readiness_json,'$.stream_revision')) FROM native_admission_sources n JOIN connections c ON c.id=n.connection_id WHERE n.connection_id='codec-source'",[],|r|{let value:String=r.get(0)?;Ok(serde_json::from_str(&value).unwrap())}).unwrap();
     let admin = f.server.store.authenticate(&f.admin).unwrap();
     f.server
         .store
@@ -191,27 +217,10 @@ pub(crate) async fn exercise(
         "not_started"
     );
     assert!(refused.problem.as_ref().unwrap()["signal"]["recipients"][0]["frame_id"].is_null());
-    let after:serde_json::Value=db.query_row("SELECT json_object('connection_id',n.connection_id,'record_id',n.operation_record_id,'generation',n.generation,'participant_id',n.participant_id,'membership_epoch',n.membership_epoch,'endpoint_id',n.endpoint_id,'stream_revision',json_extract(c.readiness_json,'$.stream_revision')) FROM native_admission_sources n JOIN connections c ON c.id=n.connection_id WHERE n.connection_id='codec-source'",[],|r|{let value:String=r.get(0)?;Ok(serde_json::from_str(&value).unwrap())}).unwrap();
+    let (after, signer, epoch) = binding(f);
     assert_eq!(before, after);
     assert_eq!(db.query_row(signal_evidence!("SELECT target_json FROM received_targets r JOIN signals o ON o.record_id=r.operation_record_id WHERE o.operation_id=?1"),[&original],|r|r.get::<_,String>(0)).unwrap(),frozen);
-    assert_eq!(
-        db.query_row(
-            "SELECT credential_id FROM native_admission_sources WHERE connection_id='codec-source'",
-            [],
-            |r| r.get::<_, String>(0)
-        )
-        .unwrap(),
-        next
-    );
-    assert_eq!(
-        db.query_row(
-            "SELECT credential_id FROM native_offer_operations WHERE operation_record_id=?1",
-            [before["record_id"].as_str().unwrap()],
-            |r| r.get::<_, String>(0)
-        )
-        .unwrap(),
-        old
-    );
+    assert_eq!((signer.as_str(), epoch), (next.as_str(), 1));
     let first = {
         let receive = signal(&mut peers[0].client);
         tokio::pin!(receive);

@@ -1050,6 +1050,46 @@ mod tests {
         assert!(value.advance(Some(&reserved)).is_err());
     }
 
+    /// A prepared handoff keeps the credential it was reserved with: no later
+    /// step carries one, a second reservation is refused whatever it names,
+    /// and a saved reservation with another credential no longer bears its seal.
+    #[test]
+    fn a_prepared_handoffs_credential_cannot_be_changed() {
+        let mut value = reservation();
+        let reserved = value.advance(None).unwrap();
+        assert_eq!(reserved.binding.credential, "credential");
+
+        let mut other = reservation();
+        let Step::Reserve(binding) = &mut other.step else {
+            unreachable!()
+        };
+        binding.credential = "another".into();
+        for revision in [2, 3] {
+            other.progress.previous = revision - 1;
+            other.progress.revision = revision;
+            let refused = other.advance(Some(&reserved)).err().unwrap();
+            assert_eq!(refused.code, "reconciliation-required", "{revision}");
+        }
+        assert_eq!(reserved.binding.credential, "credential");
+
+        next(&mut value, Step::Begin);
+        let started = value.advance(Some(&reserved)).unwrap();
+        assert!(Arc::ptr_eq(&started.binding, &reserved.binding));
+        assert_eq!(started.binding.credential, "credential");
+        next(&mut other, Step::Begin);
+        other.progress = value.progress.clone();
+        assert!(other.advance(Some(&started)).is_err());
+
+        let signer = Seal::new_from_slice(&[7; 32]).unwrap();
+        let first = reservation();
+        let mut changed = reservation();
+        let Step::Reserve(binding) = &mut changed.step else {
+            unreachable!()
+        };
+        binding.credential = "another".into();
+        assert_ne!(first.seal(&signer).unwrap(), changed.seal(&signer).unwrap());
+    }
+
     #[test]
     fn attempt_deliveries_are_issuer_bound_and_replay_checks_the_exact_body() {
         let data = reservation();

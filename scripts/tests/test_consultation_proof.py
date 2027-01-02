@@ -261,19 +261,26 @@ class ReviewedConsultationProof(unittest.TestCase):
         for name in ("linked", "settled", "revoked"):
             if name in self.proof:
                 later.append(self.proof[name])
-        self.assertEqual(len(linux), 17 + sum(len(extra["rows"]) for extra in later))
-        for extra in later:
-            for row in extra["rows"]:
-                self.assertEqual(linux[row], extra["linux"]["commit"])
         supplemental = self.proof["supplement"]
+        # Which capture speaks for a row: its own, or the renewed one if that saw it.
+        expected = {row: self.proof["linux"]["commit"] for row in self.checker["OBSERVED"]}
+        for extra in (supplemental, *later):
+            expected |= dict.fromkeys(extra["rows"], extra["linux"]["commit"])
+        self.assertEqual(len(expected), 17 + sum(len(extra["rows"]) for extra in later))
+        if renewed := self.proof.get("renewed"):
+            expected |= dict.fromkeys(renewed["rows"], renewed["linux"]["commit"])
+        self.assertEqual(linux, expected)
         self.assertEqual(len(supplemental["rows"]), 12)
         self.assertEqual(len(supplemental["linux"]["runs"]), 24)
-        self.assertEqual(self.live - rows.keys(), self.pending)
+        # Three rules are library only once a renewed run is reviewed.
+        unproven = {"ORCH-CONSULT/" + name for name in ("session.consult", "cancel-reserving", "withdrawn-reserving")
+                    if renewed}
+        self.assertEqual(self.live - rows.keys(), self.pending | unproven)
         self.assertNotIn("ORCH-CONSULT/withdrawn-reserving", self.proof["rows"] | supplemental["rows"])
-        self.assertEqual(linux["ORCH-CONSULT/withdrawn-preparing"], supplemental["linux"]["commit"])
-        self.assertEqual(linux[ROW], self.proof["linux"]["commit"])
+        self.assertIn("ORCH-CONSULT/withdrawn-preparing", supplemental["rows"])
+        self.assertIn(ROW, self.checker["OBSERVED"])
         key = "ORCH-HANDOFF/begin-linked-heard"
-        self.assertEqual(len(rows[key]), 2)
+        self.assertEqual(len(self.proof["rows"][key]), 2)
         self.assertEqual(sum(len(r["decision_lines"].get(key, []))
                              for r in self.proof["linux"]["runs"]), 3)
 
@@ -288,7 +295,7 @@ class ReviewedConsultationProof(unittest.TestCase):
             self.verify(self.proof, self.live)
 
     def test_retired_and_modified_evidence_is_rejected(self):
-        with self.assertRaisesRegex(ValueError, "retired"):
+        with self.assertRaisesRegex(ValueError, "retired|inactive consultation row"):
             self.verify(self.proof, self.live - {ROW})
         self.proof["linux"]["runs"][0]["decision_lines"][ROW] = [1]
         with self.assertRaisesRegex(ValueError, "receipt"):
@@ -300,7 +307,7 @@ class ReviewedConsultationProof(unittest.TestCase):
                 self.verify(self.proof, self.live)
 
     def test_a_retired_supplemental_decision_cannot_keep_a_live_binding(self):
-        with self.assertRaisesRegex(ValueError, "Wrong supplemental coverage"):
+        with self.assertRaisesRegex(ValueError, "Wrong supplemental coverage|inactive consultation row"):
             self.verify(self.proof, self.live - {"ORCH-RETURN/unknown"})
 
     def test_supplement_logs_and_row_selection_are_pinned_together(self):

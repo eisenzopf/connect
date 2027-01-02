@@ -200,6 +200,8 @@ def run(root, args, *, focused_cell=None, prepare=None):
     worker += ["--rtc-source-frame-witness"]
     if getattr(args, "rtc_audio_facts", False):
         worker += ["--rtc-audio-facts"]
+    if getattr(args, "rtc_browser_audio_facts", False):
+        worker += ["--rtc-browser-audio-facts"]
     command = ["colima", "--profile", "connect-gate6", "ssh", "--", "env",
         *(key + "=" + value for key, value in dict(VM_ENV, **storage.remote_environment).items()), "python3", "/workspace/scripts/run-gate6-transport-matrix.py",
         *worker, "--output", str(remote_output), "--browser-image", getattr(args, "browser_image", None) or IMAGE]

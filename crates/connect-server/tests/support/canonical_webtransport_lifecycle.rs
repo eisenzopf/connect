@@ -19,13 +19,38 @@ fn input(f: &Fixture) -> connect_client::conversations::CreateRequest {
     request.tenant_id = Some("tnt_default".into());
     request
 }
-fn one_create(f: &Fixture) {
-    let c = rusqlite::Connection::open_with_flags(
+/// Every connection the conversation shows to the person who opened it.
+fn connections(f: &Fixture, cid: &str) -> Vec<String> {
+    let owner = f.server.store.authenticate(&f.client.credential).unwrap();
+    let page = f
+        .server
+        .store
+        .conversation_snapshot(&owner.credential_id, cid, Default::default())
+        .unwrap();
+    assert!(!page.has_more);
+    page.items
+        .into_iter()
+        .filter_map(|item| match item {
+            connect_protocol::events::SnapshotItem::Connection(c) => Some(c.connection_id),
+            _ => None,
+        })
+        .collect()
+}
+/// How much the server saved under this operation name, as an operation of its
+/// own or as a change of the journal.
+fn saved(f: &Fixture, operation: &str) -> u64 {
+    rusqlite::Connection::open_with_flags(
         &f.config.database,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
-    .unwrap();
-    assert_eq!(c.query_row("SELECT count(*) FROM operations WHERE owner_id=?1 AND operation_id='http3-create' AND state='completed'",[&f.client.identity_id],|r|r.get::<_,u64>(0)).unwrap(),1);
+    .unwrap()
+    .query_row(
+        "SELECT (SELECT count(*) FROM durable_operations WHERE operation_id=CAST(?1 AS BLOB))
+            + (SELECT count(*) FROM durable_journal_facts WHERE mutation_id=?1)",
+        [operation],
+        |row| row.get(0),
+    )
+    .unwrap()
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn shared_native_and_http3_physical_budget_refuses_excess_and_reuses_only_retired_slots() {
@@ -72,7 +97,7 @@ async fn shared_native_and_http3_physical_budget_refuses_excess_and_reuses_only_
     }
     assert!(transport(&f, MOUNT, &[ORIGIN]).await.is_err());
     assert_eq!(replacement.create(&input(&f)).await, cid);
-    one_create(&f);
+    created_once(&f);
     replacement.close().await;
     drop(replacement);
     for peer in &mut peers {
@@ -124,7 +149,7 @@ async fn current_credential_and_key_revocation_retire_http3_without_replaying_du
                 .await
                 .unwrap();
             assert!(CanonicalClient::open(f.client.clone()).await.is_err());
-            one_create(&f);
+            created_once(&f);
             drop(peer);
             drained(&f).await;
             f.server.shutdown().await.unwrap();
@@ -157,6 +182,24 @@ async fn server_signing_expiry_closes_http3_and_native_intake_and_releases_owned
     assert!(f.server.shutdown().await.is_err());
     assert!(RunningCanonicalServer::start(f.config).await.is_err());
 }
+/// A dropped server says goodbye before it has let go of its installation.
+async fn successor(config: &CanonicalServerConfig) -> RunningCanonicalServer {
+    let end = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match RunningCanonicalServer::start(config.clone()).await {
+            Ok(server) => return server,
+            Err(error)
+                if error
+                    .downcast_ref::<connect_protocol::Error>()
+                    .is_some_and(|e| e.code == "installation-busy")
+                    && tokio::time::Instant::now() < end =>
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await
+            }
+            Err(error) => panic!("the next server could not start: {error}"),
+        }
+    }
+}
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn owned_http3_shutdown_and_drop_restart_preserve_original_receipt_and_fence_old_peers() {
     for algorithm in ["EdDSA", "ES256"] {
@@ -173,13 +216,11 @@ async fn owned_http3_shutdown_and_drop_restart_preserve_original_receipt_and_fen
                 .await
                 .unwrap();
             drop(old);
-            f.server = RunningCanonicalServer::start(f.config.clone())
-                .await
-                .unwrap();
+            f.server = successor(&f.config).await;
             f.client.endpoint = f.server.address;
             let mut next = Http3Peer::open(&f).await;
             assert_eq!(next.create(&input(&f)).await, cid);
-            one_create(&f);
+            created_once(&f);
             let mut native = CanonicalClient::open(f.client.clone()).await.unwrap();
             assert_eq!(
                 native
@@ -198,30 +239,6 @@ async fn owned_http3_shutdown_and_drop_restart_preserve_original_receipt_and_fen
     }
 }
 
-async fn failed_offer(peer: &mut Http3Peer, id: &str) -> String {
-    let mut record = None;
-    for _ in 0..128 {
-        let frame = peer.read().await;
-        if frame.original()["in_reply_to"] != id {
-            continue;
-        }
-        assert_ne!(frame.kind(), "error", "{:?}", frame.original());
-        if frame.kind() == "operation.updated" {
-            let p = &frame.original()["payload"];
-            assert_eq!(p["state"], "failed");
-            assert_eq!(p["problem"]["code"], "unsupported-media-profile");
-            record = Some(p["record_id"].as_str().unwrap().to_owned());
-        }
-        if frame.kind() == "ack" {
-            assert_eq!(
-                frame.original()["payload"]["details"]["reply_complete"],
-                true
-            );
-            return record.expect("durable failed native offer precedes completed reply ACK");
-        }
-    }
-    panic!("bounded failed offer response count");
-}
 async fn terminal(peer: &mut Http3Peer, id: &str) -> Envelope {
     for _ in 0..128 {
         let frame = peer.read().await;
@@ -339,32 +356,25 @@ async fn authenticated_control_only_endpoint_keeps_commands_but_refuses_audio_wi
         request["connid"] = json!("control-only-connection");
         request["operation_id"] = json!("control-only-offer");
         request["expected_revision"] = json!(0);
-        let id = peer.send(request.clone(), true).await;
-        let original = failed_offer(&mut peer, &id).await;
-        request["id"] = json!(format!("env_{}", uuid::Uuid::new_v4().simple()));
-        request["ts"] = json!(chrono::Utc::now());
-        let retry = peer.send(request, true).await;
-        assert_eq!(failed_offer(&mut peer, &retry).await, original);
+        // The device was enrolled for data alone. Sound is a right it lacks,
+        // and asking again changes nothing.
+        for _ in 0..2 {
+            request["id"] = json!(format!("env_{}", uuid::Uuid::new_v4().simple()));
+            request["ts"] = json!(chrono::Utc::now());
+            let id = peer.send(request.clone(), true).await;
+            let refused = terminal(&mut peer, &id).await;
+            assert_eq!(refused.kind(), "error", "{:?}", refused.original());
+            let problem = &refused.original()["payload"];
+            assert_eq!(
+                (&problem["code"], &problem["reason"]),
+                (&json!(403), &json!("forbidden"))
+            );
+        }
         let s = f.server.service.canonical_runtime_snapshot().unwrap();
         assert_eq!(s.connections, 0);
         assert_eq!(s.media_readers, 1);
-        let db = rusqlite::Connection::open_with_flags(
-            &f.config.database,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .unwrap();
-        assert_eq!(
-            db.query_row(
-                "SELECT count(*) FROM connections WHERE id='control-only-connection'",
-                [],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
-            0
-        );
-        assert_eq!(db.query_row("SELECT count(*) FROM operations WHERE owner_id=?1 AND operation_id='control-only-offer' AND state='failed'",[&f.client.identity_id],|r|r.get::<_,u64>(0)).unwrap(),1);
-        assert_eq!(db.query_row("SELECT count(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.owner_id=?1 AND o.operation_id='control-only-offer'",[&f.client.identity_id],|r|r.get::<_,u64>(0)).unwrap(),0);
-        drop(db);
+        assert_eq!(connections(&f, &cid), Vec::<String>::new());
+        assert_eq!(saved(&f, "control-only-offer"), 0);
         list(&mut peer).await;
         peer.close().await;
         drop(peer);
@@ -396,7 +406,7 @@ async fn http3_session_budget_is_shared_with_native_commands_and_refusal_leaves_
     let result = native
         .session_command(connect_client::session_control::Request {
             operation_id: "budget-native-refusal".into(),
-            conversation_id: cid,
+            conversation_id: cid.clone(),
             session_id: "budget-refused-session".into(),
             by_participant: None,
             expected_revision: None,
@@ -411,23 +421,9 @@ async fn http3_session_budget_is_shared_with_native_commands_and_refusal_leaves_
     assert!(
         matches!(result,Err(connect_client::ClientError::Application(error)) if error.code=="capacity-exceeded")
     );
-    let db = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
-    assert_eq!(
-        db.query_row("SELECT count(*) FROM sessions", [], |r| r.get::<_, u64>(0))
-            .unwrap(),
-        1
-    );
-    assert_eq!(
-        db.query_row("SELECT count(*) FROM connections", [], |r| r
-            .get::<_, u64>(0))
-            .unwrap(),
-        0
-    );
-    drop(db);
+    assert!(saved(&f, "budget-first-invite") > 0);
+    assert_eq!(saved(&f, "budget-native-refusal"), 0);
+    assert_eq!(connections(&f, &cid), Vec::<String>::new());
     list(&mut peer).await;
     native.shutdown().await.unwrap();
     peer.close().await;
@@ -487,7 +483,7 @@ async fn client_credential_and_signing_key_expiry_retire_http3_without_extending
                 .await
                 .unwrap();
             assert!(CanonicalClient::open(config).await.is_err());
-            one_create(&f);
+            created_once(&f);
             drop(peer);
             drained(&f).await;
             f.server.shutdown().await.unwrap();
@@ -519,7 +515,7 @@ async fn disabled_webtransport_retains_native_tls_commands_and_refuses_h3_withou
             .id,
         cid
     );
-    one_create(&f);
+    created_once(&f);
     native.shutdown().await.unwrap();
     drained(&f).await;
     f.server.shutdown().await.unwrap();
@@ -561,7 +557,7 @@ async fn missing_quic_datagram_capability_is_refused_before_auth_and_keeps_other
             .id,
         cid
     );
-    one_create(&f);
+    created_once(&f);
     native.shutdown().await.unwrap();
     healthy.close().await;
     drop(healthy);

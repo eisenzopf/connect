@@ -10,6 +10,8 @@ pub(super) struct Directions {
     remote: ConnectionId,
     from_remote: Selected,
     to_remote: Selected,
+    /// The retained person could only listen when the move began.
+    remote_listens: bool,
     // Everybody else, captured anew for each preparation and each plan.
     others: arc_swap::ArcSwap<Others>,
 }
@@ -56,6 +58,10 @@ impl Directions {
                 remote: remote.clone(),
                 from_remote: Selected::capture(s, remote, old),
                 to_remote: Selected::capture(s, old, remote),
+                remote_listens: s.attachment(remote).is_some_and(|a| {
+                    s.listens_only(remote, &a.participant, a.membership_epoch)
+                        .is_some()
+                }),
                 others: arc_swap::ArcSwap::from_pointee(Others::capture(s, old, remote, video)),
             })
             .map_err(|_| Error::forbidden())
@@ -74,6 +80,14 @@ impl Directions {
 
     pub(super) fn remote_current(&self) -> bool {
         self.from_remote.current("audio")
+    }
+    /// The role of the retained person gave them no voice when the move began.
+    /// A speaker whose voice is missing is not such a person. Like
+    /// [`Self::retained_hears`] this is a fact of the beginning and admits
+    /// nothing: if they may speak since, the switch finds a voice that it did
+    /// not expect and is refused.
+    pub(super) fn remote_silent(&self) -> bool {
+        self.remote_listens && self.from_remote.audio.is_none()
     }
     pub(super) fn local_current(&self) -> bool {
         self.to_remote.current("audio")
@@ -128,6 +142,19 @@ impl NativeMove {
     pub(super) fn video_selected(&self) -> bool {
         (!self.receives_video() || self.edges.video_from_remote())
             && (!self.publishes_video() || self.received("video"))
+    }
+
+    /// A public move between devices beside somebody who may only listen. Their
+    /// voice is not selected, because there is none.
+    pub(super) fn beside_silence(&self) -> bool {
+        self.edges.remote_silent()
+            && self.private.is_none()
+            && self.sip.is_none()
+            && self.source.phone().is_none()
+            && !self.retained.is_phone()
+            && self.endpoint.transport
+                != connect_protocol::provisioning::EndpointTransport::Telephone
+            && !self.receives_video()
     }
 
     /// The replaced device is heard: by the retained person whenever they had

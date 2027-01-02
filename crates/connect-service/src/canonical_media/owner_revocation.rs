@@ -198,7 +198,7 @@ impl NativeMove {
         let controller = self.controller.clone();
         let membership = self.membership.clone();
         let private = self.private.as_ref().map(|p| p.grant.clone());
-        let old_phone = self.source.phone().cloned();
+        let old_phone = self.source.phone_withdrawn();
         let endpoint = self.endpoint.clone();
         let allocated = self.watch.allocation.clone();
         let done = self.watch.done.clone();
@@ -248,13 +248,7 @@ impl NativeMove {
                     _ = withdrawn(&controller) => Loss::Withdrawn,
                     _ = membership.invalidated() => Loss::Withdrawn,
                     _ = private_loss => Loss::Withdrawn,
-                    _ = async {
-                        if let Some(phone) = old_phone {
-                            phone.withdrawn().await;
-                        } else {
-                            std::future::pending::<()>().await;
-                        }
-                    } => Loss::Refused,
+                    _ = old_phone => Loss::Refused,
                     loss = target => loss,
                     _ = candidate.cancelled() => Loss::Refused,
                 }
@@ -279,7 +273,7 @@ impl NativeMove {
                 };
                 let Some(root) = weak.upgrade() else { return };
                 let loss = loss.with_phone_authority(
-                    root.source.phone().map(|line| line.takeback_authority_current())
+                    root.source.phone_authority()
                 );
                 // Start owns the observation of an already issued action.
                 // A blocked Start cannot delay independent target authority.
@@ -337,11 +331,7 @@ impl NativeMove {
             }
             // Revocation may have raced an already issued Start. Recheck
             // its negative witness at the decision, never the retired dialog.
-            let loss = loss.with_phone_authority(
-                self.source
-                    .phone()
-                    .map(|line| line.takeback_authority_current()),
-            );
+            let loss = loss.with_phone_authority(self.source.phone_authority());
             ((), loss.effects(s, &self.original, &target))
         });
     }

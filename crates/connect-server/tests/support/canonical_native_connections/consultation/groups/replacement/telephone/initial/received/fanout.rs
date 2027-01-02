@@ -25,13 +25,13 @@ async fn signal(client: &mut CanonicalClient) -> Envelope {
     }
     panic!("received fanout signal missing behind lifecycle hints")
 }
-pub(in super::super) async fn exercise(
+/// A second connection of the same person, ready and hearing the phone.
+pub(super) async fn sibling(
     f: &Fixture,
     peer: &PeerSip,
-    primary: &mut Peer,
+    primary: &Peer,
     cid: &str,
-    algorithm: &str,
-) {
+) -> (Peer, String) {
     let mut grant = Scope::collaboration(vec!["*".into()]);
     grant.operations.extend([
         "stream.subscribe".into(),
@@ -66,11 +66,6 @@ pub(in super::super) async fn exercise(
         json!({"subscriptions":[{"strm_id":"telephone-audio"}]}),
     )
     .await;
-    let db = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
     // Both connections belong to one person in one membership, as the
     // conversation's snapshot shows them.
     let of = |connection: &str| {
@@ -98,6 +93,22 @@ pub(in super::super) async fn exercise(
         live: true,
     }];
     sip_native_duplex(peer, &mut sibling, 0, "received-sibling-actual-duplex").await;
+    let [sibling] = sibling;
+    (sibling, sibling_key)
+}
+pub(in super::super) async fn exercise(
+    f: &Fixture,
+    peer: &PeerSip,
+    primary: &mut Peer,
+    cid: &str,
+    algorithm: &str,
+) {
+    let (mut sibling, sibling_key) = sibling(f, peer, primary, cid).await;
+    let db = rusqlite::Connection::open_with_flags(
+        &f.config.database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
     let owner = f
         .server
         .store
@@ -118,7 +129,7 @@ pub(in super::super) async fn exercise(
     let (packet, address) = send_info(peer).await;
     let (left, right) = tokio::join!(
         tokio::time::timeout(Duration::from_secs(5), signal(&mut primary.client)),
-        tokio::time::timeout(Duration::from_secs(5), signal(&mut sibling[0].client))
+        tokio::time::timeout(Duration::from_secs(5), signal(&mut sibling.client))
     );
     let left = left.unwrap();
     let right = right.unwrap_or_else(|error| panic!("sibling delivery missing: {error:?}; durable sources={:?}", db.query_row(signal_evidence!("SELECT group_concat(o.state||':'||o.operation_id) FROM signals o JOIN received_signals s ON s.operation_record_id=o.record_id"),[],|r|r.get::<_,Option<String>>(0)).unwrap()));
@@ -171,34 +182,51 @@ pub(in super::super) async fn exercise(
     })
     .await
     .unwrap();
-    // The state of each connection as the conversation's snapshot shows it;
-    // a retired connection is shown retired or no longer shown.
-    let shown = |connection: &str| {
+    // What the conversation's snapshot shows of each connection. A retired
+    // connection is shown retired or no longer shown. While the revocation is
+    // being published the Store answers such a direct read "authority-busy";
+    // the server's own reads wait for the end of that change, this one is
+    // taken again.
+    let shown = || {
         let store = &f.server.store;
         let reader = store
             .authenticate(&f.client.credential)
             .unwrap()
             .credential_id;
-        let page = store
-            .conversation_snapshot(&reader, cid, Default::default())
-            .ok()?;
-        Some(
+        let page = match store.conversation_snapshot(&reader, cid, Default::default()) {
+            Ok(page) => page,
+            Err(error) => {
+                assert_eq!(error.code, "authority-busy", "{error:?}");
+                return None;
+            }
+        };
+        let of = |connection: &str| {
             page.items
-                .into_iter()
+                .iter()
                 .find_map(|item| match item {
                     connect_protocol::events::SnapshotItem::Connection(c)
                         if c.connection_id == connection =>
                     {
-                        Some(c.state)
+                        Some(c.state.clone())
                     }
                     _ => None,
                 })
-                .unwrap_or_else(|| "retired".into()),
-        )
+                .unwrap_or_else(|| "retired".into())
+        };
+        Some((of("initial-native"), of("received-sibling")))
     };
-    until(|| shown("received-sibling").as_deref() == Some("retired")).await;
-    until(|| shown("initial-native").is_some()).await;
-    assert_eq!(shown("initial-native").as_deref(), Some("ready"));
+    // No answer may show the first connection as anything but ready, whether
+    // the revoked one is already gone from it or not.
+    until(|| {
+        shown().is_some_and(|(first, revoked)| {
+            assert_eq!(
+                first, "ready",
+                "the revocation reached the other connection"
+            );
+            revoked == "retired"
+        })
+    })
+    .await;
     let mut next = Box::pin(signal(&mut primary.client));
     peer.socket
         .send_to(packet.as_bytes(), address)

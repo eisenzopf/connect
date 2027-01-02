@@ -21,7 +21,10 @@ fn setup() -> (
     (f, request, origin, next)
 }
 
-pub(super) fn bind_successor(f: &Fixture, request: &mut PeerAuthorityRequest) -> String {
+pub(in crate::connection_control::tests) fn bind_successor(
+    f: &Fixture,
+    request: &mut PeerAuthorityRequest,
+) -> String {
     let scope = f.store.revalidate(&f.keys[0]).unwrap().scope;
     bind_scoped_successor(f, request, 0, scope)
 }
@@ -755,6 +758,144 @@ fn credential_refresh_signal_only_epoch_does_not_need_or_restore_media_permissio
     let admin = f.store.revalidate(&f.admin).unwrap();
     f.store.revoke(&admin, &next).unwrap();
     assert!(f.store.try_native_connection_current(&renewed).is_err());
+}
+
+/// The same rule for a connection that the Session owns: a consent for signals
+/// alone renews it, and from then on it neither hears nor speaks.
+#[test]
+fn session_credential_refresh_to_signals_only_ends_media_and_keeps_the_connection() {
+    let (f, mut request, leases) = signal_fixture::native_pair();
+    let store = &f.store;
+    let original = leases[0].origin();
+    let other = leases[1].origin();
+    let mut scope = store.revalidate(&f.keys[0]).unwrap().scope;
+    scope.operations = vec!["connect:control".into(), "dtmf.send".into()];
+    let next = bind_scoped_successor(&f, &mut request, 0, scope);
+    assert!(store.try_native_media_read(original, Some(other)).is_ok());
+    assert!(store.try_native_media_read(other, Some(original)).is_ok());
+    let (proof, plan) = admission(&f, &request, original);
+    let renewed = plan.targets()[0].next().clone();
+    let attempt = store
+        .prepare_native_credential_refresh(&plan, &proof, "session-signals-only")
+        .unwrap();
+    let format = crate::EstablishedRtpFormat::new("audio", "opus").unwrap();
+    let footprint = crate::EstablishedRtpFootprint {
+        target: [format.clone()].into_iter().collect(),
+        source: Some([format].into_iter().collect()),
+    };
+    // No route is staged for the narrowed signer, in either direction.
+    for (target, source) in [(&renewed, other), (other, &renewed)] {
+        assert!(matches!(
+            store.stage_native_credential_selected_rtp(
+                &plan,
+                &attempt,
+                &proof,
+                target,
+                Some(source),
+                &footprint,
+                |_| Ok(()),
+            ),
+            Ok(None)
+        ));
+    }
+    store
+        .try_begin_native_credential_refresh(&attempt, &plan, &proof)
+        .unwrap();
+    let receipt = attempt
+        .applied(BTreeMap::from([(original.offer_record_id().into(), 2)]))
+        .unwrap();
+    store
+        .try_record_native_credential_refresh_applied(&receipt)
+        .unwrap();
+    drop(proof);
+    assert!(store.try_native_connection_current(&renewed).unwrap());
+    // Only the renewed connection is settled as one without media.
+    assert!(renewed.signals_only());
+    assert!(!original.signals_only() && !other.signals_only());
+    // It keeps its role, and a role change reads it without a right to media.
+    let view = store.try_session_role_view(&renewed).unwrap();
+    assert_eq!(view.connection.connection_id, renewed.connection_id());
+    let role = store
+        .try_session_role_media_read(
+            &[renewed.clone()],
+            &[],
+            renewed.conversation_id(),
+            renewed.session_id(),
+            renewed.participant_id(),
+            renewed.membership_epoch(),
+        )
+        .unwrap();
+    assert!(!role
+        .native(renewed.runtime_connection_id())
+        .unwrap()
+        .permits_subscriptions());
+    drop(role);
+    for (target, source) in [
+        (&renewed, None),
+        (&renewed, Some(&**other)),
+        (other, Some(&*renewed)),
+    ] {
+        assert!(
+            matches!(store.try_native_media_read(target, source), Err(e) if e.code == "forbidden")
+        );
+    }
+    assert!(store.try_native_media_read(other, None).is_ok());
+    assert_eq!(
+        store.try_native_session_role_hint(&renewed).unwrap(),
+        store.try_native_session_role_hint(other).unwrap()
+    );
+    {
+        let c = store.connection().unwrap();
+        store.native_signal_facts_at(&c, &renewed).unwrap();
+        let actor = store.native_signal_actor(&c, &renewed).unwrap();
+        assert_eq!(actor.credential_id, next);
+        assert!(actor.permits("dtmf.send") && !actor.permits("connection.offer"));
+    }
+    let admin = store.revalidate(&f.admin).unwrap();
+    store.revoke(&admin, &next).unwrap();
+    assert!(!store
+        .try_native_connection_current(&renewed)
+        .unwrap_or(false));
+    // An ended connection is missing, not settled as one without media.
+    assert!(!renewed.signals_only());
+}
+
+/// Any one right to use the connection is enough to renew it. A signer without
+/// one is refused, and the old signer keeps the connection and its sound.
+#[test]
+fn a_renewal_needs_one_right_to_use_the_connection() {
+    let renew = |right: Option<&str>| {
+        let (f, mut request, leases) = signal_fixture::native_pair();
+        let original = leases[0].origin();
+        let mut scope = f.store.revalidate(&f.keys[0]).unwrap().scope;
+        scope.operations.retain(|operation| {
+            !matches!(
+                operation.as_str(),
+                "connection.offer" | "dtmf.send" | "dtmf.receive"
+            )
+        });
+        scope.operations.extend(right.map(String::from));
+        bind_scoped_successor(&f, &mut request, 0, scope);
+        let admitted = f
+            .store
+            .admit_native_credential_refresh(
+                &request,
+                std::slice::from_ref(original),
+                &AuthorityWait::new(Duration::from_secs(2)),
+            )
+            .map(drop)
+            .map_err(|error| error.code);
+        assert!(f.store.try_native_connection_current(original).unwrap());
+        assert!(f
+            .store
+            .try_native_media_read(original, Some(leases[1].origin()))
+            .is_ok());
+        admitted
+    };
+    for right in ["connection.offer", "dtmf.send", "dtmf.receive"] {
+        assert_eq!(renew(Some(right)), Ok(()), "{right}");
+    }
+    assert_eq!(renew(None), Err("forbidden".into()));
 }
 
 mod other_moves;

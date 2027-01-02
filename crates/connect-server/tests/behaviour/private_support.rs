@@ -62,16 +62,25 @@ pub(crate) async fn speaker(
     mark: &AtomicU8,
     epoch: Instant,
 ) {
+    counted_speaker(client, handle, mark, epoch, &Default::default()).await;
+}
+/// The same, and counts the packets that were handed to the connection.
+pub(crate) async fn counted_speaker(
+    client: &CanonicalClient,
+    handle: u16,
+    mark: &AtomicU8,
+    epoch: Instant,
+    sent: &std::sync::atomic::AtomicU64,
+) {
     let mut tick = tokio::time::interval_at(epoch, Duration::from_millis(20));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         let at = tick.tick().await;
         let sequence = (at.duration_since(epoch).as_millis() / 20) as u32 + 1;
-        let _ = client.send_native_media_datagram(&packet(
-            handle,
-            sequence,
-            mark.load(Ordering::Acquire),
-        ));
+        let packet = packet(handle, sequence, mark.load(Ordering::Acquire));
+        if client.send_native_media_datagram(&packet).is_ok() {
+            sent.fetch_add(1, Ordering::AcqRel);
+        }
     }
 }
 /// The longest silence in a window, counting silence up to its end.

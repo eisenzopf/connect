@@ -592,11 +592,12 @@ async fn http_only_session_creates_empty_checked_core_and_later_native_attaches_
         (1, 1, 1, 0)
     );
     let owner = f.server.store.authenticate(&f.client.credential).unwrap();
-    let session = f
-        .server
-        .store
-        .session_view(&owner.credential_id, &room.id, "public-main-session")
-        .unwrap();
+    let session = crate::canonical_native_connections::unless_busy(|| {
+        f.server
+            .store
+            .session_view(&owner.credential_id, &room.id, "public-main-session")
+    })
+    .unwrap();
     let end = request(
         &room.id,
         "http-first-end",

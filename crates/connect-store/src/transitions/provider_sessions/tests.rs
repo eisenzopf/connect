@@ -4,6 +4,7 @@ use crate::changed_rows::Changed as _;
 use crate::Scope;
 use connect_protocol::{Limits, Operation, Outcome};
 use serde_json::json;
+mod asker_rights;
 mod incoming_custody;
 mod incoming_resolution;
 mod restored_copy;
@@ -305,6 +306,67 @@ fn receipt(
         },
     }
 }
+fn presence(
+    f: &Fixture,
+    o: &ProviderSessionVoiceOrigin,
+) -> connect_protocol::events::SessionAppearance {
+    f.store
+        .session_presence(&f.keys[0], o.conversation_id(), o.session_id())
+        .unwrap()
+        .into_iter()
+        .find(|p| p.participant_id == o.participant_id())
+        .unwrap()
+}
+/// Make the called participant an observer of the Conversation.
+fn observe(f: &Fixture, o: &ProviderSessionVoiceOrigin) {
+    let revision = f
+        .store
+        .membership_snapshot(&f.keys[0], o.conversation_id())
+        .unwrap()
+        .revision;
+    f.store
+        .execute(
+            &f.keys[0],
+            &Operation::Membership {
+                request: connect_protocol::membership::MembershipRequest {
+                    operation_id: "provider-observer".into(),
+                    conversation_id: o.conversation_id().into(),
+                    expected_revision: revision,
+                    change: connect_protocol::membership::MembershipAction::UpdateRole {
+                        participant_id: f.parts[1].clone(),
+                        role: "observer".into(),
+                    },
+                },
+            },
+        )
+        .unwrap();
+}
+/// How many proofs resolved the retained conflict of this call: none while
+/// its view still names the conflict, and never more than one.
+fn resolutions(f: &Fixture, o: &ProviderSessionVoiceOrigin) -> u64 {
+    let c = f.store.connection().unwrap();
+    journal::test_quarantine(&c, o.id()).unwrap();
+    let conflict = Some("provider-binding-conflict");
+    u64::from(load_view(&c, o.id()).unwrap().problem.as_deref() != conflict)
+}
+/// What the original invitation answers when it is repeated.
+fn replay(f: &Fixture, key: &str, o: &ProviderSessionVoiceOrigin) -> Outcome {
+    f.store
+        .execute(
+            key,
+            &Operation::SessionControl {
+                request: o.source.request.clone(),
+            },
+        )
+        .unwrap()
+}
+/// Another credential of the caller, which stays when the first is revoked.
+fn second_key(f: &Fixture) -> String {
+    f.store
+        .issue(&f._ids[0], Scope::operator(), crate::now() + 3600)
+        .unwrap()
+        .id
+}
 fn call_revision(f: &Fixture, o: &ProviderSessionVoiceOrigin) -> u64 {
     journal::test_revision(&f.store.connection().unwrap(), o.id()).unwrap()
 }
@@ -443,16 +505,7 @@ fn captured_response_releases_transport_fence_and_survives_command_revocation_wi
     let view = f.store.record_provider_session_voice(&capture).unwrap();
     assert_eq!(view.state, ProviderCallState::Active);
     assert_eq!(f.count("connections"), 0);
-    let c = f.store.connection().unwrap();
-    let state: String = c
-        .query_row(
-            "SELECT state FROM session_participants WHERE session_id=?1 AND participant_id=?2",
-            params![o.session_id(), o.participant_id()],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(state, "invited");
-    drop(c);
+    assert_eq!(presence(&f, &o).state, "invited");
     assert!(f
         .store
         .provider_session_voice_view(&f.keys[1], o.id())
@@ -809,33 +862,20 @@ fn role_change_preserves_historical_visibility_without_reusing_old_dispatch_auth
     let f = Fixture::new();
     let o = f.origin();
     let w = f.worker();
-    {
-        let writer = f
-            .store
-            .try_acquire_authority(&[crate::AuthorityScope::conversation(
-                &f.request.conversation_id,
-                crate::AuthorityMode::Write,
-            )
-            .unwrap()])
-            .unwrap();
-        f.store
-            .connection_with_authority(&writer)
-            .unwrap()
-            .execute(
-                "UPDATE participants SET role='observer' WHERE participant_id=?1",
-                [&f.parts[1]],
-            )
-            .changed();
-    }
-    assert!(f
-        .store
+    observe(&f, &o);
+    f._session_host
+        .as_ref()
+        .unwrap()
+        .republish(&f.keys[0], o.conversation_id(), o.session_id())
+        .unwrap();
+    f.store
         .provider_session_voice_view(&f.keys[1], o.id())
-        .is_ok());
+        .unwrap();
     assert!(f
         .store
         .begin_provider_session_voice(&w, &o, ProviderSessionVoiceAction::Start, &manifest())
         .is_err());
-    assert_eq!(f.count("external_effects"), 0);
+    assert_eq!(effect_states(&f).len(), 0);
 }
 #[test]
 fn provider_identifier_collision_is_retained_privately_and_never_grants_cross_call_cleanup() {
@@ -1101,12 +1141,13 @@ fn established_provider_uses_own_credentials_and_current_assistant_endpoint() {
         .capture(Ok(receipt(&o, "in-progress", "active", false)));
     f.store.record_provider_session_voice(&captured).unwrap();
     drop(captured);
+    let admin = second_key(&f);
     f.revoke(0);
     assert!(f.store.provider_session_voice_current(&o, false).is_err());
     assert!(f.store.provider_session_voice_current(&o, true).unwrap());
     crate::provisioning::endpoint_fixture::withdraw(
         &f.store,
-        &f.keys[0],
+        &admin,
         &f.policy.assistant_endpoint_id,
     );
     assert!(f.store.provider_session_voice_current(&o, true).is_err());
@@ -1124,29 +1165,17 @@ fn established_provider_uses_own_credentials_and_current_assistant_endpoint() {
 #[test]
 fn active_provider_refuses_unprojectable_role_change_before_session_mutation() {
     let f = Fixture::new();
-    let _o = f.origin();
-    let mut r = f.request.clone();
-    r.operation_id = "unsupported-provider-role".into();
-    r.action = session_control::Action::Role {
-        participant_id: f.parts[1].clone(),
-        role: "observer".into(),
-    };
-    assert_eq!(
+    let o = f.origin();
+    // The service asks this before it saves any role.
+    let ask = |person: usize| {
         f.store
-            .execute(&f.keys[0], &Operation::SessionControl { request: r })
-            .unwrap_err()
-            .code,
-        "unsupported-feature"
-    );
-    let c = f.store.connection().unwrap();
-    let role: String = c
-        .query_row(
-            "SELECT role FROM session_participants WHERE session_id=?1 AND participant_id=?2",
-            params![f.request.session_id, f.parts[1]],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_ne!(role, "observer");
+            .change_provider_role(o.conversation_id(), o.session_id(), &f.parts[person])
+            .map(|role| assert!(role.is_some()))
+    };
+    for person in [0, 1] {
+        assert_eq!(ask(person).unwrap_err().code, "unsupported-feature");
+    }
+    ask(2).unwrap();
 }
 
 #[test]
@@ -1177,38 +1206,14 @@ fn established_provider_stops_on_observer_membership_or_conversation_close() {
                 .execute(&f.keys[0], &Operation::SessionControl { request: end })
                 .unwrap();
 
-            f.store
-                .execute(
-                    &f.keys[0],
-                    &Operation::Close {
-                        request_id: "close-provider-room".into(),
-                        conversation_id: o.conversation_id().into(),
-                        options: Default::default(),
-                    },
-                )
-                .unwrap();
+            // The service's membership owner decides a close. The Store only
+            // reads that it happened.
+            crate::membership::journal::close_for_test(
+                &f.store.connection().unwrap(),
+                o.conversation_id(),
+            );
         } else {
-            let revision = f
-                .store
-                .membership_snapshot(&f.keys[0], o.conversation_id())
-                .unwrap()
-                .revision;
-            f.store
-                .execute(
-                    &f.keys[0],
-                    &Operation::Membership {
-                        request: connect_protocol::membership::MembershipRequest {
-                            operation_id: "provider-observer".into(),
-                            conversation_id: o.conversation_id().into(),
-                            expected_revision: revision,
-                            change: connect_protocol::membership::MembershipAction::UpdateRole {
-                                participant_id: f.parts[1].clone(),
-                                role: "observer".into(),
-                            },
-                        },
-                    },
-                )
-                .unwrap();
+            observe(&f, &o);
         }
         assert!(!f
             .store
@@ -1778,16 +1783,8 @@ fn uncertain_creation_correlation_after_restart_keeps_original_binding_and_clean
     let f = Fixture::new();
     let o = f.origin();
     let w = f.worker();
-    let original: String = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT result_json FROM operations WHERE record_id=?1",
-            [o.invitation_record_id()],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let key = second_key(&f);
+    let original = replay(&f, &key, &o);
     let c = f
         .begin(&w, &o, ProviderSessionVoiceAction::Start)
         .capture(Err(Failure::Uncertain));
@@ -1848,16 +1845,7 @@ fn uncertain_creation_correlation_after_restart_keeps_original_binding_and_clean
             .collect::<Vec<_>>(),
         vec!["confirmed", "confirmed"]
     );
-    let current: String = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT result_json FROM operations WHERE record_id=?1",
-            [o.invitation_record_id()],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let current = replay(&f, &key, &o);
     assert_eq!(original, current);
 }
 #[test]
@@ -1906,7 +1894,7 @@ fn correlation_requires_declared_capability_and_a_settled_unknown_submission() {
         .begin_provider_session_voice(&w, &o, ProviderSessionVoiceAction::Start, &manifest())
         .unwrap()
         .is_none());
-    assert_eq!(f.count("external_effects"), 1);
+    assert_eq!(effect_states(&f).len(), 1);
 }
 #[test]
 fn failed_or_uncorrelated_lookup_cannot_settle_unknown_or_emit_a_new_provider_fact() {
@@ -2031,13 +2019,7 @@ fn correlated_resource_collision_quarantines_and_a_stale_lookup_cannot_overwrite
         .begin_provider_session_voice(&w, &second, ProviderSessionVoiceAction::End, &manifest())
         .is_err());
     let c = f.store.connection().unwrap();
-    let (provider, control): (Option<String>, Option<String>) = c
-        .query_row(
-            "SELECT provider_id,control_url FROM provider_session_voice WHERE id=?1",
-            [second.id()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
+    let (provider, control) = journal::test_binding(&c, second.id()).unwrap();
     assert!(provider.is_none() && control.is_none());
 }
 
@@ -2086,15 +2068,7 @@ fn resolution_receipt(o: &ProviderSessionVoiceOrigin, state: &str) -> VoiceRecei
     r
 }
 fn quarantine_history(f: &Fixture, o: &ProviderSessionVoiceOrigin) -> String {
-    f.store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT quarantine_json FROM provider_session_voice WHERE id=?1",
-            [o.id()],
-            |r| r.get(0),
-        )
-        .unwrap()
+    journal::test_quarantine(&f.store.connection().unwrap(), o.id()).unwrap()
 }
 #[test]
 fn typed_quarantine_resolution_after_restart_retains_original_conflict_and_owns_only_the_distinct_resource(
@@ -2103,16 +2077,9 @@ fn typed_quarantine_resolution_after_restart_retains_original_conflict_and_owns_
     let w = f.worker();
     let o = quarantined_second(&f, &w);
     let history = quarantine_history(&f, &o);
-    let original: String = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT result_json FROM operations WHERE record_id=?1",
-            [o.invitation_record_id()],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let first = f.origin().id().to_owned();
+    let key = second_key(&f);
+    let original = replay(&f, &key, &o);
     w.retire();
     drop(w);
     let next = f.worker();
@@ -2136,8 +2103,8 @@ fn typed_quarantine_resolution_after_restart_retains_original_conflict_and_owns_
     f.store.record_provider_session_voice(&c).unwrap();
     assert_eq!(call_revision(&f, &o), revision);
     assert_eq!(quarantine_history(&f, &o), history);
-    assert_eq!(f.count("provider_voice_quarantine_resolutions"), 1);
-    assert_eq!(f.count("external_effects"), 2);
+    assert_eq!(resolutions(&f, &o), 1);
+    assert_eq!(effect_states(&f).len(), 2);
     assert!(f
         .store
         .provider_session_voice_view(&f.keys[0], o.id())
@@ -2149,28 +2116,13 @@ fn typed_quarantine_resolution_after_restart_retains_original_conflict_and_owns_
     );
     let c = end.capture(Ok(resolution_receipt(&resumed, "ended")));
     f.store.record_provider_session_voice(&c).unwrap();
-    let current: String = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT result_json FROM operations WHERE record_id=?1",
-            [o.invitation_record_id()],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let current = replay(&f, &key, &o);
     assert_eq!(original, current);
-    let first: String = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT provider_id FROM provider_session_voice WHERE id!=?1",
-            [o.id()],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(first, "12345678-1234-1234-1234-123456789015");
+    let (first, _) = journal::test_binding(&f.store.connection().unwrap(), &first).unwrap();
+    assert_eq!(
+        first.as_deref(),
+        Some("12345678-1234-1234-1234-123456789015")
+    );
 }
 #[test]
 fn missing_uncorrelated_or_still_claimed_resolution_proofs_leave_the_original_quarantine_unchanged()
@@ -2190,7 +2142,7 @@ fn missing_uncorrelated_or_still_claimed_resolution_proofs_leave_the_original_qu
     let o = quarantined_second(&f, &w);
     let history = quarantine_history(&f, &o);
     let before = call_revision(&f, &o);
-    let journal = f.count("journal");
+    let journal = f.count("durable_journal_facts");
     let mut uncorrelated = resolution_receipt(&o, "in-progress");
     uncorrelated.observation.verification = Verification::AuthenticatedResponse;
     for r in [
@@ -2207,8 +2159,8 @@ fn missing_uncorrelated_or_still_claimed_resolution_proofs_leave_the_original_qu
         assert_eq!(v.problem.as_deref(), Some("provider-binding-conflict"));
         assert_eq!(call_revision(&f, &o), before);
         assert_eq!(quarantine_history(&f, &o), history);
-        assert_eq!(f.count("journal"), journal);
-        assert_eq!(f.count("provider_voice_quarantine_resolutions"), 0);
+        assert_eq!(f.count("durable_journal_facts"), journal);
+        assert_eq!(resolutions(&f, &o), 0);
     }
     let mut unsupported = manifest();
     unsupported
@@ -2273,15 +2225,15 @@ fn failed_resolution_commit_rolls_back_proof_effect_projection_and_journal_befor
     let w = f.worker();
     let o = quarantined_second(&f, &w);
     let before = call_revision(&f, &o);
-    let journal = f.count("journal");
-    f.store.connection().unwrap().execute_batch("CREATE TRIGGER resolution_fail_fixture BEFORE UPDATE OF provider_id ON provider_session_voice WHEN NEW.quarantine_json IS NOT NULL AND NEW.provider_id IS NOT NULL BEGIN SELECT RAISE(ABORT,'fixture durable commit failure');END;").unwrap();
+    let journal = f.count("durable_journal_facts");
+    f.store.connection().unwrap().execute_batch("CREATE TRIGGER resolution_fail_fixture BEFORE INSERT ON durable_journal_facts BEGIN SELECT RAISE(ABORT,'fixture durable commit failure');END;").unwrap();
     let c = f
         .begin(&w, &o, ProviderSessionVoiceAction::ResolveQuarantine)
         .capture(Ok(resolution_receipt(&o, "in-progress")));
     assert!(f.store.record_provider_session_voice(&c).is_err());
-    assert_eq!(f.count("provider_voice_quarantine_resolutions"), 0);
+    assert_eq!(resolutions(&f, &o), 0);
     assert_eq!(call_revision(&f, &o), before);
-    assert_eq!(f.count("journal"), journal);
+    assert_eq!(f.count("durable_journal_facts"), journal);
     assert_eq!(
         effect_states(&f)
             .iter()
@@ -2298,7 +2250,7 @@ fn failed_resolution_commit_rolls_back_proof_effect_projection_and_journal_befor
         f.store.record_provider_session_voice(&c).unwrap().state,
         ProviderCallState::Active
     );
-    assert_eq!(f.count("provider_voice_quarantine_resolutions"), 1);
+    assert_eq!(resolutions(&f, &o), 1);
 }
 #[test]
 fn competing_resolution_captures_cannot_retarget_or_reopen_the_first_confirmed_resource() {
@@ -2330,12 +2282,17 @@ fn competing_resolution_captures_cannot_retarget_or_reopen_the_first_confirmed_r
         ProviderCallState::Ended
     );
     assert_eq!(call_revision(&f, &o), revision);
-    assert_eq!(f.count("provider_voice_quarantine_resolutions"), 1);
+    assert_eq!(resolutions(&f, &o), 1);
 }
 #[test]
 fn terminal_quarantine_resolution_confirms_absence_without_end_and_redacts_retained_private_ids() {
     let f = Fixture::new();
     let w = f.worker();
+    let start = f
+        .store
+        .conversation_snapshot(&f.keys[0], &f.request.conversation_id, Default::default())
+        .unwrap()
+        .cursor;
     let o = quarantined_second(&f, &w);
     let mut r = resolution_receipt(&o, "ended");
     r.call.ended_reason =
@@ -2352,16 +2309,24 @@ fn terminal_quarantine_resolution_confirms_absence_without_end_and_redacts_retai
         .begin_provider_session_voice(&w, &o, ProviderSessionVoiceAction::End, &manifest())
         .unwrap()
         .is_none());
-    assert_eq!(f.count("external_effects"), 3);
-    let db = f.store.connection().unwrap();
-    let mut q = db
-        .prepare("SELECT data_json FROM journal WHERE kind='provider_voice'")
-        .unwrap();
-    let events: Vec<String> = q
-        .query_map([], |r| r.get(0))
+    assert_eq!(effect_states(&f).len(), 3);
+    let events: Vec<String> = f
+        .store
+        .conversation_events(
+            &f.keys[0],
+            o.conversation_id(),
+            connect_protocol::events::EventQuery {
+                after: Some(start),
+                ..Default::default()
+            },
+        )
         .unwrap()
-        .collect::<rusqlite::Result<_>>()
-        .unwrap();
+        .events
+        .into_iter()
+        .filter(|e| e.kind == "provider_voice")
+        .map(|e| serde_json::to_string(&e).unwrap())
+        .collect();
+    assert!(!events.is_empty());
     for raw in events {
         assert!(!raw.contains("12345678-1234-1234-1234-123456789015"));
         assert!(!raw.contains("12345678-1234-1234-1234-123456789016"));

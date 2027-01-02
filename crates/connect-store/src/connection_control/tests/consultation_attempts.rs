@@ -1372,3 +1372,95 @@ fn consultation_begin_cannot_renew_expired_original_reader_or_start_an_effect() 
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
     assert_eq!(status(&f).effects[0].attempt, 0);
 }
+
+/// Once a consultation that may have been sent reads "unknown", asking for
+/// the same consultation again gives nothing to send with: no second attempt.
+#[test]
+fn repeating_a_consultation_that_reads_unknown_sends_nothing_again() {
+    let (f, sources, command, origin) = fixture_with_deadline(Some(5));
+    let attempt = begin(&f, prepare(&f, &sources, &origin));
+    let pending = status(&f);
+    let deadline = std::time::UNIX_EPOCH
+        + std::time::Duration::from_secs(pending.expires_at.unwrap().try_into().unwrap());
+    if let Ok(remaining) = deadline.duration_since(std::time::SystemTime::now()) {
+        std::thread::sleep(remaining);
+    }
+    drop(attempt);
+    let get = || OperationAction::Get {
+        operation_id: command.operation_id.clone(),
+    };
+    let mut read = f.enrolled_request(0, "consult-0");
+    read.command = crate::PeerCommand::Operation(crate::PeerOperationClaim {
+        action: get(),
+        conversation_id: Some(command.conversation_id.clone()),
+        session_id: Some(command.session_id.clone()),
+        connection_id: command.connection_id.clone(),
+    });
+    let proof = f
+        .store
+        .admit_peer_authority(
+            &read,
+            &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
+        )
+        .unwrap();
+    let recovered = f
+        .store
+        .execute_operation_action_with_peer(&read.credentials[0], get(), &proof)
+        .unwrap();
+    drop(proof);
+    assert_eq!(recovered.state, OperationState::Unknown);
+    assert_eq!(recovered.effects.len(), 1);
+    assert_eq!(recovered.effects[0].attempt, 1);
+    assert_eq!(recovered.effects[0].state, EffectState::Unknown);
+    // The original command again, with the sources it was signed for.
+    let again = match f.store.try_native_consultation_read(
+        &origin,
+        &sources[1],
+        &[sources[0].clone(), sources[2].clone()],
+    ) {
+        Err(error) => format!("read refused: {}", error.code),
+        Ok(read) => match f
+            .store
+            .prepare_native_consultation(read, plan(&sources, &origin))
+        {
+            Err(error) => format!("prepare refused: {}", error.code),
+            Ok(None) => "nothing to prepare".into(),
+            Ok(Some(_)) => "a new lease".into(),
+        },
+    };
+    // Refused at the first step, so there is no lease to begin a second attempt with.
+    assert_eq!(again, "read refused: forbidden");
+    assert_eq!(status(&f), recovered);
+    // The same command once more, signed now and with a deadline in the future,
+    // so that nothing above can be blamed on the passed deadline.
+    let admitted = match f.store.admit_transition(
+        &f.keys[0],
+        command.clone().with_expiry(crate::now() + 60),
+    ) {
+        Err(error) => format!("refused: {}", error.code),
+        Ok(record) => format!("{:?} attempt {}", record.state, record.effects[0].attempt),
+    };
+    let fresh = match f.store.native_consultation_origin(&f.keys[0], command.clone()) {
+        Err(error) => format!("origin refused: {}", error.code),
+        Ok(origin) => match f.store.try_native_consultation_read(
+            &origin,
+            &sources[1],
+            &[sources[0].clone(), sources[2].clone()],
+        ) {
+            Err(error) => format!("read refused: {}", error.code),
+            Ok(read) => match f
+                .store
+                .prepare_native_consultation(read, plan(&sources, &origin))
+            {
+                Err(error) => format!("prepare refused: {}", error.code),
+                Ok(None) => "nothing to prepare".into(),
+                Ok(Some(_)) => "a new lease".into(),
+            },
+        },
+    };
+    // The operation id is taken: the command with a new deadline is another command
+    // under the same id, and the id gives no new origin to read sources with.
+    assert_eq!(admitted, "refused: conflict");
+    assert_eq!(fresh, "origin refused: forbidden");
+    assert_eq!(status(&f), recovered);
+}

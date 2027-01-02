@@ -458,6 +458,138 @@ fn dispatch_deadline_is_bounded_by_the_original_credential_expiry() {
     assert_eq!(f.state(&job.id), "uncertain");
 }
 
+/// The provider's answer reaches settlement after the sender's key ended. What
+/// is known is recorded with its reason, and the answer is not delivered.
+#[test]
+fn an_answer_settled_after_the_sender_s_key_ended_is_recorded_and_not_delivered() {
+    use connect_connector_api::lifecycle::{
+        Apply, MessageReceipt, MessageState, Observation, State, Verification,
+    };
+    let mut f = Fixture::new();
+    f.expire_sender_after(2);
+    let job = f.claim();
+    let role = f.store.acquire_provider_worker().unwrap();
+    let permit = f.admit(&role, &job).unwrap();
+    std::thread::sleep(
+        permit.deadline().saturating_duration_since(Instant::now()) + Duration::from_millis(1100),
+    );
+    drop(permit);
+    let receipt = MessageReceipt {
+        observation: Observation {
+            mutation_id: job.id.clone(),
+            external_id: Some("remote-late".into()),
+            event_id: format!("reply:{}", job.id),
+            state: State::Message(MessageState::Delivered),
+            verification: Verification::AuthenticatedResponse,
+        },
+        reply: Some("Late answer".into()),
+        reply_sources: vec![],
+    };
+    assert_eq!(
+        f.store.apply_connector_receipt("vapi", &receipt).unwrap(),
+        Apply::Applied
+    );
+    let saved = stored(&f.store, &job.id);
+    assert!(saved.observation.is_some());
+    assert!(!saved.replied, "no answer is delivered for an ended key");
+    let c = f.store.connection().unwrap();
+    let reader = actor_from_connection(&c, &f.admin).unwrap();
+    let deliveries = crate::providers::status(&c, &reader, &f.cid, 10).unwrap();
+    let [delivery] = deliveries.try_into().ok().unwrap();
+    assert_eq!(delivery.job_id, job.id);
+    assert_eq!(
+        delivery.refusal_code.as_deref(),
+        Some("sender-authority-ended")
+    );
+    drop(c);
+    let Outcome::History { messages, .. } = f
+        .store
+        .execute(
+            &f.admin,
+            &Operation::History {
+                conversation_id: f.cid.clone(),
+                after: None,
+                limit: 50,
+            },
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(messages
+        .iter()
+        .all(|message| !format!("{message:?}").contains("Late answer")));
+}
+
+/// While a claim waits for a conversation, its message can stop being the next
+/// one. The next one is in another conversation, so the claim is asked again:
+/// it is busy, and not a lost Store that ends the worker.
+#[test]
+fn a_claim_whose_message_was_taken_while_it_waited_is_busy_and_finds_the_next_one() {
+    let f = Fixture::new();
+    let request = Operation::Create {
+        request_id: "another-conversation".into(),
+        request: connect_protocol::conversations::CreateRequest::persistent(vec![f.bot.clone()]),
+    };
+    let Outcome::Conversation(other) = f.store.execute(&f.key, &request).unwrap() else {
+        panic!()
+    };
+    let bot_key = f
+        .store
+        .issue(&f.bot, Scope::operator(), crate::now() + 600)
+        .unwrap();
+    f.store
+        .configure_route(
+            &f.admin,
+            &Route {
+                id: "another-route".into(),
+                identity_id: f.bot.clone(),
+                credential_id: bot_key.id,
+                conversation_id: other.id.clone(),
+                connector: "vapi".into(),
+                target: "12345678-1234-1234-1234-123456789013".into(),
+                source: None,
+                enabled: true,
+                incoming_to: connect_protocol::messages::MessageAudience::all(),
+            },
+        )
+        .unwrap();
+    f.send("first");
+    let second = Operation::Send {
+        request_id: "second".into(),
+        conversation_id: other.id.clone(),
+        message: connect_protocol::messages::MessageDraft::text_all("second"),
+    };
+    f.store.execute(&f.key, &second).unwrap();
+    let held = f
+        .store
+        .acquire_authority(
+            &[AuthorityScope::conversation(&f.cid, AuthorityMode::Write).unwrap()],
+            &AuthorityWait::new(Duration::from_secs(1)),
+        )
+        .unwrap();
+    let claims: Vec<_> = (0..2)
+        .map(|_| {
+            let store = f.store.clone();
+            std::thread::spawn(move || store.claim_provider_job())
+        })
+        .collect();
+    // Both have chosen the first message and wait for its conversation.
+    std::thread::sleep(Duration::from_millis(300));
+    drop(held);
+    let (taken, refused): (Vec<_>, Vec<_>) = claims
+        .into_iter()
+        .map(|claim| claim.join().unwrap())
+        .partition(Result::is_ok);
+    let taken: Vec<_> = taken.into_iter().map(|job| job.unwrap().unwrap()).collect();
+    assert_eq!(taken.len(), 1);
+    assert_eq!(taken[0].route.conversation_id, f.cid);
+    let refused = refused.into_iter().next().unwrap().err().unwrap();
+    assert_eq!(refused.code, "authority-busy", "{refused:?}");
+    let next = f.store.claim_provider_job().unwrap().unwrap();
+    assert_eq!(next.route.conversation_id, other.id);
+}
+
 /// A message queued by a key that then really runs out is cancelled before
 /// any provider request, and the refusal writes nothing. The same wait with
 /// a key that is still current is admitted, so it is the key's end that

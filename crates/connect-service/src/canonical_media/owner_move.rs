@@ -91,6 +91,16 @@ impl NativeMove {
         {
             return Err(Error::forbidden());
         }
+        // A device carries only the media it was provisioned for, in a move
+        // as in an ordinary offer. Refuse before anything is reserved.
+        let moves_video = matches!(
+            &request.intent,
+            connect_protocol::transitions::TransitionIntent::Replace { video: Some(_), .. }
+        );
+        let carries = |kind: &str| endpoint.capabilities.iter().any(|have| have == kind);
+        if !carries("audio") || (moves_video && !carries("video")) {
+            return Err(Error::forbidden());
+        }
         use connect_durable::ReplacementTransport;
         authority.transport = Some(match endpoint.transport {
             EndpointTransport::Quic | EndpointTransport::Webtransport => {
@@ -205,10 +215,6 @@ impl NativeMove {
         } else {
             None
         };
-        let moves_video = matches!(
-            &request.intent,
-            connect_protocol::transitions::TransitionIntent::Replace { video: Some(_), .. }
-        );
         // The right that names both people, in both directions, exists only
         // while these two are the Session's current pair.
         if retained.is_phone()
@@ -280,11 +286,11 @@ impl NativeMove {
         let endpoint = self.endpoint.clone();
         let deadline = self.deadline;
         let private = self.private.as_ref().map(|p| p.witness());
-        let phone = self.source.phone().cloned();
+        let phone = self.source.phone_guard();
         move || {
             Instant::now() < deadline
                 && private.as_ref().is_none_or(|current| current())
-                && phone.as_ref().is_none_or(|line| line.current())
+                && phone.as_ref().is_none_or(|current| current())
                 && controller.current()
                 && membership.current()
                 && !endpoint.withdrawn()

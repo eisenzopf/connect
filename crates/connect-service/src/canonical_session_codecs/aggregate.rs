@@ -96,6 +96,19 @@ impl Plan {
         }
     }
 
+    /// A plan that was read from the journal. Its body is canonical JSON, and
+    /// that writes every number as a double: a Session key above 2^53 comes
+    /// back rounded. The row beside the body holds the exact key. Take it from
+    /// there, and only if both keys have the same written form.
+    pub(crate) fn read_from(mut self, fact: &Fact) -> Option<Self> {
+        let exact = fact.session_k?;
+        if self.subject as f64 != exact as f64 {
+            return None;
+        }
+        self.subject = exact;
+        Some(self)
+    }
+
     pub(crate) fn matches(&self, request: &Request, owner: &str, fact: &Fact) -> bool {
         self.version == 1
             && matches!(request.action, Action::Renegotiate { .. })

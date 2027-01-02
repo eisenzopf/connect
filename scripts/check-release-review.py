@@ -32,10 +32,11 @@ def lines_at_revision(path):
     return subprocess.check_output(['git', 'show', CANDIDATE + ':' + path], cwd=DOC.parent).splitlines()
 
 
-def assess(snapshot, rows, verify=False):
+def assess(snapshot, rows, verify=False, resolved=()):
+    # An item keeps its assessment after it is resolved. It only leaves the page.
     items = {item['id']: item for item in snapshot['items']}
     if (snapshot['revision'] != CANDIDATE or len(items) != len(snapshot['items'])
-            or set(items) != {row['code'] for row in rows}):
+            or set(items) - set(resolved) != {row['code'] for row in rows}):
         raise ValueError('Review inventory or revision differs from the candidate')
     for row in rows:
         item = items[row['code']]
@@ -57,8 +58,10 @@ def render(master, index, verify=False):
     rows = [row for row in index if row['original'] in required]
     if len(rows) != len(required) or {row['original'] for row in rows} != required.keys():
         raise ValueError('Every unresolved master item needs exactly one numbered item')
-    items = assess(json.loads(SOURCE.read_text()), rows, verify)
+    settled = {row['id'] for row in master} - required.keys()
     by_code = {row['code']: row for row in index}
+    items = assess(json.loads(SOURCE.read_text()), rows, verify,
+                   {code for code, row in by_code.items() if row['original'] in settled})
 
     def link(code):
         page = by_code[code]['page']
@@ -94,6 +97,10 @@ def render(master, index, verify=False):
         lines.append('')
     if any(row['kind'] not in SECTIONS for row in rows):
         raise ValueError('Missing review section for new master item kind')
+    if owed := [row for row in index if row['status'] == 'Qualified, load owed']:
+        lines.extend([f'{len(owed)} transactions are qualified except for the load sweeps, which stay owed under '
+                      '"Performance" in the [release tracker](v0.1.1.md): '
+                      + ', '.join(link(row['code']) for row in owed) + '.', ''])
     lines.extend(['## Source assessments', '',
                   f'Two reviewers checked each source assessment at `{CANDIDATE}`. '
                   'Case counts describe earlier Linux runs. The [transaction evidence](v0.1.1-linux-transactions.json) '

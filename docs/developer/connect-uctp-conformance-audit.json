@@ -373,7 +373,7 @@
     "operation_retention": "contracts/connect-operations.md:184",
     "session_start": "crates/connect-store/src/session_lifecycle.rs:17",
     "reconnect": "crates/connect-store/src/session_reconnect.rs:11",
-    "handoff_roles": "crates/connect-store/src/connection_control/tests/handoff_roles.rs:94",
+    "handoff_roles": "crates/connect-store/src/connection_control/tests/handoff_roles.rs:113",
     "http_target": "contracts/connect-uctp.md:262",
     "http_current": "docs/developer/canonical-http.md:1",
     "http_router": "crates/connect-server/src/transports/canonical_http.rs:17",

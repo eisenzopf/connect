@@ -1597,7 +1597,7 @@ mod selector_sources;
 mod dtmf;
 mod dtmf_recipients;
 
-mod credential_refresh;
+pub(super) mod credential_refresh;
 
 mod session_codecs;
 

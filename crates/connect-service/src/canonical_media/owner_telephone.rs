@@ -11,6 +11,8 @@ pub(crate) mod preparation;
 mod private;
 pub(crate) mod publication;
 mod reservation;
+#[cfg(feature = "test-support")]
+mod signal_hold;
 pub(in crate::canonical_media) mod roles;
 mod turn;
 pub(crate) use super::owner_turn::Outcome;

@@ -537,15 +537,14 @@ fn handoff_begin_drains_original_packet_epoch_and_pins_one_current_control_write
         std::thread::sleep(Duration::from_millis(1));
     }
     let invalidated = !epoch.current();
-    let first = rx.try_recv();
-    let blocked = matches!(&first, Err(std::sync::mpsc::TryRecvError::Empty));
+    // Long enough for a begin that does not wait to answer. Without a held
+    // packet the whole begin takes a few milliseconds.
+    let first = rx.recv_timeout(Duration::from_millis(500));
+    let blocked = matches!(&first, Err(std::sync::mpsc::RecvTimeoutError::Timeout));
     drop(packet);
     let result = match first {
-        Ok(result) => Ok(result),
-        Err(std::sync::mpsc::TryRecvError::Empty) => rx.recv_timeout(Duration::from_secs(3)),
-        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
-        }
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => rx.recv_timeout(Duration::from_secs(3)),
+        answered => answered,
     };
     worker.join().unwrap();
     let (attempt, held) = match result {

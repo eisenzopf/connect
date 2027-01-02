@@ -48,17 +48,24 @@ impl RetainedReceiver {
         })
     }
 
+    fn live(&self) -> bool {
+        self.entry
+            .upgrade()
+            .is_some_and(|entry| entry.origin.session_offer_live() == Some(true))
+    }
+
     fn publish(&self) -> Result<()> {
         let entry = self.entry.upgrade().ok_or_else(Error::forbidden)?;
         let controller = self.controller.upgrade().ok_or_else(Error::forbidden)?;
         if controller.revision() != self.after
             || entry.physical_retirement.peer_ended()
-            || entry.origin.session_offer_live() != Some(true)
+            || entry.origin.session_offer_live().is_none()
         {
             return Err(Error::forbidden());
         }
-        // Store checks the registered Arc, live credential and original
-        // revision under the control slot. Never retarget by a public ID.
+        // Store finds the signer registered now on this same physical lease,
+        // and checks the original revision under the control slot. Never
+        // retarget by a public ID.
         entry
             .origin
             .observe_replacement_receiver(self.before, self.after, &self.gates)
@@ -105,7 +112,14 @@ impl Publications {
         // snapshot fence until the same confirmed job projects its survivor.
         if let Some(receiver) = retained {
             if let Err(error) = receiver.publish() {
-                tracing::debug!(?error, "Committed replacement lost its retained receiver");
+                if receiver.live() {
+                    tracing::error!(
+                        code = error.code,
+                        "A completed move left the other person's stream revision behind"
+                    );
+                } else {
+                    tracing::debug!(?error, "Committed replacement lost its retained receiver");
+                }
             }
         }
     }

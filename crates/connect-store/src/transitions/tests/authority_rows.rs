@@ -33,15 +33,14 @@ fn equivalent(f: &Fixture, record: &str) {
 
 #[test]
 fn authority_rows_preserve_effects_uncertainty_and_full_public_status() {
-    let f = Fixture::new();
-    let accepted = f.admit("authority-row-history");
-    assert!(!accepted.causal_event_ids.is_empty());
-    equivalent(&f, &accepted.record_id);
-    let lease = f.claim("authority-row-history");
-    let effect = f.effect(&lease, "original-effect");
+    // Only a movement recorded before the owner was mounted is still rendered
+    // from this page; a mounted one is folded from its signed facts.
+    let (f, request) = authority_tests::prior_consult_with_history();
+    let accepted = f.get(&request.operation_id);
+    let effect = accepted.effects[0].clone();
     equivalent(&f, &accepted.record_id);
     let observed = f.observe(
-        "authority-row-history",
+        &request.operation_id,
         &effect,
         "original-uncertain",
         EffectState::Unknown,
@@ -64,7 +63,7 @@ fn authority_rows_preserve_effects_uncertainty_and_full_public_status() {
 fn native_journal_append_uses_the_original_member_without_rendering_status() {
     // A SQL ledger row now exists only for a movement recorded before the
     // owner was mounted; mounted ones append a signed fact instead.
-    let (f, request) = authority_tests::prior_consult();
+    let (f, request) = authority_tests::prior_consult_with_history();
     let original = f.get(&request.operation_id);
     let mut scopes = {
         let c = f.store.connection().unwrap();
@@ -121,8 +120,10 @@ fn native_journal_append_uses_the_original_member_without_rendering_status() {
 
 #[test]
 fn authority_rows_do_not_render_the_public_journal_page() {
-    let f = Fixture::new();
-    let accepted = f.admit("authority-row-display-independence");
+    // Only a movement recorded before the owner was mounted is still rendered
+    // from this page; a mounted one is folded from its signed facts.
+    let (f, request) = authority_tests::prior_consult_with_history();
+    let accepted = f.get(&request.operation_id);
     let c = f.store.connection().unwrap();
     let actor = actor_from_connection(&c, &f.keys[0]).unwrap();
     let before = rows::by_record(&c, &accepted.record_id).unwrap().record;
@@ -133,7 +134,6 @@ fn authority_rows_do_not_render_the_public_journal_page() {
         .unwrap();
     let current = rows::for_authority(&c, &accepted.record_id).unwrap();
     current.require_read(&c, &actor).unwrap();
-    current.require_execution(&c, &actor, &f.store).unwrap();
     assert!(
         rows::by_record(&c, &accepted.record_id).is_err(),
         "public display lookup must actually touch its original journal view"
@@ -143,6 +143,17 @@ fn authority_rows_do_not_render_the_public_journal_page() {
         rows::by_record(&c, &accepted.record_id).unwrap().record,
         before
     );
+    drop(c);
+    // A movement that can still run is checked for execution without the page.
+    let f = Fixture::new();
+    let accepted = f.admit("authority-row-display-independence");
+    let c = f.store.connection().unwrap();
+    let actor = actor_from_connection(&c, &f.keys[0]).unwrap();
+    c.execute_batch("CREATE TEMP VIEW visible_journal AS SELECT * FROM missing_status_page_source")
+        .unwrap();
+    let current = rows::for_authority(&c, &accepted.record_id).unwrap();
+    current.require_read(&c, &actor).unwrap();
+    current.require_execution(&c, &actor, &f.store).unwrap();
 }
 
 #[test]
@@ -175,63 +186,31 @@ fn authority_rows_still_refuse_current_scope_and_connection_epoch_changes() {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
         }
-        let writer = if change == "expiry" {
-            None
-        } else {
-            let scopes = {
-                let c = f.store.connection().unwrap();
-                let mut scopes = crate::authority_admission::conversation_scopes(
-                    &c,
-                    &f.cid,
-                    crate::AuthorityMode::Write,
-                )
-                .unwrap();
-                scopes.push(
-                    crate::AuthorityScope::identity(&f.ids[0], crate::AuthorityMode::Write)
-                        .unwrap(),
-                );
-                scopes
-            };
-            Some(
-                f.store
-                    .acquire_authority(
-                        &scopes,
-                        &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
-                    )
-                    .unwrap(),
-            )
-        };
-        let c = if let Some(writer) = &writer {
-            f.store.connection_with_authority(writer).unwrap()
-        } else {
-            f.store.connection().unwrap()
-        };
+        let mut key = f.keys[0].clone();
         match change {
             "permission" => {
-                c.execute(
-                    "UPDATE credentials SET operations='[\"operation.get\"]' WHERE id=?1",
-                    [&f.keys[0]],
-                )
-                .changed();
+                // The same person with a login that may only look.
+                let scope = Scope {
+                    operations: vec!["operation.get".into()],
+                    recipients: vec!["*".into()],
+                };
+                key = f
+                    .store
+                    .issue(&f.ids[0], scope, crate::now() + 600)
+                    .unwrap()
+                    .id;
             }
             "epoch" => {
-                c.execute(
-                    "UPDATE connections SET generation=generation+1 WHERE id='conn-bob'",
-                    [],
-                )
-                .changed();
+                f.offers[1].retire();
             }
             "cancel" => {
-                c.execute(
-                    "UPDATE operations SET cancel_requested=1 WHERE record_id=?1",
-                    [&accepted.record_id],
-                )
-                .changed();
+                f.cancel("authority-row-cancel", "authority-row-current-loss");
             }
             "expiry" => assert!(crate::now() >= accepted.expires_at.unwrap()),
             _ => unreachable!(),
         }
-        let actor = actor_from_connection(&c, &f.keys[0]).unwrap();
+        let c = f.store.connection().unwrap();
+        let actor = actor_from_connection(&c, &key).unwrap();
         let public = rows::by_record(&c, &accepted.record_id).unwrap();
         let current = rows::for_authority(&c, &accepted.record_id).unwrap();
         let old = authority::execution(&c, &actor, &public, &f.store).map_err(|e| e.code);
@@ -265,8 +244,10 @@ fn authority_rows_still_refuse_current_scope_and_connection_epoch_changes() {
 
 #[test]
 fn source_scope_admission_does_not_render_status_history_or_relax_claims() {
-    let f = Fixture::new();
-    let accepted = f.admit("authority-scope-display-independence");
+    // Only a movement recorded before the owner was mounted is still rendered
+    // from this page; a mounted one is folded from its signed facts.
+    let (f, request) = authority_tests::prior_consult_with_history();
+    let accepted = f.get(&request.operation_id);
     let c = f.store.connection().unwrap();
     let actor = actor_from_connection(&c, &f.keys[0]).unwrap();
     let actions = vec![
@@ -332,11 +313,13 @@ fn source_scope_admission_does_not_render_status_history_or_relax_claims() {
 
 #[test]
 fn decision_source_authorization_omits_history_but_preserves_current_permission() {
-    let f = Fixture::new();
-    let target = f.admit("authority-decision-target");
-    let decision = f
-        .store
-        .execute_operation_action(
+    // Only a movement recorded before the owner was mounted is still rendered
+    // from this page; a mounted one is folded from its signed facts.
+    let (f, request) = authority_tests::prior_consult_with_history();
+    let target = f.get(&request.operation_id);
+    // That installation also recorded the decision.
+    let decision = crate::authority_facts::retired_history::import(|| {
+        f.store.execute_operation_action(
             &f.keys[0],
             OperationAction::Cancel {
                 operation_id: "authority-decision-cancel".into(),
@@ -344,7 +327,8 @@ fn decision_source_authorization_omits_history_but_preserves_current_permission(
                 reason: None,
             },
         )
-        .unwrap();
+    })
+    .unwrap();
     let c = f.store.connection().unwrap();
     let actor = actor_from_connection(&c, &f.keys[0]).unwrap();
     let claim = crate::PeerOperationClaim {

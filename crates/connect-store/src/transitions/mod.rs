@@ -3,8 +3,8 @@ mod actions;
 mod initial_telephone;
 mod telephone_signals;
 pub use telephone_signals::{
-    InstalledTelephone, InstalledTelephoneOrigin, SipNativeSignalRead, SipSignalOrigin,
-    SipSignalRead,
+    InstalledAudienceRead, InstalledTelephone, InstalledTelephoneOrigin, SipNativeSignalRead,
+    SipSignalOrigin, SipSignalRead,
 };
 pub(crate) mod provider_sessions;
 pub use initial_telephone::{
@@ -18,6 +18,7 @@ pub use initial_telephone::{
 };
 pub(crate) mod consultation_owner;
 pub(crate) mod consultation_source;
+pub(crate) mod waiting_telephone;
 pub use consultation_source::{
     NativeConsultationOrigin, NativeConsultationTarget, RuntimeConsultationJoin,
 };

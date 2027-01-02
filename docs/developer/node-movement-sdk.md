@@ -49,6 +49,12 @@ const moving = await connection.replaceDevice({
 await moving.wait({ timeoutMs: 3000 });
 ```
 
+A move hands over sound and picture, not data. After it completes, the new Device
+unmutes its own data Stream with a connection update and subscribes again to the
+data Streams it reads. Everybody who read the old Device's data subscribes to the
+new Stream. Until then the new Device's messages are not delivered. See
+[the replacement contract](../../contracts/device-replacement.md).
+
 Movement targets exactly one Endpoint or prepared candidate Connection. Those
 IDs and topology/Conversation revisions have distinct declaration brands.
 Saved contexts bind the complete Conversation/Session/controller scope,

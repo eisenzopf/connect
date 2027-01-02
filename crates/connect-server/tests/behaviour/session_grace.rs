@@ -501,3 +501,94 @@ async fn an_offer_made_in_time_that_stays_silent_does_not_hold_the_call_for_ever
     peer.close();
     f.server.shutdown().await.unwrap();
 }
+
+/// The time has run out and the media is being ended. A revocation is committed
+/// that the call's member list does not know yet. The media does not wait for
+/// the list. The end is saved only when the list is right, once, and the
+/// revoked person is not among its readers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_end_beside_a_revocation_ends_the_media_first_and_then_saves() {
+    use connect_protocol::provisioning::ProvisioningCommand;
+    const HELD: Duration = Duration::from_secs(4);
+    let f = start(1).await;
+    let (call, mut source, mut peer, peer_credential) = active_call(&f).await;
+    let faults = f.server.service.switch_faults_for_test().unwrap();
+    faults.slow_next_cleanup(Duration::from_secs(1));
+    let before = position(&f, &call.cid).await;
+    everyone_leaves(&f, &call, &mut source, &mut peer, &peer_credential).await;
+    let end = tokio::time::Instant::now() + Duration::from_secs(8);
+    while faults.cleanup_waits() {
+        assert!(tokio::time::Instant::now() < end, "the time never ran out");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let (service, cid) = (f.server.service.clone(), call.cid.clone());
+    let held = tokio::spawn(async move {
+        service
+            .hold_session_change_for_test(&cid, HELD)
+            .await
+            .unwrap();
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    connect_client::application::ApplicationClient::open(http_as(&f, &f.admin))
+        .await
+        .unwrap()
+        .provision(ProvisioningCommand::RevokeIdentity {
+            operation_id: "revoke-in-grace".into(),
+            identity_id: f.peer.identity_id.clone(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap();
+    // The public readers wait for the list as well, so look at the files.
+    let saved_ends = || -> i64 {
+        let journal = rusqlite::Connection::open(&f.config.database).unwrap();
+        let sql = "SELECT count(*) FROM durable_journal_facts
+             WHERE subject_kind = 8 AND instr(CAST(body AS TEXT), 'session_ended') > 0";
+        journal.query_row(sql, [], |row| row.get(0)).unwrap()
+    };
+    assert_eq!(saved_ends(), 0);
+    // Long enough for the cleanup and for the first try to save the end.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(!faults.cleanup_runs(), "the media waits for the list");
+    assert!(!held.is_finished());
+    assert_eq!(saved_ends(), 0);
+    held.await.unwrap();
+    let view = eventually(&f, &call.cid, Duration::from_secs(40), |v| {
+        v.as_ref().is_some_and(|v| v.state == "ended")
+    })
+    .await
+    .unwrap();
+    assert_eq!(view.state, "ended");
+    assert_eq!(saved_ends(), 1);
+    assert_eq!(
+        ends(&f, &call.cid, before).await,
+        [(NOBODY_CAME_BACK.0, NOBODY_CAME_BACK.1.to_owned())]
+    );
+    // Who is withdrawn is the actor of the first membership fact after the
+    // revocation. No notice about the call may be addressed to them from then on.
+    let journal = rusqlite::Connection::open(&f.config.database).unwrap();
+    let (withdrawn, person): (i64, i64) = journal
+        .query_row(
+            "SELECT seq, actor_k FROM durable_journal_facts
+             WHERE subject_kind = 7 AND instr(CAST(body AS TEXT), 'base_revision') > 0
+               AND seq > (SELECT max(seq) FROM durable_journal_facts
+                 WHERE subject_kind = 28 AND instr(CAST(body AS TEXT), 'identity.revoke') > 0)
+             ORDER BY seq LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    let told = |who: &str| -> i64 {
+        let sql = format!(
+            "SELECT count(*) FROM durable_journal_facts e
+             JOIN durable_journal_deliveries d ON d.seq = e.seq
+             WHERE e.subject_kind = 8 AND e.seq > {withdrawn} AND d.recipient_k {who} {person}"
+        );
+        journal.query_row(&sql, [], |row| row.get(0)).unwrap()
+    };
+    assert_eq!(told("="), 0, "the revoked person is told of the end");
+    assert!(told("<>") > 0, "nobody is told of the end");
+    source.close();
+    peer.close();
+    f.server.shutdown().await.unwrap();
+}

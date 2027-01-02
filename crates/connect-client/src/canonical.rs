@@ -1163,7 +1163,7 @@ fn check_reply_scope(
     Ok(())
 }
 mod calls;
-mod records;
+pub(crate) mod records;
 mod trust;
 pub use records::{CanonicalRecord, CanonicalRecordPage, CanonicalRecordSelector, RecordTlsConfig};
 mod capabilities;

@@ -309,17 +309,17 @@ pub(crate) fn capture(
             crate::authority_facts::used_process_state();
             owner
                 .session_offers
-                .receiver(session, id, generation, receiver)
+                .receiver(session, id, generation, receiver, previous)
         })
     } else {
         None
     };
-    if let Some(base) = held {
-        return Ok((base == previous).then(|| Shift {
+    if let Some(reached) = held {
+        return Ok(reached.then(|| Shift {
             connection: id.into(),
             receiver: receiver.into(),
             generation,
-            base,
+            base: previous,
             previous,
             revision,
             gates: gates.to_vec(),

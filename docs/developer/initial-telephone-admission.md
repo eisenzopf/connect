@@ -70,6 +70,14 @@ Session and original membership epoch. Another actor's receipt cannot satisfy
 this binding. A failed acceptance rolls back that decision while retaining the
 answer; neither an answer nor a control receipt proves physical media readiness.
 
+The answer names the Session revision it saw. Several phones can answer one
+invitation at the same moment, and each acceptance raises that revision. The
+Session owner therefore accepts a later answer at the current revision, but only
+while the invitation it saw is still the pending one. It makes every other check
+again, so a cancelled, replaced or ended call and a withdrawn right are refused.
+Core admits an answered call at its current revision for the same reason, and
+still refuses it when that person's own place in the call changed.
+
 The host then obtains fresh own Endpoint and route authority, prepares the
 actual SIP controller with the canonical composite media policy, and commits the
 checked Core Participant and Connection. Core requires the controller's exact
@@ -91,8 +99,11 @@ source exists. Core still checks current pair authority for selection and every
 packet. The successful revision change is recorded as an immutable
 `initial_telephone_receive_projections` fact, with original Participant/epoch,
 before/after revisions and actual resource observation. Metadata retry is exact
-and never triggers another Core write. A changed revision after an uncertain
-result stops the call rather than applying a second mutation. Current Connection
+and never triggers another Core write. A change that Core refused has changed
+nothing, also when another change of the call moved the revision meanwhile, such
+as an agent who goes on with another device: the phone's call stays, and the next
+turn reads the rights and the revision again. A successful change with any other
+revision than the next one stops the call. Current Connection
 stream revision and journal facts advance; the original completion remains a
 historical observation. Later unrelated members are not silently added to this
 fixed receive intent.

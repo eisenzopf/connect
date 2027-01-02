@@ -177,8 +177,7 @@ pub(super) fn shown_live(f: &Fixture, cid: &str, id: &str) -> bool {
         .authenticate(&f.client.credential)
         .unwrap()
         .credential_id;
-    store
-        .conversation_snapshot(&key, cid, Default::default())
+    unless_busy(|| store.conversation_snapshot(&key, cid, Default::default()))
         .unwrap()
         .items
         .into_iter()

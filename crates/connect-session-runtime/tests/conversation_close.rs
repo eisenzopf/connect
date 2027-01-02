@@ -265,3 +265,31 @@ fn immediate_close_waits_for_commit_and_does_not_block_revocation() {
         })
     ));
 }
+
+/// A saved change of the members brings its revision. What is decided next
+/// goes by it, and a close that is on its way keeps the one it was taken at.
+#[test]
+fn a_change_of_members_moves_the_revision_but_not_a_close_under_way() {
+    let mut room = owner();
+    let children = || vec![child("a"), child("b")];
+    room.members_changed(4);
+    assert_eq!(room.revision(), 4);
+    let stale = room.start_close(scope(), Some(0), true, children(), 3);
+    assert!(matches!(stale, Err(Refusal::StaleRevision)));
+    let Ok(Action::Reserve(ticket)) = room.start_close(scope(), Some(4), true, children(), 3)
+    else {
+        panic!()
+    };
+    room.members_changed(5);
+    assert_eq!((room.revision(), ticket.plan().revision), (4, 4));
+    assert!(matches!(
+        room.start_close(scope(), Some(4), true, children(), 3),
+        Ok(Action::Reserve(_) | Action::Pending)
+    ));
+    let refused = room.observe_close(&ticket, Observation::AdmissionRefused);
+    assert!(matches!(refused, Ok(Action::Refused)));
+    room.members_changed(5);
+    assert!(room
+        .start_close(scope(), Some(5), true, children(), 3)
+        .is_ok());
+}

@@ -99,7 +99,7 @@ fn record(result: &Value) -> Value {
         .clone()
 }
 
-async fn one_shot(path: &Path, mut input: Value) -> (bool, Value) {
+pub(crate) async fn one_shot(path: &Path, mut input: Value) -> (bool, Value) {
     input.as_object_mut().unwrap().remove("id");
     let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_connect"))
         .args(["request", "--envelope", "--config"])

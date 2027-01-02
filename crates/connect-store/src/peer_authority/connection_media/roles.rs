@@ -55,7 +55,7 @@ impl Store {
         for source in native {
             if let Some(active) = source.session_active() {
                 current_owner(self, source)?;
-                required.extend(active.facts()?.1);
+                required.extend(active.presence_facts()?.1);
             } else {
                 required.extend(facts(self, connection()?, source)?.1);
             }
@@ -71,7 +71,7 @@ impl Store {
         let owner = self.require_runtime_owner()?;
         for source in native {
             if source.session_active().is_some() {
-                let mut read = self.session_media_read(source, None, Some(&held))?;
+                let mut read = self.session_role_read(source, &held)?;
                 let view = read.target();
                 if view.connection.state != "ready"
                     || view.connection.conversation_id != conversation

@@ -116,20 +116,33 @@ async fn private_decision_is_one_insert_after_one_held_check_and_restores_the_sa
 }
 
 async fn accepted_decision(world: &TestStore, db: &Arc<Durable>) -> Evidence {
+    accepted_in_a_call_of(world, db, None).await
+}
+
+/// The decision of a person who moves their device. `caller` started the
+/// call, or the same person did.
+async fn accepted_in_a_call_of(
+    world: &TestStore,
+    db: &Arc<Durable>,
+    caller: Option<&str>,
+) -> Evidence {
     use connect_durable::{Accept, AcceptIntent, Command, OperationAuthority, OperationSource};
     use connect_protocol::session_control::{Action, Request};
     let mut saved = decision();
     saved.owner = world.owner.clone();
     saved.conversation = world.conversation.clone();
     let journal = world.conversation_k;
+    let mut authority = world.replacement_authority("source");
+    assert_eq!(authority.initiator_identity, saved.owner);
+    if let Some(caller) = caller {
+        authority.initiator_identity = caller.into();
+    }
     let source = OperationSource {
         conversation_id: saved.conversation.clone(),
         session_id: saved.session.clone(),
         connection_id: Some("source".into()),
         expected_revision: Some(7),
-        authority: Some(OperationAuthority::Replacement(
-            world.replacement_authority("source"),
-        )),
+        authority: Some(OperationAuthority::Replacement(authority)),
     };
     // The production scanner verifies the exact admission against the
     // Session and both current appearances at the movement's position.
@@ -173,6 +186,34 @@ async fn accepted_decision(world: &TestStore, db: &Arc<Durable>) -> Evidence {
     saved.target_k = key.get();
     saved.target_record = db.ids().encode(key);
     saved
+}
+
+/// The server starts again after somebody who was called moves their device
+/// and cancels the move. What they cancel stays their own operation.
+#[tokio::test]
+async fn the_cancelled_move_of_somebody_who_was_called_is_restored() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = TestStore::create(&directory.path().join("decisions.sqlite"));
+    let db = Arc::new(durable_open::open_for_store(&world.store, true).unwrap());
+    let saved = accepted_in_a_call_of(&world, &db, Some("idn-who-called")).await;
+    let ids = db.ids().clone();
+    db.read(move |read| {
+        let entry = |saved: &Evidence| {
+            let fact = saved.fact(TEST_KEYS).unwrap();
+            Entry { seq: 1, fact }
+        };
+        let mut snapshot = Snapshot::default();
+        snapshot.restore(&entry(&saved), read, &ids).unwrap();
+        assert_eq!(**snapshot.0.values().next().unwrap(), saved);
+        // Not the operation of the person who started the call.
+        let mut callers = saved.clone();
+        callers.owner = "idn-who-called".into();
+        let refused = Snapshot::default().restore(&entry(&callers), read, &ids);
+        assert!(refused.is_err());
+        Ok(())
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -373,19 +414,45 @@ async fn busy_cancel_rolls_back_then_retries_once_and_denies_crossed_replay() {
         .unwrap()
         .value
         .is_none());
+    // No lock was in use and the move took no step: nothing to wait for, so
+    // there is no second try.
+    let views = AtomicUsize::new(0);
+    let gone = || {
+        views.fetch_add(1, Ordering::Relaxed);
+        let signal = Signal::watching(|| Some(false), || panic!("nothing was decided"));
+        Ok((target.clone(), signal))
+    };
+    let err = replacer
+        .decide_current(&caller, &claim, || Ok(current.clone()), gone)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "authority-busy");
+    assert_eq!(views.load(Ordering::Relaxed), 2);
+    assert_eq!(checks.load(Ordering::Relaxed), 2);
+    // The target's lock is in use when the writer checks the first view. The
+    // same request is tried again on a fresh view, and that one holds.
     let published = Arc::new(AtomicUsize::new(0));
-    let count = published.clone();
-    let fresh = Signal::new(
-        || true,
-        move || {
-            count.fetch_add(1, Ordering::Relaxed);
-        },
-    );
+    let views = AtomicUsize::new(0);
+    let observe = || {
+        let signal = if views.fetch_add(1, Ordering::Relaxed) == 0 {
+            Signal::watching(|| None, || panic!("a rolled back request cannot signal"))
+        } else {
+            let count = published.clone();
+            Signal::new(
+                || true,
+                move || {
+                    count.fetch_add(1, Ordering::Relaxed);
+                },
+            )
+        };
+        Ok((target.clone(), signal))
+    };
     let reply = replacer
-        .decide(&caller, &claim, target.clone(), current.clone(), fresh)
+        .decide_current(&caller, &claim, || Ok(current.clone()), observe)
         .await
         .unwrap();
-    assert_eq!(checks.load(Ordering::Relaxed), 2);
+    assert_eq!(views.load(Ordering::Relaxed), 2);
+    assert_eq!(checks.load(Ordering::Relaxed), 4);
     assert_eq!(published.load(Ordering::Relaxed), 1);
     let record = &saved.target_record;
     assert_eq!(
@@ -427,7 +494,7 @@ async fn busy_cancel_rolls_back_then_retries_once_and_denies_crossed_replay() {
             .unwrap(),
         reply
     );
-    assert_eq!(checks.load(Ordering::Relaxed), 2);
+    assert_eq!(checks.load(Ordering::Relaxed), 4);
     assert_eq!(published.load(Ordering::Relaxed), 1);
     assert!(
         owner

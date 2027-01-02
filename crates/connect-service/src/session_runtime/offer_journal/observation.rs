@@ -243,7 +243,7 @@ impl Observation {
                 // boundary cannot be undone by a delayed request.
                 (
                     record,
-                    Signal::new(
+                    Signal::watching(
                         move || check.still_observed(state, revision),
                         move || {
                             let _ = original.respond(&claim, true);

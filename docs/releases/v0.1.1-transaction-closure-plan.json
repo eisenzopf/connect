@@ -1,0 +1,751 @@
+{
+  "description": "The tests that qualify a transaction, and what each one shows. See scripts/check-transaction-closure.py.",
+  "transactions": {
+    "TX-001": {
+      "tests": [
+        {
+          "suite": "transaction_costs",
+          "test": "invitations::an_invitation_is_one_append_and_its_replay_is_none",
+          "shows": [
+            "success",
+            "refusal",
+            "replay",
+            "recovery",
+            "authorization"
+          ]
+        }
+      ]
+    },
+    "TX-002": {
+      "tests": [
+        {
+          "suite": "transaction_costs",
+          "test": "invitations::one_answer_to_an_invitation_is_one_append_and_the_loser_writes_nothing",
+          "shows": [
+            "success",
+            "refusal",
+            "replay",
+            "recovery",
+            "authorization"
+          ]
+        },
+        {
+          "suite": "transaction_costs",
+          "test": "calls::a_call_writes_each_result_once",
+          "shows": [
+            "success"
+          ]
+        }
+      ],
+      "reads": {
+        "TX-002 replay of a reject": {
+          "count": 3,
+          "statements": [
+            "SELECT f.seq,f.tenant_k,f.conversation_k,f.session_k,f.subject_kind,f.subject_k,f.revision,f.kind,... FROM durable_journal_facts",
+            "SELECT seq,recipient_k,membership_epoch,projection FROM durable_journal_deliveries WHERE seq IN (...)"
+          ],
+          "why": "The refused call ended and left the memory, so its answer is looked up in the journal: one page of its facts, their recipients, and a last page that is empty."
+        },
+        "TX-002 replay of a reject after a restart": {
+          "count": 3,
+          "statements": [
+            "SELECT f.seq,f.tenant_k,f.conversation_k,f.session_k,f.subject_kind,f.subject_k,f.revision,f.kind,... FROM durable_journal_facts",
+            "SELECT seq,recipient_k,membership_epoch,projection FROM durable_journal_deliveries WHERE seq IN (...)"
+          ],
+          "why": "The refused call ended and left the memory, so its answer is looked up in the journal: one page of its facts, their recipients, and a last page that is empty."
+        }
+      }
+    },
+    "TX-003": {
+      "tests": [
+        {
+          "suite": "transaction_costs",
+          "test": "changes::a_change_of_a_running_call_is_one_append_and_its_replay_is_none",
+          "shows": [
+            "success",
+            "refusal",
+            "replay",
+            "recovery",
+            "authorization"
+          ]
+        }
+      ]
+    },
+    "TX-004": {
+      "tests": [
+        {
+          "suite": "transaction_costs",
+          "test": "calls::ending_a_session_releases_every_device_once",
+          "shows": [
+            "success",
+            "replay"
+          ]
+        },
+        {
+          "suite": "transaction_costs",
+          "test": "calls::ending_a_call_without_devices_still_saves_its_attempt_first",
+          "shows": [
+            "success"
+          ]
+        },
+        {
+          "suite": "transaction_costs",
+          "test": "calls::an_end_that_a_crash_cut_off_is_settled_by_the_next_start",
+          "shows": [
+            "recovery"
+          ]
+        },
+        {
+          "suite": "transaction_costs",
+          "test": "calls::a_call_writes_each_result_once",
+          "shows": [
+            "success"
+          ]
+        },
+        {
+          "suite": "transaction_costs",
+          "test": "calls_again::a_step_of_a_call_asked_again_or_without_the_right_writes_nothing",
+          "shows": [
+            "refusal",
+            "replay",
+            "recovery",
+            "authorization"
+          ]
+        }
+      ],
+      "reads": {
+        "TX-004 replay of an end": {
+          "count": 4,
+          "statements": [
+            "SELECT f.seq,f.tenant_k,f.conversation_k,f.session_k,f.subject_kind,f.subject_k,f.revision,f.kind,... FROM durable_journal_facts",
+            "SELECT seq,recipient_k,membership_epoch,projection FROM durable_journal_deliveries WHERE seq IN (...)"
+          ],
+          "why": "The ended call left the memory, so its answer is looked up in the journal: two pages of its facts, and the recipients of each page."
+        },
+        "TX-004 replay of an end after a restart": {
+          "count": 4,
+          "statements": [
+            "SELECT f.seq,f.tenant_k,f.conversation_k,f.session_k,f.subject_kind,f.subject_k,f.revision,f.kind,... FROM durable_journal_facts",
+            "SELECT seq,recipient_k,membership_epoch,projection FROM durable_journal_deliveries WHERE seq IN (...)"
+          ],
+          "why": "The ended call left the memory, so its answer is looked up in the journal: two pages of its facts, and the recipients of each page."
+        }
+      }
+    },
+    "TX-005": {
+      "tests": [
+        {
+          "suite": "transaction_costs",
+          "test": "calls::a_call_writes_each_result_once",
+          "shows": [
+            "success"
+          ]
+        },
+        {
+          "suite": "transaction_costs_handoff",
+          "test": "a_handoff_writes_its_decision_the_cut_and_one_result",
+          "shows": [
+            "success"
+          ]
+        },
+        {
+          "suite": "transaction_costs",
+          "test": "calls_again::a_step_of_a_call_asked_again_or_without_the_right_writes_nothing",
+          "shows": [
+            "refusal",
+            "replay",
+            "recovery",
+            "authorization"
+          ]
+        }
+      ],
+      "absent": {
+        "JRN-010": {
+          "why": "The server never joins the acceptance of an offer with its issue. The reservation commits first, and the issue is a write of its own, so every offer takes JRN-011.",
+          "file": "crates/connect-service/src/session_runtime/offer_journal/attempt.rs",
+          "code": "let (handle, effect) = tx.begin_effect_kept(",
+          "case": "TX-005/JRN-011 offer"
+        }
+      }
+    },
+    "TX-006": {
+      "tests": [
+        {
+          "suite": "transaction_costs",
+          "test": "changes::an_instruction_to_a_device_saves_its_attempt_and_its_result",
+          "shows": [
+            "success",
+            "replay"
+          ]
+        },
+        {
+          "suite": "transaction_costs",
+          "test": "changes::a_setting_without_a_device_is_saved_with_its_result",
+          "shows": [
+            "success",
+            "replay"
+          ]
+        }
+      ],
+      "open": "A setting without a device (JRN-013) is saved in three appends, 2, 1 and 2 writes, instead of one of 2: the device ledger reserves and issues every signed control before it settles it."
+    },
+    "TX-007": {
+      "tests": [
+        {
+          "suite": "gate6_canonical_webtransport",
+          "test": "canonical_websocket_control::webrtc::subscriptions::session_start::browser_appends::a_browser_network_restart_saves_its_attempt_its_answer_and_its_result",
+          "shows": [
+            "success",
+            "replay"
+          ]
+        }
+      ],
+      "open": "A network restart (JRN-016) is saved in five appends of 1 write each, 5 writes, instead of three with 4, and its result is addressed to nobody."
+    },
+    "TX-008": {
+      "tests": [
+        {
+          "suite": "transaction_costs",
+          "test": "calls::a_call_writes_each_result_once",
+          "shows": [
+            "success"
+          ]
+        },
+        {
+          "suite": "transaction_costs",
+          "test": "calls_again::a_step_of_a_call_asked_again_or_without_the_right_writes_nothing",
+          "shows": [
+            "refusal",
+            "replay",
+            "recovery",
+            "authorization"
+          ]
+        },
+        {
+          "suite": "transaction_costs",
+          "test": "calls_again::a_choice_of_a_person_without_a_device_is_saved_as_failed",
+          "shows": [
+            "refusal"
+          ]
+        },
+        {
+          "suite": "gate6_canonical_runtime",
+          "test": "canonical_native_connections::future::appends::a_choice_of_a_person_is_applied_once_to_a_camera_that_comes_later",
+          "shows": [
+            "success"
+          ]
+        }
+      ],
+      "open": "When the server applies an earlier choice by itself (JRN-020), it saves three appends, 2, 1 and 2 writes, instead of two of 1 and 2: the operation is saved before its attempt."
+    },
+    "TX-009": {
+      "tests": [
+        {
+          "suite": "transaction_costs_handoff",
+          "test": "a_move_to_another_device_saves_each_attempt_before_its_result",
+          "shows": [
+            "success",
+            "refusal",
+            "replay",
+            "recovery",
+            "authorization"
+          ]
+        },
+        {
+          "suite": "transaction_costs_telephone",
+          "test": "a_move_to_a_phone_and_a_tone_to_it_save_each_attempt_first",
+          "shows": [
+            "success"
+          ]
+        }
+      ],
+      "absent": {
+        "JRN-022": {
+          "why": "No move has only the switch to issue. Preparing the new device is issued and settled by itself first, so a device move takes JRN-066 and a phone move JRN-067.",
+          "file": "crates/connect-service/src/session_runtime/durable_begin.rs",
+          "code": "let (next, key) = tx.begin_effect_kept(",
+          "case": "TX-009/JRN-066+JRN-027 move to another device"
+        },
+        "JRN-023": {
+          "why": "A segment, not a command: the switch and the result of a reserved move. It is counted as the last two appends of JRN-066 and is never saved alone.",
+          "file": "crates/connect-service/src/session_runtime/durable_begin.rs",
+          "code": "let (next, key) = tx.begin_effect_kept(",
+          "case": "TX-009/JRN-066+JRN-027 move to another device"
+        },
+        "JRN-024": {
+          "why": "A segment for a switch whose proof has to be saved before the result. The server saves the proof and the result of a move in one append.",
+          "file": "crates/connect-service/src/session_runtime/durable_begin.rs",
+          "code": "let (next, key) = tx.begin_effect_kept(",
+          "case": "TX-009/JRN-066+JRN-027 move to another device"
+        },
+        "JRN-025": {
+          "why": "The checkpoint table calls it an illustration, neither required nor measured. JRN-066 is the measured schedule of the same move.",
+          "file": "crates/connect-service/src/session_runtime/durable_begin.rs",
+          "code": "let (next, key) = tx.begin_effect_kept(",
+          "case": "TX-009/JRN-066+JRN-027 move to another device"
+        },
+        "JRN-026": {
+          "why": "A segment that saves the outcome of the dial alone. A move to a phone issues its dial once, and saves that outcome together with the switch, as JRN-067.",
+          "file": "crates/connect-service/src/session_runtime/durable_begin.rs",
+          "code": "let (next, key) = tx.begin_effect_kept(",
+          "case": "TX-009/JRN-067+JRN-027 move to a phone"
+        }
+      }
+    },
+    "TX-010": {
+      "tests": [
+        {
+          "suite": "transaction_costs_handoff",
+          "test": "a_private_consultation_and_its_return_are_saved_around_each_switch",
+          "shows": [
+            "success"
+          ]
+        }
+      ],
+      "open": "A private consultation and the return from it are saved around each switch of the sound: 13 and 7 appends instead of 3 and 2."
+    },
+    "TX-011": {
+      "tests": [
+        {
+          "suite": "transaction_costs_handoff",
+          "test": "a_handoff_writes_its_decision_the_cut_and_one_result",
+          "shows": [
+            "success"
+          ]
+        }
+      ],
+      "open": "A handoff saves the switch of the sound in steps of its own, more than the 3 appends planned."
+    },
+    "TX-012": {
+      "tests": [
+        {
+          "suite": "transaction_costs",
+          "test": "conversations::opening_and_closing_are_one_append_each_and_survive_a_restart",
+          "shows": [
+            "success",
+            "refusal",
+            "replay",
+            "recovery",
+            "authorization"
+          ]
+        }
+      ]
+    },
+    "TX-013": {
+      "tests": [
+        {
+          "suite": "transaction_costs",
+          "test": "conversations::removal_and_return_are_one_append_each_and_an_old_removal_cannot_reach_the_return",
+          "shows": [
+            "success",
+            "refusal",
+            "replay",
+            "recovery",
+            "authorization"
+          ]
+        },
+        {
+          "suite": "transaction_costs",
+          "test": "calls::removing_a_member_from_a_live_call_releases_the_device_afterwards",
+          "shows": [
+            "success"
+          ]
+        }
+      ]
+    },
+    "TX-014": {
+      "tests": [
+        {
+          "suite": "transaction_costs",
+          "test": "messages::a_message_and_each_report_are_one_append_and_repeats_are_none",
+          "shows": [
+            "success",
+            "refusal",
+            "replay",
+            "recovery",
+            "authorization"
+          ]
+        }
+      ]
+    },
+    "TX-015": {
+      "tests": [
+        {
+          "suite": "transaction_costs",
+          "test": "messages::a_message_and_each_report_are_one_append_and_repeats_are_none",
+          "shows": [
+            "success",
+            "refusal",
+            "replay",
+            "recovery",
+            "authorization"
+          ]
+        }
+      ]
+    },
+    "TX-016": {
+      "tests": [
+        {
+          "suite": "transaction_costs",
+          "test": "files::a_file_costs_one_append_per_decision_and_repeats_are_none",
+          "shows": [
+            "success",
+            "refusal",
+            "replay",
+            "recovery",
+            "authorization"
+          ]
+        }
+      ]
+    },
+    "TX-017": {
+      "tests": [
+        {
+          "suite": "transaction_costs",
+          "test": "files::a_file_costs_one_append_per_decision_and_repeats_are_none",
+          "shows": [
+            "success",
+            "refusal",
+            "replay",
+            "recovery",
+            "authorization"
+          ]
+        }
+      ],
+      "reads": {
+        "TX-017 idle upload link": {
+          "count": 1,
+          "statements": [
+            "SELECT id,cursor_key FROM installation WHERE singleton=?"
+          ],
+          "why": "The key of this installation, which signs an upload link and checks the signature of one. It is the same row each time."
+        },
+        "TX-017/JRN-044 first piece through a link": {
+          "count": 3,
+          "statements": [
+            "SELECT id,cursor_key FROM installation WHERE singleton=?"
+          ],
+          "why": "The key of this installation, which signs an upload link and checks the signature of one. It is the same row each time."
+        },
+        "TX-017 replay of a piece through a link": {
+          "count": 1,
+          "statements": [
+            "SELECT id,cursor_key FROM installation WHERE singleton=?"
+          ],
+          "why": "The key of this installation, which signs an upload link and checks the signature of one. It is the same row each time."
+        },
+        "TX-017/JRN-044 last piece through a link": {
+          "count": 3,
+          "statements": [
+            "SELECT id,cursor_key FROM installation WHERE singleton=?"
+          ],
+          "why": "The key of this installation, which signs an upload link and checks the signature of one. It is the same row each time."
+        }
+      },
+      "absent": {
+        "JRN-043": {
+          "why": "Every piece of a file that the server acknowledges has its own journal receipt, so no piece is only staged.",
+          "file": "crates/connect-store/src/artifacts/command.rs",
+          "code": "*pending = Some(Pending::Artifact(Prepared {",
+          "case": "TX-017/JRN-044 first piece"
+        }
+      }
+    },
+    "TX-018": {
+      "tests": [
+        {
+          "suite": "transaction_costs",
+          "test": "reads::a_decision_is_one_append_and_its_replay_is_none",
+          "shows": [
+            "success",
+            "refusal",
+            "replay",
+            "recovery",
+            "authorization"
+          ]
+        },
+        {
+          "suite": "transaction_costs_telephone",
+          "test": "a_cancellation_that_reaches_a_ringing_phone_saves_its_attempt_first",
+          "shows": [
+            "success"
+          ]
+        }
+      ]
+    },
+    "TX-019": {
+      "tests": [
+        {
+          "suite": "transaction_costs_telephone",
+          "test": "a_move_to_a_phone_and_a_tone_to_it_save_each_attempt_first",
+          "shows": [
+            "success"
+          ]
+        },
+        {
+          "suite": "transaction_costs",
+          "test": "changes::a_setting_without_a_device_is_saved_with_its_result",
+          "shows": [
+            "success",
+            "replay"
+          ]
+        }
+      ],
+      "open": "A quality interval (JRN-048) is saved in three appends, 2, 1 and 2 writes, instead of one of 2, for the same reason as in TX-006."
+    },
+    "TX-020": {
+      "tests": [
+        {
+          "suite": "transaction_costs",
+          "test": "reads::reads_write_nothing_and_stop_with_the_right_to_read",
+          "shows": [
+            "success",
+            "refusal",
+            "replay",
+            "recovery",
+            "authorization"
+          ]
+        }
+      ]
+    },
+    "TX-021": {
+      "tests": [
+        {
+          "suite": "transaction_costs",
+          "test": "reads::history_pages_keep_their_order_and_write_nothing",
+          "shows": [
+            "success",
+            "refusal",
+            "replay",
+            "recovery",
+            "authorization"
+          ]
+        }
+      ]
+    },
+    "TX-022": {
+      "tests": [
+        {
+          "suite": "transaction_costs",
+          "test": "reads::a_quiet_subscriber_costs_nothing_and_resumes_from_its_cursor",
+          "shows": [
+            "success",
+            "refusal",
+            "replay",
+            "recovery",
+            "authorization"
+          ]
+        }
+      ],
+      "reads": {
+        "TX-022/JRN-052+JRN-037 delivery of one message": {
+          "count": 3,
+          "statements": [
+            "SELECT f.seq,f.subject_kind,f.body,f.occurred_ms,f.revision,d.projection, d.recipient_k,f.original_seq,f.actor_k, CASE WHEN f.subject_kind=? THEN ( SELECT o.mutation_id FROM durable_journal_facts o WH"
+          ],
+          "why": "Pages of the journal from the own cursor of the subscriber. They are read only after something was saved: two quiet seconds read nothing."
+        },
+        "TX-022/JRN-052 catch up from a cursor": {
+          "count": 4,
+          "statements": [
+            "SELECT f.seq,f.subject_kind,f.body,f.occurred_ms,f.revision,d.projection, d.recipient_k,f.original_seq,f.actor_k, CASE WHEN f.subject_kind=? THEN ( SELECT o.mutation_id FROM durable_journal_facts o WH"
+          ],
+          "why": "Pages of the journal from the own cursor of the subscriber. They are read only after something was saved: two quiet seconds read nothing."
+        }
+      }
+    },
+    "TX-023": {
+      "tests": [
+        {
+          "suite": "transaction_costs",
+          "test": "authority::a_change_of_authority_is_one_append_and_its_replay_is_none",
+          "shows": [
+            "success",
+            "refusal",
+            "replay",
+            "recovery",
+            "authorization"
+          ]
+        },
+        {
+          "suite": "transaction_costs",
+          "test": "calls::a_person_revoked_in_a_live_call_is_taken_out_and_the_others_are_told",
+          "shows": [
+            "success"
+          ]
+        }
+      ],
+      "reads": {
+        "TX-023/JRN-053 new credential": {
+          "count": 1,
+          "statements": [
+            "SELECT cursor_key FROM installation WHERE singleton=?"
+          ],
+          "why": "The key of this installation, from which the secret of the credential is derived. The secret itself is never saved."
+        },
+        "TX-023 replay of a new credential": {
+          "count": 1,
+          "statements": [
+            "SELECT cursor_key FROM installation WHERE singleton=?"
+          ],
+          "why": "The key of this installation, from which the secret of the credential is derived. The secret itself is never saved."
+        },
+        "TX-023/JRN-053 revoked credential": {
+          "count": 2,
+          "statements": [
+            "SELECT DISTINCT child.identity_id FROM user_delegations d JOIN credentials child ON child.id=d.credential_id WHERE d.user_identity_id=? ORDER BY child.identity_id LIMIT ?"
+          ],
+          "why": "Who else loses rights with this change: the people whose logins were issued on behalf of this person, and the conversations the person is in."
+        },
+        "TX-023 replay of a revoked credential": {
+          "count": 2,
+          "statements": [
+            "SELECT DISTINCT child.identity_id FROM user_delegations d JOIN credentials child ON child.id=d.credential_id WHERE d.user_identity_id=? ORDER BY child.identity_id LIMIT ?"
+          ],
+          "why": "Who else loses rights with this change: the people whose logins were issued on behalf of this person, and the conversations the person is in."
+        },
+        "TX-023 replay of the credential after its end": {
+          "count": 1,
+          "statements": [
+            "SELECT cursor_key FROM installation WHERE singleton=?"
+          ],
+          "why": "The key of this installation, from which the secret of the credential is derived. The secret itself is never saved."
+        },
+        "TX-023/JRN-053 admitted member": {
+          "count": 1,
+          "statements": [
+            "SELECT EXISTS(SELECT ? FROM participants WHERE conversation_id=? AND identity_id=?)"
+          ],
+          "why": "Whether this person was in the conversation before."
+        },
+        "TX-023/JRN-053 revoked member": {
+          "count": 4,
+          "statements": [
+            "SELECT DISTINCT child.identity_id FROM user_delegations d JOIN credentials child ON child.id=d.credential_id WHERE d.user_identity_id=? ORDER BY child.identity_id LIMIT ?",
+            "SELECT DISTINCT conversation_id FROM participants WHERE identity_id=? AND active=? ORDER BY conversation_id LIMIT ?"
+          ],
+          "why": "Who else loses rights with this change: the people whose logins were issued on behalf of this person, and the conversations the person is in."
+        },
+        "TX-023 replay of a revoked member": {
+          "count": 4,
+          "statements": [
+            "SELECT DISTINCT child.identity_id FROM user_delegations d JOIN credentials child ON child.id=d.credential_id WHERE d.user_identity_id=? ORDER BY child.identity_id LIMIT ?",
+            "SELECT DISTINCT conversation_id FROM participants WHERE identity_id=? AND active=? ORDER BY conversation_id LIMIT ?"
+          ],
+          "why": "Who else loses rights with this change: the people whose logins were issued on behalf of this person, and the conversations the person is in."
+        },
+        "TX-023 replay of a revoked member after a restart": {
+          "count": 4,
+          "statements": [
+            "SELECT DISTINCT child.identity_id FROM user_delegations d JOIN credentials child ON child.id=d.credential_id WHERE d.user_identity_id=? ORDER BY child.identity_id LIMIT ?",
+            "SELECT DISTINCT conversation_id FROM participants WHERE identity_id=? AND active=? ORDER BY conversation_id LIMIT ?"
+          ],
+          "why": "Who else loses rights with this change: the people whose logins were issued on behalf of this person, and the conversations the person is in."
+        },
+        "TX-023/JRN-053+JRN-036+JRN-027+JRN-027 identity revoked in a live call": {
+          "count": 4,
+          "statements": [
+            "SELECT DISTINCT child.identity_id FROM user_delegations d JOIN credentials child ON child.id=d.credential_id WHERE d.user_identity_id=? ORDER BY child.identity_id LIMIT ?",
+            "SELECT DISTINCT conversation_id FROM participants WHERE identity_id=? AND active=? ORDER BY conversation_id LIMIT ?"
+          ],
+          "why": "Who else loses rights with this change: the people whose logins were issued on behalf of this person, and the conversations the person is in."
+        }
+      },
+      "absent": {
+        "JRN-054": {
+          "why": "A change of authority addresses nobody. Outside a call nobody is told that somebody lost access; that is missing and stands in the follow-ups. In a call the people hear of it by the removal that follows, which is counted as JRN-036.",
+          "file": "crates/connect-store/src/provisioning/journal.rs",
+          "code": "deliveries: vec![],",
+          "case": "TX-023/JRN-053 new identity"
+        }
+      }
+    },
+    "TX-024": {
+      "tests": [
+        {
+          "suite": "transaction_costs",
+          "test": "lifetimes::a_peer_comes_renews_and_goes_without_a_journal_row",
+          "shows": [
+            "success",
+            "refusal",
+            "replay",
+            "recovery",
+            "authorization"
+          ]
+        }
+      ]
+    },
+    "TX-025": {
+      "tests": [
+        {
+          "suite": "transaction_costs_assistant",
+          "test": "an_assistant_joins_and_leaves_with_one_row_per_result",
+          "shows": [
+            "success"
+          ]
+        }
+      ],
+      "open": "An assistant that joins saves more appends than the 4 planned (JRN-059)."
+    },
+    "TX-026": {
+      "tests": [
+        {
+          "suite": "transaction_costs",
+          "test": "authority::a_task_decision_is_one_append_and_its_replay_is_none",
+          "shows": [
+            "success",
+            "refusal",
+            "replay",
+            "recovery",
+            "authorization"
+          ]
+        },
+        {
+          "suite": "transaction_costs",
+          "test": "authority::erasing_a_record_is_one_append_and_its_replay_is_none",
+          "shows": [
+            "success",
+            "refusal",
+            "replay",
+            "recovery",
+            "authorization"
+          ]
+        }
+      ]
+    },
+    "TX-027": {
+      "tests": [
+        {
+          "suite": "transaction_costs",
+          "test": "calls::a_restart_writes_only_what_it_newly_knows",
+          "shows": [
+            "success",
+            "replay",
+            "recovery"
+          ]
+        },
+        {
+          "suite": "transaction_costs_telephone",
+          "test": "a_start_after_a_crash_with_mixed_work_saves_each_new_fact_once",
+          "shows": [
+            "recovery"
+          ]
+        },
+        {
+          "suite": "behaviour_session_end",
+          "test": "codec_restart::a_server_starts_again_after_a_codec_change_and_refuses_the_key_of_another_call",
+          "shows": [
+            "refusal"
+          ]
+        },
+        {
+          "suite": "behaviour_session_end",
+          "test": "left_notice::a_crash_before_the_list_knows_leaves_the_true_notice_to_the_next_start",
+          "shows": [
+            "authorization"
+          ]
+        }
+      ]
+    }
+  }
+}

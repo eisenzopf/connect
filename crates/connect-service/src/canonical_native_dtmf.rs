@@ -3,6 +3,7 @@ use rvoip_core::staged_streams::MediaActivation;
 #[cfg(feature = "test-support")]
 pub(crate) mod gate;
 mod gateways;
+pub(crate) mod order;
 pub(crate) mod wait;
 use crate::{
     canonical_media::Connection,
@@ -17,7 +18,11 @@ use connect_session_runtime::connection::{SignalEffect, SignalFacts, SignalInten
 use connect_store::{
     NativeDtmfBatch, NativeDtmfRead, NativeDtmfRecipient, NativeStreamLease, PeerAuthorityGuard,
 };
-use rvoip_core::{dtmf::*, ids::ConnectionId, staged_streams::MediaOwner};
+use rvoip_core::{
+    dtmf::*,
+    ids::ConnectionId,
+    staged_streams::{metadata_release, MediaOwner},
+};
 use rvoip_uctp::v2::{
     auth_dispatch::{AuthorityLease, AuthorizedEnvelope, DispatchError},
     native_dtmf::{NativeDtmfObservation, NativeDtmfPolicy, NativeDtmfSink},
@@ -35,12 +40,16 @@ use std::{
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+/// How long a tone waits for Core's locks around its sender.
+const CAPTURE_WAIT: Duration = Duration::from_millis(250);
+
 pub(crate) struct Listener {
     host: crate::back_reference::BackRef<Runtime>,
     pub(crate) registration: Arc<NativeDtmfRegistration>,
     pub(crate) entry: Arc<Connection>,
     pub(crate) id: String,
     pub(crate) physical: CancellationToken,
+    pub(crate) order: order::Order,
 }
 impl Drop for Listener {
     fn drop(&mut self) {
@@ -186,21 +195,53 @@ impl NativeDtmfSink for Capture {
     }
 }
 impl Runtime {
-    // Core metadata has no release notification. A busy producer may refuse
-    // before dispatch, never recapture a potentially accepted observation.
-    fn dtmf_preflight<T>(
+    /// Seal the tone's source and audience once. Core answers "not ready"
+    /// before it asks the host anything, so nothing is sealed or recorded then:
+    /// the locks that refused are returned, and the caller may try again when
+    /// they are free. Every later refusal, the Store's included, is final.
+    fn capture_dtmf_source(
         &self,
+        native: &Arc<rvoip_uctp::v2::native::CanonicalNativeAdapter>,
+        id: &ConnectionId,
         request: &AuthorizedEnvelope,
+        capture: &Capture,
         deadline: Instant,
-        attempt: impl FnOnce() -> Result<T>,
-    ) -> Result<T> {
+    ) -> (
+        Result<NativeDtmfObservation>,
+        Option<metadata_release::Refused>,
+    ) {
+        use rvoip_uctp::v2::native_negotiation::NativeOfferError;
         if self.stop.is_cancelled()
             || request.invocation_cancellation().is_cancelled()
             || Instant::now() >= deadline
         {
-            return Err(Error::forbidden());
+            return (Err(Error::forbidden()), None);
         }
-        attempt()
+        let (observed, refused) = metadata_release::recording(|| {
+            native.receive_managed_native_dtmf(&self.core, id, request, capture, capture)
+        });
+        let error = match observed {
+            Ok(observed) => return (Ok(observed), None),
+            Err(error) => error,
+        };
+        tracing::debug!(
+            ?error,
+            stage = "source-capture",
+            "Native DTMF source capture refused"
+        );
+        match error {
+            NativeOfferError::Dispatch(DispatchError::StorageUnavailable) => {
+                (Err(capture.refusal()), None)
+            }
+            NativeOfferError::NotReady => (
+                Err(Error::new(
+                    "authority-busy",
+                    "Native signal source capture is busy",
+                )),
+                Some(refused),
+            ),
+            _ => (Err(Error::forbidden()), None),
+        }
     }
 
     /// Several recipients of one tone prepare at the same time, and other
@@ -277,17 +318,23 @@ impl Runtime {
         if id.as_str() != entry.origin.runtime_connection_id() {
             return Err(Error::forbidden());
         }
+        let mut local = physical
+            .dtmf_listeners
+            .lock()
+            .map_err(|_| Error::storage())?;
+        // A renewed registration reaches the same recipient in Core.
+        let order = local
+            .get(id.as_str())
+            .map(|v| v.order.clone())
+            .unwrap_or_default();
         let listener = Arc::new(Listener {
             host: Arc::downgrade(self).into(),
             registration: registration.clone(),
             entry,
             id: format!("dtmfreg_{}", uuid::Uuid::new_v4().simple()),
             physical: physical.lifetime.clone(),
+            order,
         });
-        let mut local = physical
-            .dtmf_listeners
-            .lock()
-            .map_err(|_| Error::storage())?;
         local.retain(|_, v| v.registration.current() && !v.physical.is_cancelled());
         if local.len() >= 64 && !local.contains_key(id.as_str()) {
             return Err(Error::new(
@@ -410,7 +457,16 @@ impl Runtime {
         let preparation_deadline =
             wait::expiry(signal_expires_at).min(Instant::now() + Duration::from_secs(2));
         let prepared = 'prepared: {
-            let capture = (|| {
+            let caller = a.invocation_cancellation();
+            let stops = [&self.stop, &caller];
+            #[cfg(feature = "test-support")]
+            {
+                let gate = self.tone_gate.lock().unwrap().clone();
+                if let Some(gate) = gate {
+                    gate.reading().await;
+                }
+            }
+            let capture = async {
                 let listeners = self
                     .dtmf_listeners
                     .candidates(source.origin.session_id())
@@ -426,7 +482,7 @@ impl Runtime {
                     })
                     .map(|v| (v.id.clone(), v))
                     .collect::<BTreeMap<_, _>>();
-                let candidates = self.dtmf_preflight(&a, preparation_deadline, || {
+                let candidates = wait::read(stops, preparation_deadline, || {
                     let candidates = listeners
                         .values()
                         .map(|target| NativeDtmfRecipient {
@@ -440,8 +496,9 @@ impl Runtime {
                         candidates,
                         proof(&a)?,
                     )
-                })?;
-                let gateway_legs = self.dtmf_preflight(&a, preparation_deadline, || {
+                })
+                .await?;
+                let gateway_legs = wait::read(stops, preparation_deadline, || {
                     let mut legs = self
                         .media
                         .initial_dtmf_targets(&source.origin)
@@ -476,8 +533,9 @@ impl Runtime {
                         }
                     }
                     Ok(registrations)
-                })?;
-                let gateways = self.dtmf_preflight(&a, preparation_deadline, || {
+                })
+                .await?;
+                let gateways = wait::read(stops, preparation_deadline, || {
                     let candidates = gateway_legs
                         .iter()
                         .map(|(id, leg)| {
@@ -493,25 +551,29 @@ impl Runtime {
                         candidates,
                         proof(&a)?,
                     )
-                })?;
+                })
+                .await?;
                 if candidates.is_empty() && gateways.is_empty() {
                     return Err(Error::new("not-recipient", "No current signal recipient"));
                 }
-                Ok((listeners, candidates, gateway_legs, gateways))
-            })();
+                Ok::<_, Error>((listeners, candidates, gateway_legs, gateways))
+            }
+            .await;
             let (listeners, candidates, gateway_legs, gateways) = match capture {
                 Ok(v) => v,
                 Err(e) => {
                     if e.code == "not-recipient" {
-                        let refused = proof(&a)
-                            .and_then(|p| store.refuse_session_signal(&lease, &source.origin, p));
+                        let refused = wait::read(stops, preparation_deadline, || {
+                            store.refuse_session_signal(&lease, &source.origin, proof(&a)?)
+                        })
+                        .await;
                         let _ = tx.send(refused.map(reply));
                         return;
                     }
                     break 'prepared Err(e);
                 }
             };
-            let capture = Capture {
+            let mut capture = Capture {
                 model: self.model,
                 store: store.clone(),
                 source: source.clone(),
@@ -522,43 +584,54 @@ impl Runtime {
                 batch: Mutex::new(None),
                 refused: Mutex::new(None),
             };
-            let runtime = self.clone();
-            let original = a.clone();
-            let accepted = tokio::task::spawn_blocking(move || {
-                let observed = runtime.dtmf_preflight(&original, preparation_deadline, || {
-                    native
-                        .receive_managed_native_dtmf(
-                            &runtime.core,
-                            &id,
-                            &original,
-                            &capture,
-                            &capture,
-                        )
-                        .map_err(|error| {
-                            tracing::debug!(
-                                ?error,
-                                stage = "source-capture",
-                                "Native DTMF source capture refused"
-                            );
-                            match error {
-                                rvoip_uctp::v2::native_negotiation::NativeOfferError::Dispatch(
-                                    DispatchError::StorageUnavailable,
-                                ) => capture.refusal(),
-                                rvoip_uctp::v2::native_negotiation::NativeOfferError::NotReady => {
-                                    Error::new(
-                                        "authority-busy",
-                                        "Native signal source capture is busy",
-                                    )
-                                }
-                                _ => Error::forbidden(),
-                            }
-                        })
-                })?;
-                Ok((observed, capture))
-            })
-            .await
-            .map_err(|_| Error::storage())
-            .and_then(|r: Result<_>| r);
+            // The request keeps its rights, shared with every command of the
+            // conversation, while it waits here. Core holds these locks for
+            // moments only, so this wait is much shorter than the tone's own.
+            let capture_deadline = preparation_deadline.min(Instant::now() + CAPTURE_WAIT);
+            let accepted = loop {
+                #[cfg(feature = "test-support")]
+                let gate = self.tone_gate.lock().unwrap().clone();
+                #[cfg(feature = "test-support")]
+                if let Some(gate) = &gate {
+                    gate.capturing(
+                        &self.core,
+                        &rvoip_core::ids::SessionId::from_string(source.origin.session_id()),
+                    );
+                }
+                let runtime = self.clone();
+                let original = a.clone();
+                let native = native.clone();
+                let id = id.clone();
+                let attempt = tokio::task::spawn_blocking(move || {
+                    let (observed, refused) = runtime.capture_dtmf_source(
+                        &native,
+                        &id,
+                        &original,
+                        &capture,
+                        preparation_deadline,
+                    );
+                    (observed, capture, refused)
+                })
+                .await;
+                let (observed, used, refused) = match attempt {
+                    Ok(attempt) => attempt,
+                    Err(_) => break Err(Error::storage()),
+                };
+                capture = used;
+                match (observed, refused) {
+                    (Ok(observed), _) => break Ok((observed, capture)),
+                    (Err(error), None) => break Err(error),
+                    (Err(error), Some(refused)) => {
+                        #[cfg(feature = "test-support")]
+                        if let Some(gate) = &gate {
+                            gate.capture_refused();
+                        }
+                        if !wait::freed(stops, capture_deadline, refused).await {
+                            break Err(error);
+                        }
+                    }
+                }
+            };
             let (observed, capture) = match accepted {
                 Ok(v) => v,
                 Err(e) => {
@@ -581,6 +654,20 @@ impl Runtime {
                 return;
             }
         };
+        // Taken before the reply, so the sender's next tone comes after this one.
+        let places = batch
+            .targets()
+            .iter()
+            .map(|target| listeners[target.registration_id()].order.place())
+            .collect::<Vec<_>>();
+        let gateway_places = batch
+            .gateway_targets()
+            .iter()
+            .map(|target| {
+                let leg = gateway_legs.get(target.registration_id())?;
+                Some((leg.clone(), leg.tone_order().place()))
+            })
+            .collect::<Vec<_>>();
         let started = match batch.record() {
             Ok(r) => r,
             Err(e) => {
@@ -605,7 +692,7 @@ impl Runtime {
         // in one wave. Queued work still uses the original operation expiry.
         let mut deliveries = tokio::task::JoinSet::new();
         let mut recorded = true;
-        for (index, target) in batch.targets().iter().enumerate() {
+        for ((index, target), place) in batch.targets().iter().enumerate().zip(places) {
             if deliveries.len() == rvoip_core::orchestrator::dtmf_routing::MAX_ACTIVE_DTMF_SEQUENCES
             {
                 recorded &= matches!(deliveries.join_next().await, Some(Ok(true)));
@@ -621,14 +708,15 @@ impl Runtime {
                 batch.clone(),
                 index,
                 signal_expires_at,
+                place,
             ));
         }
-        for target in batch.gateway_targets() {
+        for (target, leg) in batch.gateway_targets().iter().zip(gateway_places) {
             if deliveries.len() == rvoip_core::orchestrator::dtmf_routing::MAX_ACTIVE_DTMF_SEQUENCES
             {
                 recorded &= matches!(deliveries.join_next().await, Some(Ok(true)));
             }
-            let Some(leg) = gateway_legs.get(target.registration_id()).cloned() else {
+            let Some((leg, place)) = leg else {
                 tracing::debug!("Original SIP DTMF registration is unavailable");
                 recorded = false;
                 continue;
@@ -640,6 +728,7 @@ impl Runtime {
                 observed.clone(),
                 target.clone(),
                 signal_expires_at,
+                place,
             ));
         }
         // An uncertain/failed recipient must never abandon another recipient's
@@ -667,6 +756,7 @@ impl Runtime {
         batch: Arc<NativeDtmfBatch>,
         index: usize,
         signal_expires_at: i64,
+        place: order::Place,
     ) -> bool {
         let store = &self.media.store;
         let target = &batch.targets()[index];
@@ -689,15 +779,26 @@ impl Runtime {
         if let Some(gate) = &gate {
             gate.stage_device(&policy.target);
         }
-        let route = self
-            .prepare_original_dtmf_route(
-                &observed,
-                ConnectionId::from_string(target.origin().runtime_connection_id()),
-                &policy.target.physical,
+        let turn = place
+            .begins(
+                &self.tone_deliveries,
+                [&self.stop, &policy.target.physical],
                 deadline,
-                || !policy.target.registration.current(),
             )
             .await;
+        let route = match &turn {
+            Ok(_) => {
+                self.prepare_original_dtmf_route(
+                    &observed,
+                    ConnectionId::from_string(target.origin().runtime_connection_id()),
+                    &policy.target.physical,
+                    deadline,
+                    || !policy.target.registration.current(),
+                )
+                .await
+            }
+            Err(error) => Err(*error),
+        };
         #[cfg(feature = "test-support")]
         let policy = {
             let mut policy = policy;
@@ -734,6 +835,8 @@ impl Runtime {
         // then wait until all actual writer leases have been destroyed.
         policy.flight.close();
         policy.flight.stopped().await;
+        // The recipient is free again. Recording the outcome may take longer.
+        drop(turn);
         let disposition = match result {
             Ok(()) => SubmissionDisposition::LocalSubmitted,
             Err(DtmfWriteError::OutcomeUnknown) => SubmissionDisposition::OutcomeUnknown,

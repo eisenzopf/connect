@@ -5,6 +5,7 @@ use super::{
     dialog::Dialog,
     scene::{Phase, Scene},
 };
+use crate::lock_release;
 use connect_media::replace::telephone::Leg;
 use connect_protocol::{Error, Result};
 use rvoip_core::{
@@ -16,6 +17,12 @@ use rvoip_core::{
 };
 use std::time::Duration;
 use tokio::time::{Instant, MissedTickBehavior};
+
+/// Why a prepared telephone leg was given up. The caller sees a refusal.
+fn stopped(why: &'static str) -> Error {
+    tracing::debug!(why, "Telephone preparation stopped");
+    Error::forbidden()
+}
 
 pub(crate) struct Ready {
     pub(super) muted: Muted,
@@ -132,17 +139,41 @@ impl Muted {
                     break;
                 }
                 tokio::select! { biased;
-                    _=permit.stop.cancelled()=>return Err(Error::forbidden()),
-                    _=pair.cancel.cancelled()=>return Err(Error::forbidden()),
-                    _=cancel.cancelled()=>return Err(Error::forbidden()),
-                    _=&mut deadline=>return Err(Error::forbidden()),
-                    _=&mut lost=>return Err(Error::forbidden()),
-                    _=&mut retired=>return Err(Error::forbidden()),
+                    _=permit.stop.cancelled()=>return Err(stopped("permit stopped")),
+                    _=pair.cancel.cancelled()=>return Err(stopped("pair cancelled")),
+                    _=cancel.cancelled()=>return Err(stopped("preparation cancelled")),
+                    _=&mut deadline=>return Err(stopped("deadline")),
+                    _=&mut lost=>return Err(stopped("permit lost")),
+                    _=&mut retired=>return Err(stopped("route retired")),
                     signal=dialog.signals.recv()=>{
                         let signal=signal.ok_or_else(Error::forbidden)?;
                         if signal.connection()!=&pair.candidate{return Err(Error::forbidden());}
-                        let held=self.scene(Phase::Signal(signal.event().clone()));
-                        let observed=signal.into_event().observe_with_held(&held).map_err(|_|Error::forbidden())?;
+                        let phase=Phase::Signal(signal.event().clone());
+                        let event=signal.into_event();
+                        #[cfg(feature = "test-support")]
+                        if let Phase::Signal(event)=&phase {
+                            super::signal_hold::before(&pair.operation,event,&self.controller);
+                        }
+                        // Core reads its locks without waiting and says busy when
+                        // one is held. The same event is then observed again once
+                        // that lock is free: nothing of it was consumed.
+                        let observed=loop {
+                            let held=self.scene(phase.clone());
+                            match lock_release::attempt(lock_release::only_busy,||event.observe_with_held(&held)) {
+                                lock_release::Step::Ready(observed)=>break observed,
+                                lock_release::Step::Refuse(error)=>{
+                                    tracing::debug!(?error,"Telephone confirmation signal refused");
+                                    return Err(Error::forbidden());
+                                }
+                                lock_release::Step::Wait(refused)=>{ let stops=[&permit.stop,&pair.cancel,&cancel]; tokio::select! { biased;
+                                    _=&mut lost=>return Err(stopped("permit lost")),
+                                    _=&mut retired=>return Err(stopped("route retired")),
+                                    free=lock_release::released(refused,&stops,Some(pair.deadline))=>{
+                                        free.map_err(|_|Error::forbidden())?;
+                                    },
+                                } },
+                            }
+                        };
                         confirmed=matches!(observed,Observation::Confirmed|Observation::AlreadyConfirmed);
                     },
                     _=&mut changed, if !duplex=>{},
@@ -160,12 +191,12 @@ impl Muted {
             // deadline and cancellation subscriptions bound the snapshot.
             permit.current()?;
             tokio::select! { biased;
-                _=permit.stop.cancelled()=>return Err(Error::forbidden()),
-                _=pair.cancel.cancelled()=>return Err(Error::forbidden()),
-                _=cancel.cancelled()=>return Err(Error::forbidden()),
-                _=&mut deadline=>return Err(Error::forbidden()),
-                _=&mut lost=>return Err(Error::forbidden()),
-                _=&mut retired=>return Err(Error::forbidden()),
+                _=permit.stop.cancelled()=>return Err(stopped("permit stopped")),
+                _=pair.cancel.cancelled()=>return Err(stopped("pair cancelled")),
+                _=cancel.cancelled()=>return Err(stopped("preparation cancelled")),
+                _=&mut deadline=>return Err(stopped("deadline")),
+                _=&mut lost=>return Err(stopped("permit lost")),
+                _=&mut retired=>return Err(stopped("route retired")),
                 result=dialog.capture(&self.audio.line)=>result?,
             }
             permit.current()?;

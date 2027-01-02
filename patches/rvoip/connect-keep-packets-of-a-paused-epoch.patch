@@ -1,0 +1,1224 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/pending_target.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/pending_target.rs
+@@ -53,10 +53,18 @@ struct PendingSource {
+     admitted_at: Instant,
+ }
+ 
++/// What one source gave to the mix, next to its clock in `clocks`.
++struct Part {
++    source: usize,
++    offset: usize,
++    samples: Arc<[i16]>,
++}
++
+ pub(super) struct PendingAudioQuantum {
+     authorization_epochs: Vec<Option<Arc<dyn PacketEpoch>>>,
+     samples: Vec<i16>,
+     clocks: Vec<ClockPoint>,
++    parts: Vec<Part>,
+     sources: Vec<PendingSource>,
+     target: Arc<Port>,
+     target_ticket: PeerRouteTicket,
+@@ -88,7 +96,7 @@ impl PendingAudioQuantum {
+         let target_ticket = member.ticket.ticket(TicketSide::Egress);
+         let target_consumer = Some(member.stamp.clone());
+         let target_scene = member.controller.current_scene_stamp().ok()?;
+-        let mut total = vec![0i32; (rate / 50) as usize];
++        let mut parts = Vec::new();
+         let mut clocks = Vec::new();
+         let mut sources = Vec::<PendingSource>::new();
+         let mut oldest = Instant::now();
+@@ -150,9 +158,6 @@ impl PendingAudioQuantum {
+                 // This is privately retained selection intent. Publication still
+                 // requires every exact source and target grant below, and again
+                 // in QueuedMedia. No target grant is inferred from selection.
+-                for (index, sample) in segment.samples.iter().enumerate() {
+-                    total[segment.offset + index] += i32::from(*sample);
+-                }
+                 if segment.began_after_private_overlap {
+                     if let Some(proof) = cut {
+                         covered_overlap = Some((&segment.origin.source, proof.deadline()));
+@@ -163,13 +168,17 @@ impl PendingAudioQuantum {
+                 bound = bound.min(segment.deadline);
+                 // Two PCM spans from one port can be different original packets.
+                 // Keep both immutable epochs and packet contexts through recipient IO.
+-                if let Some(existing) = sources
+-                    .iter_mut()
+-                    .find(|old| {
+-                        Arc::ptr_eq(&old.origin.source, &segment.origin.source)
+-                            && Arc::ptr_eq(&old.origin.custody.0, &segment.origin.custody.0)
+-                    })
+-                {
++                let existing = sources.iter().position(|old| {
++                    Arc::ptr_eq(&old.origin.source, &segment.origin.source)
++                        && Arc::ptr_eq(&old.origin.custody.0, &segment.origin.custody.0)
++                });
++                parts.push(Part {
++                    source: existing.unwrap_or(sources.len()),
++                    offset: segment.offset,
++                    samples: segment.samples.clone(),
++                });
++                if let Some(existing) = existing {
++                    let existing = &mut sources[existing];
+                     existing.admitted_at = existing.admitted_at.min(segment.admitted_at);
+                 } else {
+                     sources.push(PendingSource {
+@@ -194,13 +203,11 @@ impl PendingAudioQuantum {
+         for source in &mut sources {
+             source.origin.admission_deadline = Some(bound);
+         }
+-        let quantum = Self {
++        let mut quantum = Self {
+             authorization_epochs: vec![None; sources.len() * 2],
+-            samples: total
+-                .into_iter()
+-                .map(|sample| sample.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16)
+-                .collect(),
++            samples: mix(&parts, (rate / 50) as usize),
+             clocks,
++            parts,
+             sources,
+             target: member.port.clone(),
+             target_ticket,
+@@ -217,6 +224,7 @@ impl PendingAudioQuantum {
+                 as u32,
+             deferred: false,
+         };
++        quantum.leave_out_ended_sources();
+         let current = quantum.current(&member.controller, &member.port);
+         if current {
+             if let Some((source, until)) = covered_overlap {
+@@ -241,10 +249,13 @@ impl PendingAudioQuantum {
+     }
+ 
+     fn current(&self, target: &Arc<StreamController>, port: &Arc<Port>) -> bool {
+-        let epochs_current = self.authorization_epochs.iter().flatten().all(|epoch| epoch.current());
++        // A paused epoch keeps this original waiting. Only require_epochs,
++        // asked at both ends of admit, lets it be encoded.
++        let epochs_retained = self.authorization_epochs.iter().flatten()
++            .all(|epoch| epoch_retained(epoch.as_ref()));
+         #[cfg(feature = "test-support")]
+-        if !epochs_current {audio_diagnostic::result(&target.connection,audio_diagnostic::Stage::PendingEpochRefused,Some(&StreamControlError::Authority));}
+-        epochs_current
++        if !epochs_retained {audio_diagnostic::result(&target.connection,audio_diagnostic::Stage::PendingEpochRefused,Some(&StreamControlError::Authority));}
++        epochs_retained
+             && !target.shutdown.is_cancelled()
+             && Arc::ptr_eq(port, &self.target)
+             && self
+@@ -270,7 +281,7 @@ impl PendingAudioQuantum {
+                 .is_none_or(|stamp| stamp.active_at(self.admitted_at))
+             && self.subscription.is_current()
+             && self.sources.iter().all(|source| {
+-                source.origin.custody.current()
++                source.origin.custody.retained()
+                     && source.origin.ticket.is_current()
+                     && source
+                         .origin
+@@ -293,6 +304,56 @@ impl PendingAudioQuantum {
+             })
+     }
+ 
++    /// Somebody's right to speak or to be heard here has ended, for example
++    /// because they were removed. Their sound leaves the mix, and the others'
++    /// sound of the same 20 ms stays. What remains is still asked for every
++    /// right it needs. False if nobody is left out, or if nobody would remain.
++    fn leave_out_ended_sources(&mut self) -> bool {
++        if self.sources.len() < 2 {
++            return false;
++        }
++        let kept = self
++            .sources
++            .iter()
++            .zip(self.authorization_epochs.chunks(2))
++            .map(|(source, epochs)| {
++                source.origin.custody.retained()
++                    && epochs.iter().flatten().all(|epoch| epoch_retained(epoch.as_ref()))
++            })
++            .collect::<Vec<_>>();
++        if kept.iter().all(|kept| *kept) || !kept.contains(&true) {
++            return false;
++        }
++        let mut place = Vec::with_capacity(kept.len());
++        let mut next = 0;
++        for kept in &kept {
++            place.push(next);
++            next += usize::from(*kept);
++        }
++        let mut of_source = kept.iter();
++        self.sources.retain(|_| of_source.next() == Some(&true));
++        let mut of_epoch = kept.iter().flat_map(|kept| [kept, kept]);
++        self.authorization_epochs.retain(|_| of_epoch.next() == Some(&true));
++        let mut of_clock = self.parts.iter().map(|part| kept[part.source]);
++        self.clocks.retain(|_| of_clock.next() == Some(true));
++        self.parts.retain(|part| kept[part.source]);
++        for part in &mut self.parts {
++            part.source = place[part.source];
++        }
++        self.samples = mix(&self.parts, self.samples.len());
++        true
++    }
++
++    fn require_epochs(&self) -> ControlResult<()> {
++        if self.authorization_epochs.iter().flatten().all(|epoch| epoch.current())
++            && self.sources.iter().all(|source| source.origin.custody.current())
++        {
++            Ok(())
++        } else {
++            Err(StreamControlError::MetadataBusy)
++        }
++    }
++
+     fn admit(
+         &mut self,
+         target: &Arc<StreamController>,
+@@ -304,6 +365,7 @@ impl PendingAudioQuantum {
+         if !self.current(target, &self.target) {
+             return Err(StreamControlError::Cancelled);
+         }
++        self.require_epochs()?;
+         self.subscription.require_target(target)?;
+         let mut current = CurrentTarget {
+             _leases: Vec::new(),
+@@ -375,14 +437,29 @@ impl PendingAudioQuantum {
+         if tokio::time::Instant::now() >= self.deadline || !self.current(target, &self.target) {
+             return Err(StreamControlError::Deadline);
+         }
++        self.require_epochs()?;
+         Ok(current)
+     }
+ }
+ 
++fn mix(parts: &[Part], size: usize) -> Vec<i16> {
++    let mut total = vec![0i32; size];
++    for part in parts {
++        for (total, sample) in total[part.offset..].iter_mut().zip(part.samples.iter()) {
++            *total += i32::from(*sample);
++        }
++    }
++    total
++        .into_iter()
++        .map(|sample| sample.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16)
++        .collect()
++}
++
+ impl AudioMember {
+     pub(super) fn prune_target_pending(&mut self) {
+         let mut retained = VecDeque::new();
+-        while let Some(quantum) = self.target_pending.pop_front() {
++        while let Some(mut quantum) = self.target_pending.pop_front() {
++            quantum.leave_out_ended_sources();
+             let stage = if tokio::time::Instant::now() >= quantum.deadline {
+                 Some(AudioStage::TargetPendingExpired)
+             } else if !quantum.current(&self.controller, &self.port) {
+@@ -449,7 +526,10 @@ impl AudioMember {
+                 }
+             };
+             let mut phase = AudioStage::TargetPendingSourceDeferred;
+-            let attempt = quantum.admit(&self.controller, &mut phase);
++            let mut attempt = quantum.admit(&self.controller, &mut phase);
++            if attempt.is_err() && quantum.leave_out_ended_sources() {
++                attempt = quantum.admit(&self.controller, &mut phase);
++            }
+             #[cfg(feature = "test-support")]
+             audio_diagnostic::pcm(
+                 &self.controller,
+@@ -523,6 +603,7 @@ impl AudioMember {
+             authorization_epochs,
+             samples,
+             clocks,
++            parts: _,
+             sources,
+             target,
+             target_ticket,
+--- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
+@@ -688,7 +688,7 @@ struct Chunk {
+ struct Segment {
+     offset: usize,
+     began_after_private_overlap: bool,
+-    samples: Vec<i16>,
++    samples: Arc<[i16]>,
+     clock: ClockPoint,
+     origin: Contribution,
+     admitted_at: Instant,
+--- a/crates/foundation/rvoip-core/src/staged_streams/original_ingress.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/original_ingress.rs
+@@ -15,6 +15,10 @@ pub(super) struct OriginalStamp {
+     scene: Option<scene_consumer::SceneStamp>,
+ }
+ impl OriginalStamp {
++    /// A successor's original has its own exact proof and waits for no right.
++    pub(super) fn may_wait_since(&self) -> Option<Instant> {
++        self.successor.is_none().then_some(self.received_at)
++    }
+     pub(super) fn validate(&self, owner: &StreamController) -> ControlResult<()> {
+         if let Some(proof) = &self.successor {
+             if !proof.current() || self.received_at.elapsed() >= Duration::from_millis(200)
+@@ -516,7 +520,10 @@ impl OriginalIngress {
+                 },
+             })
+             .map_err(|e| match e {
+-                mpsc::error::TrySendError::Full(_) => StreamControlError::Backpressure,
++                mpsc::error::TrySendError::Full(packet) => {
++                    self.port.0.waits_after(self.stamp.successor.is_none(), &packet.custody);
++                    StreamControlError::Backpressure
++                }
+                 mpsc::error::TrySendError::Closed(_) => StreamControlError::NotReady,
+             });
+         if result.is_ok() { if let Some(claim) = &self.successor {
+--- /dev/null
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer/paused.rs
+@@ -0,0 +1,255 @@
++//! An issuer pauses its epochs while it saves a change, and resumes them when
++//! the change left these people's rights alone.
++use super::*;
++use std::sync::atomic::AtomicU8;
++
++const CURRENT: u8 = 0;
++const PAUSED: u8 = 1;
++const ENDED: u8 = 2;
++
++struct Pausable(AtomicU8);
++
++impl Pausable {
++    fn is(&self, state: u8) -> bool {
++        self.0.load(Ordering::Acquire) == state
++    }
++    fn set(&self, state: u8) {
++        self.0.store(state, Ordering::Release);
++    }
++}
++
++impl PacketEpoch for Pausable {
++    fn current(&self) -> bool {
++        self.is(CURRENT)
++    }
++    fn paused(&self) -> bool {
++        !self.is(ENDED)
++    }
++}
++
++struct PausableLease(Box<dyn MediaAuthorityLease>, Arc<Pausable>);
++
++impl MediaAuthorityLease for PausableLease {
++    fn authority(&self) -> &MediaOwner {
++        self.0.authority()
++    }
++    fn expires_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
++        self.0.expires_at()
++    }
++    fn packet_epoch(&self) -> Option<Arc<dyn PacketEpoch>> {
++        Some(self.1.clone())
++    }
++}
++
++type Shared = Arc<arc_swap::ArcSwap<Pausable>>;
++
++/// One epoch for every route of the call, as for a change of its roster, and
++/// another for everything that the first person says.
++struct PausablePolicy {
++    policy: Arc<Policy>,
++    call: Shared,
++    first: Shared,
++    /// Another holder has the listeners' metadata for a moment.
++    listener_waits: Arc<AtomicBool>,
++}
++
++impl MediaPolicy for PausablePolicy {
++    fn current_participant_receive(
++        &self,
++        scope: &MediaScope<'_>,
++        source: &MediaParticipantSource,
++    ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
++        self.policy.current_participant_receive(scope, source)
++    }
++
++    fn current(&self, scope: &MediaScope<'_>) -> ControlResult<Box<dyn MediaAuthorityLease>> {
++        let current = self.policy.current(scope)?;
++        let speaker = match scope.purpose {
++            MediaPurpose::Control => return Ok(current),
++            MediaPurpose::Publish => scope.connection,
++            MediaPurpose::Receive { .. } if self.listener_waits.load(Ordering::Acquire) => {
++                return Err(StreamControlError::MetadataBusy);
++            }
++            MediaPurpose::Receive { source } => &source.connection,
++        };
++        let epoch = if speaker.as_str() == four()[0].0 {
++            self.first.load_full()
++        } else {
++            self.call.load_full()
++        };
++        if epoch.is(PAUSED) {
++            return Err(scope.paused_by(epoch));
++        }
++        if epoch.is(ENDED) {
++            return Err(StreamControlError::Authority);
++        }
++        Ok(Box::new(PausableLease(current, epoch)))
++    }
++}
++
++/// The first `speakers` people talk, and one more listens.
++async fn scene(speakers: usize) -> (Scene, Shared, Shared, Arc<AtomicBool>) {
++    let shared = || {
++        Arc::new(arc_swap::ArcSwap::from_pointee(Pausable(AtomicU8::new(
++            CURRENT,
++        ))))
++    };
++    let (first, call) = (shared(), shared());
++    let listener_waits = Arc::new(AtomicBool::new(false));
++    let scene = Scene::new_inner(
++        &four()[..=speakers],
++        8000,
++        Some(Box::new({
++            let (first, call) = (first.clone(), call.clone());
++            let listener_waits = listener_waits.clone();
++            move |policy| {
++                Arc::new(PausablePolicy {
++                    policy,
++                    call,
++                    first,
++                    listener_waits,
++                })
++            }
++        })),
++    )
++    .await;
++    for person in 0..=speakers {
++        scene.bind(person, person < speakers).await;
++    }
++    (scene, first, call, listener_waits)
++}
++
++#[tokio::test]
++async fn sound_of_a_paused_call_is_mixed_after_the_pause_and_never_during_it() {
++    let (s, epoch, ..) = scene(1).await;
++    let mut out = s.port(1).take_egress().unwrap();
++    s.publish_at(0, 1800, 0);
++    epoch.load().set(PAUSED);
++    for _ in 0..3 {
++        s.mixer.tick();
++        assert!(out.try_recv().is_err(), "a paused call let sound out");
++    }
++    epoch.load().set(CURRENT);
++    s.mixer.tick();
++    heard_labeled(out.try_recv().unwrap(), 1800, "the pause lost a frame").await;
++    s.mixer.tick();
++    assert!(out.try_recv().is_err(), "the same sound was mixed twice");
++}
++
++#[tokio::test]
++async fn sound_of_an_ended_right_stays_lost_although_a_new_right_follows() {
++    let (s, epoch, ..) = scene(1).await;
++    let mut out = s.port(1).take_egress().unwrap();
++    s.publish_at(0, 1800, 0);
++    let original = epoch.load_full();
++    original.set(PAUSED);
++    s.mixer.tick();
++    original.set(ENDED);
++    epoch.store(Arc::new(Pausable(AtomicU8::new(CURRENT))));
++    for _ in 0..3 {
++        s.mixer.tick();
++        assert!(out.try_recv().is_err(), "a new right renewed an old frame");
++    }
++    s.publish_at(0, 7000, 160);
++    s.mixer.tick();
++    heard(out.try_recv().unwrap(), 7000).await;
++}
++
++/// Two people are in one mix already, and it waits for the listener's side.
++/// Then one of them is removed. The listener still gets the other one.
++#[tokio::test]
++async fn sound_mixed_with_a_removed_person_is_heard_without_them() {
++    let (s, first, call, listener_waits) = scene(2).await;
++    let mut out = s.port(2).take_egress().unwrap();
++    s.publish_at(0, 7000, 0);
++    s.publish_at(1, 1800, 0);
++    listener_waits.store(true, Ordering::Release);
++    s.mixer.tick();
++    assert!(out.try_recv().is_err(), "the mix did not wait");
++    listener_waits.store(false, Ordering::Release);
++    for epoch in [&first, &call] {
++        epoch.load().set(PAUSED);
++    }
++    s.mixer.tick();
++    assert!(out.try_recv().is_err(), "a paused call let sound out");
++    first.load().set(ENDED);
++    call.load().set(CURRENT);
++    s.mixer.tick();
++    heard_labeled(out.try_recv().unwrap(), 1800, "only who stays").await;
++    s.mixer.tick();
++    assert!(out.try_recv().is_err(), "the same sound was mixed twice");
++}
++
++/// What becomes of the right that a frame waits for.
++#[derive(Clone, Copy, Debug)]
++enum Then {
++    /// The change left it alone.
++    Resumes,
++    /// It ended, and the same person publishes under another one.
++    IsReplaced,
++    /// It is still in force, but another one decides now: a private talk began.
++    StepsAside,
++}
++
++#[tokio::test]
++async fn sound_waits_for_its_own_right_and_never_goes_out_under_another() {
++    for retained in [false, true] {
++        for then in [Then::Resumes, Then::IsReplaced, Then::StepsAside] {
++            let (s, epoch, ..) = scene(1).await;
++            let mut out = s.port(1).take_egress().unwrap();
++            let port = s.port(0);
++            let at = |timestamp| MediaFrame {
++                timestamp_rtp: timestamp,
++                ..frame(&port, timestamp)
++            };
++            let original = epoch.load_full();
++            original.set(PAUSED);
++            // Two frames arrive in the pause. Only the first one is refused
++            // there; the second is still behind it in the adapter's queue.
++            let (first, second) = (Instant::now(), Instant::now());
++            let frames = [at(0), at(160)];
++            let mut waiting = retained.then(|| {
++                port.retain_original_ingress(frames[0].clone(), first)
++                    .unwrap()
++                    .unwrap()
++            });
++            let mut offer_first = || match &mut waiting {
++                Some(original) => original.try_publish_clocked(|_| None),
++                None => port.try_publish_received(&frames[0], first),
++            };
++            assert!(matches!(offer_first(), Err(StreamControlError::MetadataBusy)));
++            assert!(port.waits_for_its_right());
++            match then {
++                Then::Resumes => original.set(CURRENT),
++                Then::IsReplaced => original.set(ENDED),
++                Then::StepsAside => original.set(CURRENT),
++            }
++            if !matches!(then, Then::Resumes) {
++                epoch.store(Arc::new(Pausable(AtomicU8::new(CURRENT))));
++            }
++            let goes_out = matches!(then, Then::Resumes);
++            for (which, result) in [
++                ("the waiting frame", offer_first()),
++                ("the one behind it", port.try_publish_received(&frames[1], second)),
++            ] {
++                match result {
++                    Ok(()) => assert!(goes_out, "{which}, {then:?}, retained: {retained}"),
++                    Err(StreamControlError::Authority) => {
++                        assert!(!goes_out, "{which}, {then:?}, retained: {retained}");
++                    }
++                    Err(other) => panic!("{which}, {then:?}: {other:?}"),
++                }
++            }
++            for _ in 0..2 {
++                s.mixer.tick();
++                assert_eq!(out.try_recv().is_ok(), goes_out, "{then:?}");
++            }
++            // What comes afterwards belongs to the right of that moment.
++            port.try_publish_received(&at(320), Instant::now())
++                .unwrap();
++            assert!(!port.waits_for_its_right());
++            s.mixer.tick();
++            heard(out.try_recv().unwrap(), 1800).await;
++        }
++    }
++}
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer.rs
+@@ -1758,6 +1758,7 @@ mod tick_publication;
+ mod lookahead;
+ 
+ mod late_source_catchup;
++mod paused;
+ 
+ // The actual production Conference worker must not depend on the unrelated
+ // unguarded member registry when the guarded scene owns its own routes.
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/packet_epochs.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/packet_epochs.rs
+@@ -1,10 +1,26 @@
+ //! Original queued media cannot borrow authorization restored in a later epoch.
+ use super::*;
+-struct Epoch(AtomicBool);
++/// Current, and whether it can become current again.
++struct Epoch(AtomicBool, AtomicBool);
++impl Epoch {
++    fn new() -> Self {
++        Self(AtomicBool::new(true), AtomicBool::new(false))
++    }
++    fn pause(&self) {
++        self.1.store(true, Ordering::Release);
++        self.0.store(false, Ordering::Release);
++    }
++    fn resume(&self) {
++        self.0.store(true, Ordering::Release);
++    }
++}
+ impl PacketEpoch for Epoch {
+     fn current(&self) -> bool {
+         self.0.load(Ordering::Acquire)
+     }
++    fn paused(&self) -> bool {
++        self.1.load(Ordering::Acquire)
++    }
+ }
+ struct EpochLease {
+     inner: Box<dyn MediaAuthorityLease>,
+@@ -54,12 +70,8 @@ fn setup() -> (
+     Arc<arc_swap::ArcSwap<Epoch>>,
+     Arc<arc_swap::ArcSwap<Epoch>>,
+ ) {
+-    let source = Arc::new(arc_swap::ArcSwap::from_pointee(Epoch(AtomicBool::new(
+-        true,
+-    ))));
+-    let target = Arc::new(arc_swap::ArcSwap::from_pointee(Epoch(AtomicBool::new(
+-        true,
+-    ))));
++    let source = Arc::new(arc_swap::ArcSwap::from_pointee(Epoch::new()));
++    let target = Arc::new(arc_swap::ArcSwap::from_pointee(Epoch::new()));
+     let f = Fixture::with_policy(
+         8,
+         Some(Box::new({
+@@ -78,7 +90,7 @@ fn setup() -> (
+ }
+ fn revoke_and_restore(slot: &arc_swap::ArcSwap<Epoch>) {
+     slot.load().0.store(false, Ordering::Release);
+-    slot.store(Arc::new(Epoch(AtomicBool::new(true))));
++    slot.store(Arc::new(Epoch::new()));
+ }
+ async fn source_epoch_case(medium: Medium) {
+     let (f, source_epoch, _) = setup();
+@@ -166,6 +178,64 @@ async fn queued_video_recipient_epoch_is_not_renewed_after_revocation_and_restor
+     target_epoch_case(Medium::Video).await;
+ }
+ 
++/// A paused issuer may still answer, so its original waits and is delivered
++/// once. An issuer that ends after the pause takes the original with it.
++async fn paused_case(medium: Medium, source_side: bool) {
++    let (f, source_epoch, target_epoch) = setup();
++    f.start(&[medium]).await;
++    let source = f.aa.port(medium);
++    let mut input = f.a.take_ingress(&desired(medium).logical_id).unwrap();
++    let mut output = f.ba.port(medium).take_egress().unwrap();
++    for (number, returns) in [(1, true), (2, false)] {
++        source.try_publish(&frame(&source, number)).unwrap();
++        receive(&mut input)
++            .await
++            .try_forward_to(&f.b, &desired(medium).logical_id)
++            .unwrap();
++        let original = outgoing(&mut output).await;
++        let epoch = if source_side { &source_epoch } else { &target_epoch }.load_full();
++        epoch.pause();
++        let sent = Arc::new(AtomicUsize::new(0));
++        let seen = sent.clone();
++        let delivery = tokio::spawn(original.deliver(move |packet| async move {
++            assert_eq!(packet.timestamp_rtp, number);
++            seen.fetch_add(1, Ordering::AcqRel);
++            Ok(())
++        }));
++        tokio::time::sleep(Duration::from_millis(40)).await;
++        assert_eq!(sent.load(Ordering::Acquire), 0, "a paused epoch let media out");
++        if returns {
++            epoch.resume();
++            delivery.await.unwrap().unwrap();
++            assert_eq!(sent.load(Ordering::Acquire), 1);
++        } else {
++            epoch.1.store(false, Ordering::Release);
++            assert!(matches!(
++                delivery.await.unwrap(),
++                Err(StreamControlError::Authority)
++            ));
++            assert_eq!(sent.load(Ordering::Acquire), 0);
++        }
++    }
++    tokio::join!(f.a.shutdown(deadline()), f.b.shutdown(deadline()));
++}
++#[tokio::test]
++async fn queued_audio_waits_for_its_paused_source() {
++    paused_case(Medium::Audio, true).await;
++}
++#[tokio::test]
++async fn queued_video_waits_for_its_paused_source() {
++    paused_case(Medium::Video, true).await;
++}
++#[tokio::test]
++async fn queued_audio_waits_for_its_paused_recipient() {
++    paused_case(Medium::Audio, false).await;
++}
++#[tokio::test]
++async fn queued_video_waits_for_its_paused_recipient() {
++    paused_case(Medium::Video, false).await;
++}
++
+ struct InstalledOwner {
+     lease: arc_swap::ArcSwap<InstalledLease>,
+ }
+@@ -175,7 +245,7 @@ impl InstalledOwner {
+         original.epoch.0.store(false, Ordering::Release);
+         self.lease.store(Arc::new(InstalledLease {
+             owner: original.owner.clone(),
+-            epoch: Arc::new(Epoch(AtomicBool::new(true))),
++            epoch: Arc::new(Epoch::new()),
+         }));
+     }
+ }
+@@ -266,7 +336,7 @@ async fn installed_native_packet_dispatch_bypasses_held_policy_and_fences_exact_
+                     InstalledOwner {
+                         lease: arc_swap::ArcSwap::from_pointee(InstalledLease {
+                             owner: Arc::new(owner.clone()),
+-                            epoch: Arc::new(Epoch(AtomicBool::new(true))),
++                            epoch: Arc::new(Epoch::new()),
+                         }),
+                     },
+                 )
+--- /dev/null
++++ b/crates/foundation/rvoip-core/src/staged_streams/waiting_right.rs
+@@ -0,0 +1,108 @@
++//! Ties what waits at one port to the exact right that it was received under.
++//!
++//! While its issuer saves a change, a right only refuses for the moment, and an
++//! original waits inside its own age. The change may also end that right and
++//! put another in its place: a private talk ends, or a speaker becomes a
++//! listener and a speaker again. What was received before that was meant for
++//! other ears, so it never goes out under the new right.
++use super::*;
++
++/// Filled by a policy that refuses only because this exact right is paused.
++/// It names what may be waited for and permits nothing.
++#[derive(Default)]
++pub struct PausedRight(std::sync::OnceLock<Arc<dyn PacketEpoch>>);
++
++impl MediaScope<'_> {
++    /// The refusal of a paused right. The first one named is the one to wait for.
++    pub fn paused_by(&self, right: Arc<dyn PacketEpoch>) -> StreamControlError {
++        if let Some(paused) = self.paused {
++            let _ = paused.0.set(right);
++        }
++        StreamControlError::MetadataBusy
++    }
++}
++
++impl PausedRight {
++    pub(super) fn named(&self) -> Option<Arc<dyn PacketEpoch>> {
++        self.0.get().cloned()
++    }
++}
++
++#[derive(Default)]
++pub(super) struct WaitingRight(Mutex<Waits>);
++
++#[derive(Default)]
++struct Waits {
++    /// Something received until this moment waits, or may wait, for this right.
++    right: Option<(Arc<dyn PacketEpoch>, Instant)>,
++    /// What was received earlier waited for a right that is gone.
++    not_before: Option<Instant>,
++}
++
++impl Waits {
++    fn gone(&mut self) {
++        self.right = None;
++        self.not_before = Some(Instant::now());
++    }
++    fn check(&self, received_at: Instant) -> ControlResult<()> {
++        if self.not_before.is_some_and(|from| received_at < from) {
++            return Err(StreamControlError::Authority);
++        }
++        Ok(())
++    }
++}
++
++impl WaitingRight {
++    fn lock(&self) -> std::sync::MutexGuard<'_, Waits> {
++        self.0.lock().unwrap_or_else(|p| p.into_inner())
++    }
++
++    /// Before the policy is asked.
++    pub(super) fn offered(&self, received_at: Instant) -> ControlResult<()> {
++        let mut waits = self.lock();
++        if waits
++            .right
++            .as_ref()
++            .is_some_and(|(right, _)| !epoch_retained(right.as_ref()))
++        {
++            waits.gone();
++        }
++        waits.check(received_at)
++    }
++
++    /// Nothing was published, and the original may be offered again.
++    pub(super) fn refused(&self, right: Arc<dyn PacketEpoch>) {
++        let mut waits = self.lock();
++        if waits
++            .right
++            .as_ref()
++            .is_some_and(|(known, _)| !known.continues_as(right.as_ref()))
++        {
++            waits.gone();
++        }
++        let right = waits.right.take().map_or(right, |(known, _)| known);
++        waits.right = Some((right, Instant::now()));
++    }
++
++    /// The policy admits this original under `right`.
++    pub(super) fn admitted(
++        &self,
++        right: Option<&dyn PacketEpoch>,
++        received_at: Instant,
++    ) -> ControlResult<()> {
++        let mut waits = self.lock();
++        if let Some((known, until)) = &waits.right {
++            if !right.is_some_and(|right| known.continues_as(right)) {
++                waits.gone();
++            } else if received_at > *until {
++                // Everything that waited has had its turn.
++                waits.right = None;
++            }
++        }
++        waits.check(received_at)
++    }
++
++    pub(super) fn is_known(&self) -> bool {
++        self.lock().right.is_some()
++    }
++}
+--- a/crates/foundation/rvoip-core/src/staged_streams.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams.rs
+@@ -186,6 +186,8 @@ pub struct MediaScope<'a> {
+     pub connection: &'a ConnectionId,
+     pub principal: &'a AuthenticatedPrincipal,
+     pub purpose: MediaPurpose<'a>,
++    /// Where a policy names the right that only refuses for the moment.
++    pub paused: Option<&'a PausedRight>,
+ }
+ /// Exact physical RTP Port chosen by Core. This is a control-plane witness,
+ /// not a publication signal or permission to use the selected Port.
+@@ -260,6 +262,25 @@ pub trait PrivateAudioPublication: Send {
+ pub trait PacketEpoch: Send + Sync {
+     fn current(&self) -> bool;
+ 
++    /// Whether this exact epoch can still become current again: its issuer
++    /// paused it while a change is saved and has not ended it. A paused epoch
++    /// admits nothing. Its original may only wait for the answer, inside its
++    /// own age. The default ends it with the first refusal.
++    fn paused(&self) -> bool {
++        false
++    }
++
++    /// Which right this is, for as long as somebody keeps it.
++    fn identity(&self) -> usize {
++        self as *const Self as *const () as usize
++    }
++
++    /// Whether what waited for this right may go out under `other`. Only the
++    /// same right, unless its issuer knows that the same sender goes on.
++    fn continues_as(&self, other: &dyn PacketEpoch) -> bool {
++        self.identity() == other.identity()
++    }
++
+     /// Only the issuer of the exact pending public B epoch can identify a
+     /// transfer of that same epoch. True parks this original before admission,
+     /// never authorizes delivery or revives a revoked epoch. The final check
+@@ -796,6 +817,8 @@ mod diagnostics;
+ mod directional_ticket;
+ use directional_ticket::{PortTicketChange, TicketSide};
+ mod successor_ingress;
++mod waiting_right;
++pub use waiting_right::PausedRight;
+ #[cfg(feature="test-support")]
+ pub use successor_ingress::{SuccessorIngressObserverForTest,SuccessorIngressSnapshotForTest};
+ mod native_activation;
+@@ -812,6 +835,7 @@ struct Port {
+     // Terminal intent is visible before the callback waits for model metadata.
+     // Tickets still retire only under their original locked protocol.
+     terminal_requested: std::sync::atomic::AtomicBool,
++    waiting_right: waiting_right::WaitingRight,
+     owner: Weak<StreamController>,
+     binding: ReadyMediaBinding,
+     baseline: directional_ticket::PortTickets,
+@@ -835,6 +859,13 @@ struct Port {
+     _memory_owner: rvoip_infra_common::memory_diagnostics::ObjectGuard,
+ }
+ impl Port {
++    /// The queue is full. What was admitted may be offered again, under the
++    /// same right only.
++    fn waits_after(&self, offered_again: bool, custody: &PacketCustody) {
++        if let Some(right) = custody.0.epoch.get().filter(|_| offered_again) {
++            self.waiting_right.refused(right.clone());
++        }
++    }
+     fn terminal_requested(&self) -> bool {
+         self.terminal_requested.load(Ordering::Acquire)
+     }
+@@ -1119,6 +1150,11 @@ impl AdapterMediaPort {
+     ) -> ControlResult<()> {
+         self.publish_data_frame(frame, None, None, None, Some(received_at))
+     }
++    /// Whether what was refused for the moment waits for a known right. Without
++    /// one nothing may be offered again: it could go out under another.
++    pub fn waits_for_its_right(&self) -> bool {
++        self.0.waiting_right.is_known()
++    }
+     /// Clock observation runs under the same fresh ingress guards as this
+     /// original receive, never from a separately cached authority snapshot.
+     pub fn try_publish_clocked_received(
+@@ -1200,7 +1236,7 @@ impl AdapterMediaPort {
+             }
+         }
+         let ticket = self.0.ticket(TicketSide::Ingress);
+-        let (_lease, admission, deadline) = owner.admit_with_data(
++        let (_lease, admission, deadline) = owner.admit_original_or_queued(
+             &self.0,
+             &ticket,
+             false,
+@@ -1211,6 +1247,8 @@ impl AdapterMediaPort {
+             data,
+             held,
+             None,
++            None,
++            received_at.map_or(AdmissionOwner::Ordinary, AdmissionOwner::Received),
+         )?;
+         if tokio::time::Instant::now() >= deadline {
+             return Err(StreamControlError::Deadline);
+@@ -1236,7 +1274,10 @@ impl AdapterMediaPort {
+                 custody: PacketCustody::from_lease(_lease.as_ref()),
+             })
+             .map_err(|error| match error {
+-                mpsc::error::TrySendError::Full(_) => StreamControlError::Backpressure,
++                mpsc::error::TrySendError::Full(packet) => {
++                    self.0.waits_after(received_at.is_some(), &packet.custody);
++                    StreamControlError::Backpressure
++                }
+                 mpsc::error::TrySendError::Closed(_) => StreamControlError::NotReady,
+             })
+     }
+@@ -1326,6 +1367,9 @@ struct PacketAdmissionMetadata {
+     successor: std::sync::OnceLock<Arc<successor_ingress::Provenance>>,
+ }
+ struct ActivePacketRead(Weak<dyn Any + Send + Sync>);
++fn epoch_retained(epoch: &dyn PacketEpoch) -> bool {
++    epoch.current() || epoch.paused()
++}
+ #[derive(Clone, Default)]
+ struct PacketCustody(Arc<PacketAdmissionMetadata>);
+ impl PacketCustody {
+@@ -1357,9 +1401,16 @@ impl PacketCustody {
+         self.0.epoch.get().is_none_or(|epoch| epoch.current())
+             && self.0.successor.get().is_none_or(|proof| proof.current())
+     }
++    /// Not ended: current, or paused by its issuer until a change is saved.
++    fn retained(&self) -> bool {
++        self.0.epoch.get().is_none_or(|epoch| epoch_retained(epoch.as_ref()))
++            && self.0.successor.get().is_none_or(|proof| proof.current())
++    }
+     fn require_current(&self) -> ControlResult<()> {
+         if self.current() {
+             Ok(())
++        } else if self.retained() {
++            Err(StreamControlError::NotReady)
+         } else {
+             Err(StreamControlError::Authority)
+         }
+@@ -1682,6 +1733,8 @@ pub struct QueuedMedia {
+ #[derive(Clone, Copy)]
+ enum AdmissionOwner<'a> {
+     Ordinary,
++    // The adapter received this at the given time and may offer it again.
++    Received(Instant),
+     // Synchronous warm-only marker. It cannot escape this admission or carry
+     // authority; only an actually returned metadata WouldBlock sets it.
+     WarmControl(&'a std::cell::Cell<bool>),
+@@ -1831,6 +1884,15 @@ impl QueuedMedia {
+         let source_custody_current = epochs_current && self.sources.iter().all(|source| source.custody.current());
+         if epochs_current && source_custody_current {
+             Ok(())
++        } else if self.authorization_epochs.iter().all(|epoch| epoch_retained(epoch.as_ref()))
++            && self.sources.iter().all(|source| source.custody.retained())
++        {
++            // Nothing was submitted. This same original waits for its issuer.
++            Err(if self.frame.kind == StreamKind::Audio {
++                StreamControlError::MetadataBusy
++            } else {
++                StreamControlError::NotReady
++            })
+         } else {
+             #[cfg(feature = "test-support")]
+             if let Some(observation)=audio_diagnostic::original_frame(&self.target,&self.frame) {
+@@ -3132,6 +3194,7 @@ impl StreamController {
+             connection: &connection,
+             principal: &principal,
+             purpose: MediaPurpose::Control,
++            paused: None,
+         };
+         let control = policy.current_control(&scope, &MediaControlIntent::Initialize, held)?;
+         Self::build(
+@@ -3173,6 +3236,7 @@ impl StreamController {
+             connection: &connection,
+             principal: &principal,
+             purpose: MediaPurpose::Control,
++            paused: None,
+         };
+         let lease = control_read(policy.as_ref(), &scope, control.as_ref())?;
+         let authority = lease.authority();
+@@ -3238,6 +3302,7 @@ impl StreamController {
+             connection: &self.connection,
+             principal,
+             purpose,
++            paused: None,
+         }
+     }
+     fn principal_expiry(
+@@ -3515,7 +3580,16 @@ impl StreamController {
+         audio_consumer::MediaAdmission,
+         tokio::time::Instant,
+     )> {
+-        custody.require_current()?;
++        let require_custody = || {
++            custody.require_current().map_err(|error| match error {
++                // Retained audio keeps its turn while its issuer saves a change.
++                StreamControlError::NotReady if port.kind() == StreamKind::Audio => {
++                    StreamControlError::MetadataBusy
++                }
++                error => error,
++            })
++        };
++        require_custody()?;
+         // Packet context sharing remains audio-only. Video uses a fresh policy
+         // read, bounded by the same original queued admission deadline.
+         let active = (port.kind() == StreamKind::Audio)
+@@ -3537,7 +3611,7 @@ impl StreamController {
+             owner,
+         )?;
+         custody.observe(admitted.0.as_ref());
+-        custody.require_current()?;
++        require_custody()?;
+         Ok(admitted)
+     }
+     fn admit_packet(
+@@ -3828,13 +3902,26 @@ impl StreamController {
+         };
+         let mut state = Some(state);
+         let credential = self.credential_snapshot();
+-        let scope = self.scope(
++        // Only these owners offer the same original again.
++        let received_at = (published && !sending && source.is_none())
++            .then_some(match owner {
++                AdmissionOwner::Received(at) => Some(at),
++                AdmissionOwner::Original(stamp) => stamp.may_wait_since(),
++                _ => None,
++            })
++            .flatten();
++        let paused = PausedRight::default();
++        let mut scope = self.scope(
+             &credential.principal,
+             match source {
+                 Some(source) => MediaPurpose::Receive { source },
+                 None => MediaPurpose::Publish,
+             },
+         );
++        scope.paused = received_at.map(|_| &paused);
++        if let Some(at) = received_at {
++            port.waiting_right.offered(at)?;
++        }
+         if packet_context.is_some()
+             && (data.is_some() || held.is_some() || sending != source.is_some())
+         {
+@@ -3882,7 +3969,16 @@ impl StreamController {
+                 ))
+                 .flatten()
+             {
+-                installed.map(PacketLease::Established)
++                // A paused route is temporary for every owner. Visual fanout
++                // keeps its original on NotReady only.
++                installed.map(PacketLease::Established).map_err(|error| match error {
++                    StreamControlError::MetadataBusy
++                        if original.is_none() && port.kind() != StreamKind::Audio =>
++                    {
++                        StreamControlError::NotReady
++                    }
++                    error => error,
++                })
+             } else { match (data, packet_context) {
+                 (None, None) if original.is_some() => self.policy.current_original_ingress(&scope),
+                 (Some(data), None) => self.policy.current_data(&scope, data, held),
+@@ -3904,6 +4000,17 @@ impl StreamController {
+                     Some(&policy_result),
+                 );
+             }
++            match (received_at, &policy_result) {
++                (Some(at), Ok(lease)) => {
++                    port.waiting_right.admitted(lease.packet_epoch().as_deref(), at)?;
++                }
++                (Some(_), Err(StreamControlError::MetadataBusy | StreamControlError::NotReady)) => {
++                    if let Some(right) = paused.named() {
++                        port.waiting_right.refused(right);
++                    }
++                }
++                _ => {}
++            }
+             let lease = policy_result.inspect_err(|error| note_media_admission_refusal("current-policy", error, Some(self), Some(port), Some(sending)))?;
+             if let Some(until) = queued_deadline.as_deref_mut() {
+                 // Record every observed grant before reacquiring model State:
+@@ -4640,6 +4747,7 @@ impl StreamController {
+             };
+             let port = Arc::new(Port {
+                 terminal_requested: std::sync::atomic::AtomicBool::new(false),
++                waiting_right: Default::default(),
+                 owner: Arc::downgrade(self),
+                 binding,
+                 baseline,
+--- /dev/null
++++ b/crates/sip/rvoip-sip/src/media_stream/guarded/waiting.rs
+@@ -0,0 +1,108 @@
++//! A phone's own frames that Core refused only for the moment.
++use rvoip_core::{
++    staged_streams::{ControlResult, StreamControlError},
++    stream::MediaFrame,
++};
++use std::{collections::VecDeque, time::Instant};
++
++/// As many 20 ms frames as fit into the 200 ms that Core accepts an original.
++const LIMIT: usize = 10;
++
++/// Frames in their original order, each with its own time of arrival. The next
++/// packet in either direction offers them again. No timer and no task waits
++/// for them, and Core refuses whatever became too old.
++#[derive(Default)]
++pub(super) struct Waiting(VecDeque<(MediaFrame, Instant)>);
++
++impl Waiting {
++    pub(super) fn arrived(&mut self, frame: MediaFrame) {
++        if self.0.len() == LIMIT {
++            self.0.pop_front();
++        }
++        self.0.push_back((frame, Instant::now()));
++    }
++
++    pub(super) fn offer(
++        &mut self,
++        mut publish: impl FnMut(&MediaFrame, Instant) -> ControlResult<()>,
++    ) {
++        while let Some((frame, at)) = self.0.front() {
++            match publish(frame, *at) {
++                Err(StreamControlError::MetadataBusy | StreamControlError::Backpressure) => break,
++                // Delivered, or refused for good.
++                _ => drop(self.0.pop_front()),
++            }
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use rvoip_core::{ids::StreamId, stream::StreamKind};
++
++    fn frame(number: u32) -> MediaFrame {
++        MediaFrame {
++            stream_id: StreamId::from_string("phone"),
++            kind: StreamKind::Audio,
++            payload: bytes::Bytes::from_static(&[0; 160]),
++            timestamp_rtp: number,
++            source_clock: None,
++            captured_at: chrono::Utc::now(),
++            payload_type: Some(0),
++        }
++    }
++
++    #[test]
++    fn a_paused_frame_is_offered_again_in_order_and_with_its_own_arrival() {
++        let mut waiting = Waiting::default();
++        let mut arrivals = Vec::new();
++        for number in 0..3 {
++            waiting.arrived(frame(number));
++            waiting.offer(|frame, at| {
++                assert_eq!(frame.timestamp_rtp, 0, "a later frame overtook the first");
++                arrivals.push(at);
++                Err(StreamControlError::MetadataBusy)
++            });
++        }
++        assert!(arrivals.windows(2).all(|pair| pair[0] == pair[1]));
++        let mut delivered = Vec::new();
++        waiting.offer(|frame, _| {
++            delivered.push(frame.timestamp_rtp);
++            Ok(())
++        });
++        assert_eq!(delivered, [0, 1, 2]);
++        waiting.offer(|_, _| panic!("a delivered frame was offered twice"));
++    }
++
++    #[test]
++    fn a_final_refusal_drops_only_its_own_frame() {
++        let mut waiting = Waiting::default();
++        waiting.arrived(frame(0));
++        waiting.arrived(frame(1));
++        let mut delivered = Vec::new();
++        waiting.offer(|frame, _| match frame.timestamp_rtp {
++            0 => Err(StreamControlError::Authority),
++            number => {
++                delivered.push(number);
++                Ok(())
++            }
++        });
++        assert_eq!(delivered, [1]);
++    }
++
++    #[test]
++    fn a_long_pause_keeps_only_the_newest_frames() {
++        let mut waiting = Waiting::default();
++        for number in 0..LIMIT as u32 + 5 {
++            waiting.arrived(frame(number));
++            waiting.offer(|_, _| Err(StreamControlError::Backpressure));
++        }
++        let mut delivered = Vec::new();
++        waiting.offer(|frame, _| {
++            delivered.push(frame.timestamp_rtp);
++            Ok(())
++        });
++        assert_eq!(delivered, (5..15).collect::<Vec<_>>());
++    }
++}
+--- a/crates/sip/rvoip-sip/src/media_stream/guarded.rs
++++ b/crates/sip/rvoip-sip/src/media_stream/guarded.rs
+@@ -13,6 +13,7 @@ use std::sync::atomic::AtomicU8;
+ use std::time::Duration;
+ use tokio_util::sync::CancellationToken;
+ mod duplex;
++mod waiting;
+ 
+ const NOT_STARTED: u8 = 0;
+ const RUNNING: u8 = 1;
+@@ -256,6 +257,7 @@ impl StagedMediaAdapter for SipGuardedMedia {
+         let spawned=self.tasks.spawn(async move {
+             let _complete=complete;
+             let mut prefer_output=false;
++            let mut waiting=waiting::Waiting::default();
+             loop {
+                 if stop.cancel.is_cancelled()||!current()||!matches(&task_port.binding().negotiated.format,&stream.codec()){break;}
+                 tokio::select!{biased;
+@@ -273,8 +275,7 @@ impl StagedMediaAdapter for SipGuardedMedia {
+                             // This goes through Core's current ingress authority;
+                             // a closed/private preparation never publishes into
+                             // the main programme merely because RTP arrived.
+-                            let result=task_port.try_publish(&frame);
+-                            tracing::trace!(target:"rvoip_sip::guarded_frame", expected_connection=%expected_connection, actual_connection=?task_port.context_ids().ok().map(|ids|ids.2), problem=?result.as_ref().err(), "Owned SIP frame admission");
++                            waiting.arrived(frame);
+                         }
+                         None=>break,
+                     },
+@@ -291,6 +292,15 @@ impl StagedMediaAdapter for SipGuardedMedia {
+                     },
+                     },
+                 }
++                waiting.offer(|frame,received_at| {
++                    let result=task_port.try_publish_received(frame,received_at);
++                    tracing::trace!(target:"rvoip_sip::guarded_frame", expected_connection=%expected_connection, actual_connection=?task_port.context_ids().ok().map(|ids|ids.2), problem=?result.as_ref().err(), "Owned SIP frame admission");
++                    match result {
++                        Err(StreamControlError::MetadataBusy|StreamControlError::Backpressure)
++                            if !task_port.waits_for_its_right()=>Err(StreamControlError::NotReady),
++                        result=>result,
++                    }
++                });
+             }
+             let _=task_port.report_terminal();
+         });

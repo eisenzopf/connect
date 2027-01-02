@@ -443,9 +443,7 @@ impl Runtime {
         let phones = if session_owner.is_some() {
             Vec::new()
         } else {
-            self.media
-                .scene_sip_origins(&command.session_id)
-                .map_err(denied)?
+            self.scene_phones(&command.session_id)?
         };
         let store = &self.media.store;
         let initial_read = || {
@@ -873,6 +871,9 @@ impl Runtime {
         let pin = permit.worker_pin();
         let lease = Arc::new(lease);
         let mut entered = false;
+        // Kept until the record, or until this task ends for any other reason.
+        // Whatever this task still reserves is released before it.
+        let held_turn = std::sync::OnceLock::new();
         let execution = permit
             .run(lease.clone(), until, |lease, until| {
                 entered = true;
@@ -885,6 +886,7 @@ impl Runtime {
                     pin.clone(),
                     parties.clone(),
                     owner_shadow.clone(),
+                    &held_turn,
                 )
             })
             .await;

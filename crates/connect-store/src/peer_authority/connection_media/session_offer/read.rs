@@ -374,7 +374,62 @@ impl Store {
     }
 }
 
+impl NativeMediaOrigin {
+    /// The person's current credential positively lacks the right to media,
+    /// as after a step-up whose consent covers signals only. The connection
+    /// and its signals live on. An ended or changing one answers `false`: a
+    /// missing observation is never taken for a settled absence.
+    pub fn signals_only(&self) -> bool {
+        self.session_active()
+            .is_some_and(|active| active.current() && !active.actor.permits("connection.offer"))
+    }
+}
+
 impl Store {
+    /// The connection as a role change sees it. A connection left with signals
+    /// only still has a role, so this asks for no media right and grants none.
+    pub fn try_session_role_view(
+        &self,
+        origin: &NativeMediaOrigin,
+    ) -> Result<PeerConnectionProjection> {
+        current_owner(self, origin)?;
+        let active = origin.session_active().ok_or_else(Error::forbidden)?;
+        if !origin.credential_matches() || origin.rtp_credential_projection.is_some() {
+            return Err(Error::forbidden());
+        }
+        Ok(active.presence_facts()?.0)
+    }
+
+    /// The same view inside the interval of one role change. It is no media
+    /// read: it names no source and permits no subscription.
+    pub(in crate::peer_authority::connection_media) fn session_role_read(
+        &self,
+        origin: &NativeMediaOrigin,
+        held: &Arc<AuthorityGuardSet>,
+    ) -> Result<NativeMediaRead> {
+        let owner = current_owner(self, origin)?;
+        let active = origin.session_active().ok_or_else(Error::forbidden)?;
+        if !origin.credential_matches() || origin.rtp_credential_projection.is_some() {
+            return Err(Error::forbidden());
+        }
+        let (target, scopes, expires_at) = active.presence_facts()?;
+        if !self.authority_covers(held, &AuthorityScope::merged(&scopes)?) {
+            return Err(Error::forbidden());
+        }
+        let read = NativeMediaRead {
+            _live: None,
+            _source_live: None,
+            established: None,
+            target,
+            source: None,
+            _scopes: held.clone(),
+            owner,
+            expires_at,
+            may_subscribe: false,
+        };
+        read.current().then_some(read).ok_or_else(Error::forbidden)
+    }
+
     /// Re-enter only the original signed activation. The thread blocks on
     /// authority release, with no transaction or polling metadata loop.
     pub fn resume_session_offer(
@@ -610,31 +665,45 @@ impl SessionLifetime {
             active.credentials.deadline(),
         )))
     }
-    pub(crate) fn reserve_ice(&self, record: &str, revision: u64) -> Result<()> {
+    pub(crate) fn reserve_ice(&self, record: &str, revision: u64, until: i64) -> Result<()> {
         let Some(weak) = &self.0 else { return Ok(()) };
         let active = weak.upgrade().ok_or_else(Error::forbidden)?;
         let mut control = active.control.lock().map_err(|_| Error::storage())?;
         if !self.current()
             || active.phase.load(Ordering::Acquire) != READY
             || active.revision()? != revision
-            || control.held.is_some()
-            || control.ice.is_some()
+            || control.open()
         {
             return Err(Error::new(
                 "conflict",
                 "Original connection control is occupied or retired",
             ));
         }
-        control.ice = Some(record.into());
+        control.ice = Some(control_slot::IceSlot {
+            record: record.into(),
+            until,
+            lost: false,
+        });
         Ok(())
     }
     pub(crate) fn ice_current(&self) -> bool {
         self.current()
     }
+    /// Nobody can say what this restart did. It keeps the connection closed to
+    /// everything but its end, until its outcome is known after all.
+    pub(crate) fn lose_ice(&self, record: &str) {
+        if let Some(active) = self.0.as_ref().and_then(Weak::upgrade) {
+            if let Ok(mut control) = active.control.lock() {
+                if let Some(ice) = control.ice.as_mut().filter(|ice| ice.record == record) {
+                    ice.lost = true;
+                }
+            }
+        }
+    }
     pub(crate) fn release_ice(&self, record: &str) {
         if let Some(active) = self.0.as_ref().and_then(Weak::upgrade) {
             if let Ok(mut control) = active.control.lock() {
-                if control.ice.as_deref() == Some(record) {
+                if control.ice.as_ref().is_some_and(|ice| ice.record == record) {
                     control.ice = None;
                     active.settle(&mut control);
                 }

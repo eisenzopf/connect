@@ -2,6 +2,7 @@
 //! submitted template and current read authority at the outbound writer,
 //! with no idle guard or Store query.
 use super::*;
+use crate::canonical_runtime::Runtime;
 use connect_store::{OperationDelivery, OperationStateChange};
 use rvoip_uctp::v2::reachability::RouteHandle;
 use std::collections::HashMap;
@@ -15,14 +16,82 @@ enum Status {
     Visible(Arc<Visibility>),
 }
 
+/// One answered Get: what its signer may be told, and by which credential.
+pub(crate) struct Reading {
+    grant: OperationDelivery,
+    signer: ValidatedBearer,
+}
+
+impl Reading {
+    pub(super) fn new(grant: OperationDelivery, signer: ValidatedBearer) -> Self {
+        Self { grant, signer }
+    }
+}
+
 struct Visibility {
     grant: OperationDelivery,
+    signer: ValidatedBearer,
     retired: Arc<AtomicBool>,
 }
 
 impl Visibility {
     fn current(&self) -> bool {
         !self.retired.load(Ordering::Acquire) && self.grant.current()
+    }
+
+    /// Every change of a Session's people ends the proof of an earlier Get,
+    /// also when its signer may still read the operation. Ask for that same
+    /// read again. A refusal is final, and nothing is told.
+    fn renewed(&self, runtime: &Arc<Runtime>) -> crate::back_reference::Work<'_, Option<Self>> {
+        let runtime = runtime.clone();
+        Box::pin(async move {
+            let deadline = tokio::time::Instant::now() + MAX_DISPATCH_WAIT;
+            let wait = AuthorityWait::new(MAX_DISPATCH_WAIT);
+            let _cancel = wait.cancel_on_drop();
+            let store = runtime.media.store.clone();
+            let mut read_wait = crate::read_wait::ReadWait::until(deadline);
+            loop {
+                if self.retired.load(Ordering::Acquire) || runtime.stop.is_cancelled() {
+                    return None;
+                }
+                read_wait.before(&store);
+                let request = self.grant.signed_get().clone();
+                let signer = [self.signer.clone()];
+                let (host, wait) = (runtime.clone(), wait.clone());
+                let admitted = tokio::task::spawn_blocking(move || {
+                    let expires = signer[0]
+                        .principal
+                        .expires_at
+                        .ok_or_else(connect_protocol::Error::forbidden)?;
+                    let store = &host.media.store;
+                    let (mut proof, _) =
+                        replacement::admit(store, Some(&host), &request, &signer, &wait)?;
+                    StoreCredentialBinding::from_peer(&proof, &signer[0])
+                        .map_err(|_| connect_protocol::Error::forbidden())?;
+                    proof.limit_expiry(expires.timestamp())?;
+                    Ok::<_, connect_protocol::Error>(proof)
+                })
+                .await
+                .ok()?;
+                let error = match admitted
+                    .and_then(|proof| proof.renewed_operation_delivery(&self.grant))
+                {
+                    Ok(grant) => {
+                        read_wait.taken();
+                        return Some(Self {
+                            grant,
+                            signer: self.signer.clone(),
+                            retired: self.retired.clone(),
+                        });
+                    }
+                    Err(error) => error,
+                };
+                let conversation = self.grant.conversation()?;
+                if !read_wait.again(Some(&runtime), conversation, &error).await {
+                    return None;
+                }
+            }
+        })
     }
 }
 
@@ -47,14 +116,18 @@ impl Default for Watch {
 }
 
 impl Watch {
-    pub(crate) fn publish(&self, visibility: Option<OperationDelivery>) {
+    pub(crate) fn publish(&self, reading: Option<Reading>) {
         self.status.send_modify(move |status| {
             let retired = match status {
                 Status::Visible(previous) => previous.retired.clone(),
                 _ => Arc::new(AtomicBool::new(false)),
             };
-            *status = match visibility {
-                Some(grant) => Status::Visible(Arc::new(Visibility { grant, retired })),
+            *status = match reading {
+                Some(Reading { grant, signer }) => Status::Visible(Arc::new(Visibility {
+                    grant,
+                    signer,
+                    retired,
+                })),
                 None => {
                     // Denial retires a frame even when it is already queued.
                     retired.store(true, Ordering::Release);
@@ -69,6 +142,7 @@ impl Watch {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Listener(watch::Receiver<Status>);
 
 impl Listener {
@@ -98,6 +172,13 @@ struct Expected {
 pub(crate) struct Flight {
     registry: Arc<Registry>,
     source: Arc<Expected>,
+}
+
+impl Flight {
+    /// Whether its reader may still be told what this frame says.
+    pub(crate) fn current(&self) -> bool {
+        self.source.visibility.current()
+    }
 }
 
 impl Drop for Flight {
@@ -131,6 +212,7 @@ fn exact_template(frame: &Envelope, change: &OperationStateChange) -> bool {
 impl Registry {
     pub(crate) async fn flight(
         self: &Arc<Self>,
+        runtime: &Arc<Runtime>,
         listener: Listener,
         route: &RouteHandle,
         frame: &Envelope,
@@ -138,9 +220,12 @@ impl Registry {
     ) -> Option<Flight> {
         // The read that armed this listener settles its visibility. Losing the
         // route for a slow read would also cancel what the route is setting up.
-        let visibility = tokio::time::timeout(MAX_DISPATCH_WAIT, listener.visible())
+        let mut visibility = tokio::time::timeout(MAX_DISPATCH_WAIT, listener.visible())
             .await
             .ok()??;
+        if visibility.grant.matches(change) && route.is_current() && !visibility.current() {
+            visibility = Arc::new(visibility.renewed(runtime).await?);
+        }
         if !visibility.grant.matches(change)
             || !visibility.current()
             || !route.is_current()

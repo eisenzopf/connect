@@ -644,14 +644,45 @@ impl Store {
         receipt: &NativeStreamNoEffect,
         wake: &mut crate::NativeRecoveryWait,
     ) -> Result<OperationRecord> {
+        self.record_without_effect(receipt, None, wake)
+    }
+
+    /// Record a refused Data message on its control worker, after the command
+    /// readers have left. Like a queue receipt it waits a bounded time for the
+    /// other readers: media readers hold the same locks for as long as they
+    /// run, so an attempt that does not wait may never find them free.
+    pub fn record_native_data_without_effect_with_wait(
+        &self,
+        receipt: &NativeStreamNoEffect,
+        wait: &crate::AuthorityWait,
+    ) -> Result<OperationRecord> {
+        if receipt.lease.command != Command::Data {
+            return Err(conflict());
+        }
+        self.record_without_effect(
+            receipt,
+            Some(wait),
+            &mut crate::NativeRecoveryWait::default(),
+        )
+    }
+
+    fn record_without_effect(
+        &self,
+        receipt: &NativeStreamNoEffect,
+        wait: Option<&crate::AuthorityWait>,
+        wake: &mut crate::NativeRecoveryWait,
+    ) -> Result<OperationRecord> {
         let lease = &receipt.lease;
         if lease.ice_restart.is_some() {
             return ice::settle(self, lease, None, false, None);
         }
         let problem = &receipt.problem;
         let owner = self.require_runtime_owner()?;
-        let authority = self.native_stream_outcome_authority(lease, None, Some(wake))?;
+        let authority = self.native_stream_outcome_authority(lease, wait, Some(wake))?;
         let mut c = wake.signal_sql(self)?;
+        if let Some(wait) = wait {
+            wait.check()?;
+        }
         c.bind_available_mutation_authority(self, &authority)?;
         let tx = self.recording_immediate_transaction(&mut c)?;
         let row = exact(&tx, self, lease)?;

@@ -3,6 +3,7 @@ import { createMedia } from "./node_media.js";
 import { createEvents, } from "./node_events.js";
 import { createIncoming, } from "./node_incoming.js";
 import { createRaw } from "./node_raw.js";
+import { nodeDiscoverTransports, nodeRecordDownload, nodeRecordingFetch, nodeTaskAccess, } from "./node_routes.js";
 import { deliveryObservations, } from "./node_receipts.js";
 import { handoffInput, moveInput, movementContext, handoffResult, moveResult, } from "./node_movements.js";
 import { createConnections, connectionHandle, connectionUpdate, streamSelection, } from "./node_connections.js";
@@ -11,6 +12,8 @@ import { canonicalJson, parseCanonicalJson, } from "./uctp_json.js";
 import { identifier } from "./uctp_wire.js";
 import { codecCommand, codecContext, codecOutcome } from "./sdk_codec_reconciliation.js";
 import { SdkHelper, NodeSdkError, object } from "./sdk_helper.js";
+import { applicationClientFunctions, canonicalConversationList, applicationConversationFunctions, applicationParticipantRoute, applicationSessionObservations, } from "./application_functions.js";
+import { nodeApplicationCarrier } from "./node_application.js";
 import { duration, } from "./canonical_validation.js";
 export function sdkRevision(value) {
     if (!Number.isSafeInteger(value) || value < 0)
@@ -37,6 +40,7 @@ function capabilitySnapshot(value) {
     // Advertise only exposed Node interfaces that this Rust configuration supports.
     const set = new Set(value.features.filter((f) => f === "original-id-operations" ||
         f === "message-receipts" ||
+        f === "application-functions" ||
         f === "incoming-invitations" ||
         f === "durable-events" ||
         f === "raw-canonical"));
@@ -488,6 +492,8 @@ const operationKinds = Object.freeze({
 /** Typed Node participant SDK. Journal facts and incoming hints grant no media
  * custody. One fixed Rust owner; no transparent reconnect or mutation replay. */
 const eventStream = Symbol("eventStream");
+const recordingsOf = Symbol("recordings");
+const applicationCarrier = Symbol("application");
 export class NodeClient {
     role = "node";
     operationKinds = operationKinds;
@@ -496,6 +502,22 @@ export class NodeClient {
     media;
     conversations;
     operations;
+    // Named application HTTP functions (docs/SDK.md). They need the
+    // `[application]` part of the configuration; without it each call is
+    // refused as `unsupported` before anything is sent.
+    availability;
+    contacts;
+    inbox;
+    tasks;
+    discoverTransports;
+    [recordingsOf];
+    records;
+    resolve;
+    capabilitiesOf;
+    browserBinding;
+    health;
+    membershipInvitations;
+    [applicationCarrier];
     incomingInvitations(options) {
         return createIncoming(this.helper, (cid, sid) => this.conversations.byId(cid).sessions.byId(sid), options);
     }
@@ -510,6 +532,25 @@ export class NodeClient {
         };
         this.helper = new SdkHelper(captured);
         this.raw = createRaw(this.helper, captured.executable);
+        this[applicationCarrier] = nodeApplicationCarrier(this.helper);
+        const named = applicationClientFunctions(this[applicationCarrier]);
+        this.availability = named.availability;
+        this.contacts = named.contacts;
+        this.inbox = named.inbox;
+        this.tasks = Object.freeze({
+            ...named.tasks,
+            ...nodeTaskAccess(this.helper),
+        });
+        this.discoverTransports = nodeDiscoverTransports(this.helper);
+        this[recordingsOf] = (cid, sid) => nodeRecordingFetch(this.helper, cid, sid);
+        this.records = Object.freeze({
+            download: nodeRecordDownload(this.helper),
+        });
+        this.resolve = named.resolve;
+        this.capabilitiesOf = named.capabilitiesOf;
+        this.browserBinding = named.browserBinding;
+        this.health = named.health;
+        this.membershipInvitations = named.membershipInvitations;
         this.media = createMedia(this.helper, {
             restore: (value, key) => this.fromReply(value, this.operationKinds.data_send, key),
             observe: (value, key) => {
@@ -528,6 +569,7 @@ export class NodeClient {
             },
         });
         this.conversations = Object.freeze({
+            list: canonicalConversationList(this[applicationCarrier], (envelope, options) => this.raw.read(envelope, options)),
             byId: (id) => {
                 sdkId(id);
                 return new SdkConversation(this, id);
@@ -951,9 +993,26 @@ export class SdkConversation {
     id;
     sessions;
     participants;
+    files;
+    context;
+    calls;
+    phoneLegs;
+    providerStatus;
+    membership;
+    reportDelivered;
+    receiptPreferences;
     constructor(client, id) {
         this.client = client;
         this.id = id;
+        const named = applicationConversationFunctions(client[applicationCarrier], id);
+        this.files = named.files;
+        this.context = named.context;
+        this.calls = named.calls;
+        this.phoneLegs = named.phoneLegs;
+        this.providerStatus = named.providerStatus;
+        this.membership = named.membership;
+        this.reportDelivered = named.reportDelivered;
+        this.receiptPreferences = named.receiptPreferences;
         this.sessions = createSessions({
             cid: this.id,
             kinds: client.operationKinds,
@@ -961,6 +1020,10 @@ export class SdkConversation {
             connections: (sid) => createConnections(client[connectionContext](this.id, sid)),
             mutate: (sid, action, kind, options, via) => client[mutateSession](this.id, sid, action, kind, options, via),
             refresh: (sid, options) => client[readSession](this.id, sid, options),
+            observations: (sid) => applicationSessionObservations(client[applicationCarrier], this.id, sid),
+            recordings: (sid) => Object.freeze({
+                fetch: client[recordingsOf](this.id, sid),
+            }),
         });
         this.participants = Object.freeze({
             byId: (id) => {
@@ -1019,10 +1082,13 @@ export class SdkParticipant {
     client;
     conversationId;
     id;
+    /** Which endpoint the server would choose for this participant now. */
+    route;
     constructor(client, conversationId, id) {
         this.client = client;
         this.conversationId = conversationId;
         this.id = id;
+        this.route = applicationParticipantRoute(client[applicationCarrier], conversationId, id);
         Object.freeze(this);
     }
     refresh(options) {

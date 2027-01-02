@@ -399,7 +399,9 @@ impl Writer {
                         // Reconciliation may already have advanced the counter
                         // before waiting for this receipt. Check the original
                         // provisioning pins without acquiring the room lock.
-                        && (!joining || authority.provisioning.as_ref().is_none_or(|p| p.current()))
+                        // Whoever lost their membership must not be named with
+                        // their old one, nor be among the recipients.
+                        && authority.provisioned()
                         && authority.withdrawing.load(MemoryOrder::Acquire) == 0
                         && !authority.propagation_failed.load(MemoryOrder::Acquire)
                         && rights.iter().all(|rights| rights.current())
@@ -561,13 +563,13 @@ impl Writer {
             .lock()
             .sessions
             .iter()
-            .filter_map(|(sid, live)| {
-                (!live.terminal
-                    && (live.started || !live.joined.is_empty() || live.grace.is_some()))
-                .then_some((sid.clone(), live.grace))
+            .filter(|(_, live)| !live.terminal)
+            .map(|(sid, live)| {
+                let heard = live.started || !live.joined.is_empty() || live.grace.is_some();
+                (sid.clone(), live.grace, heard)
             })
             .collect::<Vec<_>>();
-        for (sid, grace) in lost {
+        for (sid, grace, heard) in lost {
             let directory = self.delivery.directory(&sid).ok_or(Refusal::Unavailable)?;
             let key = SessionKey {
                 tenant: directory.tenant.clone(),
@@ -577,6 +579,15 @@ impl Writer {
                 .runtime
                 .resolve(&key)
                 .map_err(|_| Refusal::Unavailable)?;
+            // A call without sound goes on waiting for it, unless everybody
+            // left before the deadline that this starts could be saved.
+            if !heard
+                && self
+                    .runtime
+                    .read_membership(slot, |m| !m.deserted())?
+            {
+                continue;
+            }
             let remaining = grace.map(|(_, wall)| {
                 wall.saturating_sub(chrono::Utc::now().timestamp_millis())
                     .max(0) as u64

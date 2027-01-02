@@ -172,11 +172,12 @@ async fn distinct_network_telephone_server_child() {
     std::fs::write(dir.join("host-received.pcmu"), &received).unwrap();
     assert!(received.len() >= 8000, "less than one second decoded input");
     let actor = f.server.store.authenticate(&f.client.credential).unwrap();
-    let session = f
-        .server
-        .store
-        .session_view(&actor.credential_id, &room.id, "native-session")
-        .unwrap();
+    let session = unless_busy(|| {
+        f.server
+            .store
+            .session_view(&actor.credential_id, &room.id, "native-session")
+    })
+    .unwrap();
     control
         .session_command(connect_protocol::session_control::Request {
             operation_id: "remote-phone-end".into(),

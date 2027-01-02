@@ -262,11 +262,11 @@ def generate():
         'persist an outcome and append an event batch. Consultation and handoff combine a bounded movement append with other writes. '
         'The remaining Store journal also has a per-row validation trigger. The validation plan separates server observations from the isolated native movement writer. '+
         refs(['crates/connect-durable/src/operations.rs:546','crates/connect-durable/src/external_effects.rs:220',
-              'crates/connect-store/src/transitions/native_handoffs.rs:671','crates/connect-store/migrations/148_connection_event_revision.sql:6'])))
+              'crates/connect-store/src/transitions/native_handoffs.rs:722','crates/connect-store/migrations/148_connection_event_revision.sql:6'])))
     add(para('<b>Authority timing needs a race test.</b> One current-authority callback is evaluated after the provisional INSERTs. '
         'The membership shard lock and additional jobs in the same writer group can intervene before COMMIT. '
         'Route suspension and immediate withdrawal already protect important paths. Block the shard and revoke between the check and commit, then verify no stale publication. '+
-        refs(['crates/connect-service/src/session_runtime/membership_journal/receipt.rs:197',
+        refs(['crates/connect-service/src/session_runtime/membership_journal/receipt.rs:205',
               'crates/connect-session-runtime/src/directory/membership.rs:134','crates/connect-durable/src/worker_receipt.rs:83',
               'crates/connect-durable/src/worker_commit.rs:195','crates/connect-durable/src/worker_commit.rs:356',
               'crates/connect-store/src/authority_writer_boundary/route_changes.rs:182'])))

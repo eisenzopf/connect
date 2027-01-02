@@ -1,6 +1,7 @@
 //! The agent of a phone caller changes to another device of their own, or may
 //! not. The phone is live throughout, called once, and hears nothing of it.
 use super::*;
+use connect_service::{PhoneHearsHold, PhoneHearsStep};
 use native_cut::ChangeOfDevice;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -23,6 +24,19 @@ pub(in super::super) enum Case {
     ChangesAgain,
     TalksInPrivate,
     HandsOver,
+    /// The switch lands while the phone asks Core to hear somebody else.
+    WhileThePhoneAsks,
+    /// The same, after Core agreed and before the Store has recorded it.
+    BeforeItIsRecorded,
+    /// The phone begins to hear somebody right behind the switch, before the
+    /// new device is installed.
+    RightBehindTheSwitch,
+    /// The new device is installed, and the move cannot be saved for a while.
+    BeforeTheMoveIsSaved,
+    /// The same beside a move to the agent's own phone.
+    RightBehindTheSwitchToAPhone,
+    /// Somebody the phone just began to hear is removed in that gap.
+    RemovedBeforeItIsRecorded,
     /// The one who was asked in private and took the call over changes device,
     /// and the giver has left.
     ByTheNewAgent,
@@ -51,6 +65,12 @@ pub(super) fn case(signal: &str) -> Option<Case> {
         "device-changes-again" => Case::ChangesAgain,
         "device-then-private-talk" => Case::TalksInPrivate,
         "device-then-hands-over" => Case::HandsOver,
+        "device-while-the-phone-asks" => Case::WhileThePhoneAsks,
+        "device-before-it-is-recorded" => Case::BeforeItIsRecorded,
+        "device-right-behind-the-switch" => Case::RightBehindTheSwitch,
+        "device-before-the-move-is-saved" => Case::BeforeTheMoveIsSaved,
+        OVERTAKEN_BY_THE_PHONE => Case::RightBehindTheSwitchToAPhone,
+        "device-removed-before-it-is-recorded" => Case::RemovedBeforeItIsRecorded,
         "device-by-the-new-agent" => Case::ByTheNewAgent,
         "device-by-the-former-agent" => Case::ByTheFormerAgent,
         "device-by-a-latecomer" => Case::ByALatecomer,
@@ -105,6 +125,31 @@ async fn production_agent_of_a_phone_caller_hands_over_after_changing_device() {
     run("device-then-hands-over").await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_phone_caller_stays_when_the_switch_lands_in_the_phones_own_step() {
+    run("device-while-the-phone-asks").await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_phone_caller_stays_when_the_switch_lands_before_the_phones_step_is_recorded() {
+    run("device-before-it-is-recorded").await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_agent_keeps_the_phone_caller_who_begins_to_hear_somebody_behind_the_switch() {
+    run("device-right-behind-the-switch").await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_phone_caller_begins_to_hear_somebody_before_the_move_is_saved() {
+    run("device-before-the-move-is-saved").await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_own_phone_keeps_the_phone_caller_who_begins_to_hear_somebody_behind_the_switch()
+{
+    run(OVERTAKEN_BY_THE_PHONE).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_phone_caller_never_hears_somebody_removed_before_the_step_is_recorded() {
+    run("device-removed-before-it-is-recorded").await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_new_agent_of_a_phone_caller_changes_device() {
     run("device-by-the-new-agent").await;
 }
@@ -143,7 +188,17 @@ impl Case {
     }
     /// The colleague is only a member yet, and free to be asked in private.
     pub(super) fn before_any_preparation(self) -> bool {
-        matches!(self, Self::PrivateTalkMeanwhile | Self::TalksInPrivate)
+        matches!(
+            self,
+            Self::PrivateTalkMeanwhile
+                | Self::TalksInPrivate
+                | Self::WhileThePhoneAsks
+                | Self::BeforeItIsRecorded
+                | Self::RightBehindTheSwitch
+                | Self::BeforeTheMoveIsSaved
+                | Self::RightBehindTheSwitchToAPhone
+                | Self::RemovedBeforeItIsRecorded
+        )
     }
     pub(super) fn after_the_handoff(self) -> bool {
         matches!(
@@ -292,6 +347,32 @@ async fn keeps_the_picture(
     av::drain_exercised_video(&mut peers[GIVES], picture).await;
     shows.close();
     both_hear(phone, peers, GIVES, &[]).await;
+}
+
+async fn joins_with_sound(f: &Fixture, peer: &mut Peer, cid: &str) {
+    let credential = peer.config.as_ref().unwrap().credential.clone();
+    let id = peer.id.clone();
+    peer.handle = offer_public_audio(f, &mut peer.client, cid, &id, &credential).await;
+}
+
+async fn is_inside(hold: &tokio::sync::watch::Sender<PhoneHearsHold>) {
+    let mut state = hold.subscribe();
+    let inside = state.wait_for(|state| *state == PhoneHearsHold::Inside);
+    tokio::time::timeout(Duration::from_secs(10), inside)
+        .await
+        .expect("the phone begins to hear the colleague")
+        .unwrap();
+}
+
+/// Its own step follows the next event of the call, so it may take a moment.
+async fn the_phone_begins_to_hear(phone: &PeerSip, peers: &mut [Peer], who: usize) {
+    for attempt in 0..4 {
+        let name = format!("begins-{attempt}");
+        if person_speaks(phone, peers, who, &[], &name).await > 10 {
+            return;
+        }
+    }
+    panic!("the phone does not hear the colleague");
 }
 
 /// The phone and this person hear each other.
@@ -568,6 +649,185 @@ pub(super) async fn exercise(
             is_refused_a_private_talk(&f, &mut peers, phone_connection, cid).await;
             peers[TAKES].live = false;
             both_hear(&phone, &mut peers, who, &[]).await;
+        }
+        Case::WhileThePhoneAsks => {
+            // The colleague was invited and has no sound yet, so the phone
+            // asks for them at every event, and Core refuses it each time.
+            let hold = f
+                .server
+                .service
+                .hold_phone_hears_for_test(phone_connection, PhoneHearsStep::BeforeItsChange);
+            changes(
+                &f,
+                &phone,
+                &mut peers,
+                (who, &[]),
+                phone_connection,
+                cid,
+                471,
+            )
+            .await;
+            assert_eq!(*hold.borrow(), PhoneHearsHold::Moved);
+            both_hear(&phone, &mut peers, who, &[]).await;
+            // The phone goes on asking: once the colleague has sound, it
+            // hears them.
+            joins_with_sound(&f, &mut peers[TAKES], cid).await;
+            the_phone_begins_to_hear(&phone, &mut peers, TAKES).await;
+        }
+        Case::BeforeItIsRecorded => {
+            let before = stream_revision(&f, phone_connection);
+            let hold = f
+                .server
+                .service
+                .hold_phone_hears_for_test(phone_connection, PhoneHearsStep::BeforeItsRecord);
+            joins_with_sound(&f, &mut peers[TAKES], cid).await;
+            is_inside(&hold).await;
+            changes(
+                &f,
+                &phone,
+                &mut peers,
+                (who, &[]),
+                phone_connection,
+                cid,
+                471,
+            )
+            .await;
+            assert_eq!(*hold.borrow(), PhoneHearsHold::Moved);
+            both_hear(&phone, &mut peers, who, &[]).await;
+            the_phone_begins_to_hear(&phone, &mut peers, TAKES).await;
+            // The Store knows both steps, the phone's own and the switch.
+            assert_eq!(stream_revision(&f, phone_connection), before + 2);
+        }
+        Case::RightBehindTheSwitch | Case::BeforeTheMoveIsSaved => {
+            let before = stream_revision(&f, phone_connection);
+            let hold = f
+                .server
+                .service
+                .hold_phone_hears_for_test(phone_connection, PhoneHearsStep::BeforeItsChange);
+            joins_with_sound(&f, &mut peers[TAKES], cid).await;
+            is_inside(&hold).await;
+            let mut change =
+                ChangeOfDevice::new(&f, &peers[who], phone_connection, cid, "overtaken", 471).await;
+            change
+                .ask()
+                .await
+                .expect("the change of device is accepted");
+            let (mut next, readiness) =
+                change.prepare(&f, &peers[who], audio_probe_ssrc(who)).await;
+            let record = change.root.as_ref().unwrap().record_id.as_ref().unwrap();
+            let installs = f
+                .server
+                .service
+                .pause_canonical_replacement_projection_for_test(record.as_str())
+                .unwrap();
+            change.confirm(&mut next, readiness).await;
+            tokio::time::timeout(Duration::from_secs(5), installs.entered())
+                .await
+                .expect("Core has switched");
+            assert_eq!(*hold.borrow(), PhoneHearsHold::Moved);
+            // Core refused the phone's first wish, which the switch overtook.
+            // The next one waits until the new device is installed.
+            let early = person_speaks(&phone, &mut peers, TAKES, &[], "too-early").await;
+            println!(
+                "behind the switch the phone hears {early}, its revision went from {before} to {}",
+                stream_revision(&f, phone_connection)
+            );
+            if case == Case::BeforeTheMoveIsSaved {
+                let writer = rusqlite::Connection::open(&f.config.database).unwrap();
+                writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+                drop(installs);
+                use futures_util::FutureExt;
+                let hears = std::panic::AssertUnwindSafe(the_phone_begins_to_hear(
+                    &phone, &mut peers, TAKES,
+                ));
+                let hears = hears.catch_unwind().await;
+                writer.execute_batch("ROLLBACK").unwrap();
+                if let Err(failure) = hears {
+                    std::panic::resume_unwind(failure);
+                }
+            } else {
+                drop(installs);
+            }
+            change.completed(&f).await;
+            let mut old = std::mem::replace(&mut peers[who], next);
+            old.live = false;
+            old.client.close();
+            both_hear(&phone, &mut peers, who, &[]).await;
+            the_phone_begins_to_hear(&phone, &mut peers, TAKES).await;
+            assert_eq!(stream_revision(&f, phone_connection), before + 2);
+        }
+        Case::RightBehindTheSwitchToAPhone => {
+            let own = own.expect("the person has a phone");
+            let before = stream_revision(&f, phone_connection);
+            let hold = f
+                .server
+                .service
+                .hold_phone_hears_for_test(phone_connection, PhoneHearsStep::BeforeItsChange);
+            joins_with_sound(&f, &mut peers[TAKES], cid).await;
+            is_inside(&hold).await;
+            let mut colleague = [peers.remove(TAKES)];
+            let behind = async {
+                println!("the switch left the phone's step {:?}", *hold.borrow());
+                let early = person_speaks(&phone, &mut colleague, 0, &[], "too-early").await;
+                println!("behind the switch the phone hears {early}");
+            };
+            own_phone::move_to_and(&f, &phone, &own, &mut peers[who], cid, behind).await;
+            own_phone::hear_each_other(&phone, &own, "after the move").await;
+            the_phone_begins_to_hear(&phone, &mut colleague, 0).await;
+            println!(
+                "the phone's revision went from {before} to {}",
+                stream_revision(&f, phone_connection)
+            );
+            own_phone::called_once(&[&phone, &own.phone]);
+            for peer in peers.iter_mut().chain(&mut colleague) {
+                peer.client.close();
+            }
+            // Both phones answer their BYE until the server is gone.
+            return f.server.shutdown().await.unwrap();
+        }
+        Case::RemovedBeforeItIsRecorded => {
+            let hold = f
+                .server
+                .service
+                .hold_phone_hears_for_test(phone_connection, PhoneHearsStep::BeforeItsRecord);
+            joins_with_sound(&f, &mut peers[TAKES], cid).await;
+            is_inside(&hold).await;
+            // The colleague's sound works: the agent hears it.
+            let colleague = peers[TAKES].participant.clone();
+            assert!(asks_for_the_phone(&f, &mut peers[GIVES], cid, &colleague).await);
+            person_speaks(&phone, &mut peers, TAKES, &[GIVES], "still-in-the-room").await;
+            let room = peers[GIVES]
+                .client
+                .conversation_snapshot(cid, serde_json::from_value(json!({})).unwrap())
+                .await
+                .unwrap();
+            let removal = json!({"participant_id":colleague,"reason":"removed for now"});
+            peers[GIVES]
+                .client
+                .participant_change(
+                    cid,
+                    "remove-the-colleague",
+                    Some(room.revision),
+                    payload("conversation.participant.remove", removal),
+                )
+                .await
+                .unwrap();
+            let mut gone = peers.remove(TAKES);
+            stopped::forget_what_arrived(&phone, &mut peers).await;
+            the_phone_does_not_hear(&phone, 0, &mut gone).await;
+            // The call was alive all the while.
+            assert_eq!(*hold.borrow(), PhoneHearsHold::Inside);
+            both_hear(&phone, &mut peers, who, &[]).await;
+            assert_eq!(phone.count(Method::Bye), 0);
+            // The step can no longer be recorded, so this call ends.
+            hold.send_replace(PhoneHearsHold::Released);
+            phone.wait_method(Method::Bye).await;
+            until(|| stopped::connection_ended(&f, phone_connection)).await;
+            assert_eq!(phone.count(Method::Bye), 1);
+            for peer in &mut peers {
+                peer.client.close();
+            }
+            return f.server.shutdown().await.unwrap();
         }
         Case::HandsOver => {
             changes(

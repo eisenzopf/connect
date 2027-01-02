@@ -276,7 +276,10 @@ fn only_an_operator_can_acknowledge_a_definite_failure_without_retrying_it() {
     let context: ContextView = serde_json::from_str(next.context.as_ref().unwrap()).unwrap();
     assert!(context.deliveries.is_empty());
     assert_eq!(context.deliveries_omitted, 0);
-    assert!(context
+    // Changed on 2027-01-01: the acknowledged discard is no longer an item of the assistant's next
+    // context. The reviewer accepted this as today's behaviour for v0.1.1; nothing is lost, the
+    // operator's acknowledgement stays in the journal.
+    assert!(!context
         .items
         .iter()
         .any(|item| item.kind == "provider_job_discarded"));

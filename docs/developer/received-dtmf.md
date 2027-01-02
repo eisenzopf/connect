@@ -23,9 +23,29 @@ against the latest committed scene audience or membership boundary. Delayed
 input crossing a private transition, return, member join, removal or membership
 ABA is rejected and counted as dropped. It cannot acquire the later audience.
 The boundary is marked after the final mutation while membership custody is
-still held, including a retirement delayed by another metadata lock. Busy
-capture also counts as dropped; no queued source is later recaptured or silently
-retried under a new audience.
+still held, including a retirement delayed by another metadata lock.
+
+A managed tone that arrives while a Core or call lock is held for an instant is
+not lost, because its sender already has its answer (`200 OK` for INFO). It takes
+its place in the queue, and its reader captures the audience once, after exactly
+the refusing lock is released. The boundary check above still applies, so a tone
+from before a join, removal or private transition is dropped instead of being
+sealed for the later audience. The wait ends two seconds after the tone was
+received, or with its subscription; the tone then counts as dropped. Tones keep
+their order and are delivered at most once. A captured source is never captured
+again. An unmanaged source still drops a tone that meets a held lock.
+
+A tone that a device sends as a command waits the same way while Connect seals
+its source and audience, for at most 250 milliseconds. Core refuses such a seal
+before it asks the host anything, so the tone was neither recorded nor sent, and
+trying again cannot double it. After that time the sender is told
+`authority-busy` and may send the key again.
+
+Core delivers one tone per recipient at a time and refuses a second one. Connect
+therefore gives every tone a place at each of its recipients when it arrives,
+from whichever phone or device it comes. The tone is delivered there once the
+one before it has ended. A slow recipient delays only its own tones. A tone that
+is still waiting when its delivery expires is recorded as `not_started`.
 
 `received_native_dtmf_audience_fence` combines the sealed original audience with
 the actual native recipient scope during fresh route-policy acquisition. Each

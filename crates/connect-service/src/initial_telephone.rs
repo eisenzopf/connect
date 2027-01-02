@@ -3,6 +3,8 @@ mod answer;
 mod changes;
 pub(crate) mod policy;
 mod private_candidate;
+#[cfg(feature = "test-support")]
+pub(crate) mod projection_hold;
 mod write;
 use crate::{
     canonical_runtime::Runtime, HostedSessionJob, Service, SessionInitialization,
@@ -596,6 +598,8 @@ impl Runner {
             enrollment: Default::default(),
             admitted: OnceLock::new(),
             dtmf_registration: OnceLock::new(),
+            tone_order: Default::default(),
+            unrecorded: Default::default(),
             #[cfg(feature = "test-support")]
             watcher_turns: Default::default(),
             #[cfg(feature = "test-support")]
@@ -1012,6 +1016,7 @@ impl Runner {
         let mut open = changes::Open::default();
         let sid = SessionId::from_string(leg.signal.origin().source().session_id.clone());
         let mut read_expires = None;
+        let mut media = true;
         match leg.ordinary_lifetime_is_current(origin, || {
             runtime
                 .media
@@ -1054,6 +1059,10 @@ impl Runner {
                     tracing::debug!(target:"connect_service::initial_telephone",code=%error.code,"Current initial telephone media and signal authority withdrawn");
                     return Ok(None);
                 }
+                // Every route of this phone needs the right just refused, and
+                // no lock keeps it. A returned right is a commit, which wakes
+                // the next turn; until then nothing is registered again.
+                media = false;
             }
             // The packet owner enforces its own grant during a control refresh.
             Err(_) => open.busy = true,
@@ -1065,9 +1074,10 @@ impl Runner {
         if leg.installed_routes().needs_refresh() {
             leg.enrollment.invalidate();
         }
-        open.busy |= runtime
-            .try_enroll_selected_media_routes(&sid, &leg.connection(), &leg.enrollment)
-            .is_err();
+        open.busy |= media
+            && runtime
+                .try_enroll_selected_media_routes(&sid, &leg.connection(), &leg.enrollment)
+                .is_err();
         if let Some(expires) = leg.installed_routes().next_expiry() {
             open.until(expires);
         }
@@ -1084,6 +1094,8 @@ impl Runner {
                         continue;
                     }
                     *before
+                } else if !media {
+                    break;
                 } else {
                     if runtime
                         .media
@@ -1096,10 +1108,23 @@ impl Runner {
                     // Listen before the attempt that needs the publication.
                     open.publication = leg.snapshot_changes();
                     let before = controller.revision();
+                    if let Some(ends) = leg.unrecorded.switch_ends() {
+                        open.switch = Some(Box::pin(ends));
+                        break;
+                    }
                     let selection =
                         rvoip_core::staged_streams::audio_subscriptions::AudioSubscription::Participant(
                             ParticipantId::from_string(participant.clone()),
                         );
+                    #[cfg(feature = "test-support")]
+                    projection_hold::at(
+                        projection_hold::PhoneHearsStep::BeforeItsChange,
+                        leg,
+                        &controller,
+                        before,
+                    )
+                    .await;
+                    leg.unrecorded.begin();
                     let result = runtime.core.change_staged_audio_subscriptions(
                         &sid, &leg.connection(), before,
                         rvoip_core::staged_streams::audio_subscriptions::AudioSubscriptionChange::Subscribe(vec![selection]),
@@ -1107,7 +1132,13 @@ impl Runner {
                     ).await;
                     match result {
                         Ok(after) if after == before + 1 => before,
-                        Err(_) if controller.revision() == before => {
+                        // Core refuses before it changes anything, so a refusal
+                        // is certain. Somebody else may have moved the revision
+                        // meanwhile. The next turn reads every right and the
+                        // revision again. What moved it is later than this
+                        // turn's arming, so its event starts that turn.
+                        Err(_) => {
+                            leg.unrecorded.end(&runtime.media.store, origin);
                             open.busy = true;
                             continue;
                         }
@@ -1119,10 +1150,24 @@ impl Runner {
                         }
                     }
                 };
+                #[cfg(feature = "test-support")]
+                projection_hold::at(
+                    projection_hold::PhoneHearsStep::BeforeItsRecord,
+                    leg,
+                    &controller,
+                    before + 1,
+                )
+                .await;
                 let store = runtime.media.store.clone();
                 let saved = origin.clone();
                 let selected = participant.clone();
-                let ready = policy::Ready { leg: leg.clone() };
+                // The record names the step this phone took. Somebody may
+                // have moved the revision on since, and that is no doubt
+                // about the step.
+                let ready = policy::Received {
+                    leg: leg.clone(),
+                    after: before + 1,
+                };
                 // One capture serves one attempt.
                 let held = runtime.media.store.release_scope();
                 let attempt = held.clone();
@@ -1141,6 +1186,7 @@ impl Runner {
                 .await?;
                 match recorded {
                     Ok(()) => {
+                        leg.unrecorded.end(&runtime.media.store, origin);
                         *pending_projection = None;
                         projected.insert(participant.clone());
                     }

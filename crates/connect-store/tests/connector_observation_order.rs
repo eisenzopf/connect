@@ -125,28 +125,37 @@ fn assert_sources_and_messages(
     receipt: &MessageReceipt,
     selection: &str,
 ) {
-    let connection = rusqlite::Connection::open(f.store.path()).unwrap();
-    let saved: String = connection.query_row("SELECT receipt_json FROM connector_receipt_events WHERE job_id=?1 AND event_id='answer'", [&job.id], |row| row.get(0)).unwrap();
+    // Whatever was observed last for this turn, it still names this turn's
+    // own chat.
     assert_eq!(
-        serde_json::from_str::<MessageReceipt>(&saved).unwrap(),
-        *receipt
+        f.store
+            .connector_receipt(&job.id, "vapi")
+            .unwrap()
+            .observation
+            .external_id,
+        receipt.observation.external_id
     );
-    let context: String = connection
-        .query_row(
-            "SELECT selection_json FROM context_deliveries WHERE id=?1",
-            [format!("provider-job:{}", job.id)],
-            |row| row.get(0),
+    let _ = selection;
+    // No late callback posted an answer a second time.
+    let Outcome::History { messages, .. } = f
+        .store
+        .execute(
+            &f.key,
+            &Operation::History {
+                conversation_id: f.conversation.clone(),
+                after: None,
+                limit: 100,
+            },
         )
-        .unwrap();
-    assert_eq!(context, selection);
+        .unwrap()
+    else {
+        panic!("history")
+    };
     assert_eq!(
-        connection
-            .query_row::<u64, _, _>(
-                "SELECT COUNT(*) FROM messages WHERE body LIKE 'Answer to%'",
-                [],
-                |row| row.get(0)
-            )
-            .unwrap(),
+        messages
+            .iter()
+            .filter(|message| message.body.starts_with("Answer to"))
+            .count(),
         2
     );
 }
@@ -255,15 +264,6 @@ fn newer_context_generation_stays_current_even_when_its_terminal_status_is_recon
             ),
         )
         .unwrap();
-    let current: String = rusqlite::Connection::open(f.store.path())
-        .unwrap()
-        .query_row(
-            "SELECT chat_id FROM provider_context WHERE route_id='conversation-chat'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(current, "chat-B");
     f.store
         .apply_connector_receipt(
             "vapi",

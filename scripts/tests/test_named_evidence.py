@@ -11,7 +11,7 @@ import unittest
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
-from lib import named_evidence
+from lib import named_evidence, program_parts
 
 LONG = "a_person_who_left_is_told_once_and_only_once"
 PROGRAM = ("connect-server", "gate9_sample_program")
@@ -223,6 +223,268 @@ class NamedEvidence(unittest.TestCase):
         failures = named_evidence.judge(str(root), read, {}, exact=self.exact, final=True)[1]
         self.assertEqual([line.split("\t")[0] for line in failures], ["MUST RUN LIST MISSING"])
 
+    def test_a_retired_test_of_a_must_run_program_counts_only_while_its_required_cover_passes(self):
+        signed = "owner 2027-01-02 project chat 00:23 UTC; independent validator; adversarial validator"
+        page, cover = named_evidence.NOT_RUN_PAGE, "today::the_same_sentence_on_the_path_of_today"
+        named_cover = f"covered by connect-server--gate9_cover::{cover}"
+        reason = named_cover + "; the old path has no caller"
+
+        def judged(reason=reason, listed=(cover,), covering=f"{cover}\tpass\n", retired="fail", kind="not-run-since-migration",
+                   test=LONG, extra=None):
+            root, _ = self.tree(NAMED, f"{LONG}\t{retired}\nother_case\tpass\n")
+            (root / "crates" / "connect-server" / "tests" / "gate9_cover.rs").write_text("")
+            (root / "docs" / "engineering").mkdir(parents=True)
+            (root / page).write_text(f"{named_evidence.NOT_RUN_WORDS}\n- `gate9_sample_program` `{LONG}`\n")
+            (root / named_evidence.MUST_RUN).write_text("connect-server--gate9_sample_program\n")
+            (root / named_evidence.REQUIRED_BY_NAME).write_text(
+                "".join(f"connect-server\tgate9_cover\t{name}\tstands for an older test\n" for name in listed))
+            if covering is not None:
+                (root / "results" / "connect-server--gate9_cover.tsv").write_text("# connect-server--gate9_cover\n" + covering)
+            lines = {PROGRAM + (test,): (kind, reason, "nobody", page, signed), **(extra or {})}
+            read = named_evidence.read_results([str(root / "results")])
+            return named_evidence.judge(str(root), read, lines, exact=self.exact, final=True)[:2]
+
+        lines, failures = judged()
+        self.assertEqual(failures, [])
+        self.assertEqual([line for line in lines if line.startswith("RETIRED TEST")],
+                         [f"RETIRED TEST\tconnect-server\tgate9_sample_program\t{LONG}\t{reason}"])
+        self.assertTrue(any(line.startswith("EVIDENCE NOT RUN since the migration") and LONG in line for line in lines))
+        self.assertFalse(any(line.startswith("EVIDENCE pass") and LONG in line for line in lines))
+
+        second = "today::the_second_sentence"
+        both = named_cover + "; covered by connect-server--gate9_cover::" + second + "; why"
+        self.assertEqual(judged(both, (cover, second), f"{cover}\tpass\n{second}\tpass\n")[1], [])
+        tail = cover.split("::")[1]
+        excused = {("connect-server", "gate9_cover", cover): ("ignored-by-design", "why", "nobody", "a.log", "")}
+        for word, case in (
+                ("names no covering test", dict(reason="red since the migration")),
+                ("names no covering test", dict(reason="the old path has no caller; " + named_cover)),
+                ("in a form or a place", dict(reason=reason + " and covered by another one")),
+                ("is not in scripts/fixtures/required-tests-by-name.tsv", dict(listed=())),
+                ("is not in scripts/fixtures/required-tests-by-name.tsv", dict(listed=(tail,))),
+                ("has no result file", dict(covering=None)),
+                ("under that exact name", dict(covering=f"elsewhere::{cover}\tpass\n")),
+                ("is red", dict(covering=f"{cover}\tfail\n")),
+                ("is ignored", dict(covering=f"{cover}\tignored\n")),
+                ("is red", dict(reason=both, listed=(cover, second), covering=f"{cover}\tpass\n{second}\tfail\n")),
+                ("excused by an exception line", dict(covering=f"{cover}\tignored\n", extra=excused))):
+            failures = judged(**case)[1]
+            self.assertTrue(any(line.startswith("MUST RUN\t") and "may not excuse a test" in line and word in line
+                                for line in failures), (word, failures))
+        # The retired test passes again: its line must go.
+        self.assertTrue(any("BUT EXCEPTED AS not-run-since-migration" in line for line in judged(retired="pass")[1]))
+        # A cover helps no other kind, and never a whole program.
+        self.assertTrue(any("a known-red line may not excuse" in line for line in judged(kind="known-red")[1]))
+        self.assertTrue(any("may not take it out" in line for line in judged(test="*")[1]))
+
+    def test_a_red_test_of_a_must_run_program_may_stand_for_a_limit_only_when_it_is_published_and_the_owner_signed(self):
+        page, release = named_evidence.NOT_RUN_PAGE, "docs/releases/v9.md"
+        sentence = "A task's recall does not list calls."
+        good = f'accepted limit in {release}: "{sentence}"; the old test fails in its fixture'
+        owner = "adversarial validator; independent validator; owner 2027-01-02 project chat 01:59 UTC: decide for me"
+
+        def judged(reason=good, signed=owner, published=f"- {sentence}\n", release_page=True):
+            root, _ = self.tree(NAMED, f"{LONG}\tfail\nother_case\tpass\n")
+            (root / "docs" / "engineering").mkdir(parents=True)
+            (root / page).write_text(f"{named_evidence.NOT_RUN_WORDS}\n- `gate9_sample_program` `{LONG}`\n")
+            if release_page:
+                (root / "docs" / "releases").mkdir(parents=True)
+                (root / release).write_text("# Notes\n" + published)
+            (root / named_evidence.MUST_RUN).write_text("connect-server--gate9_sample_program\n")
+            (root / named_evidence.REQUIRED_BY_NAME).write_text("")
+            lines = {PROGRAM + (LONG,): ("not-run-since-migration", reason, "nobody", page, signed)}
+            read = named_evidence.read_results([str(root / "results")])
+            return named_evidence.judge(str(root), read, lines, exact=self.exact, final=True)[:2]
+
+        lines, failures = judged()
+        self.assertEqual(failures, [])
+        self.assertEqual([line for line in lines if line.startswith("ACCEPTED LIMIT")],
+                         [f"ACCEPTED LIMIT\tconnect-server\tgate9_sample_program\t{LONG}\t{good}"])
+        self.assertFalse(any(line.startswith("EVIDENCE pass") and LONG in line for line in lines))
+        for word, case in (
+                ("does not hold the sentence", dict(published="- A task's recall lists calls.\n")),
+                ("does not exist", dict(release_page=False)),
+                ("names no accepted limit", dict(reason="accepted limit in docs/releases/v9.md: no quotes")),
+                ("names no accepted limit", dict(reason=f'accepted limit in ../v9.md: "{sentence}"')),
+                ("the owner did not sign", dict(signed="adversarial validator; independent validator; owner")),
+        ):
+            failed = judged(**case)[1]
+            self.assertTrue(any("MUST RUN" in line and word in line for line in failed), (word, failed))
+
+    def test_the_committed_exceptions_hold_exactly_one_accepted_limit(self):
+        # A further one is a limit of the product that the owner accepted: the reviewer reads it and changes this list.
+        lines = named_evidence.read_exceptions(str(SCRIPTS / "fixtures" / "named-evidence-exceptions.tsv"))
+        limits = sorted(key for key, line in lines.items() if line[1].startswith("accepted limit in "))
+        self.assertEqual(limits, [
+            ("connect-store", "lib", "connection_control::tests::native_stream_authority::dtmf_gateways::"
+             "native_gateway_dtmf_reservation_storage_failure_retries_metadata_without_another_attempt"),
+            ("connect-store", "lib", "tasks::tests::recall_sources::"
+             "session_recall_has_recorded_timestamp_and_current_ended_leg_metadata")])
+        self.assertEqual([lines[key][0] for key in limits], ["accepted-red-at", "not-run-since-migration"])
+        words, file, place = named_evidence.red_at(lines[limits[0]][1])
+        self.assertEqual((words, place), ('Error { code: "forbidden"', 400))
+        # The accepted place is the line of the unwrap of the write after the trigger was dropped.
+        source = (SCRIPTS.parent / file).read_text().splitlines()
+        self.assertEqual([line.strip() for line in source[place - 3:place]],
+                         ["s.f.store", '.try_start_native_dtmf_gateway_write(&read, "original-sip-schedule")', ".unwrap();"])
+        self.assertIn('.execute_batch("DROP TRIGGER fail_gateway_attempt")', source[place - 5])
+
+    def test_an_accepted_red_at_test_is_green_when_green_and_red_only_at_its_place_with_its_words(self):
+        page, release = "docs/engineering/gate-6-follow-ups.md", "docs/releases/v9.md"
+        sentence = "Under load a key tone may be refused instead of retried."
+        place = "crates/x/src/tests/keys.rs"
+        good = f"accepted limit in {release}: \"{sentence}\"; red only with 'code: \"forbidden\"' at {place}:400; seen under load"
+        owner = "adversarial validator; independent validator; owner 2027-01-02 project chat 01:59 UTC: decide for me"
+        report = (f"---- {LONG} stdout ----\n\nthread '{LONG}' (7) panicked at {place}:400:10:\n"
+                  "called `Result::unwrap()` on an `Err` value: Error { code: \"forbidden\", message: \"no\" }\n\n"
+                  "---- other_case stdout ----\nthread 'other_case' panicked at crates/y.rs:1:1:\nforbidden\n\nfailures:\n")
+
+        def judged(state="fail", reason=good, signed=owner, output=report, published=f"- {sentence}\n"):
+            root, _ = self.tree(NAMED, f"{LONG}\t{state}\nother_case\tpass\n")
+            (root / "docs" / "releases").mkdir(parents=True)
+            (root / release).write_text("# Notes\n" + published)
+            (root / named_evidence.MUST_RUN).write_text("connect-server--gate9_sample_program\n")
+            (root / named_evidence.REQUIRED_BY_NAME).write_text("")
+            lines = {PROGRAM + (LONG,): ("accepted-red-at", reason, "nobody", page, signed)}
+            read = named_evidence.read_results([str(root / "results")])
+            asked = []
+            result = named_evidence.judge(str(root), read, lines, exact=self.exact, final=True,
+                                          run_output=lambda crate, program: asked.append((crate, program)) or output)[:2]
+            return result + (asked,)
+
+        lines, failures, asked = judged()
+        self.assertEqual(failures, [])
+        self.assertEqual(asked, [PROGRAM])
+        self.assertEqual([line.split("\t")[0] for line in lines if LONG in line and line.startswith("EVIDENCE")],
+                         ["EVIDENCE RED AS THE ACCEPTED LIMIT"])
+        lines, failures, asked = judged(state="pass")  # a green stays a green, and the record says so
+        self.assertEqual(failures, [])
+        self.assertEqual(asked, [])
+        self.assertTrue(any(line.startswith("EVIDENCE pass") and "was not needed" in line for line in lines))
+        for word, case in (
+                ("red at another place: crates/x/src/tests/keys.rs:401", dict(output=report.replace(":400:10", ":401:10"))),
+                ("red at another place: crates/z.rs:400", dict(output=report.replace(f"{place}:400:10", "crates/z.rs:400:10"))),
+                ("with other words", dict(output=report.replace('code: \"forbidden\"', 'code: \"conflict\"'))),
+                ("holds 0 failure reports", dict(output="")),
+                ("holds 0 failure reports", dict(output=None)),
+                ("holds 2 failure reports", dict(output=report + report)),
+                ("red at another place", dict(output=report.replace(f"panicked at {place}:400:10:", f"panicked at {place}:400:10:\nthen panicked at crates/q.rs:9:9:"))),
+                ("ignored, so it did not run", dict(state="ignored")),
+                ("does not hold the sentence", dict(published="- Another sentence.\n")),
+                ("does not hold the sentence", dict(state="pass", published="- Another sentence.\n")),
+                ("the owner did not sign", dict(signed="adversarial validator; independent validator; owner")),
+        ):
+            failed = judged(**case)[1]
+            self.assertTrue(any(LONG in line and word in line for line in failed), (word, failed))
+        # Only this test's own report counts: the other test's "forbidden" at another place does not help or harm.
+        only_other = report.split("---- other_case")[0].replace(f"---- {LONG} stdout ----", "---- elsewhere stdout ----")
+        self.assertTrue(judged(output=only_other)[1])
+
+    def test_an_accepted_red_at_line_is_read_only_in_its_form_and_with_the_owner(self):
+        head = "connect-store\tlib\t{test}\taccepted-red-at\t{reason}\tcoordinator\tdocs/engineering/gate-6-follow-ups.md\t{signed}\n"
+        reason = "accepted limit in docs/releases/v9.md: \"A sentence.\"; red only with 'forbidden' at crates/x/src/t.rs:4; why"
+        signed = "adversarial validator 2027-01-02: read; independent validator: the same; owner 2027-01-02 project chat 01:59 UTC: go"
+        path = Path(tempfile.mkdtemp()) / "exceptions.tsv"
+        path.write_text(head.format(test="m::t", reason=reason, signed=signed))
+        self.assertEqual(named_evidence.read_exceptions(str(path))[("connect-store", "lib", "m::t")][0], "accepted-red-at")
+        self.assertEqual(named_evidence.red_at(reason), ("forbidden", "crates/x/src/t.rs", 4))
+        for case in (dict(test="*"), dict(reason="accepted limit in docs/releases/v9.md: \"A sentence.\"; why"),
+                     dict(reason="red only with 'forbidden' at crates/x/src/t.rs:4"),
+                     dict(reason=reason.replace("t.rs:4", "t.rs")), dict(signed="adversarial validator; independent validator"),
+                     dict(signed="independent validator; owner 2027-01-02 project chat"),
+                     dict(signed="adversarial validator; independent validator; owner")):
+            path.write_text(head.format(**(dict(test="m::t", reason=reason, signed=signed) | case)))
+            with self.assertRaises(SystemExit, msg=case):
+                named_evidence.read_exceptions(str(path))
+
+    def test_the_runner_lets_an_accepted_red_at_test_be_red_and_leaves_the_place_to_the_final_check(self):
+        listed, states = ["a", "b"], {"a": "fail", "b": "pass"}
+        line = {("c", "p", "a"): ("accepted-red-at", "r", "o", "t", "s")}
+        self.assertEqual(named_evidence.only_retired_failed("c", "p", listed, states, 101, line), ["a"])
+        self.assertEqual(named_evidence.only_retired_failed("c", "p", listed, states, 101, {}), [])
+        self.assertEqual(named_evidence.only_retired_failed("c", "p", listed, {"a": "pass", "b": "pass"}, 0, line), [])
+        self.assertEqual(named_evidence.only_retired_failed("c", "p", listed, {"a": "fail", "b": "fail"}, 101, line), [])
+
+    def test_the_runner_takes_red_tests_only_when_every_one_is_retired_and_only_the_final_check_passes_them(self):
+        import contextlib
+        import io
+        import json
+        from unittest.mock import patch
+        spec = importlib.util.spec_from_file_location("runner_retired", SCRIPTS / "run-named-evidence.py")
+        runner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(runner)
+        signed = "owner 2027-01-02 project chat 00:23 UTC; independent validator; adversarial validator"
+        page, name, cover = named_evidence.NOT_RUN_PAGE, "connect-server--gate9_sample_program", "the_same_sentence_of_today"
+        tests = (LONG, "other_case", cover)
+        reason = f"covered by {name}::{cover}; the old path has no caller"
+
+        def ran(red=(LONG,), code=101, kind="not-run-since-migration", final=True, lost=(), guest=False, reason=reason, limit=60):
+            """main() on a small committed tree, with a cargo that answers what the case says."""
+            root, _ = self.tree(NAMED, None)
+            tools = Path(tempfile.mkdtemp())
+            (root / "docs" / "engineering").mkdir(parents=True)
+            (root / page).write_text(f"{named_evidence.NOT_RUN_WORDS}\n- `gate9_sample_program` `{LONG}`\n")
+            (root / named_evidence.MUST_RUN).write_text(name + "\n")
+            (root / named_evidence.PLACES).write_text(name + "\tone\n")
+            (root / named_evidence.REQUIRED_BY_NAME).write_text(f"connect-server\tgate9_sample_program\t{cover}\tof today\n")
+            exceptions = root / "scripts" / "fixtures" / "named-evidence-exceptions.tsv"
+            tracked = page if kind != "known-red" else "follow-ups"
+            exceptions.write_text("\t".join(("connect-server", "gate9_sample_program", LONG, kind, reason, "nobody", tracked, signed)) + "\n")
+            (root / ".gitignore").write_text("out/\n")
+            git = ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+            for what in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "sample"]):
+                subprocess.run(git + what, check=True)
+            binary = tools / "binary"
+            binary.write_text("#!/bin/sh\n" + "".join(f"echo '{test}: test'\n" for test in tests))
+            artifact = json.dumps({"reason": "compiler-artifact", "executable": str(binary), "profile": {"test": True},
+                                   "target": {"kind": ["test"], "name": "gate9_sample_program"}})
+            log = "".join(f"{'failed' if test in red else 'ok'} {test}\n" for test in tests if test not in lost)
+            cargo = tools / "cargo"
+            cargo.write_text(f"#!{sys.executable}\nimport os, sys, time\n"
+                             f"if '--no-run' in sys.argv:\n    print({artifact!r}); sys.exit(0)\n"
+                             f"open(sys.argv[-1], 'w').write({log!r})\n"
+                             + ("time.sleep(30)\n" if code == "time limit" else
+                                f"os.kill(os.getpid(), {-code})\n" if code < 0 else f"sys.exit({code})\n"))
+            for tool in (binary, cargo):
+                tool.chmod(0o755)
+            argv = ["runner", "--repo", str(root), "--out", str(root / "out"), "--exceptions", str(exceptions)]
+            argv += ["--time-limit", str(limit)] if not guest else ["--single-guest", "--before-final", runner.guest_dedicated.HOOK]
+            env = {key: value for key, value in os.environ.items() if key != "CONNECT_TEST_RECORDS_SILENCE"}
+            env["PATH"] = f"{tools}:{env['PATH']}"
+            recorded = []
+            with contextlib.ExitStack() as patches, contextlib.redirect_stdout(io.StringIO()) as said:
+                patches.enter_context(patch.dict(os.environ, env, clear=True))
+                patches.enter_context(patch.object(sys, "argv", argv + (["--final"] if final else [])))
+                if guest:
+                    patches.enter_context(patch.object(runner, "ROOT", str(root)))
+                    patches.enter_context(patch.object(runner.single_guest, "start", return_value="a" * 32))
+                    patches.enter_context(patch.object(runner.single_guest, "finish", side_effect=lambda *what: recorded.append(what[3])))
+                    patches.enter_context(patch.object(runner.guest_dedicated, "prepare"))
+                    patches.enter_context(patch.object(runner.guest_dedicated, "refusal", return_value=0))
+                result = runner.main()
+            return (result, recorded, said.getvalue()) if guest else (result, said.getvalue())
+
+        result, said = ran()
+        self.assertEqual(result, 0, said)
+        self.assertIn(f"RETIRED, RED\t{name}\t1 tests", said)
+        result, said = ran(final=False)
+        self.assertEqual(result, 1)
+        self.assertIn("NOT JUDGED", said)
+        self.assertEqual(ran(red=(), code=0, kind="ignored-by-design", final=False)[0], 0)  # nothing red: as before
+        self.assertEqual(ran(reason="red since the migration")[0], 1)  # the line is not valid: the final check says so
+        refused = (dict(red=(LONG, "other_case")), dict(code=1), dict(code=0), dict(code=-9), dict(code="time limit", limit=2),
+                   dict(lost=("other_case",)), dict(lost=(LONG,)), dict(red=(), code=101), dict(kind="known-red"))
+        for case in refused:
+            result, said = ran(**case)
+            self.assertEqual(result, 1, case)
+            self.assertNotIn("RETIRED, RED", said, case)
+        # The guest run's own record follows the same rule, and the run alone is no success.
+        result, recorded, _ = ran(guest=True, final=False)
+        self.assertEqual((result, recorded), (1, [True]))
+        for case in refused:
+            if case.get("code") != "time limit":  # a guest run takes only the committed limits
+                self.assertEqual(ran(guest=True, final=False, **case)[:2], (1, [False]), case)
+
     def test_the_owners_signature_says_when_and_where(self):
         row = "connect-server\tgate9_sample_program\t*\tnot-run-since-migration\told proof\tnobody\t" + named_evidence.NOT_RUN_PAGE + "\t{}\n"
         with tempfile.TemporaryDirectory() as folder:
@@ -263,8 +525,9 @@ class NamedEvidence(unittest.TestCase):
         runner = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(runner)
         limits = runner.time_limits(str(SCRIPTS.parent))
-        self.assertGreater(limits["connect-server--gate6_canonical_runtime"], 3600)
+        self.assertGreater(limits["connect-server--gate6_canonical_runtime.replacement"], 3600)
         known = set(Path(SCRIPTS / "fixtures" / "confirming-run-places.tsv").read_text().replace("\t", "\n").split("\n"))
+        known |= {f"{'--'.join(key)}.{part}" for key, rows in program_parts.read(str(SCRIPTS.parent)).items() for part, _ in rows}
         self.assertEqual(set(limits) - known, set())
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "scripts" / "fixtures").mkdir(parents=True)
@@ -437,8 +700,8 @@ class NamedEvidence(unittest.TestCase):
         self.assertEqual(len(cargo), 1)  # only what the last step does not run
         # What the list named until 2026-12-29 must still run, and the runner runs each as its command did.
         must = named_evidence.must_run(str(SCRIPTS.parent))
-        self.assertEqual(len(must), 87)
-        self.assertEqual(len(set(must)), 87)
+        self.assertEqual(len(must), 99)  # 87 then, eight since 2027-01-01, and the four SDK-HTTP programs
+        self.assertEqual(len(set(must)), 99)
         listed = set(named_evidence.programs(str(SCRIPTS.parent)))
         for crate, program in must:
             self.assertIn((crate, program), listed)
@@ -449,14 +712,17 @@ class NamedEvidence(unittest.TestCase):
         for crate, program in must:  # also one that nothing else names
             self.assertIn(" ".join(runner.command(crate, program, 1)), listing)
         self.assertIn(("connect-server", "gate6_canonical_webtransport"), must)
-        self.assertEqual(runner.ENVIRONMENT[("connect-server", "gate6_canonical_runtime")], {"RUST_MIN_STACK": "67108864"})
+        for program in (("connect-server", "gate6_canonical_runtime"),
+                        ("connect-server", "gate6_canonical_webtransport"),
+                        ("connect-installation-conformance", "orchestration_qualification")):
+            self.assertEqual(runner.ENVIRONMENT[program], {"RUST_MIN_STACK": "67108864"})
         for line in cargo:
             found = re.search(r'-p (\S+)(?: --features (\S+))?', line)
             self.assertEqual(found.group(2) or "", runner.FEATURES.get(found.group(1), ""), line)
             self.assertIn("--locked --offline --no-fail-fast", line)
         self.assertRegex(commands[-3], r'^python3 scripts/run-named-evidence\.py --place guest ')
         self.assertNotIn("--final", commands[-3])
-        self.assertRegex(commands[-2], r'^python3 scripts/check-named-evidence-ran\.py --final --results \S+ --results \S+$')
+        self.assertRegex(commands[-2], r'^python3 scripts/check-named-evidence-ran\.py --final --results \S+(?: --results \S+cloud-\d\d){13}$')
         # The very last command fails when the run changed the tree, and passes on a clean one.
         self.assertIn("git status --porcelain", commands[-1])
         with tempfile.TemporaryDirectory() as folder:
@@ -660,24 +926,21 @@ class NamedEvidence(unittest.TestCase):
 
     def test_every_program_of_the_runner_has_exactly_one_place(self):
         assigned = named_evidence.places(str(SCRIPTS.parent))
-        self.assertEqual(set(assigned.values()), {"guest", "cloud"})
+        machines = [f"cloud-{number:02d}" for number in range(1, 14)]
+        from lib import cloud_machines
+        parts = {place for rows in cloud_machines.part_places(str(SCRIPTS.parent)).values() for place in rows.values()}
+        self.assertEqual(set(assigned.values()) | parts, {"guest", "spread", *machines})
         env = {k: v for k, v in os.environ.items() if k != "CONNECT_TEST_RECORDS_SILENCE"}
         runner = [sys.executable, str(SCRIPTS / "run-named-evidence.py"), "--list"]
         count = lambda more: sum(" cargo test " in " " + line for line in subprocess.run(
             runner + more, capture_output=True, text=True, env=env).stdout.splitlines())
         whole = count([])
-        self.assertEqual(whole, len(assigned))
-        self.assertEqual(count(["--place", "guest"]) + count(["--place", "cloud"]), whole)
-        # Everything of the server and the service stays in the gate's own guest.
-        self.assertTrue(all(place == "guest" for (crate, _), place in assigned.items() if crate in ("connect-server", "connect-service")))
-        # The second place gets only what the written rule lets go: no judged wall-clock time, no guest fixture.
-        from lib import confirming_places
-        repo, known = str(SCRIPTS.parent), named_evidence.programs(str(SCRIPTS.parent))
-        for (crate, program), place in sorted(assigned.items()):
-            found = confirming_places.needs_the_guest(repo, crate, program, known[(crate, program)])
-            self.assertEqual(place, "guest" if any(found) else "cloud", f"{crate}--{program}: clock {found[0]}, fixture {found[1]}")
-        self.assertTrue(any(confirming_places.CLOCK.findall("assert!(started.elapsed() < Duration::from_secs(1));")))
-        self.assertTrue(any(confirming_places.FIXTURE.findall('env::var("CONNECT_GATE6_AV_FIXTURE_DIR")')))
+        # A program in parts is one program with one command for each part.
+        more = sum(len(rows) - 1 for rows in program_parts.read(str(SCRIPTS.parent)).values())
+        self.assertEqual(whole, len(assigned) + more)
+        # The guest and the cloud machines together run every command once; a spread program's parts are shared out.
+        self.assertEqual(sum(count(["--place", place]) for place in ["guest", *machines]), whole)
+        # The rule of the places and its committed files: scripts/tests/test_cloud_machines.py.
 
     def test_results_must_belong_to_the_commit_and_hold_the_whole_listing(self):
         root = Path(tempfile.mkdtemp())

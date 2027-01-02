@@ -153,6 +153,10 @@ pub struct Actor {
     pub admin: bool,
     /// May manage any Session of the conversation (`session.manage` scope).
     pub manage_sessions: bool,
+    /// The caller's current Participant and membership epoch in the
+    /// Conversation, as the service's directory states them. Read only for a
+    /// manager who never had a place in the Session.
+    pub place: Option<(ParticipantId, u64)>,
 }
 
 impl Actor {
@@ -161,6 +165,7 @@ impl Actor {
             identity,
             admin: false,
             manage_sessions: false,
+            place: None,
         }
     }
 }
@@ -195,6 +200,9 @@ pub enum Refusal {
     WrongScope,
     UnknownConnection,
     Ended,
+    /// The Conversation has begun to close or is closed, and takes no new
+    /// Session or decision to join one.
+    ConversationClosed,
     Capacity,
     InvalidRequest,
     /// The owner is fenced after the writer refused one of its intents, or
@@ -218,6 +226,7 @@ impl Refusal {
             | Self::Ended
             | Self::UnknownInvitation
             | Self::InvitationExpired => "conflict",
+            Self::ConversationClosed => "conversation-closed",
             Self::UnknownConnection | Self::InvalidRequest => "invalid-request",
             Self::Capacity => "capacity-exceeded",
             Self::Unavailable => "unavailable",

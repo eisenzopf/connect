@@ -42,7 +42,7 @@ mod consultation_origin;
 pub use consultation_origin::ConsultationMediaOrigin;
 pub(crate) mod consultation_sip;
 use admission::NativeMediaAdmission;
-pub(crate) use consultation_sip::is_phone;
+pub(crate) use consultation_sip::{is_phone, moved_telephone_stays};
 pub use consultation_sip::{SipAudienceOrigin, SipAudienceRead};
 pub use handoff::{NativeSessionOwner, NativeSessionReservation};
 mod handoff;
@@ -63,7 +63,7 @@ pub(super) use runtime_successor::SignedSuccessor;
 pub(in crate::peer_authority) use session_offer::session_owned;
 pub(crate) use session_offer::{
     appearance, connection_participant, held_by, held_connection, held_port_ended, held_port_live,
-    hidden_preparation,
+    held_port_took_part, hidden_preparation,
 };
 use session_offer::{
     attach_audience_keys, attach_private_key, attach_private_keys, held_occupant, held_slot,
@@ -414,6 +414,17 @@ impl NativeMediaSnapshotEpoch {
             && self.route.current()
             && self.sessions.iter().all(SessionLifetime::current)
             && self.source.as_ref().is_none_or(|epoch| epoch.current())
+    }
+    /// Ended for good. A route that is neither current nor terminal is paused
+    /// while a change of its Session is saved, and may return unchanged.
+    pub fn is_terminal(&self) -> bool {
+        !self.source_may_publish
+            || self.route.is_terminal()
+            || self.sessions.iter().any(SessionLifetime::terminal)
+            || self
+                .source
+                .as_ref()
+                .is_some_and(|epoch| epoch.is_terminal())
     }
     #[cfg(test)]
     pub(crate) fn sample_at_for_test(
@@ -801,7 +812,10 @@ fn facts_for_without_connection_dependency_in(
         if let Some(own) = own_unpublished_handoff {
             handoff_lifetime::require_no_other(store, c, origin, Some(own))?;
         }
-        return active.facts();
+        return match purpose {
+            ReadPurpose::Media | ReadPurpose::InstalledPrivateMedia => active.facts(),
+            ReadPurpose::Signal | ReadPurpose::Presence => active.presence_facts(),
+        };
     }
     if origin.rtp_credential_projection.is_some() {
         crate::authority_facts::used_process_state();
@@ -1277,11 +1291,14 @@ impl Store {
             may_subscribe: false,
         }))
     }
-    pub(crate) fn validate_native_dtmf_source_with_peer(
-        &self,
+    /// `take` is `try_connection` for a caller on a thread that also serves
+    /// sound. Only a caller with a worker of its own may block for it.
+    pub(crate) fn validate_native_dtmf_source_with_peer<'a>(
+        &'a self,
         target: &NativeMediaOrigin,
         proof: &PeerAuthorityGuard,
         lease: &crate::NativeStreamLease,
+        take: impl FnOnce(&'a Self) -> Result<crate::installation_ownership::ConnectionGuard<'a>>,
     ) -> Result<()> {
         let credential = proof
             .request
@@ -1295,7 +1312,7 @@ impl Store {
             return Err(Error::forbidden());
         }
         let projected = self.validate_native_stream_attempt(credential, proof, lease)?;
-        let c = self.try_connection()?;
+        let c = take(self)?;
         self.native_signal_actor(&c, target)?.require("dtmf.send")?;
         let (view, scopes, expiry) = self.native_signal_facts_at(&c, target)?;
         if projected.connection.runtime_connection_id != view.runtime_connection_id
@@ -1459,7 +1476,7 @@ impl Store {
     ) -> Result<Option<String>> {
         current_owner(self, origin)?;
         if let Some(active) = origin.session_active() {
-            return Ok(Some(active.facts()?.0.presence_role));
+            return Ok(Some(active.presence_facts()?.0.presence_role));
         }
         // The Session owner is the only live role source. A legacy origin
         // requires normal fenced projection, even after a successful read.

@@ -412,9 +412,10 @@ impl Fixture {
             offer,
             accept,
             &[1, 2, 3],
+            &[1, 2, 3],
         )
     }
-    /// The same, where only some of the invited people accept.
+    /// The same, where only some people are invited and only some of them accept.
     fn provisioned_accepting(
         (dir, store): (tempfile::TempDir, Store),
         capabilities: Vec<String>,
@@ -423,6 +424,7 @@ impl Fixture {
         medium: &str,
         offer: serde_json::Value,
         accept: serde_json::Value,
+        invited: &[usize],
         accepting: &[usize],
     ) -> Self {
         let host = store.create_identity("host").unwrap().id;
@@ -569,7 +571,7 @@ impl Fixture {
                         by_participant: None,
                         expected_revision: None,
                         action: Action::Invite {
-                            participants: f.pids[1..].to_vec(),
+                            participants: invited.iter().map(|&i| f.pids[i].clone()).collect(),
                             medium: medium.into(),
                             intent: "conference".into(),
                             capabilities: offer,
@@ -1377,7 +1379,13 @@ fn native_connection_projection_rechecks_slot_generation_instead_of_replaying_re
                 .code,
             "forbidden"
         ),
-        Err(error) => assert_eq!(error.code, "forbidden"),
+        // Changed on 2027-01-01: the new request under the released connection's name is refused
+        // at admission, before anything could be shown, because the name stays reserved. The code
+        // for that is "conflict", where this test expected "forbidden".
+        Err(error) => assert_eq!(
+            (error.code.as_str(), error.message.as_str()),
+            ("conflict", "Connection name is already reserved")
+        ),
     }
 }
 

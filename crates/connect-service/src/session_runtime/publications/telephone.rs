@@ -49,7 +49,7 @@ impl SessionRuntime {
         let Some(a) = s.attachment(&bound.runtime) else {
             return false;
         };
-        if !line.covers(slot, &bound.runtime, a.generation, &target, record)
+        if !line.covers(slot, &bound.runtime, a.stay, &target, record)
             || bound.slot != slot
             || bound.conversation.as_ref() != old.conversation_id
             || bound.conversation_k != Some(v.conversation_k)

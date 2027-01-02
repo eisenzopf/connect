@@ -226,7 +226,8 @@ impl SessionMembership {
     }
 
     /// `target` leaves: the actor itself, or anyone when a manager asks. The
-    /// leaver's routes stop in this turn. Last loss starts the rejoin grace period.
+    /// leaver's routes stop in this turn. Last loss starts the rejoin grace
+    /// period, and so does the last member to go, heard or not.
     pub fn leave(
         &mut self,
         session: &mut Session,
@@ -257,8 +258,8 @@ impl SessionMembership {
         let had_public_flow = session.public_participants() > 0;
         let effects = self.fence(session, target);
         let releases = self.release_of(target).into_iter().collect();
-        if self.live == 0 || (had_public_flow && session.public_participants() == 0) {
-            self.lost_last(session, had_public_flow || self.started);
+        if self.deserted() || (had_public_flow && session.public_participants() == 0) {
+            self.lost_last(session, true);
         }
         Ok(self.commit(session, command, Some(target), fact, effects, releases))
     }
@@ -314,13 +315,16 @@ impl SessionMembership {
         if self.phase != Phase::Reserved {
             self.require_routes(session)?;
         }
-        self.revoke_current(session, revocation)
+        self.revoke_current(session, revocation, true)
     }
 
-    fn revoke_current(
+    /// The same change as it was recorded. What an earlier version recorded
+    /// as a removal alone ends no Session now.
+    pub(super) fn revoke_current(
         &mut self,
         session: &mut Session,
         revocation: &Revocation,
+        may_end: bool,
     ) -> Result<Decision, Refusal> {
         let participant = &revocation.participant;
         if revocation.conversation != self.conversation
@@ -358,6 +362,8 @@ impl SessionMembership {
                 ..Decision::default()
             });
         }
+        // As at a rejection: whoever was in it reads that it ended.
+        let before = self.audience(Some(participant));
         self.set_state(participant, PresenceState::Removed);
         // The conversation already dropped this dependency.
         if let Some(p) = self.presence.get_mut(participant) {
@@ -365,14 +371,26 @@ impl SessionMembership {
         }
         let had_public_flow = session.public_participants() > 0;
         let mut effects = self.fence(session, participant);
-        if self.live == 0 || (had_public_flow && session.public_participants() == 0) {
-            self.lost_last(session, had_public_flow || self.started);
+        if self.deserted() || (had_public_flow && session.public_participants() == 0) {
+            self.lost_last(session, true);
         }
-        let ending = None;
-        let releases = Vec::new();
+        let (mut ending, mut releases) = (None, Vec::new());
+        // Nobody answered, and nobody is left to do so or to come back. An
+        // end that is under way already records itself.
+        if may_end && self.phase == Phase::Invited && self.joining.is_none() && self.deserted() {
+            let (end, ended, left) = self.finish(
+                session,
+                EndKind::Cancelled,
+                "everybody who could call or answer was removed",
+            );
+            ending = Some(end);
+            effects.extend(ended);
+            releases = left;
+        }
         self.advance(session, &mut effects);
         let epoch = self.presence[participant].epoch;
-        let intent = self.intent(
+        let ended = ending.is_some();
+        let mut intent = self.intent(
             &revocation.original,
             Some(participant),
             Fact::ParticipantRemoved {
@@ -381,6 +399,9 @@ impl SessionMembership {
                 ending,
             },
         );
+        if ended {
+            intent.audience = before;
+        }
         Ok(Decision {
             revision: self.revision(),
             intent: Some(intent),

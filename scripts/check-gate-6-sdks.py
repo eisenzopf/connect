@@ -3,8 +3,11 @@
 
 --check compares the table in scripts/lib/sdk_parity.py with the contract and
 the sources. A run installs the Node and Python packages, builds the server
-tests and runs each test of the table once. A cell without a passed test is
-unresolved, whatever the reason, and any unresolved cell fails the run. The
+tests and runs each test of the table once. One test, the clean Chrome sound and
+picture call, is started again by this program itself when its measuring page
+paused on both sides and so measured nothing: at most three starts, by the rule in
+scripts/lib/sdk_av_repeat.py, every start kept and listed in result.json. A cell
+without a passed test is unresolved, whatever the reason, and any unresolved cell fails the run. The
 result says on which platform it was made; only the native Linux ARM64 profile
 can count for acceptance, and this program never records acceptance itself.
 """
@@ -25,6 +28,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'scripts/lib'), str(ROOT / 'sdk/tests')]
+import sdk_av_repeat as repeat  # noqa: E402
 import sdk_parity as parity  # noqa: E402
 
 BINARIES = sorted({test.binary for test in parity.TESTS.values()})
@@ -105,9 +109,13 @@ def packages(output, build_python, ffmpeg):
              'PYTHON': wheel['python'], 'PYTHON_CONSUMER': wheel['consumer'],
              'PYTHON_MOVEMENT_CONSUMER': wheel['movement_consumer'], 'PYTHON_ADMIN_CONSUMER': wheel['administrative_consumer'],
              'PYTHON_CONSULT_CONSUMER': wheel['consultation_consumer'], 'PYTHON_CUSTODY_CONSUMER': wheel['custody_consumer'],
-             'PYTHON_VIEW_CONSUMER': wheel['view_consumer']}
+             'PYTHON_VIEW_CONSUMER': wheel['view_consumer'],
+             # The SDK-HTTP programs (gate6_sdk_http_node, _python) take their consumers from the same installations.
+             'NODE_APPLICATION_CONSUMER': kit['application_consumer'],
+             'PYTHON_APPLICATION_CONSUMER': wheel['application_consumer']}
     environment = {f'CONNECT_GATE6_{name}': str(ROOT / path) for name, path in files.items()}
-    environment |= {'CONNECT_GATE6_INSTALLED_SDKS': '1', 'CONNECT_GATE6_AV_FIXTURES': str(output / 'codec'),
+    environment |= {'CONNECT_GATE6_INSTALLED_SDKS': '1', 'CONNECT_GATE6_PYTHON_APPLICATION': '1',
+                    'CONNECT_GATE6_AV_FIXTURES': str(output / 'codec'),
                     'CONNECT_GATE6_FFMPEG': media['ffmpeg'], 'CONNECT_GATE6_ICE_DIAGNOSTICS': '1',
                     # Unoptimized test futures outgrow the default test thread.
                     'RUST_MIN_STACK': '67108864'}
@@ -133,15 +141,45 @@ def inventory(programs):
     return paths
 
 
+def kept(folder):
+    """The hash of every file a start left behind."""
+    files = {}
+    for path in sorted(folder.rglob('*')):
+        if path.is_symlink() or not (path.is_file() or path.is_dir()):
+            raise ValueError(f'G6-070: unexpected artifact {path.relative_to(folder)}')
+        if path.is_file():
+            files[str(path.relative_to(folder))] = digest(path)
+    return files
+
+
 def run_one(programs, paths, environment, output, key, function):
+    """One test of the table. Only repeat.TEST can be started again, and only by its own recorded pause."""
+    if (key, function) != repeat.TEST:
+        return run_start(programs, paths, environment, output, key, function)
+    starts = []
+    while True:
+        name = f'{key}-{function}{repeat.start_name(len(starts) + 1)}'
+        result = run_start(programs, paths, environment, output, key, function, name)
+        if 'exit' not in result:  # not built: nothing was started
+            return result
+        artifacts = output / 'artifacts' / name
+        said, reason = repeat.judge(result['exit'], (output / 'logs' / f'{name}.log').read_text(errors='replace'), artifacts)
+        starts.append({'start': len(starts) + 1, 'verdict': said, 'reason': reason, 'exit': result['exit'],
+                       'log_sha256': result['log_sha256'], 'artifacts': kept(artifacts), 'seconds': result['seconds']})
+        if said != repeat.NOT_MEASURED or len(starts) == repeat.MAX_STARTS:
+            return result | {'starts': starts}
+
+
+def run_start(programs, paths, environment, output, key, function, name=None):
+    name = name or f'{key}-{function}'
     test = parity.TESTS[key]
     found = paths.get((test.binary, function), [])
     result = {'lane': key, 'function': function, 'passed': False}
     if len(found) != 1:
         return result | {'reason': f'{len(found)} tests of this name were built'}
-    artifacts = output / 'artifacts' / f'{key}-{function}'
+    artifacts = output / 'artifacts' / name
     artifacts.mkdir(parents=True)
-    log = output / 'logs' / f'{key}-{function}.log'
+    log = output / 'logs' / f'{name}.log'
     settings = {name: value.replace('{artifacts}', str(artifacts)) for name, value in test.environment.items()}
     command = [programs[test.binary], found[0], '--exact', '--include-ignored', '--nocapture', '--test-threads=1']
     started = datetime.datetime.now(datetime.timezone.utc)
@@ -192,6 +230,27 @@ def installed_node_manifest(directory):
     return {str(file.relative_to(dist)): digest(file) for file in dist.rglob('*') if file.is_file()}
 
 
+def verify_starts(directory, test, require):
+    """Judge every listed start again from its own files: pauses, then one pass. Returns the last start's name."""
+    lane, function = repeat.TEST
+    starts = test.get('starts')
+    require(isinstance(starts, list) and 1 <= len(starts) <= repeat.MAX_STARTS, f'wrong number of starts of {function}')
+    for number, start in enumerate(starts, 1):
+        name = f'{lane}-{function}{repeat.start_name(number)}'
+        log, artifacts = directory / 'logs' / f'{name}.log', directory / 'artifacts' / name
+        require(start['start'] == number and log.is_file() and digest(log) == start['log_sha256'],
+                f'missing or changed log of start {number} of {function}')
+        require(artifacts.is_dir() and kept(artifacts) == start['artifacts'],
+                f'missing or changed artifacts of start {number} of {function}')
+        said, reason = repeat.judge(start['exit'], log.read_text(errors='replace'), artifacts)
+        require((said, reason) == (start['verdict'], start['reason']), f'start {number} of {function} was {said}: {reason}')
+        require(said == (repeat.PASSED if number == len(starts) else repeat.NOT_MEASURED),
+                f'start {number} of {function} may not stand there: {said}')
+    require(all(test[key] == starts[-1][key] for key in ('exit', 'log_sha256', 'seconds')),
+            f'the result of {function} is not its last start')
+    return repeat.start_name(len(starts))
+
+
 def verify_evidence(directory):
     """Reconstruct SDK coverage from one clean ARM64 run and its individual test logs."""
     def require(condition, reason):
@@ -223,9 +282,16 @@ def verify_evidence(directory):
     tests = report['tests']
     require(Counter((t['lane'], t['function']) for t in tests) == Counter(parity.functions().keys()),
             'wrong, missing or duplicate SDK test')
+    names = {f'{lane}-{function}' for lane, function in parity.functions()}
     for test in tests:
         lane, function = test['lane'], test['function']
-        log = directory / 'logs' / f'{lane}-{function}.log'
+        last = ''
+        if (lane, function) == repeat.TEST:
+            last = verify_starts(directory, test, require)
+            names |= {f'{lane}-{function}{repeat.start_name(number)}' for number in range(1, len(test['starts']) + 1)}
+        else:
+            require('starts' not in test, f'{lane}/{function} may not be started again')
+        log = directory / 'logs' / f'{lane}-{function}{last}.log'
         require(test.get('passed') is True and test.get('exit') == 0 and
                 digest(log) == test.get('log_sha256'), f'failed or changed log for {lane}/{function}')
         text = log.read_text(errors='replace')
@@ -233,6 +299,11 @@ def verify_evidence(directory):
                 re.search(r'^test result: ok\. 1 passed; 0 failed; 0 ignored;', text, re.M) and
                 re.search(r'^test (?:\S+::)?' + re.escape(function) + r' \.\.\.', text, re.M),
                 f'log must show the named test passing exactly once for {lane}/{function}')
+    # Nothing may have run that the report does not list.
+    require({path.name for path in (directory / 'logs').iterdir()} == {f'{name}.log' for name in names},
+            'the logs are not exactly those of the listed tests and starts')
+    require({path.name for path in (directory / 'artifacts').iterdir()} <= names,
+            'an artifact folder belongs to no listed test or start')
     rows = table(tests)
     states = Counter(c['state'] for row in rows.values() for c in row.values())
     require(report['table'] == rows and report['cells'] == dict(states) and
@@ -244,7 +315,7 @@ def execution_batches(chosen, jobs):
     """Keep the signed WSS audio observer out of concurrent browser workloads.
 
     The clean-call profile invalidates missed sampling intervals. Preserve
-    the exact inventory and run once with the same packages and thresholds.
+    the exact inventory, the same packages and the same thresholds.
     """
     if jobs <= 1:
         return [chosen]
@@ -296,6 +367,8 @@ def main():
             jobs = [pool.submit(run_one, programs, paths, environment, output, *test) for test in batch]
             for job in concurrent.futures.as_completed(jobs):
                 results.append(job.result())
+                for line in repeat.told([results[-1]]):
+                    print(line, flush=True)
                 print('passed' if results[-1]['passed'] else 'FAILED', results[-1]['function'], flush=True)
     # A concurrent Cargo build can replace a path without touching our retained inode.
     for name, expected in program_hashes.items():

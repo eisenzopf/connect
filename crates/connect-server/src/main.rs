@@ -154,6 +154,9 @@ enum Command {
         #[arg(long)]
         reference: bool,
     },
+    /// One enrollment claim read from standard input, for a package that has
+    /// no client yet; opens no configuration and signs in nowhere.
+    SdkEnrollmentClaim,
     /// Explicit trusted backend SDK; participant helper has no provisioning path.
     SdkAdminStdio {
         #[arg(long)]
@@ -462,6 +465,7 @@ async fn main() -> Result<()> {
         Command::SdkValidateProvisioning { reference } => {
             connect_server::cli::sdk_stdio::validate_provisioning(reference).await?
         }
+        Command::SdkEnrollmentClaim => connect_server::cli::sdk_stdio::enrollment_claim().await?,
         Command::SdkAdminStdio { config } => {
             connect_server::cli::sdk_stdio::serve_administrative(&config).await?
         }
@@ -648,14 +652,8 @@ async fn main() -> Result<()> {
             }
         },
         Command::Serve { config, http_bind } => {
-            let mut config = connect_server::canonical::CanonicalServerConfig::load(&config)?;
-            if let Some(address) = http_bind {
-                config.http_bind = Some(address);
-            }
-            connect_server::cli::serve::run_canonical(
-                connect_server::canonical::RunningCanonicalServer::start(config).await?,
-            )
-            .await?;
+            connect_server::cli::serve::serve_canonical(&config, http_bind, Default::default())
+                .await?;
         }
         Command::TaskDiagnostics(arguments) => arguments.execute().await?,
         Command::Health { config } | Command::Diagnostics { config } => {

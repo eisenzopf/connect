@@ -241,10 +241,7 @@ impl Runtime {
             )
         })?;
         let retained = origin.request().intent.retained();
-        let sips = self
-            .media
-            .scene_sip_origins(&origin.request().session_id)
-            .map_err(denied)?;
+        let sips = self.scene_phones(&origin.request().session_id)?;
         let mut candidate = None;
         for entry in &all {
             if self
@@ -400,6 +397,7 @@ impl Runtime {
                 "Configured consultation hold source is not installed",
             ));
         }
+        self.require_answerable(&origin).await?;
         let sip_candidate = if let Some(host) = self
             .initial_telephone_host
             .get()

@@ -11,6 +11,8 @@ import os
 import re
 import sys
 
+from . import cloud_machines, program_parts
+
 NAMING = ["scripts/*.py", "scripts/*.mjs", "scripts/*.sh", "scripts/lib/**/*", "scripts/fixtures/**/*", "scripts/video/*",
           "docs/evidence/gate-6/*.json", "docs/gate-6-acceptance.json", "docs/gate-6-uctp-coverage.json",
           "docs/developer/*.json", "docs/developer/*.csv", "docs/developer/orchestration-readiness/*.json",
@@ -32,7 +34,7 @@ TESTFILE = re.compile(r'crates/([a-z0-9-]+)/tests/([a-z0-9_]+)\.rs')
 DASHTEST = re.compile(r'--test[ =",\']+([a-z0-9_]+)')
 STATES = ("pass", "fail", "ignored")
 KINDS = ("known-red", "ignored-by-design", "ignored-not-evidence", "not-evidence",
-         "not-run-since-migration", "no-fault-fails-it")
+         "not-run-since-migration", "no-fault-fails-it", "accepted-red-at")
 SIGNERS = ("independent validator", "adversarial validator")
 # The owner's decision of 2026-12-29: old proofs are no longer ported one by one. What is taken out of
 # the confirming run is listed on this page, by name, and a line of these two kinds must be on it.
@@ -43,7 +45,7 @@ NOT_RUN_WORDS = "not known whether the product still does this"
 # would also match "route owner".
 OWNER_SIGNED = re.compile(r'(?:^|; *)owner \d{4}-\d{2}-\d{2} [^;\s][^;]*')
 # Programs the confirming run must run whatever else is decided: one "crate--program" per line. A line that
-# takes one of them out, a line that excuses one of their tests, a missing result file for one, or a missing
+# takes one of them out, a line that excuses one of their tests (but for a retired one, see COVERED), a missing result file for one, or a missing
 # list fails the check: these programs ran under plain cargo before, where any red test failed the run.
 MUST_RUN = "scripts/fixtures/confirming-run-programs.txt"
 
@@ -111,6 +113,107 @@ def run_notes(repo):
         elif not any(entry.lstrip("- ").startswith(cols[2]) for entry in page.splitlines()):
             failures.append(f"RUN NOTE WITHOUT ITS ENTRY\t{cols[0]}\t{FOLLOW_UPS} has no entry that starts \"{cols[2]}\"")
     return lines, failures
+
+
+# One test of such a program may still be set aside as retired, by a not-run-since-migration line whose
+# reason starts with the tests of today that prove what it guarded: "covered by crate--program::test; why",
+# with one "covered by" for each. Each must stand in the list of tests required by name under its full
+# name, and pass in this run under that name; a name that only fits by its end does not count.
+COVERED = re.compile(r'covered by ([a-z0-9-]+)--([A-Za-z0-9_]+)::([A-Za-z0-9_:]+)')
+
+
+def covering_problem(repo, results, exceptions, reason):
+    """None when the line's reason names its covering tests and each is required by name and passed."""
+    covers = []
+    for part in (part.strip() for part in reason.split(";")):
+        found = COVERED.fullmatch(part)
+        if not found:
+            break
+        covers.append(found.groups())
+    if not covers:
+        return 'it names no covering test ("covered by crate--program::test; why")'
+    if reason.count("covered by ") != len(covers):
+        return "a covering test is named in a form or a place the check does not read"
+    wanted = {row[:3] for row in required_by_name(repo) or ()}
+    for cover in covers:
+        crate, program, test = cover
+        name = f"its covering test {crate}--{program}::{test}"
+        if cover not in wanted:
+            return f"{name} is not in {REQUIRED_BY_NAME}"
+        if cover in exceptions or (crate, program, "*") in exceptions:
+            return f"{name} is excused by an exception line itself"
+        tests = results.get((crate, program))
+        if tests is None:
+            return f"{name} has no result file"
+        if test not in tests:
+            return f"{name} is not in the binary's listing under that exact name"
+        if tests[test] != "pass":
+            return f"{name} " + ("is red" if tests[test] == "fail" else "is ignored, so it did not run")
+    return None
+
+
+# A test of such a program may also stand for something the product does not do in this version, when the
+# owner accepted that as a limit: "accepted limit in docs/releases/<page>.md: "<sentence>"; why". The page must
+# hold the sentence word for word, so the limit is published, and the owner signs the line. No covering test
+# exists for what the product does not do; the check says so in its own kind of line.
+LIMIT = re.compile(r'accepted limit in (docs/releases/[A-Za-z0-9._-]+\.md): "([^"]+)"')
+
+
+def limit_problem(repo, reason, signed):
+    """None when the line's reason names a published limit sentence and the owner signed the line."""
+    found = LIMIT.fullmatch(reason.split(";")[0].strip())
+    if not found:
+        return 'it names no accepted limit ("accepted limit in docs/releases/<page>.md: "<sentence>"; why")'
+    page, sentence = found.groups()
+    path = os.path.join(repo, page)
+    if not os.path.isfile(path):
+        return f"{page} does not exist"
+    if sentence not in " ".join(_read(path).split()):
+        return f"{page} does not hold the sentence word for word"
+    if not OWNER_SIGNED.search(signed):
+        return "the owner did not sign the line"
+    return None
+
+
+# accepted-red-at: one test that is red only now and then, by a fault the owner accepted as a published limit.
+# The reason reads: accepted limit in docs/releases/<page>.md: "<sentence>"; red only with '<words of the
+# failure>' at <file>:<line>; why. A green run of the test stays green. A red one counts as the accepted limit
+# only when the run's own output shows this test panicking at exactly that place with those words; red at any
+# other place, or with other words, fails the run as any red test does. The line printed says which it was.
+RED_AT = re.compile(r"red only with '([^']+)' at ([A-Za-z0-9_./-]+\.rs):(\d+)")
+
+
+def red_at(reason):
+    """(words, file, line) of an accepted-red-at reason, or None."""
+    parts = [part.strip() for part in reason.split(";")]
+    found = RED_AT.fullmatch(parts[1]) if len(parts) > 1 else None
+    return (found.group(1), found.group(2), int(found.group(3))) if found else None
+
+
+def red_at_problem(output, test, words, file, line):
+    """None when the run's output shows `test` failing once, at file:line, with the words; else what differs."""
+    blocks = re.findall(rf"^---- {re.escape(test)} stdout ----\n(.*?)(?=^---- |^failures:$|\Z)", output or "", re.M | re.S)
+    if len(blocks) != 1:
+        return f"the run's output holds {len(blocks)} failure reports of this test"
+    places = re.findall(r"panicked at ([^\s:]+):(\d+):\d+:", blocks[0])
+    if places != [(file, str(line))]:
+        return "it is red at another place: " + (", ".join(f"{f}:{n}" for f, n in places) or "no panic place in its report")
+    if words not in blocks[0]:
+        return "it is red at that place with other words"
+    return None
+
+
+def only_retired_failed(crate, program, listed, states, code, exceptions):
+    """The red tests of one run when the run may still count: each has a not-run-since-migration or an
+    accepted-red-at line, libtest
+    ended with its own exit for failed tests (101), and its file holds every listed test. Else none, and the
+    run is red. Whether the lines are valid is the final check's to say (covering_problem)."""
+    red = [test for test in listed if states.get(test, "fail") == "fail"]
+    if code != 101 or any(test not in states for test in listed):
+        return []
+    lines = [exceptions.get((crate, program, test), ("",))[0] for test in red]
+    # An accepted-red-at test may be red too; whether it is red at its accepted place is the final check's to say.
+    return red if red and set(lines) <= {"not-run-since-migration", "accepted-red-at"} else []
 
 
 def must_run(repo):
@@ -280,7 +383,8 @@ def measurement_problem(path, head, key, tests, commit, tree, libtest):
     return None
 
 
-def read_results(directories, commit=None, tree=None, not_before=None, problems=None, with_logs=False, assigned=None):
+def read_results(directories, commit=None, tree=None, not_before=None, problems=None, with_logs=False, assigned=None, parts=None,
+                 repo=None, notices=None):
     """(crate, program) -> {test: state}. One file per program, written by the runner from the binary's own
     listing. First line:
 
@@ -294,8 +398,14 @@ def read_results(directories, commit=None, tree=None, not_before=None, problems=
     `with_logs` (the final run) also wants, beside each result file, logs/<crate>--<program>.libtest.log:
     the file libtest itself wrote. The header carries its sha256 ("results <64 hex>"), and every listed
     test must have in it the state the result file gives (a test it does not hold must read fail). So a
-    state changed by hand in a result file is refused."""
-    out = {}
+    state changed by hand in a result file is refused. A program that `parts` divides (program_parts.read)
+    has one such file and one list for each part instead, and no other program may.
+
+    A result from a cloud place (any place but "guest") needs its folder's machine record and, in its first
+    line, its program file, size and stack setting. A program with the place "spread" has one part file from
+    each machine instead of a result file. With `repo`, a red test of a cloud result counts as passed where its
+    one repeat allows it; `notices` takes a line for each (all three: lib/cloud_machines.py)."""
+    out, origin, records = {}, {}, {}
     for directory in directories:
         for path in sorted(glob.glob(os.path.join(directory, "**", "*.tsv"), recursive=True)):
             with open(path) as handle:
@@ -338,7 +448,16 @@ def read_results(directories, commit=None, tree=None, not_before=None, problems=
                         wrong = "RESULT OF A PROGRAM WITHOUT A PLACE"
                     elif not said or said.group(1) != assigned[(crate, program)]:
                         wrong = f"RESULT NOT FROM ITS PLACE ({assigned[(crate, program)]})"
-                if not wrong and with_logs:
+                    elif said.group(1) not in cloud_machines.NOT_CLOUD and with_logs:
+                        wrong = cloud_machines.record_problem(directory, said.group(1), commit, tree, records)
+                        if not wrong and not cloud_machines.BUILT.search(head.split(" command ", 1)[0]):
+                            wrong = "CLOUD RESULT WITHOUT ITS PROGRAM FILE AND STACK SETTING"
+                    if not wrong:
+                        origin[(crate, program)] = dict.fromkeys(tests, (directory, said.group(1)))
+                divided = (parts or {}).get((crate, program))
+                if not wrong and with_logs and divided:
+                    wrong = program_parts.problem(path, head, tests, divided, read_run_log)
+                elif not wrong and with_logs:
                     log = os.path.join(os.path.dirname(path), "logs", os.path.basename(path)[:-4] + ".libtest.log")
                     carried = re.search(r'\bresults ([0-9a-f]{64})\b', head)
                     if not os.path.isfile(log):
@@ -359,6 +478,12 @@ def read_results(directories, commit=None, tree=None, not_before=None, problems=
             if (crate, program) in out:
                 raise SystemExit(f"{path}: second result file for {word}")
             out[(crate, program)] = tests
+    if commit is not None and assigned is not None:
+        cloud_machines.join_spread(directories, commit, tree, not_before, assigned, parts or {}, cloud_machines.part_places(repo) if repo else {},
+                                   read_run_log, JUDGED, problems, out, origin, records)
+    if commit is not None and assigned is not None and repo:
+        cloud_machines.apply_repeats(repo, directories, commit, tree, out, origin, read_run_log, problems,
+                                     notices if notices is not None else [])
     return out
 
 
@@ -521,7 +646,8 @@ def read_exceptions(path):
       confirming run. It needs the owner's and both validators' signatures, `tracked at` is the page
       NOT_RUN_PAGE, and the page must hold the program's name and, for one test, the test's name. Its
       line reads "NOT RUN", never passed. A test with such a line that passes fails the run: it is
-      evidence again and the line goes.
+      evidence again and the line goes. For a program of MUST_RUN only one test can have such a line, and
+      only when its reason names covering tests that are required by name and pass (covering_problem).
     no-fault-fails-it: one test, never *, that no planted fault could make fail. It runs and may pass,
       and is printed as not evidence. Same signatures and page."""
     out = {}
@@ -536,6 +662,13 @@ def read_exceptions(path):
                              "a reason, an owner, where it is tracked, and who signed")
         if any("FILL IN" in c for c in cols):
             raise SystemExit(f"{path}:{number}: a drafted line still says FILL IN")
+        if cols[3] == "accepted-red-at":
+            if cols[2] == "*" or not LIMIT.fullmatch(cols[4].split(";")[0].strip()) or not red_at(cols[4]):
+                raise SystemExit(f"{path}:{number}: accepted-red-at names one test and reads: accepted limit in "
+                                 "docs/releases/<page>.md: \"<sentence>\"; red only with '<words>' at <file>.rs:<line>; why")
+            if not all(s in cols[7].lower() for s in NOT_RUN_SIGNERS) or not OWNER_SIGNED.search(cols[7].lower()):
+                raise SystemExit(f"{path}:{number}: accepted-red-at needs these signatures: {NOT_RUN_SIGNERS}, "
+                                 "the owner's as 'owner YYYY-MM-DD <where the owner said it>'")
         if cols[3] in ("not-run-since-migration", "no-fault-fails-it"):
             if cols[3] == "no-fault-fails-it" and cols[2] == "*":
                 raise SystemExit(f"{path}:{number}: no-fault-fails-it names one test, never *")
@@ -588,7 +721,7 @@ def dedicated_log_shows(text, test, commit, tree):
 
 
 def judge(repo, results, exceptions, exact=None, problems=(), final=False, log_root=None, commit=None, tree=None,
-          single_guest=False):
+          single_guest=False, run_output=None):
     """Lines to print and the failures among them."""
     named_programs, named_tests, unresolved = named(repo, results)
     libraries = named_libs(repo)
@@ -721,6 +854,21 @@ def judge(repo, results, exceptions, exact=None, problems=(), final=False, log_r
             if (single_guest and (crate, program) == single_guest_scope.RETIREMENT
                     and test == single_guest_scope.LOAD and got == "ignored" and kind is None):
                 lines.append(f"NOT RUN ON LINUX\t{crate}\t{program}\t{test}\tmacOS ARM64 load profile")
+            elif kind == "accepted-red-at":
+                why = limit_problem(repo, found[1], found[4])
+                words, file, place = red_at(found[1])
+                if why is None and got == "fail":
+                    why = red_at_problem(run_output(crate, program) if run_output else None, test, words, file, place)
+                elif why is None and got == "ignored":
+                    why = "it is ignored, so it did not run"
+                if why:
+                    lines.append(f"EVIDENCE {'RED' if got == 'fail' else 'NOT COUNTED'}\t{crate}\t{program}\t{test}\t"
+                                 f"its accepted-red-at line does not cover this: {why}")
+                    failures.append(lines[-1])
+                elif got == "fail":
+                    lines.append(f"EVIDENCE RED AS THE ACCEPTED LIMIT\t{crate}\t{program}\t{test}\tat {file}:{place}\t{found[1].split(';')[0]}")
+                else:
+                    lines.append(f"EVIDENCE pass\t{crate}\t{program}\t{test}\tgreen in this run; its accepted-red-at line was not needed")
             elif kind == "no-fault-fails-it":
                 on_page(crate, program, test)
                 if got == "pass":
@@ -768,8 +916,24 @@ def judge(repo, results, exceptions, exact=None, problems=(), final=False, log_r
     for crate, program in must_run(repo) or ():
         for key in sorted(exceptions):
             if key[:2] == (crate, program) and key[2] != "*" and exceptions[key][0] in ("known-red", "not-run-since-migration", "no-fault-fails-it"):
+                why = ""
+                if exceptions[key][0] == "not-run-since-migration":
+                    if exceptions[key][1].startswith("accepted limit in "):
+                        why = limit_problem(repo, exceptions[key][1], exceptions[key][4])
+                        if why is None:
+                            lines.append(f"ACCEPTED LIMIT\t{crate}\t{program}\t{key[2]}\t{exceptions[key][1]}")
+                            continue
+                        lines.append(f"MUST RUN\t{crate}\t{program}\t{key[2]}\t{MUST_RUN} names the program; "
+                                     f"a not-run-since-migration line may not excuse a test of it: {why}")
+                        failures.append(lines[-1])
+                        continue
+                    why = covering_problem(repo, results, exceptions, exceptions[key][1])
+                    if why is None:
+                        lines.append(f"RETIRED TEST\t{crate}\t{program}\t{key[2]}\t{exceptions[key][1]}")
+                        continue
+                    why = ": " + why
                 lines.append(f"MUST RUN\t{crate}\t{program}\t{key[2]}\t{MUST_RUN} names the program; a {exceptions[key][0]} line "
-                             "may not excuse a test of it")
+                             f"may not excuse a test of it{why}")
                 failures.append(lines[-1])
         whole = exceptions.get((crate, program, "*"))
         if whole and whole[0] in ("not-evidence", "not-run-since-migration"):

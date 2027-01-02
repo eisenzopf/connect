@@ -1,4 +1,5 @@
 //! Native controls retain exact wire intent and owned effect custody.
+mod answer;
 mod catalog;
 pub(crate) mod control;
 pub(crate) mod end;
@@ -8,6 +9,8 @@ mod selection;
 pub(crate) mod selection_probe;
 mod subscription_resources;
 mod update;
+#[cfg(feature = "test-support")]
+pub(crate) mod update_probe;
 use connect_protocol::{
     native_streams::{Command, Intent},
     Error, Result,
@@ -26,6 +29,7 @@ use crate::{
     canonical_runtime::{Physical, Runtime},
     StoreInvocationAuthority,
 };
+use answer::Answer;
 use connect_protocol::transitions::OperationState;
 pub(crate) use projection::{codec_bindings, committed_projection, gate_streams};
 use recording::settle_completed_native_end;
@@ -76,16 +80,17 @@ impl Runtime {
         tx: tokio::sync::oneshot::Sender<Result<crate::canonical_native::Reply>>,
     ) {
         if proof(&a).is_ok_and(|proof| proof.offer_record().is_some()) {
-            let mut answer = end::Answer::new(tx);
+            let answer = Answer::new(tx);
             let outcome = match a.envelope().kind() {
-                "capability.advertise" => self.session_catalog(a, physical, &credential).await,
-                "connection.end" => {
-                    self.session_end(a, physical, &credential, &mut answer)
+                "capability.advertise" => {
+                    self.session_catalog(a, physical, &credential, &answer)
                         .await
                 }
-                "connection.update" => self.session_update(a, physical, &credential).await,
+                "connection.end" => self.session_end(a, physical, &credential, &answer).await,
+                "connection.update" => self.session_update(a, physical, &credential, &answer).await,
                 "stream.subscribe" | "stream.unsubscribe" => {
-                    self.session_selection(a, physical, &credential).await
+                    self.session_selection(a, physical, &credential, &answer)
+                        .await
                 }
                 _ => Err(Error::forbidden()),
             };

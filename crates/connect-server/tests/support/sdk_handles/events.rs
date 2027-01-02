@@ -145,10 +145,8 @@ async fn public_sdk_live_events_preserve_original_facts_resume_cursor_and_isolat
             .authenticate(&f.client.credential)
             .unwrap()
             .credential_id;
-        let peer_actual = f
-            .server
-            .store
-            .conversation_events(
+        let peer_actual = crate::canonical_native_connections::unless_busy(|| {
+            f.server.store.conversation_events(
                 &peer_credential,
                 room.id().as_str(),
                 connect_protocol::events::EventQuery {
@@ -157,7 +155,8 @@ async fn public_sdk_live_events_preserve_original_facts_resume_cursor_and_isolat
                     ..Default::default()
                 },
             )
-            .unwrap();
+        })
+        .unwrap();
         let peer_actual = peer_actual
             .events
             .iter()
@@ -180,10 +179,8 @@ async fn public_sdk_live_events_preserve_original_facts_resume_cursor_and_isolat
             .status(options())
             .await
             .is_err());
-        let actual = f
-            .server
-            .store
-            .conversation_events(
+        let actual = crate::canonical_native_connections::unless_busy(|| {
+            f.server.store.conversation_events(
                 &owner_credential,
                 room.id().as_str(),
                 connect_protocol::events::EventQuery {
@@ -192,7 +189,8 @@ async fn public_sdk_live_events_preserve_original_facts_resume_cursor_and_isolat
                     ..Default::default()
                 },
             )
-            .unwrap();
+        })
+        .unwrap();
         let actual = actual
             .events
             .iter()

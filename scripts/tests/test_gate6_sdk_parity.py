@@ -114,6 +114,11 @@ class Verdict(unittest.TestCase):
             with self.assertRaises(ValueError):
                 runner.cargo_programs('\n'.join(bad))
 
+    def refusal(self, verify, tests, changed, **fields):
+        with self.assertRaises(ValueError) as refused:
+            verify(tests=[dict(item, **fields) if item is changed else item for item in tests])
+        return refused.exception
+
     def test_strict_sdk_evidence_is_bound_to_the_candidate_and_every_log(self):
         with tempfile.TemporaryDirectory() as work:
             directory = Path(work)
@@ -140,6 +145,14 @@ class Verdict(unittest.TestCase):
                 log = directory / 'logs' / f"{item['lane']}-{function}.log"
                 log.write_text(f"test example::{function} ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored;\n")
                 item.update(exit=0, log_sha256=runner.digest(log))
+                if (item['lane'], function) == runner.repeat.TEST:
+                    repeated = item
+                    folder = directory / 'artifacts' / f"{item['lane']}-{function}"
+                    folder.mkdir(parents=True)
+                    (folder / 'runner.log').write_text('')
+                    item.update(seconds=70, starts=[dict(
+                        start=1, verdict=runner.repeat.PASSED, reason='every check passed', exit=0, seconds=70,
+                        log_sha256=item['log_sha256'], artifacts=runner.kept(folder))])
             table = runner.table(tests)
             report = dict(schema='connect-gate6-sdk-parity/1', task='G6-070', platform='Linux aarch64',
                           preparation_only=False, source_unchanged=True, commit='test-commit', passed=True,
@@ -167,6 +180,17 @@ class Verdict(unittest.TestCase):
                 with self.subTest(missing=name), self.assertRaisesRegex(ValueError, 'artifact'):
                     verify()
                 path.write_bytes(original)
+            self.assertEqual(verify(), len(tests))
+            # The one repeatable test lists its starts; no other test has any, and nothing unlisted may lie there.
+            self.assertIn('wrong number of starts', str(self.refusal(verify, tests, repeated, starts=None)))
+            self.assertIn('may not be started again',
+                          str(self.refusal(verify, tests, tests[0], starts=repeated['starts'])))
+            for path in (directory / 'logs' / f'{"-".join(runner.repeat.TEST)}.start-2.log', directory / 'logs/other.log',
+                         directory / 'artifacts' / f'{"-".join(runner.repeat.TEST)}.start-2'):
+                path.write_text('a start that the report does not list')
+                with self.subTest(unlisted=path.name), self.assertRaisesRegex(ValueError, 'listed test'):
+                    verify()
+                path.unlink()
             self.assertEqual(verify(), len(tests))
             (dist / 'extra.js').write_text('export {}')
             with self.assertRaisesRegex(ValueError, 'installed Node'):

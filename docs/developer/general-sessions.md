@@ -155,8 +155,8 @@ after a stale revision requires a new operation ID and the current revision.
 | `session.reject` | Reject the caller's pending invitation; preserve other accepted/pending Participants. |
 | `session.cancel` | The creator or a current manager cancels an unaccepted Session invitation. Once any invitee accepts, use `session.end`, including when other invitees are still pending. |
 | `session.update` / `participant-leave` | Leave one Session appearance, fencing only its own Connections. |
-| `session.update` / `role-change` | Change a Session role label without changing Conversation defaults or another Session. |
-| `session.update` / `medium-upgrade` | Add already accepted media to the desired Session profile. Settled current native Connections may remain connected; new media needs separately negotiated Connections. Pending, foreign-runtime and legacy media bindings refuse this lane. |
+| `session.update` / `role-change` | Change a Session role label without changing Conversation defaults or another Session. Giving somebody the role they already have is answered `conflict`, and nothing changes. |
+| `session.update` / `medium-upgrade` | Add already accepted media to the desired Session profile. Settled current native Connections may remain connected; new media needs separately negotiated Connections. While the Session is active, any present Participant may add media they have accepted. Before media starts this needs the creator or a current manager. A Connection that is still being set up is completed as it was offered. |
 | `session.update` / `codec-renegotiate` | Change declared codec preferences. New native offers use the latest compatible preferences; the installed canonical worker separately reconciles established signed native QUIC Connections and reports aggregate outcomes. |
 | `session.end` | Any current present Session Participant with `session.end`, or the creator/current explicit manager, ends the logical Session. Physical teardown remains separately observable. |
 
@@ -166,7 +166,9 @@ Session profile can be selected. An unavailable preference falls back to the
 peer's remaining usable offered formats. Preferences do not rewrite the signed
 offer, narrow the advertised capability set or grant a codec. Replaying an older
 Session update returns its historical receipt and cannot reset the latest
-preferences or repeat an established media change.
+preferences or repeat an established media change. A connection that is still
+being set up, or that belongs to a browser, keeps its codec and is not counted
+in the result.
 
 The canonical runtime installs a bounded Session codec worker at schema98. A live
 policy receipt includes `codec_reconciliation`
@@ -211,9 +213,12 @@ reject/cancel retains the documented optional revision assertion. `by` and `from
 are checked assertions of the authenticated Participant. The named action
 permission is required. Ending the Session is available to a current present
 Participant without `session.manage`; a pending invitation, departed appearance
-or Conversation membership alone does not supply that right. Other management
+or Conversation membership alone does not supply that right. Adding media to an
+active Session is available to a current present Participant who has accepted
+those media, under the same recipient ceiling. Other management
 actions require the Session creator or explicit `session.manage`/administration
-authority. Role labels grant
+authority. A member of the Conversation with that authority needs no appearance
+in the Session to cancel it, end it or change its codecs. Role labels grant
 no permissions. The current recipient ceiling covers affected Participants;
 a narrow credential cannot end a wider Session.
 

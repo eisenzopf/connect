@@ -108,6 +108,14 @@ impl SipLeg {
             Self::Installed(leg) => Some(leg.leg().line.public()),
         }
     }
+    /// Every tone toward this phone takes its place here.
+    pub(crate) fn tone_order(&self) -> &crate::canonical_native_dtmf::order::Order {
+        match self {
+            Self::Initial(leg) => &leg.tone_order,
+            Self::Established(policy) => &policy.tone_order,
+            Self::Installed(leg) => &leg.leg().line.tone_order,
+        }
+    }
     pub(crate) fn origin(&self) -> WriteResult<SipSignalOrigin> {
         match self {
             Self::Initial(leg) => leg

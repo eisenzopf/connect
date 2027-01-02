@@ -57,10 +57,9 @@ pub(crate) fn claim(
         return Ok(Some(None));
     };
     if j.id != selected.id {
-        return Err(Error::new(
-            "authority-unavailable",
-            "Dispatch order changed",
-        ));
+        // The next message changed while this claim waited. Nothing is lost:
+        // the caller asks again, as it does for any busy answer.
+        return Err(Error::new("authority-busy", "Dispatch order changed"));
     }
     store.require_runtime_conversations(&tx, &guard, std::slice::from_ref(&j.cid))?;
     let result = prepare(&tx, store, &j);

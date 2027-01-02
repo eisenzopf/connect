@@ -13,10 +13,17 @@
 //! contract for the switch.
 #![allow(clippy::unwrap_used)]
 
+#[path = "choice_of_voices.rs"]
+mod choice_of_voices;
+#[cfg(feature = "test-support")]
+#[path = "end_after_unknown.rs"]
+mod end_after_unknown;
 #[path = "telephone/handoff.rs"]
 mod handoff;
 #[path = "../support/invite_peer.rs"]
 mod invite_peer;
+#[path = "telephone/live_listener.rs"]
+mod live_listener;
 #[path = "replace_harness.rs"]
 mod replace_harness;
 #[path = "sip_harness.rs"]
@@ -25,6 +32,8 @@ mod sip_harness;
 mod telephone_after_move;
 #[path = "telephone_before_switch.rs"]
 mod telephone_before_switch;
+#[path = "telephone_beside_assistant.rs"]
+mod telephone_beside_assistant;
 #[path = "telephone_handoff_support.rs"]
 mod telephone_handoff_support;
 #[path = "telephone_membership.rs"]
@@ -1213,16 +1222,21 @@ async fn route_credential_revoked_while_ringing_never_completes_and_the_call_con
     let revoked = Instant::now();
     host.revoke(&route.route_token).await;
     let done = settle(&mut transfer.controller, &transfer.command).await;
+    let ended = revoked.elapsed();
     observe(
         "route-revoked-while-ringing",
         format!(
-            "state={} after_revoke={:?} cancel_sent={}",
+            "state={} after_revoke={ended:?} cancel_sent={}",
             state_of(&done),
-            revoked.elapsed(),
             route.phone.received(Method::Cancel)
         ),
     );
     assert_ne!(state_of(&done), "completed");
+    // An unanswered phone ends the transfer too, about ten seconds later.
+    assert!(
+        ended < Duration::from_secs(5),
+        "the transfer went on for {ended:?} after the route was revoked"
+    );
     assert!(
         route
             .phone
@@ -1622,7 +1636,15 @@ async fn an_operator_cannot_declare_an_unfinished_transfer_completed() {
     host.restart().await;
     let mut operator = Controller::open(&host, OPERATIONS).await;
     let closed = operator.status(&transfer.command).await.unwrap();
-    assert_eq!(state_of(&closed), "unknown");
+    // A stop cancels the ringing phone. With the proof that it is gone the
+    // transfer is failed, without it unknown: the same two ends as in
+    // `restart_while_ringing_does_not_redial_and_the_natives_rejoin`.
+    assert!(
+        matches!(state_of(&closed).as_str(), "failed" | "unknown"),
+        "{} phone saw CANCEL {}",
+        serde_json::to_value(&closed).unwrap(),
+        route.phone.received(Method::Cancel)
+    );
     declare_completed(&mut operator, &transfer.command, "declare-closed").await;
     let after = operator.status(&transfer.command).await.unwrap();
     assert_eq!(state_of(&after), state_of(&closed));
@@ -1966,6 +1988,47 @@ async fn the_phone_hears_and_is_heard_after_a_transfer_with_a_third_person_in_th
     assert!(
         hears(&mut call.remote, &mut third).await,
         "remote→third after the transfer"
+    );
+    let _ = third.client.shutdown().await;
+    close(call).await;
+    host.finish().await;
+}
+
+/// The person who stays had chosen the third person as well. That choice is no
+/// part of the move, so their sound goes on beside the phone, while the device
+/// that the phone replaced stays out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_person_who_stays_still_hears_the_third_after_a_move_to_a_phone() {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(true).await).await;
+    let (mut call, mut third, _) = three_person_call(&host).await;
+    subscribe(
+        &mut call.remote.client,
+        &call.cid,
+        REMOTE,
+        "remote-hears-third",
+        2,
+        "third-voice",
+    )
+    .await;
+    assert!(
+        hears(&mut third, &mut call.remote).await,
+        "third→remote before the transfer"
+    );
+    let _moved = transfer_to_phone(&host, &call, &route, "remote-keeps-third").await;
+    // Sound from before the move may still wait at the listener.
+    drain(&mut call.remote).await;
+    assert!(
+        hears(&mut third, &mut call.remote).await,
+        "third→remote after the transfer"
+    );
+    assert!(
+        hears_phone(&route.phone, &mut call.remote).await > 30,
+        "phone→remote"
+    );
+    assert!(
+        phone_hears(&mut call.remote, &route.phone).await > 30,
+        "remote→phone"
     );
     let _ = third.client.shutdown().await;
     close(call).await;

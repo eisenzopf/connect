@@ -67,6 +67,17 @@ pub enum Action {
         reference: Value,
         action: OperationAction,
     },
+    /// One administration route of the HTTP interface, sent once. Parsed
+    /// inside the verb: a wrong value is refused and the helper lives on.
+    AdministrationHttp {
+        route: Value,
+        #[serde(default)]
+        id: Option<Value>,
+        #[serde(default)]
+        body: Option<Value>,
+        #[serde(default)]
+        mutation: Option<Value>,
+    },
 }
 pub async fn execute(client: &AdministrativeClient, request: Request) -> Result<Value> {
     let options = RequestOptions::new(Duration::from_millis(request.timeout_ms))?;
@@ -78,6 +89,12 @@ pub async fn execute(client: &AdministrativeClient, request: Request) -> Result<
             )
             .await?
             .reference_json()),
+        Action::AdministrationHttp {
+            route,
+            id,
+            body,
+            mutation,
+        } => super::routes::administration_http(client, route, id, body, mutation, options).await,
         Action::AdministrativeOperation { reference, action } => {
             validate(reference.clone(), true)?;
             match reference["command"].as_str() {

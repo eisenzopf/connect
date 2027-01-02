@@ -1,0 +1,282 @@
+diff --git a/crates/sip/rvoip-sip/src/adapter/reinvite_answer_tests.rs b/crates/sip/rvoip-sip/src/adapter/reinvite_answer_tests.rs
+new file mode 100644
+index 0000000..7936036
+--- /dev/null
++++ b/crates/sip/rvoip-sip/src/adapter/reinvite_answer_tests.rs
+@@ -0,0 +1,132 @@
++//! The answer to a re-INVITE that is handled before its send has returned.
++use super::*;
++use crate::state_machine::actions::sent_reinvite;
++use rvoip_core::capability::CodecInfo;
++use rvoip_sip_core::{parse_message, Message, Method, Request, StatusCode};
++use rvoip_sip_dialog::transaction::utils::response_builders::create_response;
++use std::str::FromStr;
++use tokio::net::UdpSocket;
++
++struct Phone {
++    sip: UdpSocket,
++    media: UdpSocket,
++}
++
++impl Phone {
++    async fn next(&self, method: Method) -> (Request, std::net::SocketAddr) {
++        loop {
++            let mut packet = [0u8; 16_384];
++            let received = self.sip.recv_from(&mut packet);
++            let (bytes, from) = tokio::time::timeout(Duration::from_secs(5), received)
++                .await
++                .expect("the phone hears from us")
++                .unwrap();
++            if let Ok(Message::Request(request)) = parse_message(&packet[..bytes]) {
++                if request.method() == method {
++                    return (request, from);
++                }
++            }
++        }
++    }
++
++    async fn accept(&self, request: &Request, payload_type: u8, to: std::net::SocketAddr) {
++        let mut response = create_response(request, StatusCode::Ok);
++        for header in &mut response.headers {
++            if let TypedHeader::To(address) = header {
++                address.set_tag("answering-phone");
++            }
++        }
++        let contact = format!("<sip:phone@{}>", self.sip.local_addr().unwrap());
++        response.headers.push(TypedHeader::Contact(
++            rvoip_sip_core::types::Contact::from_str(&contact).unwrap(),
++        ));
++        response.headers.push(TypedHeader::ContentType(
++            rvoip_sip_core::types::ContentType::sdp(),
++        ));
++        let name = if payload_type == 0 { "PCMU" } else { "PCMA" };
++        let port = self.media.local_addr().unwrap().port();
++        response.body = bytes::Bytes::from(format!(
++            "v=0\r\no=phone 1 1 IN IP4 127.0.0.1\r\ns=phone\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n\
++             m=audio {port} RTP/AVP {payload_type}\r\na=rtpmap:{payload_type} {name}/8000\r\n\
++             a=sendrecv\r\n"
++        ));
++        response
++            .headers
++            .retain(|header| !matches!(header, TypedHeader::ContentLength(_)));
++        response.headers.push(TypedHeader::ContentLength(
++            rvoip_sip_core::types::ContentLength::new(response.body.len() as u32),
++        ));
++        let packet = Message::Response(response).to_bytes();
++        self.sip.send_to(&packet, to).await.unwrap();
++    }
++}
++
++/// The call's lane notes the pending offer and its transaction only when the
++/// send has returned. An answer handled before that used to be ACKed and
++/// dropped as a repeat, and the change never ended.
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn a_reinvite_answered_before_its_send_returned_still_completes() {
++    let phone = Phone {
++        sip: UdpSocket::bind("127.0.0.1:0").await.unwrap(),
++        media: UdpSocket::bind("127.0.0.1:0").await.unwrap(),
++    };
++    let coordinator = UnifiedCoordinator::new(ApiConfig::local("early-answer", 0))
++        .await
++        .unwrap();
++    let adapter = SipAdapter::new(Arc::clone(&coordinator)).await.unwrap();
++    let request = OriginateRequest::new(
++        CoreSessionId::new(),
++        ParticipantId::new(),
++        format!("sip:phone@{}", phone.sip.local_addr().unwrap()),
++        Direction::Outbound,
++        CapabilityDescriptor::default(),
++    )
++    .with_transport(Transport::Sip);
++    let prepared = ConnectionAdapter::originate(adapter.as_ref(), request)
++        .await
++        .unwrap();
++    let connection = prepared.connection.id;
++    let route = Arc::clone(adapter.outbound_routes.get(&connection).unwrap().value());
++    let activation = tokio::spawn({
++        let (adapter, connection) = (adapter.clone(), connection.clone());
++        async move { ConnectionAdapter::activate_outbound(adapter.as_ref(), connection).await }
++    });
++    let (invite, uac) = phone.next(Method::Invite).await;
++    phone.accept(&invite, 0, uac).await;
++    phone.next(Method::Ack).await;
++    tokio::time::timeout(Duration::from_secs(5), activation)
++        .await
++        .expect("the call is answered")
++        .unwrap()
++        .unwrap();
++
++    let call = route.lifecycle_handle().expect("an admitted call");
++    let noted = sent_reinvite::hold(call.session_id());
++    let change = tokio::spawn({
++        let (adapter, connection) = (adapter.clone(), connection.clone());
++        let to_a_law = CapabilityDescriptor {
++            audio_codecs: vec![CodecInfo {
++                name: "g.711-a".into(),
++                clock_rate_hz: 8_000,
++                channels: 1,
++                fmtp: None,
++                payload_type: Some(8),
++            }],
++            ..Default::default()
++        };
++        async move { ConnectionAdapter::renegotiate_media(adapter.as_ref(), connection, to_a_law).await }
++    });
++    let (reinvite, _) = phone.next(Method::Invite).await;
++    phone.accept(&reinvite, 8, uac).await;
++    // The answer is handled now, while the send has not been noted.
++    tokio::time::sleep(Duration::from_millis(200)).await;
++    noted.add_permits(1);
++
++    let changed = tokio::time::timeout(Duration::from_secs(5), change)
++        .await
++        .expect("the change ends")
++        .unwrap()
++        .expect("the phone accepted it");
++    assert_eq!(changed.audio.expect("audio").name, "g.711-a");
++    phone.next(Method::Ack).await;
++}
+diff --git a/crates/sip/rvoip-sip/src/adapter.rs b/crates/sip/rvoip-sip/src/adapter.rs
+index 0be909f..57df967 100644
+--- a/crates/sip/rvoip-sip/src/adapter.rs
++++ b/crates/sip/rvoip-sip/src/adapter.rs
+@@ -52,6 +52,8 @@ use tracing::{debug, warn};
+ mod end_during_invite_tests;
+ mod initial_participant;
+ mod invite_writes;
++#[cfg(test)]
++mod reinvite_answer_tests;
+ pub use initial_participant::{
+     SipInitialAnswer, SipInitialAnswerHold, SipInitialCallObservation, SipInitialParticipantContext,
+ };
+diff --git a/crates/sip/rvoip-sip/src/adapters/session_event_handler.rs b/crates/sip/rvoip-sip/src/adapters/session_event_handler.rs
+index 8c84f9d..6f5e773 100644
+--- a/crates/sip/rvoip-sip/src/adapters/session_event_handler.rs
++++ b/crates/sip/rvoip-sip/src/adapters/session_event_handler.rs
+@@ -1034,6 +1034,23 @@ fn invite_success_is_retransmission(
+     dialog_established && correlation == PendingOfferTransactionCorrelation::NoPendingOffer
+ }
+ 
++/// A success that finds no pending offer, or one whose transaction is not
++/// noted yet, may answer a re-INVITE whose send has not returned.
++fn answer_may_precede_the_note_of_its_reinvite(
++    snapshot: &SessionStateSnapshot,
++    correlation: PendingOfferTransactionCorrelation,
++) -> bool {
++    snapshot.dialog_established
++        && match correlation {
++            PendingOfferTransactionCorrelation::NoPendingOffer => true,
++            PendingOfferTransactionCorrelation::Mismatched => snapshot
++                .pending_offer_answer
++                .as_ref()
++                .is_some_and(|pending| pending.transaction_id.is_none()),
++            _ => false,
++        }
++}
++
+ fn initial_invite_used_delayed_offer(snapshot: &SessionStateSnapshot) -> bool {
+     snapshot.role == Role::UAC
+         && snapshot
+@@ -4290,13 +4307,37 @@ impl SessionCrossCrateEventHandler {
+         let response_transaction = parsed_response
+             .as_ref()
+             .and_then(rvoip_sip_dialog::transaction::TransactionKey::from_response);
+-        let pending_offer = initial_snapshot.pending_offer_answer.as_ref();
+-        let pending_correlation = correlate_pending_offer_transaction(
+-            pending_offer.map(|pending| &pending.method),
+-            pending_offer.and_then(|pending| pending.transaction_id.as_ref()),
+-            &rvoip_sip_core::Method::Invite,
+-            response_transaction.as_ref(),
+-        );
++        let correlate = |snapshot: &SessionStateSnapshot| {
++            let pending_offer = snapshot.pending_offer_answer.as_ref();
++            correlate_pending_offer_transaction(
++                pending_offer.map(|pending| &pending.method),
++                pending_offer.and_then(|pending| pending.transaction_id.as_ref()),
++                &rvoip_sip_core::Method::Invite,
++                response_transaction.as_ref(),
++            )
++        };
++        let mut initial_snapshot = initial_snapshot;
++        let mut pending_correlation = correlate(&initial_snapshot);
++        if answer_may_precede_the_note_of_its_reinvite(&initial_snapshot, pending_correlation)
++            && self
++                .dialog_adapter
++                .outbound_request_tracker
++                .has_request(handle, TrackedInDialogMethod::Reinvite)
++        {
++            // Our own re-INVITE of this call is still inside its send: the
++            // lane notes the pending offer and its transaction only when the
++            // send has returned. Read again behind that lane, or this answer
++            // would be ACKed and dropped as a repeat and nothing would ever
++            // complete the re-INVITE.
++            if let Some(lane) = self.state_machine.store.state_machine_lane_exact(handle) {
++                drop(lane.lock().await);
++            }
++            initial_snapshot = match self.state_machine.store.get_session_snapshot_exact(handle) {
++                Ok(snapshot) => snapshot,
++                Err(_) => return Ok(()),
++            };
++            pending_correlation = correlate(&initial_snapshot);
++        }
+         if invite_success_is_retransmission(
+             initial_snapshot.dialog_established,
+             pending_correlation,
+diff --git a/crates/sip/rvoip-sip/src/state_machine/actions.rs b/crates/sip/rvoip-sip/src/state_machine/actions.rs
+index 8e89219..79eddb4 100644
+--- a/crates/sip/rvoip-sip/src/state_machine/actions.rs
++++ b/crates/sip/rvoip-sip/src/state_machine/actions.rs
+@@ -63,6 +63,8 @@ async fn send_tracked_reinvite_lane_owned(
+     let transaction_id = dialog_adapter
+         .send_reinvite_with_options_lane_owned(session, options)
+         .await?;
++    #[cfg(test)]
++    sent_reinvite::passed(&session.session_id).await;
+     // Bind before activation flushes any response/auth event that raced the
+     // transport write.
+     session.bind_offer_answer_transaction(transaction_id.clone())?;
+@@ -72,6 +74,35 @@ async fn send_tracked_reinvite_lane_owned(
+     Ok(transaction_id)
+ }
+ 
++/// Holds one call between the send of its re-INVITE and the note of that
++/// transaction, so a test can let the answer be first.
++#[cfg(test)]
++pub(crate) mod sent_reinvite {
++    use crate::state_table::types::SessionId;
++    use std::sync::{Arc, Mutex};
++    use tokio::sync::Semaphore;
++
++    static HELD: Mutex<Vec<(SessionId, Arc<Semaphore>)>> = Mutex::new(Vec::new());
++
++    pub(crate) fn hold(session: &SessionId) -> Arc<Semaphore> {
++        let gate = Arc::new(Semaphore::new(0));
++        HELD.lock().unwrap().push((session.clone(), gate.clone()));
++        gate
++    }
++
++    pub(super) async fn passed(session: &SessionId) {
++        let gate = HELD
++            .lock()
++            .unwrap()
++            .iter()
++            .find(|(held, _)| held == session)
++            .map(|(_, gate)| gate.clone());
++        if let Some(gate) = gate {
++            gate.acquire().await.unwrap().forget();
++        }
++    }
++}
++
+ fn next_session_refresh_generation(session: &mut SessionState) -> u64 {
+     let next = session.session_refresh_timer_generation.wrapping_add(1);
+     session.session_refresh_timer_generation = if next == 0 { 1 } else { next };
+@@ -4978,6 +5009,8 @@ pub(crate) async fn execute_action(
+                     return Err(error.into());
+                 }
+             };
++            #[cfg(test)]
++            sent_reinvite::passed(&session.session_id).await;
+             if let Err(error) = session.bind_offer_answer_transaction(transaction_id.clone()) {
+                 rollback_reinvite_with_media(session, media_adapter);
+                 session.pending_reinvite = None;

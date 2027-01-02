@@ -226,15 +226,14 @@ pub(super) async fn prepare(f: &Fixture, identity: &str, cid: &str, source: &str
         .unwrap();
     // Read the AI's own visible promoted connection. A historical preparation
     // cannot supply the generation for the current assistant source.
-    let snapshot = f
-        .server
-        .store
-        .conversation_snapshot(
+    let snapshot = unless_busy(|| {
+        f.server.store.conversation_snapshot(
             &publisher.id,
             cid,
             serde_json::from_value(json!({})).unwrap(),
         )
-        .unwrap();
+    })
+    .unwrap();
     let generation = snapshot
         .items
         .into_iter()

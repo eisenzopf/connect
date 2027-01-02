@@ -13,7 +13,7 @@ pub(crate) use connection_media::register_assistant_ready;
 pub(crate) use connection_media::SessionOffers;
 pub(crate) use connection_media::{
     appearance, connection_participant, held_by, held_connection, held_port_ended, held_port_live,
-    hidden_preparation,
+    held_port_took_part, hidden_preparation,
 };
 pub(crate) mod credential_witness;
 mod held_credential;
@@ -22,8 +22,8 @@ pub(crate) use connection_media::consultation_sip::SipSnapshot;
 pub(crate) use connection_media::NativeInstalledHandoffSeal;
 pub(crate) use connection_media::OwnerSealFacts;
 pub(crate) use connection_media::{
-    attach_credential_keys, attach_physical_bindings, handed_phone_pair, is_phone, same_origin,
-    EstablishedSipPeer,
+    attach_credential_keys, attach_physical_bindings, handed_phone_pair, is_phone,
+    moved_telephone_stays, same_origin, EstablishedSipPeer,
 };
 pub use connection_media::{
     AnsweredOffer, ControlSlot, NativeSessionOwner, NativeSessionReservation, PreparedControl,

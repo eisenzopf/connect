@@ -302,7 +302,7 @@ application and skill assets.
 ## Gate 3 interfaces
 
 The installed native SDK exposes persistent conversations, bounded Sessions,
-availability, context, artifacts, native PCMU audio, and SIP leg control. Python
+availability, context, artifacts, native PCMU audio, and SIP leg status. Python
 and TypeScript use the installed `connect` helper for UCTP/QUIC control and PCMU
 audio. HTTP provides authenticated control and raw artifact bytes; it is not an
 audio transport. The browser facade uses WebRTC and a configured loopback
@@ -320,6 +320,20 @@ credentials and durable IDs created for that installation. An inbound route can
 create a bounded Session, or its optional `session_id` can join one already
 accepted audio Session. Caller ID and SIP headers never select authorization or
 merge conversation history.
+
+When the route creates the Session, the assistant must accept the call itself,
+so it needs a credential of its own besides its voice route. Give it one of these:
+
+- a connector route (`connector` is `vapi`) for the same conversation and
+  assistant, whose `credential_id` is a credential of the assistant that permits
+  the caller;
+- an assistant host, on a server that hosts assistants. Once one assistant is
+  hosted, every assistant that takes incoming calls needs its own host, and a
+  connector route alone no longer suffices.
+
+With a voice route alone the caller gets 403. No Session is created and the
+provider is not called. A new installation that is set up as 0.1 was needs this
+extra step.
 
 For an outbound carrier trunk, configure `[sip.outbound]` with its loose-route
 proxy, asserted SIP identity, authentication username, and the *name* of the

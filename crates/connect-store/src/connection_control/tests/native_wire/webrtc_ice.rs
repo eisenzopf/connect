@@ -6,7 +6,7 @@ use connect_protocol::native_streams::{Command, Intent};
 pub(super) fn offer(version: u64, tag: &str) -> String {
     format!("v=0\r\no=- 111 {version} IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=ice-ufrag:{tag}U\r\na=ice-pwd:{tag}PRIVATEPASSWORD1234567890\r\na=fingerprint:sha-256 SAME-IDENTITY\r\na=setup:actpass\r\na=mid:0\r\na=sendrecv\r\na=rtcp-mux\r\na=rtpmap:111 opus/48000/2\r\n")
 }
-fn local(version: u64, tag: &str) -> String {
+pub(super) fn local(version: u64, tag: &str) -> String {
     offer(version, tag)
         .replace("o=- 111", "o=- 222")
         .replace("SAME-IDENTITY", "SAME-LOCAL-IDENTITY")

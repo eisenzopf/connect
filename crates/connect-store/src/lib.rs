@@ -70,11 +70,11 @@ pub use transitions::private_execution::sip::custody::refusal as lost_call_refus
 pub use transitions::provider_sessions::{
     ProviderIncomingVoiceResolution, ProviderIncomingVoiceResolutionCapture,
     ProviderIncomingVoiceResolutionPreparation, ProviderIncomingVoiceResolutionResult,
-    ProviderSessionVoiceAction, ProviderSessionVoiceCapture, ProviderSessionVoiceDispatch,
-    ProviderSessionVoiceOrigin, ProviderSessionVoicePolicy, ProviderSessionVoiceView,
-    ProviderSessionVoiceWorker, ProviderVoiceImport, ProviderVoiceIngressPolicy,
-    ProviderVoiceReach, ProviderVoiceScan, ProviderVoiceScanCapture, PROVIDER_VOICE_LAG_MS,
-    PROVIDER_VOICE_LOOK_BACK_MS, PROVIDER_VOICE_SAVE_SPAN_MS,
+    ProviderRoleChange, ProviderSessionVoiceAction, ProviderSessionVoiceCapture,
+    ProviderSessionVoiceDispatch, ProviderSessionVoiceOrigin, ProviderSessionVoicePolicy,
+    ProviderSessionVoiceView, ProviderSessionVoiceWorker, ProviderVoiceImport,
+    ProviderVoiceIngressPolicy, ProviderVoiceReach, ProviderVoiceScan, ProviderVoiceScanCapture,
+    PROVIDER_VOICE_LAG_MS, PROVIDER_VOICE_LOOK_BACK_MS, PROVIDER_VOICE_SAVE_SPAN_MS,
 };
 pub use transitions::{
     CleanupSettlement, ConsultationEndApplied, ConsultationEndAttempt, EvidenceSource,
@@ -84,7 +84,7 @@ pub use transitions::{
     InitialTelephonePolicy, InitialTelephoneRead, InitialTelephoneReadyObservation,
     InitialTelephoneRuntimeObservation, InitialTelephoneSignalDirection,
     InitialTelephoneSignalRead, InitialTelephoneSignaling, InitialTelephoneSource,
-    InstalledTelephone, InstalledTelephoneOrigin, NativeConsultationApplied,
+    InstalledAudienceRead, InstalledTelephone, InstalledTelephoneOrigin, NativeConsultationApplied,
     NativeConsultationAttempt, NativeConsultationLease, NativeConsultationOrigin,
     NativeConsultationPreparation, NativeConsultationReturnApplied,
     NativeConsultationReturnAttempt, NativeConsultationReturnLease, NativeConsultationReturnOrigin,
@@ -148,8 +148,8 @@ mod peer_credentials;
 pub use peer_authority::read_wait::PeerReadWaitProbe;
 mod session_admission;
 pub use session_admission::{
-    RuntimeSessionAdmission, RuntimeSessionDirectory, RuntimeSessionMember,
-    RuntimeSessionProvisioning,
+    RuntimeSessionAdmission, RuntimeSessionDirectory, RuntimeSessionIntervals,
+    RuntimeSessionMember, RuntimeSessionProvisioning,
 };
 mod session_observation;
 mod user_delegation;
@@ -219,8 +219,8 @@ mod runtime_membership;
 pub use endpoint_directory::{EndpointDirectory, VerifiedEndpoint};
 pub use runtime_membership::{
     AssistantGroup, AssistantJoin, CancelledConsultation, ConfirmedControl, ConfirmedHandoff,
-    ConfirmedTopology, MovementPublication, RuntimeCodecPolicy, RuntimeInvitation, RuntimeRoster,
-    RuntimeRosterMember, RuntimeTelephoneRole, SessionSources,
+    ConfirmedTopology, MovementPublication, Reading, RuntimeCodecPolicy, RuntimeInvitation,
+    RuntimeRoster, RuntimeRosterMember, RuntimeTelephoneRole, SessionSources,
 };
 pub use session_control::ending::RuntimeSessionEnd;
 #[cfg(feature = "test-support")]
@@ -320,10 +320,14 @@ pub use session_gateways::InitialTelephoneGateways;
 
 #[cfg(feature = "test-support")]
 mod packet_policy_probe;
+#[cfg(feature = "test-support")]
+mod saved_hold;
 
 pub struct Store {
     #[cfg(feature = "test-support")]
     packet_probe: std::sync::Arc<packet_policy_probe::Probe>,
+    #[cfg(feature = "test-support")]
+    saved_hold: saved_hold::Hold,
     #[cfg(feature = "test-support")]
     peer_read_waits: std::sync::Arc<peer_authority::read_wait::Registry>,
     initial_telephone_gateways: Mutex<std::sync::Weak<InitialTelephoneGateways>>,
@@ -1101,6 +1105,8 @@ impl Store {
             peer_read_waits: Default::default(),
             #[cfg(feature = "test-support")]
             packet_probe: Default::default(),
+            #[cfg(feature = "test-support")]
+            saved_hold: Default::default(),
             authority,
             media_authorization,
             runtime_ownership,

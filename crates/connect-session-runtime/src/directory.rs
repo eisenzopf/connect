@@ -352,23 +352,26 @@ impl Runtime {
     /// A final write guard must not wait behind another Session turn.
     /// Only a live receipt on this exact slot can witness the check.
     /// The predicate runs under the shard lock and must not block.
+    /// `None` when a lock was in use, so nothing was learned.
     pub fn try_check_receipt(
         &self,
         slot: SlotRef,
         original: &OriginalId,
-        check: impl FnOnce(&crate::ReceiptState) -> bool,
-    ) -> bool {
+        check: impl FnOnce(&crate::ReceiptState) -> Option<bool>,
+    ) -> Option<bool> {
         let Some(shard) = self.shards.get(slot.shard()) else {
-            return false;
+            return Some(false);
         };
-        let Ok(shard) = shard.try_lock() else {
-            return false;
+        let shard = match shard.try_lock() {
+            Ok(shard) => shard,
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+            Err(std::sync::TryLockError::Poisoned(_)) => return Some(false),
         };
-        shard
-            .slab
-            .get(slot.index, slot.generation)
-            .and_then(|session| session.receipt(original))
-            .is_some_and(|receipt| check(&receipt.state))
+        let session = shard.slab.get(slot.index, slot.generation);
+        match session.and_then(|session| session.receipt(original)) {
+            Some(receipt) => check(&receipt.state),
+            None => Some(false),
+        }
     }
 
     /// End and remove a Session. Its handle becomes stale immediately.

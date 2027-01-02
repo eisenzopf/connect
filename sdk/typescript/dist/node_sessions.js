@@ -63,11 +63,17 @@ export class SdkSession {
     id;
     connections;
     conversationId;
+    /** One page of the Session's observations over application HTTP. */
+    observations;
+    /** The Session's recording: one signed fetch for one call. */
+    recordings;
     constructor(context, id) {
         this.context = context;
         this.id = id;
         this.conversationId = context.cid;
         this.connections = context.connections(id);
+        this.observations = context.observations(id);
+        this.recordings = context.recordings(id);
         Object.freeze(this);
     }
     codecReconciliation() {

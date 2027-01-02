@@ -8,6 +8,7 @@ use crate::{
 #[test]
 fn the_terminal_operation_uses_the_original_actor_epoch_and_recipient_ceiling() {
     let f = Fixture::new();
+    let _host = f.store.session_host_for_test();
     f.apply(0, f.invite());
     f.accept(1, 0);
     let actor = f.store.revalidate(&f.keys[1]).unwrap();

@@ -13,6 +13,8 @@ use connect_protocol::{
     },
 };
 
+#[path = "browser_appends.rs"]
+mod browser_appends;
 #[path = "browser_commands.rs"]
 mod browser_commands;
 #[path = "browser_cost.rs"]
@@ -23,6 +25,8 @@ mod browser_custody;
 mod membership_change;
 #[path = "../../canonical_native_connections/identities.rs"]
 mod party;
+#[path = "restart_end.rs"]
+mod restart_end;
 
 const SESSION: &str = "http3-media-session";
 const BROWSER: [&str; 2] = ["rtc-connection-0", "rtc-connection-1"];

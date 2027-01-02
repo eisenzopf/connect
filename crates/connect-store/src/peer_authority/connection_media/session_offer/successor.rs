@@ -71,7 +71,7 @@ impl SignedRole {
             &connection.participant_id,
             connection.membership_epoch,
         )?;
-        if !member.generation.same(admission) || endpoint.identity != self.actor.identity_id {
+        if !member.roster.same(admission) || endpoint.identity != self.actor.identity_id {
             return Err(Error::forbidden());
         }
         let mut connection = connection.clone();
@@ -136,7 +136,7 @@ impl SignedRole {
             credential_epoch: 0,
             credential_phase: AtomicU8::new(READY),
             renewed_physical: Default::default(),
-            admission: member.generation,
+            admission: member.roster,
             pending_controller: None,
             stream_revision: Default::default(),
             revision_changed: Default::default(),
@@ -298,6 +298,15 @@ impl NativeMediaOrigin {
 
 impl SessionLifetime {
     pub fn publication_direction_current(&self) -> bool {
-        self.0.is_some() && self.1.is_some() && self.current()
+        self.publication_direction(crate::Reading::InForce)
+    }
+
+    pub fn publication_direction(&self, reading: crate::Reading) -> bool {
+        self.0.is_some()
+            && self.1.is_some()
+            && match reading {
+                crate::Reading::InForce => self.current(),
+                crate::Reading::MayResume => !self.terminal(),
+            }
     }
 }

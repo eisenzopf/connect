@@ -168,7 +168,7 @@ async fn a_change_of_credential_is_busy_while_a_network_restart_holds_the_connec
         .session_lifetime
         .clone();
     let next = renew(&scene, 0);
-    lifetime.reserve_ice("restart", 5).unwrap();
+    lifetime.reserve_ice("restart", 5, i64::MAX).unwrap();
     let refused = refresh(&mut scene, &origin, &next, "during").unwrap_err();
     assert_eq!(refused.code, "authority-busy");
 
@@ -188,7 +188,7 @@ async fn a_change_of_credential_is_busy_while_a_network_restart_holds_the_connec
         .store
         .prepare_native_credential_refresh(&plan, &proof, "before")
         .unwrap();
-    lifetime.reserve_ice("second", 5).unwrap();
+    lifetime.reserve_ice("second", 5, i64::MAX).unwrap();
     let refused = scene
         .f
         .store

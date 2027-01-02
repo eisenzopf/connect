@@ -18,7 +18,7 @@ mod flow;
 mod held;
 pub(crate) use held::{
     connection_participant, held_by, held_connection, held_port_ended, held_port_live,
-    hidden_preparation,
+    held_port_took_part, hidden_preparation,
 };
 pub(super) use held::{held_occupant, held_slot, installed_roster, receiver_revision};
 mod private_scope;
@@ -221,6 +221,13 @@ impl Active {
                 view.session.session.topology_revision =
                     view.session.session.topology_revision.max(*floor);
             }
+        } else {
+            // It is completed as it was offered. A medium or a codec chosen
+            // for the call since then is for later offers.
+            let offered = &self.view.session.session;
+            let now = &mut view.session.session;
+            now.media.clone_from(&offered.media);
+            now.codec_preferences.clone_from(&offered.codec_preferences);
         }
         Ok(view)
     }
@@ -237,7 +244,17 @@ impl Active {
         )
     }
 
+    /// Facts for media. Its signer must hold the right to media now: a renewal
+    /// or a step-up may have left the connection a credential for signals only.
     pub(super) fn facts(
+        self: &Arc<Self>,
+    ) -> Result<(PeerConnectionProjection, Vec<AuthorityScope>, i64)> {
+        self.actor.require("connection.offer")?;
+        self.presence_facts()
+    }
+
+    /// Facts of the connection itself, never a grant for media.
+    pub(super) fn presence_facts(
         self: &Arc<Self>,
     ) -> Result<(PeerConnectionProjection, Vec<AuthorityScope>, i64)> {
         let view = self.view()?;

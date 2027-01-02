@@ -1,0 +1,110 @@
+--- a/crates/media/media-core/src/relay/controller/mod.rs
++++ b/crates/media/media-core/src/relay/controller/mod.rs
+@@ -308,10 +308,16 @@
+             return None;
+         }
+         let frame = self.pending.pop_front()?;
++        // The next frame follows the planned time, not this check, which comes
++        // up to a tick late. Counted from the check, every frame would take
++        // that much longer than its sound lasts, and a queue that once holds a
++        // few frames would never empty again. After a check that came very late
++        // exactly the frames that were due in the meantime follow. A pause in
++        // the sound leaves nothing to catch up: an empty queue has no plan.
+         self.next_delivery_at = self
+             .pending
+             .front()
+-            .map(|_| now + frame.duration.max(Duration::from_millis(1)));
++            .map(|_| deadline + frame.duration.max(Duration::from_millis(1)));
+         Some(frame)
+     }
+ }
+@@ -590,6 +596,89 @@
+         );
+     }
+ 
++    /// The receive loop over `seconds` of sound in packets of 20 ms, with one
++    /// packet `lost`. As in a running server, a packet arrives up to 1.2 ms
++    /// late, and so does each check, which comes every 5 ms, and not at all
++    /// while the loop is `held_up` (in ms). Returns, for the last second, the
++    /// most frames that waited and the longest time from a frame's capture to
++    /// its delivery, and how many frames were refused in all.
++    fn play(
++        seconds: u64,
++        lost: Option<u64>,
++        held_up: std::ops::Range<u64>,
++    ) -> (usize, Duration, usize) {
++        let mut unsteady = 1_u64;
++        let mut late_by = || {
++            unsteady = unsteady.wrapping_mul(6_364_136_223_846_793_005) + 1;
++            (unsteady >> 33) % 1_200
++        };
++        // Every event of the loop, in microseconds: a packet or a check.
++        let mut events = Vec::new();
++        for sequence in (0..seconds * 50).filter(|sequence| Some(*sequence) != lost) {
++            events.push((sequence * 20_000 + 2_500 + late_by(), Some(sequence as u16)));
++        }
++        for check in 0..seconds * 200 {
++            events.push((check * 5_000 + late_by(), None));
++        }
++        let held_up = held_up.start * 1_000..held_up.end * 1_000;
++        events.retain(|(at, packet)| packet.is_some() || !held_up.contains(at));
++        for (at, _) in &mut events {
++            if held_up.contains(at) {
++                *at = held_up.end;
++            }
++        }
++        events.sort_by_key(|(at, _)| *at);
++
++        let start = Instant::now();
++        let (mut reorder, mut playout) = (RtpPlayoutBuffer::new(), DecodedPlayoutQueue::new());
++        let (mut waiting, mut late, mut refused) = (0, Duration::ZERO, 0);
++        for (at, arrived) in events {
++            let now = start + Duration::from_micros(at);
++            let items = match arrived {
++                Some(sequence) => reorder.push(packet(sequence), now),
++                None => reorder.tick(now),
++            };
++            for item in items {
++                let timestamp = match item {
++                    RtpPlayoutItem::Packet(packet) => packet.header.timestamp,
++                    RtpPlayoutItem::Gap { timestamp, .. } => timestamp,
++                };
++                let frame = AudioFrame::new(vec![0; 160], 8_000, 1, timestamp);
++                refused += usize::from(!playout.push(frame, now));
++            }
++            let delivered = playout.pop_due(now);
++            if at >= (seconds - 1) * 1_000_000 {
++                waiting = waiting.max(playout.pending.len());
++                if let Some(frame) = delivered {
++                    let captured = Duration::from_micros(u64::from(frame.timestamp) * 125);
++                    late = late.max(now.saturating_duration_since(start + captured));
++                }
++            }
++        }
++        (waiting, late, refused)
++    }
++
++    #[test]
++    fn decoded_playout_does_not_fall_behind_after_a_lost_packet() {
++        // Without a loss no frame ever waits.
++        let (waiting, late, refused) = play(70, None, 0..0);
++        assert_eq!((waiting, refused), (0, 0));
++        assert!(late < Duration::from_millis(5), "{late:?} late");
++
++        let (waiting, late, refused) = play(70, Some(450), 0..0);
++        let facts = format!("{waiting} wait, {late:?} late, {refused} refused");
++        assert!(waiting <= 4 && refused == 0, "{facts}");
++        assert!(late <= Duration::from_millis(80), "{facts}");
++    }
++
++    #[test]
++    fn decoded_playout_catches_up_after_its_loop_was_held_up() {
++        let (waiting, late, refused) = play(12, Some(450), 9_500..9_800);
++        let facts = format!("{waiting} wait, {late:?} late, {refused} refused");
++        assert!(waiting <= 4 && refused == 0, "{facts}");
++        assert!(late <= Duration::from_millis(80), "{facts}");
++    }
++
+     #[tokio::test]
+     async fn decoded_playout_overflow_drops_frames_but_keeps_the_receive_loop_alive() {
+         // A bridge that releases media buffered until commit, or any producer

@@ -56,6 +56,33 @@ class Gate6Coverage(unittest.TestCase):
             with self.assertRaises(ValueError):
                 evidence.phone_review({**binding, **change}, source)
 
+    def test_recorded_tests_of_changed_files_are_bound_one_by_one(self):
+        proof = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'check-linux-transaction-proof.py'))
+        evidence = proof['evidence']
+        edited = set()
+        for path, kept in evidence.KEPT.items():
+            source = (evidence.ROOT / path).read_bytes()
+            for name, (ran, now) in kept['tests'].items():
+                item = dict(path=path, program=kept['program'], run=kept['run'], sha256=kept['before'],
+                            selector='any::' + name)
+                drift = evidence.kept_review(item, source)
+                self.assertEqual('current_test_sha256' in drift, now is not None)
+                edited |= {name} if now else set()
+                for change in (dict(run='W'), dict(selector='any::another_test'), dict(sha256=kept['after'])):
+                    with self.subTest(name=name, change=change), self.assertRaises(ValueError):
+                        evidence.kept_review({**item, **change}, source)
+                with self.assertRaises(ValueError):
+                    evidence.kept_review(item, source + b'\n')
+                text = evidence.test_text(source, name)
+                self.assertTrue(text.lstrip().startswith((b'#[', b'//')) and text.endswith(b'}\n'))
+                with self.assertRaises(ValueError):
+                    evidence.test_text(source + text, name)
+        self.assertEqual(edited, {
+            'validator_a_pin_lost_at_any_check_never_strands_the_close',
+            'align004_committed_child_joins_from_the_journal',
+            'busy_cancel_rolls_back_then_retries_once_and_denies_crossed_replay',
+            'rolled_back_phone_attempt_retries_only_the_original_frame_before_io'})
+
     def test_revocation_source_must_recover_the_reviewed_file_exactly(self):
         proof = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'check-linux-transaction-proof.py'))
         evidence = proof['evidence']

@@ -14,6 +14,26 @@ impl crate::Service {
         self.pause_canonical_replacement_projection_for_test(&report_key(original, returning))
     }
 
+    /// Put two connections of a running call into a private talk until this is
+    /// dropped. It registers the real group, which never reached a Core cut.
+    pub fn private_talk_for_test(
+        &self,
+        pair: [&str; 2],
+    ) -> connect_protocol::Result<Box<dyn Any + Send>> {
+        let refused = connect_protocol::Error::forbidden;
+        let policy = &self.canonical_runtime.get().ok_or_else(refused)?.media;
+        let entries = policy.entries.snapshot().map_err(|_| refused())?;
+        let find = |id: &str| {
+            entries
+                .values()
+                .find(|entry| entry.origin.connection_id() == id)
+                .cloned()
+                .ok_or_else(refused)
+        };
+        let [a, b] = [find(pair[0])?, find(pair[1])?];
+        policy.consult_for_test([&a, &b]).map_err(|_| refused())
+    }
+
     /// Check the already issued private packet epoch, without admitting new
     /// media or keeping the replacement or either connection alive.
     pub fn private_preroll_epoch_for_test(
@@ -119,6 +139,9 @@ pub(crate) struct Pause {
     release: CancellationToken,
     left: CancellationToken,
     sip: std::sync::OnceLock<Arc<SipReaders>>,
+    /// What Core's cut itself sets. Of the latest attempt, known before the cut.
+    publication:
+        std::sync::Mutex<Option<rvoip_core::orchestrator::participant_control::PeerCutPublication>>,
     muted: std::sync::OnceLock<MutedActivation>,
     successor: std::sync::OnceLock<std::sync::Weak<Connection>>,
     movement: std::sync::OnceLock<std::sync::Weak<owner_move::NativeMove>>,
@@ -192,6 +215,7 @@ impl MutedActivation {
             connection: &ConnectionId::from_string(member.origin.runtime_connection_id()),
             principal: &credential.principal,
             purpose: MediaPurpose::Control,
+            paused: None,
         };
         let intent = MediaControlIntent::AudioAudience { plan: &self.plan };
         self.scene.lease(&self.policy, &scope, &intent)
@@ -246,6 +270,12 @@ impl ReplacementProjectionPause {
             "a SIP direction admitted before the physical cut"
         );
         (retained == probe.retained).then(|| (probe.to_phone.current(), probe.to_native.current()))
+    }
+    /// Whether Core has published the cut: the very flag that lets the first
+    /// packet through. The pause behind the cut may be reached some packets later.
+    pub fn sip_cut_published(&self) -> bool {
+        let publication = self.pause.publication.lock().unwrap();
+        publication.as_ref().is_some_and(|cut| cut.is_published())
     }
     pub async fn sip_detach_pending(&self) {
         let probe = self.pause.sip.get().expect("no physical SIP cut");
@@ -533,6 +563,7 @@ impl Policy {
             release: CancellationToken::new(),
             left: CancellationToken::new(),
             sip: Default::default(),
+            publication: Default::default(),
             muted: Default::default(),
             successor: Default::default(),
             movement: Default::default(),
@@ -583,10 +614,10 @@ impl Policy {
     ) -> Option<Arc<SipReaders>> {
         let key = format!("sip-cut:{}", root.operation);
         let pauses = self.replacement_projection_pauses.lock().unwrap();
-        pauses
-            .contains_key(&key)
-            .then(|| pair.sip_readers(root, record))
-            .flatten()
+        let pause = pauses.get(&key)?;
+        let readers = pair.sip_readers(root, record);
+        *pause.publication.lock().unwrap() = Some(pair.publication.clone());
+        readers
     }
 
     pub(super) async fn await_sip_cut_for_test(

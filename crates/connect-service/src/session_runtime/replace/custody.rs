@@ -290,7 +290,9 @@ impl<M: ReplaceMedia> Replacer<DurableBinding, M> {
         );
         let key = caller.key(operation_id)?;
         let evidence = self.evidence(&key, claim, target, now, Some(Box::new(release)))?;
-        self.commit(key, Arc::new(evidence), current, signal).await
+        self.commit(key, Arc::new(evidence), current, signal)
+            .await?
+            .ok_or_else(decisions::busy)
     }
 }
 

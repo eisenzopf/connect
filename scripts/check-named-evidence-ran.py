@@ -58,7 +58,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from lib import named_evidence, single_guest, single_guest_scope
+from lib import cloud_machines, named_evidence, program_parts, single_guest, single_guest_scope
 from lib.judging_run import refuse_recording
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -125,11 +125,35 @@ def main():
         parser.error("single-guest results cannot be used in a split run")
     if args.final and len(args.results) > 1 and assigned is None:
         problems.append(f"PLACES MISSING\t{named_evidence.PLACES}\tresults from more than one directory need the committed assignment")
-    results = named_evidence.read_results(args.results, commit, tree, made, problems, with_logs=args.final, assigned=assigned)
+    divisions, repeated = program_parts.read(args.repo), []
+    if args.final and assigned and not args.single_guest:
+        wrong = cloud_machines.assignment_problem(assigned, divisions, cloud_machines.part_places(args.repo))
+        if wrong:
+            problems.append(f"PLACES AND PARTS DISAGREE\t{wrong}")
+    if args.final:
+        for directory in args.results:
+            problems += [f"A TEST SAID NOT CHECKED\t{directory}\t{log}\tits program belongs in a place where the test can check"
+                         for log in cloud_machines.not_checked(directory)]
+    results = named_evidence.read_results(args.results, commit, tree, made, problems, with_logs=args.final, assigned=assigned,
+                                          parts=divisions, repo=args.repo if args.final and not args.single_guest else None,
+                                          notices=repeated)
+    def run_output(crate, program):
+        """What the program printed in this run: logs/<crate>--<program>.log, or its parts' logs, beside the results."""
+        found = []
+        for folder in args.results:
+            logs = os.path.join(folder, "logs")
+            for name in sorted(os.listdir(logs)) if os.path.isdir(logs) else ():
+                if (name == f"{crate}--{program}.log" or (name.startswith(f"{crate}--{program}.") and name.endswith(".log")
+                                                          and not name.endswith((".libtest.log", ".build.log")))):
+                    with open(os.path.join(logs, name), errors="replace") as handle:
+                        found.append(handle.read())
+        return "\n".join(found)
+
     lines, failures, programs, tests = named_evidence.judge(
         args.repo, results, exceptions, problems=problems, final=args.final, log_root=args.log_root,
-        commit=commit, tree=tree, single_guest=args.single_guest)
+        commit=commit, tree=tree, single_guest=args.single_guest, run_output=run_output)
     notes, missing = named_evidence.run_notes(args.repo)
+    notes = repeated + notes  # every repeat of a timed test is in the record, also when it prints only failures
     lines += notes + missing
     failures += missing
     for line in (failures if args.quiet else lines):

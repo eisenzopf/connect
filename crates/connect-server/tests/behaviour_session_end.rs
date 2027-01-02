@@ -63,12 +63,21 @@ fn end(cid: &str, sid: &str, id: &str, expected: u64) -> Request {
     }
 }
 
+#[path = "behaviour/session_end/codec_restart.rs"]
+mod codec_restart;
 #[path = "behaviour/session_end/journal.rs"]
 mod journal;
+#[cfg(feature = "test-support")]
+#[path = "behaviour/session_end/left_notice.rs"]
+mod left_notice;
 use journal::{only_end, position, resume, snapshot};
 
 #[path = "behaviour/session_end/public_contracts.rs"]
 mod public_contracts;
+#[path = "behaviour/session_end/closing.rs"]
+mod closing;
+#[path = "behaviour/session_end/refused_call.rs"]
+mod refused_call;
 #[path = "behaviour/session_end/restart.rs"]
 mod restart;
 #[path = "behaviour/session_end/withdrawn.rs"]

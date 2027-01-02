@@ -306,14 +306,28 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
     let two = f.store.prepare_session_control(&updated).unwrap();
     assert_eq!(two.stream_revision(), 2);
     let mut uncertain = two.reserve(&f.store, &updated).unwrap();
-    Attempt::begin(&db, &two)
-        .await
-        .dispatch(&mut uncertain, &two)
-        .unwrap();
+    let first = Attempt::begin(&db, &two).await;
+    first.dispatch(&mut uncertain, &two).unwrap();
     drop(uncertain);
-    assert!(matches!(two.reserve(&f.store,&updated),Err(e) if e.code=="conflict"));
-    drop(updated);
+    // Nobody can say what this end did, so the person may ask for it again.
+    // Only on this route, at its current revision and with its own permission.
+    let again = f.store.prepare_session_control(&updated).unwrap();
+    assert!(
+        prepared.reserve(&f.store, &current).is_err(),
+        "old revision"
+    );
+    assert!(
+        again.reserve(&f.store, &current).is_err(),
+        "other permission"
+    );
+    let mut next = again.reserve(&f.store, &updated).unwrap();
+    for plan in [&two, &again] {
+        assert!(first.dispatch(&mut next, plan).is_err(), "sent twice");
+    }
+    drop(next);
     lease.retire();
+    assert!(again.reserve(&f.store, &updated).is_err(), "retired route");
+    drop((again, updated));
     assert!(prepared.check(&f.store, &current).is_err());
     drop(current);
     assert!(grant(&f, &signed, None).unwrap().is_none());

@@ -4627,6 +4627,120 @@
       "path": "patches/rvoip/connect-queued-video-adoption.patch",
       "sha256": "2ffd4a0f24c47fc3b8d596d952a15c1a54ae5f722ee44c5ff47ce0d8ce342f94",
       "source": "Defer one queued public receiver packet during exact video adoption with all original deadlines. Check cancellation under the delivery guard and require complete current admission before sending."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-managed-audio-oblique-phase.patch",
+      "sha256": "438e20d0757822bdd11cdac00006ef1559c56b86550feadb3378bb330234e49e",
+      "source": "Fit the tone on both sides of a guarded mono audio handoff and choose the sign that continues it, for any period and beside a level change in either quantum. Preserve delivery provenance, physical clock, sample positions, levels and deadlines."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-managed-audio-sign-choice-controls.patch",
+      "sha256": "69e93fe698791b2055ab03227b59007e80def5299a62135d426b508d424bff72",
+      "source": "Test only. The sign choice of a managed audio cut applies to a packet of its own current cut, prepared or not, and to no other."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-capture-test-logs-beside-other-tests.patch",
+      "sha256": "abbc3d6e0f564443682c681090aa210ab49e54ab68b5706f8404545eddf867e5",
+      "source": "Test only. A neighbouring test without a log subscriber can no longer switch off a log line that another test is capturing."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-late-answer-after-cancel.patch",
+      "sha256": "c585fa7cd9a80451bdbc0d86fc91af49d365a6af41e8a9cc2709e45db67761c5",
+      "source": "Acknowledge and hang up a phone that answers after its cancelled dial was given up locally (RFC 3261 sections 9.1 and 13.2.2.4)."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-answered-phone-admitted-beside-a-join.patch",
+      "sha256": "cbf67ea70880661bd14de0ecd45a6a2d4e4cc4f8aad73a4a949ef06e7c0f2ee3",
+      "source": "Dialed phone: the final admission of an answered outbound call is no longer refused as a conflict because somebody else joined, left or changed role since the host read the revision. It is prepared at the current revision and carried at the commit, which still refuses when the joining person's own place changed. With one test."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-received-tone-waits-for-busy-metadata.patch",
+      "sha256": "1909adc1761c2ade5acc8a6ac6476848467f469848b633bb770f681d0bd49b1e",
+      "source": "Keep a managed SIP tone that meets a held metadata lock in its place and seal it once after that exact release, within two seconds of its reception. A tone from before an audience or membership change is still dropped."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-subscription-locks-release.patch",
+      "sha256": "bbc8fa332ecf6ddccb7f5448856771b55d062f505f089b3a83617a0f3786204f",
+      "source": "A command that chooses what to receive and meets a short lock of its own connection in use names the holder, so that the caller can wait for the release instead of being refused. The confirmed revision is read without the lock that every packet takes."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-carry-sound-to-a-moved-listener.patch",
+      "sha256": "d9a6fa830b5bef3d6744c2de9423e5b2a5445eb951493e968e5eac506fff42a0",
+      "source": "Keep sound that reached Core before a listener moved to another device and that no mixer tick had taken. It reaches the new device only if its private preparation already had the right to it, and only until the next change of its port, role or programme."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-negotiated-address-wins.patch",
+      "sha256": "102d084b0273fb97d43b4fb499c444a2df9d8744aefe05f0eec3c206e08abd7d",
+      "source": "The RTP address and port that signaling named win with their first packet, whatever source was learned before, so that a sender of an earlier call on the same machine cannot keep the phone out. Any other first source of an unprotected call is learned after three packets in a row, like a later change of port. A source that SRTP has authenticated is learned at once as before. Decoded sound of the former stream is dropped when another stream takes over."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-bye-on-record-before-release.patch",
+      "sha256": "0857d24e7aea0a9f0ade0d1670c9cad563ced21ca1177272ab35058c7f235150",
+      "source": "A BYE of the far end is recorded as the proof that it is gone before the call's state machine lane is free again. Our own hang-up, which waits for that lane and may release the call first, no longer finishes without the proof. With one test."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-refused-invite-leaves-nothing-to-clean-up.patch",
+      "sha256": "28f03844e4aaaaefee4a3e56d583324e132bdf8009534cbf75dbb13121c47a5d",
+      "source": "An outbound call whose INVITE the write authority refused before anything was sent leaves nothing to clean up. It was kept as perhaps sent, so its cleanup was reported as failed and a shutdown at that moment returned an error. A write whose receipt was lost is still treated as perhaps sent. With two tests."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-tests-of-unanswered-keys.patch",
+      "sha256": "44a9adc7c95f51e1520c1df8aa05e68650efa8be6dfb732b6ac6fb39bcecccc3",
+      "source": "Tests only. A key pressed before anybody answered is expected to be refused, as it reaches nobody, in two tests that still expected success. A third test gives a cancelled key's owner up to 100 ms to let go of the host's permission instead of asking at the same instant."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-ended-session-gives-its-place-back.patch",
+      "sha256": "06c29af7f068600c20c6f8d3787e8553943b1d0fd6889f5eda64a5f5eb02988c",
+      "source": "Count only live externally owned Sessions against a configured limit. An ended one gives its place back once, stays known for 1,024 later ends, and is then forgotten."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-end-during-invite-calls-the-phone-off.patch",
+      "sha256": "99fbb1dc2605ca559480269b7ce994b78d0bd4b8625b50f3afcbbc9cdbc21de5",
+      "source": "An outbound route that ends while its INVITE dispatch is still under way calls the phone off. Its cleanup waited for nothing and could look before the cancelled activation had named the admitted call; it then sent no CANCEL, the phone rang on and the end was reported as uncertain. It now waits, at most 2 s, until the activation has named the call or given the dispatch up."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-early-reinvite-answer-completes.patch",
+      "sha256": "912c2eb964649a3101dcfd46916a90dc755a14cdf530ccd23e7df7484e67dece",
+      "source": "The 200 to our own re-INVITE completes the change also when it is handled before the send has returned. The call's lane notes the pending offer and its transaction only after the send; an answer handled earlier found none, was ACKed and dropped as a repeat, and a hold, resume or codec change never ended. Its handler now reads the call again behind that lane while a re-INVITE of the call is tracked."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-signal-waits-for-a-busy-lock.patch",
+      "sha256": "409efe8287bc086e30ab26c4c46725f0dc3e4782699e0b771c5345262010a259",
+      "source": "While a call moves to a phone, the phone's answer and its keys are shown to Core, which reads its media locks without waiting and answers busy when the sound path holds one for an instant. The SIP adapter took that answer for a refusal and ended the phone's route. The signal now waits, in its order with later signals of that phone, for the release of the lock that refused it. No timer: the end of the route or of the preparation ends the wait. Any other refusal ends the route as before."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-keep-packets-of-a-paused-epoch.patch",
+      "sha256": "4ed0fb33dc05e99cec2df83fe4bbbb426de1f22978478d6139937a7a5f112f78",
+      "source": "A change of a call only pauses its routes while it is saved. A packet then waits, within its own age and only for the exact right it was received under, instead of being lost, and is never delivered during the pause or under another right. A source whose right ended leaves the mix without the others' sound of the same 20 ms."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-keep-unevenly-stamped-phone-sound.patch",
+      "sha256": "25889858b5d9d7b39fcd18324361d1407ea449e0967826f7fff3664cbd10b960",
+      "source": "Sound of a phone has no source clock, only its own time stamps. Two frames whose stamps are not an exact multiple of 20 ms apart are both kept, instead of the earlier one being dropped as replaced."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-plan-phone-playout-from-the-planned-time.patch",
+      "sha256": "c75fe5653634e09cfd28c73ac5fc7461d97219056f2943b66c5402c8592b66d8",
+      "source": "The sound of a phone is handed on from a small queue that is looked at every 5 ms. The next frame was planned 20 ms after the look, not after the planned time, so a queue that held frames once, after one lost packet, gave out fewer than came in, filled up and dropped sound until the call ended, more than a second late. The next frame now follows the planned time. After a loop that was held up, exactly the frames that were due follow."
     }
   ]
 }

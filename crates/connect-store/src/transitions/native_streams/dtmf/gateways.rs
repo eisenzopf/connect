@@ -84,7 +84,7 @@ impl Store {
         candidates: Vec<NativeDtmfGatewayRecipient>,
         proof: &PeerAuthorityGuard,
     ) -> Result<Vec<NativeDtmfGatewayRecipient>> {
-        self.validate_native_dtmf_source_with_peer(&source, proof, lease)?;
+        self.validate_native_dtmf_source_with_peer(&source, proof, lease, Self::try_connection)?;
         if candidates.len() > self.limits().connections.min(512) {
             return Err(Error::forbidden());
         }

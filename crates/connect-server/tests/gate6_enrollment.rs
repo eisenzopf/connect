@@ -351,7 +351,32 @@ async fn enrolled_browser_http_requires_its_exact_origin_on_later_requests() {
         if let Some(origin) = origin {
             call = call.header("Origin", origin);
         }
-        assert_eq!(call.send().await.unwrap().status(), 403);
+        let refused = call.send().await.unwrap();
+        assert_eq!(refused.status(), 403);
+        assert_eq!(
+            refused.json::<Value>().await.unwrap()["profile"],
+            "connect/2"
+        );
+    }
+    // The operations path answers the same refusal in its own form, which
+    // its client can read.
+    for origin in [None, Some("https://other.fixture.invalid")] {
+        let mut call = h
+            .http
+            .post(h.url(HttpSurface::Application, "/v1/operations"))
+            .bearer_auth(&issued.credential.credential)
+            .header("Content-Type", "application/json")
+            .body("{}");
+        if let Some(origin) = origin {
+            call = call.header("Origin", origin);
+        }
+        let refused = call.send().await.unwrap();
+        assert_eq!(refused.status(), 403);
+        assert_eq!(
+            refused.json::<Value>().await.unwrap(),
+            json!({"profile":"connect-control/1","result":{"Err":{
+                "code":"forbidden","message":"Operation or resource is not permitted"}}})
+        );
     }
     assert_eq!(
         h.http

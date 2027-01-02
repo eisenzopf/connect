@@ -25,6 +25,18 @@ enum Job {
 }
 
 impl Job {
+    /// The bound of this request's answer line. One record of up to 16 MiB
+    /// travels as base64 in the answer of `record_download` and of no other
+    /// request; every other answer keeps 2 MiB.
+    fn reply_bound(&self) -> usize {
+        match self {
+            Self::Participant(helper::Request {
+                action: helper::Action::RecordDownload { .. },
+                ..
+            }) => 24 * 1024 * 1024,
+            _ => 2 * 1024 * 1024,
+        }
+    }
     /// Classify only after strict deserialization. A raw request and every
     /// durable mutation always stay on the single ordered command lane.
     fn reader(&self) -> bool {
@@ -85,7 +97,21 @@ impl Backend {
                 let request: helper::Request = serde_json::from_value(value)
                     .map_err(|_| anyhow::anyhow!("Invalid SDK request"))?;
                 anyhow::ensure!(
-                    bytes <= 65536 || matches!(&request.action, helper::Action::RawRequest { .. }),
+                    bytes <= 65536
+                        || match &request.action {
+                            // One file piece of at most 1 MiB travels as
+                            // base64: on the byte routes, and inside the two
+                            // operations that append to a file. The server
+                            // decides what a piece may hold; no bound of the
+                            // helper's own lies below the server's.
+                            helper::Action::RawRequest { .. }
+                            | helper::Action::ApplicationBytes { .. } => true,
+                            helper::Action::Application { operation } => matches!(
+                                operation.get("op").and_then(serde_json::Value::as_str),
+                                Some("artifact_append" | "artifact_link_append")
+                            ),
+                            _ => false,
+                        },
                     "Typed SDK request exceeds 64 KiB"
                 );
                 Ok(Job::Participant(request))
@@ -172,9 +198,9 @@ async fn bridge(backend: &Backend) -> anyhow::Result<()> {
     serve_stream(backend, input, tokio::io::stdout()).await
 }
 
-async fn exchange(backend: &Backend, id: String, job: Job) -> (String, bool, Execution) {
-    let reader = job.reader();
-    (id, reader, backend.run(job).await)
+async fn exchange(backend: &Backend, id: String, job: Job) -> (String, bool, usize, Execution) {
+    let (reader, bound) = (job.reader(), job.reply_bound());
+    (id, reader, bound, backend.run(job).await)
 }
 
 // Keep partial input outside select so a reader wake cannot truncate a frame.
@@ -219,14 +245,14 @@ async fn serve_stream(
         // following close can then wake even a completely quiet subscription.
         tokio::select! { biased;
             Some(done) = running.next(), if !running.is_empty() => {
-                let (id, reader, execution): (String, bool, Execution) = done;
+                let (id, reader, bound, execution): (String, bool, usize, Execution) = done;
                 ids.remove(&id);
                 let phase = execution.phase();
                 let result = execution.result().map_err(|error| helper::error_json(&error));
                 let mut bytes = serde_json::to_vec(
                     &serde_json::json!({"profile":backend.profile(),"id":id,"phase":phase,"result":result}),
                 )?;
-                anyhow::ensure!(bytes.len() <= 2 * 1024 * 1024, "SDK reply exceeds 2 MiB");
+                anyhow::ensure!(bytes.len() <= bound, "SDK reply exceeds its bound");
                 bytes.push(b'\n');
                 output.write_all(&bytes).await?;
                 output.flush().await?;
@@ -270,6 +296,23 @@ pub async fn validate_envelope() -> anyhow::Result<()> {
     let mut input = tokio::io::stdin().take(1_048_577);
     input.read_to_end(&mut bytes).await?;
     let result = helper::validation_descriptor_bytes(&bytes);
+    let mut output = tokio::io::stdout();
+    output.write_all(&serde_json::to_vec(&result)?).await?;
+    output.write_all(b"\n").await?;
+    output.flush().await?;
+    Ok(())
+}
+
+/// One enrollment claim for a package that has no client yet: one JSON
+/// object in, one out, one request. The answer holds a credential and goes
+/// to standard output only.
+pub async fn enrollment_claim() -> anyhow::Result<()> {
+    let mut bytes = Vec::new();
+    tokio::io::stdin()
+        .take(65_537)
+        .read_to_end(&mut bytes)
+        .await?;
+    let result = helper::enrollment_claim_bytes(&bytes).await;
     let mut output = tokio::io::stdout();
     output.write_all(&serde_json::to_vec(&result)?).await?;
     output.write_all(b"\n").await?;

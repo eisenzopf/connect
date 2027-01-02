@@ -27,6 +27,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub(super) struct NativeQuicBindings {
     ordinary: AtomicBool,
     pub(super) post_cut_video: bool,
+    /// The cameras that a signed unmute opened on such a device. A route ends
+    /// with every change of the role, and only an opened camera gets it back.
+    opened: Arc<std::sync::Mutex<std::collections::BTreeSet<StreamId>>>,
     alive: Arc<AtomicBool>,
     routes: Published<Routes>,
     replacement_cut: ArcSwapOption<CutVisibility>,
@@ -187,6 +190,11 @@ pub(crate) struct StagedOrdinaryRtp {
 impl StagedRtpAuthority for StagedOrdinaryRtp {
     fn commit(&mut self) {
         self.committed = true;
+        if let Some(state) = &self.target.established_quic {
+            for (_, camera, _) in self.inserted.iter().filter(|(source, ..)| source.is_none()) {
+                state.open(camera);
+            }
+        }
     }
 }
 impl Drop for StagedOrdinaryRtp {
@@ -549,6 +557,9 @@ impl PacketEpoch for Epoch {
     fn current(&self) -> bool {
         self.live() && self.visible() && self.store.current()
     }
+    fn paused(&self) -> bool {
+        self.live() && self.visible() && !self.store.is_terminal()
+    }
 }
 
 impl Epoch {
@@ -611,7 +622,7 @@ pub(super) fn core_rtp_metadata_error(
     }
 }
 
-fn established_preparation_error(error: StreamControlError) -> connect_protocol::Error {
+pub(super) fn established_preparation_error(error: StreamControlError) -> connect_protocol::Error {
     match error {
         StreamControlError::NotReady | StreamControlError::MetadataBusy => {
             connect_protocol::Error::new("authority-busy", "Native QUIC binding is not ready")
@@ -731,6 +742,7 @@ impl NativeQuicBindings {
         Self {
             ordinary: AtomicBool::new(ordinary),
             post_cut_video: false,
+            opened: Default::default(),
             alive: Arc::new(AtomicBool::new(true)),
             routes: Default::default(),
             replacement_cut: ArcSwapOption::empty(),
@@ -742,8 +754,21 @@ impl NativeQuicBindings {
         // staged selected routes and the exact Core credential witness.
         Self {
             post_cut_video: self.post_cut_video,
+            opened: self.opened.clone(),
             ..Self::new(self.is_ordinary())
         }
+    }
+
+    fn open(&self, camera: &StreamId) {
+        if self.post_cut_video {
+            let mut opened = self.opened.lock().unwrap_or_else(|p| p.into_inner());
+            opened.insert(camera.clone());
+        }
+    }
+
+    fn opened(&self, camera: &StreamId) -> bool {
+        let opened = self.opened.lock().unwrap_or_else(|p| p.into_inner());
+        opened.contains(camera)
     }
 
     pub(super) fn is_ordinary(&self) -> bool {
@@ -1133,12 +1158,24 @@ impl NativeQuicBindings {
 
     fn admit(
         &self,
+        scope: &MediaScope<'_>,
         source: Option<&MediaSource>,
         source_origin: Option<&Arc<NativeMediaOrigin>>,
         transport: Transport,
         binding: &ReadyMediaBinding,
     ) -> ControlResult<Arc<dyn MediaAuthorityLease + Sync>> {
         let routes = self.routes.snapshot().map_err(denied)?;
+        let names_route = |route: &InstalledRoute, packet: &PacketBinding| {
+            let exact_source = match (&packet.source, source_origin) {
+                (Some(captured), Some(current)) => Arc::ptr_eq(captured, current),
+                (None, None) => true,
+                _ => false,
+            };
+            exact_source
+                && route.selection.matches(transport, binding, source)
+                && packet.matches(transport, binding, source)
+        };
+        let mut paused = None;
         for route in routes.selected(
             source.map(|source| &source.connection),
             &binding.transport_id,
@@ -1147,20 +1184,21 @@ impl NativeQuicBindings {
                 continue;
             }
             if let Ok(packet) = route.authority.admit() {
-                let exact_source = match (&packet.source, source_origin) {
-                    (Some(captured), Some(current)) => Arc::ptr_eq(captured, current),
-                    (None, None) => true,
-                    _ => false,
-                };
-                if exact_source
-                    && route.selection.matches(transport, binding, source)
-                    && packet.matches(transport, binding, source)
-                {
+                if names_route(route, packet) {
                     return Ok(route.lease.clone());
+                }
+            } else if let Some(packet) = route.authority.paused_binding() {
+                if names_route(route, packet) {
+                    paused.get_or_insert_with(|| route.lease.epoch.clone());
                 }
             }
         }
-        Err(StreamControlError::NotReady)
+        // A change of the Session is being saved. The packet may wait for it,
+        // within its own age; a route that ended refuses it for good.
+        Err(match paused {
+            Some(right) => scope.paused_by(right),
+            None => StreamControlError::NotReady,
+        })
     }
 }
 
@@ -1200,6 +1238,13 @@ pub(super) fn stage_command_rtp(
                 Some(super::sources::StreamSource::Native(source, read)) => {
                     incoming.push((source.clone(), Some(read.clone()), edge.clone()));
                 }
+                Some(super::sources::StreamSource::Moved(phone, _)) => {
+                    // The move's own permission already covers this exact edge.
+                    // Any other port has none, so it cannot be selected.
+                    if !phone.live() || !phone.carries(edge) {
+                        return Err(StreamControlError::Authority);
+                    }
+                }
                 Some(phone) => {
                     staged.0.extend(super::sip_installed::stage_sip_selected(
                         policy,
@@ -1212,6 +1257,14 @@ pub(super) fn stage_command_rtp(
                 None => return Err(StreamControlError::Authority),
             }
         } else if edge.source.connection.as_str() == original {
+            if let Some(super::sources::StreamSource::Moved(phone, _)) =
+                sources.get(&edge.target.connection)
+            {
+                if !phone.live() || !phone.carries(edge) {
+                    return Err(StreamControlError::Authority);
+                }
+                continue;
+            }
             outgoing
                 .entry(edge.target.connection.clone())
                 .or_default()
@@ -1351,6 +1404,33 @@ impl Connection {
     /// still decides about each pair.
     pub(super) fn may_pair_with_installed_sip(&self) -> bool {
         self.has_ordinary_established_rtp() || self.origin.runtime_successor_current() == Some(true)
+    }
+
+    /// This device took over a call with its voice alone. Its camera came
+    /// along closed, and no packet of it has a route yet.
+    pub(super) fn moved_with_voice_alone(&self) -> bool {
+        self.established_quic
+            .as_ref()
+            .is_some_and(|s| s.post_cut_video)
+    }
+
+    /// Give the cameras that this device opened after its move their routes
+    /// again. One that waits for its first signed unmute stays without.
+    pub(super) fn renew_opened_cameras(
+        self: &Arc<Self>,
+        store: &Store,
+        publishers: &[SelectedRtpPort],
+    ) -> connect_protocol::Result<()> {
+        let Some(routes) = self.established_quic.as_ref().filter(|s| s.post_cut_video) else {
+            return Ok(());
+        };
+        let opened: Vec<_> = publishers
+            .iter()
+            .filter(|port| routes.opened(&port.binding.transport_id))
+            .cloned()
+            .collect();
+        self.install_selected_rtp_publishers(store, &opened)
+            .map(drop)
     }
 
     pub(crate) fn has_ordinary_established_rtp(&self) -> bool {
@@ -1502,7 +1582,7 @@ impl Policy {
                 return None;
             }
             if sender.post_cut_video && camera_owner.is_none()
-                || camera_owner.is_some() && sender.post_cut_video == established.post_cut_video
+                || camera_owner.is_some() && !(sender.post_cut_video || established.post_cut_video)
             {
                 return Some(Err(StreamControlError::Authority));
             }
@@ -1515,7 +1595,9 @@ impl Policy {
         };
         let admitted = self
             .scope(scope, target)
-            .and_then(|()| established.admit(source, source_origin.as_ref(), transport, binding));
+            .and_then(|()| {
+                established.admit(scope, source, source_origin.as_ref(), transport, binding)
+            });
         Some(admitted.and_then(|lease| {
             if self.owner_fences(target, source_origin.as_deref()) {
                 Err(StreamControlError::Authority)

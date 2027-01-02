@@ -136,14 +136,15 @@ impl Service {
                         return Ok(response(saved));
                     }
                     if matches!(claim.action, OperationAction::Cancel { .. }) {
-                        let (target, signal) = original.prepare_cancel(claim)?;
-                        if target.record_id != id {
-                            return Err(Error::forbidden());
-                        }
+                        let observe = || {
+                            let (target, signal) = original.prepare_cancel(claim)?;
+                            if target.record_id != id {
+                                return Err(Error::forbidden());
+                            }
+                            Ok((target, signal))
+                        };
                         return Ok(response(
-                            owner
-                                .decide(caller, claim, target, fence()?, signal)
-                                .await?,
+                            owner.decide_current(caller, claim, fence, observe).await?,
                         ));
                     }
                     let record = original.respond(claim)?;
@@ -213,7 +214,7 @@ impl Service {
         claim: &connect_store::PeerOperationClaim,
         permitted_record: &str,
         observation: &crate::session_runtime::replace::observation::ReplacementObservation,
-        fence: impl FnOnce() -> Result<Fence>,
+        fence: impl Fn() -> Result<Fence>,
     ) -> Result<OperationObservation> {
         use crate::session_runtime::replace_submit as submit;
         let target = match &claim.action {
@@ -253,9 +254,9 @@ impl Service {
             },
         )?;
         if matches!(claim.action, OperationAction::Cancel { .. }) {
-            let (target, signal) = replacer.prepare_cancel(observation, &key, permitted_record)?;
+            let observe = || replacer.prepare_cancel(observation, &key, permitted_record);
             let record = replacer
-                .decide(caller, claim, target, fence()?, signal)
+                .decide_current(caller, claim, fence, observe)
                 .await?;
             return Ok(response(record));
         }

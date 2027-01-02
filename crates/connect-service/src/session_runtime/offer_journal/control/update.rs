@@ -1,5 +1,6 @@
 //! Persist only the exact output of the authorized local adapter setter.
 use super::*;
+use crate::session_runtime::offer_journal::attempt::Attempt;
 use connect_protocol::native_streams::CodecObservation;
 use connect_protocol::{native_gates::GateObservation, native_streams::QualityObservation};
 
@@ -51,7 +52,62 @@ pub(super) fn details(
     serde_json::to_value(observed).map_err(|_| Error::storage())
 }
 
+/// The engine, or a step before it, reported that the issued change of gates
+/// or of the selected voices did not happen. Only the exact attempt that was
+/// issued can carry this.
+#[derive(Clone)]
+pub(in crate::session_runtime::offer_journal) struct GateRefusal {
+    attempt: std::sync::Weak<Attempt>,
+    code: durable::FailureCode,
+}
+
+impl PartialEq for GateRefusal {
+    fn eq(&self, other: &Self) -> bool {
+        self.attempt.ptr_eq(&other.attempt) && self.code == other.code
+    }
+}
+impl Eq for GateRefusal {}
+
+impl GateRefusal {
+    pub(super) fn belongs_to(&self, attempt: &Arc<Attempt>) -> bool {
+        self.attempt.ptr_eq(&Arc::downgrade(attempt))
+    }
+
+    pub(in crate::session_runtime::offer_journal) fn code(&self) -> durable::FailureCode {
+        self.code
+    }
+}
+
 impl Open {
+    /// Record an issued change of gates or of the selected voices that did not
+    /// happen. `conflict` says that somebody else's step took its revision, so
+    /// it can be asked again.
+    pub(crate) fn gates_refused(
+        &self,
+        journal: Arc<dyn JournalWriter>,
+        conflict: bool,
+    ) -> Result<Pending<durable::OperationRecord>> {
+        use connect_session_runtime::connection::ControlEffect;
+        if !self.attempt.activating()
+            || !self.issued_control()
+            || self.attempt.answer.get().is_some()
+            || !self
+                .attempt
+                .turn
+                .get()
+                .is_some_and(|turn| turn.effect() == ControlEffect::ReplaceProgram)
+        {
+            return Err(Error::forbidden());
+        }
+        let code = if conflict {
+            durable::FailureCode::Conflict
+        } else {
+            durable::FailureCode::Refused
+        };
+        let attempt = Arc::downgrade(&self.attempt);
+        Ok(self.completion(journal, Answer::GatesRefused(GateRefusal { attempt, code })))
+    }
+
     pub(crate) fn codecs(
         &self,
         journal: Arc<dyn JournalWriter>,
@@ -76,7 +132,9 @@ impl Open {
         self.control_result(journal, plan, Applied::Gates(observed))
     }
 
-    pub(crate) fn quality_conflict(
+    /// The engine refused this update at a revision that somebody else moved
+    /// on. It changed nothing, so the caller may ask again at the new one.
+    pub(crate) fn update_conflict(
         &self,
         journal: Arc<dyn JournalWriter>,
     ) -> Result<Pending<durable::OperationRecord>> {

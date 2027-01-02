@@ -213,29 +213,7 @@ async fn migration(algorithm: &str) {
         codecs::decoded_audio(&source[0], &mut target[0], scene.sh, 0, scene.th, 0, 100).await;
         codecs::decoded_audio(&target[0], &mut source[0], scene.th, 0, scene.sh, 0, 200).await;
     }
-    let db = rusqlite::Connection::open_with_flags(
-        &scene.f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
-    let bindings = || {
-        db.prepare(
-            "SELECT id,generation,observed_runtime_id,readiness_json FROM connections ORDER BY id",
-        )
-        .unwrap()
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, u64>(1)?,
-                r.get::<_, Option<String>>(2)?,
-                r.get::<_, Option<String>>(3)?,
-            ))
-        })
-        .unwrap()
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .unwrap()
-    };
-    let before = bindings();
+    let before = listed_connections(&scene.f, &scene.cid).await;
     assert_eq!(before.len(), 2);
     for (index, client) in scene.clients.iter_mut().enumerate() {
         let bound = client.rebind_network("0.0.0.0:0".parse().unwrap()).unwrap();
@@ -250,7 +228,7 @@ async fn migration(algorithm: &str) {
         codecs::decoded_audio(&target[0], &mut source[0], scene.th, 0, scene.sh, 0, 400).await;
     }
     assert_eq!(
-        bindings(),
+        listed_connections(&scene.f, &scene.cid).await,
         before,
         "path migration replaced logical media bindings"
     );
@@ -260,18 +238,13 @@ async fn migration(algorithm: &str) {
         "nat_paths":nat.paths.lock().unwrap().len(),"logical_bindings_preserved":true,
         "decoded_directions_before_and_after":4})
     );
-    assert_eq!(
-        db.query_row("SELECT count(*) FROM native_offer_operations", [], |r| r
-            .get::<_, u64>(0))
-            .unwrap(),
-        2
-    );
-    assert_eq!(
-        db.query_row("SELECT max(attempt) FROM operation_effects", [], |r| r
-            .get::<_, u64>(0))
-            .unwrap(),
-        1
-    );
+    // The path change offered nothing again.
+    {
+        let c = rusqlite::Connection::open(&scene.f.config.database).unwrap();
+        for offer in ["codec-source-offer", "codec-target-offer"] {
+            assert_eq!(command_facts(&c, offer).issued, 1, "{offer}");
+        }
+    }
     assert_eq!(
         scene
             .f
@@ -282,7 +255,6 @@ async fn migration(algorithm: &str) {
             .connections,
         2
     );
-    drop(db);
     for client in scene.clients {
         client.shutdown().await.unwrap();
     }

@@ -17,7 +17,7 @@ fn choice(peers: &[Peer], sources: &[usize]) -> Value {
         .collect::<Vec<_>>();
     json!({"subscriptions":chosen})
 }
-async fn hear(
+pub(super) async fn hear(
     f: &Fixture,
     peers: &mut [Peer],
     cid: &str,

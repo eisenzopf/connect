@@ -234,7 +234,7 @@ impl<S: Lookup, M: ReplaceMedia> Replacer<S, M> {
         let request = matches!(state, State::Accepted | State::Preparing) && !pending;
         target.cancel_requested |= request;
         let owner = self.clone();
-        let signal = decisions::Signal::new(
+        let signal = decisions::Signal::watching(
             move || {
                 observed.still_observed(
                     slot,

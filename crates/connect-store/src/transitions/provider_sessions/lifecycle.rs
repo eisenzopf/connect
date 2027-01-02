@@ -402,9 +402,7 @@ impl Store {
             Some(writer) => self.connection_with_authority(writer)?,
             None => self.connection()?,
         };
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         exact(&tx, origin)?;
         if let Some(writer) = &writer {
             if !self.authority_covers(writer, &provider_effect_scopes(&tx, origin)?) {
@@ -894,9 +892,7 @@ impl Store {
         }
         origin.lifetime(self)?;
         let mut c = self.connection()?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         exact(&tx, origin)?;
         if journal::get(&tx, &origin.id)?.is_some() {
             return journal::refuse(self, tx, &origin.id, problem);

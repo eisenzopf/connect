@@ -146,7 +146,7 @@ impl Withdrawal {
             epoch: self.epoch,
             sessions: vec![SessionId::new(&self.session).map_err(|_| Refusal::InvalidRequest)?],
         };
-        let decision = runtime.revoke_membership(slot, tick(clock), &revoked)?;
+        let decision = runtime.replay_withdrawal(slot, tick(clock), &revoked, self.terminal)?;
         let intent = decision.intent.ok_or(Refusal::Conflict)?;
         if self.fact(directory, session_k, fact.occurred_ms, &intent)? != *fact {
             return Err(Refusal::Conflict);
@@ -177,6 +177,31 @@ impl Writer {
     pub(crate) async fn withdraw(
         &self,
         directory: &Arc<Directory>,
+        original: &Original,
+        identity: &IdentityId,
+        cause: RevocationCause,
+        occurred_ms: i64,
+        dispatch: impl FnMut(SlotRef, Decision),
+    ) -> Result<(), Refusal> {
+        self.withdraw_before(
+            directory,
+            None,
+            original,
+            identity,
+            cause,
+            occurred_ms,
+            dispatch,
+        )
+        .await
+    }
+
+    /// `next` is the provisioning that no longer lists this identity. The
+    /// others are shown under it while a switch keeps the removal's record.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn withdraw_before(
+        &self,
+        directory: &Arc<Directory>,
+        next: Option<&connect_store::RuntimeSessionDirectory>,
         original: &Original,
         identity: &IdentityId,
         cause: RevocationCause,
@@ -260,10 +285,11 @@ impl Writer {
             let sid = revoked.sessions.first().ok_or(Refusal::WrongScope)?;
             if let Some(turn) = self.views.session_turn(directory, *k, sid.as_str())? {
                 let stop = self.host.stop().unwrap_or_default();
+                let waits = turn.lock_owned();
                 tokio::select! {
                     biased;
                     _ = stop.cancelled() => return Err(Refusal::Unavailable),
-                    _ = turn.lock_owned() => {}
+                    _ = self.with_the_others(directory, next, *k, sid.as_str(), waits) => {}
                 }
             }
         }

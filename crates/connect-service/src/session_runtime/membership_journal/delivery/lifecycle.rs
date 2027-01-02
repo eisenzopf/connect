@@ -616,6 +616,27 @@ impl DeliveryIndex {
         }
     }
 
+    /// Look again at every Session of this conversation.
+    pub(crate) fn signal_all(&self, directory: &Arc<Directory>) {
+        let sessions: Vec<_> = match self.index.lock() {
+            Ok(index) => index
+                .sessions
+                .iter()
+                .filter(|(_, session)| {
+                    session
+                        .directory
+                        .as_ref()
+                        .is_some_and(|current| Arc::ptr_eq(current, directory))
+                })
+                .map(|(sid, _)| sid.clone())
+                .collect(),
+            Err(_) => return,
+        };
+        for sid in sessions {
+            self.signal(&sid);
+        }
+    }
+
     pub(crate) async fn next_session(&self) -> Option<String> {
         let events = self.events.get()?;
         loop {

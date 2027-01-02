@@ -27,7 +27,7 @@ pub(super) fn readiness(
     cid: &str,
     connection: &str,
 ) -> (ConnectionState, Vec<StreamState>) {
-    try_readiness(f, cid, connection).unwrap()
+    unless_busy(|| try_readiness(f, cid, connection)).unwrap()
 }
 
 /// The same, with the Store's refusal of the read left to the caller.
@@ -551,7 +551,7 @@ async fn capability_writer_recovery(refused: std::sync::Arc<tokio::sync::Notify>
     let descriptor = json!({"audio_codecs":[{"name":"pcmu","params":{}}]});
     let payload =
         json!({"by_participant":pid,"capabilities":descriptor,"trigger":"endpoint-change"});
-    // Leave the original signed request outstanding until its result commits.
+    // The signed request is answered although its result is not saved.
     let request = s.clients[1]
         .send_value("capability.advertise", payload.clone(), command.clone())
         .await
@@ -587,24 +587,10 @@ async fn capability_writer_recovery(refused: std::sync::Arc<tokio::sync::Notify>
     );
     assert_audio_reaches_other_participant(&mut s.clients, s.sh, &[s.th], 85000).await;
     barrier_without_advertisement(&mut s.clients[0]).await;
-    // The signed request owns an identity Read through its reply. Its
-    // temporary metadata read shares that same scope set. An identity Write
-    // cannot distinguish the two while the operation is still Committing.
-    let store = s.f.server.store.clone();
-    let scope = connect_store::AuthorityScope::identity(
-        &s.f.client.identity_id,
-        connect_store::AuthorityMode::Write,
-    )
-    .unwrap();
-    assert!(!store
-        .try_raw_exclusive_authority_probe_for_test(&scope)
-        .unwrap());
-    c.execute_batch("DROP TRIGGER controlled_capability_record_failure")
-        .unwrap();
-    let done = tokio::time::timeout(Duration::from_secs(5), async {
+    let told = tokio::time::timeout(Duration::from_secs(5), async {
         let update = s.clients[1].receive_control().await.unwrap();
-        let rvoip_uctp::v2::Payload::OperationUpdated(done) = update.payload() else {
-            panic!("expected original catalog outcome, got {}", update.kind())
+        let rvoip_uctp::v2::Payload::OperationUpdated(told) = update.payload() else {
+            panic!("expected the open catalog command, got {}", update.kind())
         };
         let ack = s.clients[1].receive_control().await.unwrap();
         assert_eq!(ack.kind(), "ack");
@@ -616,10 +602,38 @@ async fn capability_writer_recovery(refused: std::sync::Arc<tokio::sync::Notify>
             assert_eq!(wire["sid"], "native-session");
             assert_eq!(wire["connid"], "codec-target");
         }
-        done.clone()
+        told.clone()
     })
     .await
-    .expect("original signed request completed after releasing the writer");
+    .expect("an unsaved result left its command without an answer");
+    assert_eq!(told.state, OperationState::Committing);
+    assert!(told.result.is_none());
+    assert_eq!(told.record_id, pending.record_id);
+    // The answered command holds no right of its person while it waits.
+    let store = s.f.server.store.clone();
+    let scope = connect_store::AuthorityScope::identity(
+        &s.f.client.identity_id,
+        connect_store::AuthorityMode::Write,
+    )
+    .unwrap();
+    let writer = move || {
+        let wait = connect_store::AuthorityWait::new(Duration::from_secs(2));
+        store.acquire_authority(&[scope.clone()], &wait).map(drop)
+    };
+    tokio::task::spawn_blocking(writer.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    // Its connection goes on, and others still learn nothing.
+    let id = s.clients[1].keepalive().await.unwrap();
+    reply(&mut s.clients[1], &id, "ack").await;
+    barrier_without_advertisement(&mut s.clients[0]).await;
+    assert_eq!(journal(), (1, 0));
+    c.execute_batch("DROP TRIGGER controlled_capability_record_failure")
+        .unwrap();
+    save_something(&s.f, &s.cid, "capability-recover", "saved-after-capability").await;
+    wait_native_operation(&s.f, &s.f.client.credential, &s.cid, "capability-recover").await;
+    let done = operation_status(&s.f, &s.cid, "capability-recover").await;
     assert_eq!(done.state, OperationState::Completed);
     assert_eq!(done.operation_id.as_str(), "capability-recover");
     assert_eq!(done.expected_revision, Some(2));
@@ -650,17 +664,7 @@ async fn capability_writer_recovery(refused: std::sync::Arc<tokio::sync::Notify>
     assert_eq!(journal(), (1, 1));
     // The original reply and the one disclosure have now crossed their
     // actual writers. No source reader may survive recovery or replay.
-    tokio::task::spawn_blocking(move || {
-        store
-            .acquire_authority(
-                &[scope],
-                &connect_store::AuthorityWait::new(Duration::from_secs(2)),
-            )
-            .map(drop)
-    })
-    .await
-    .unwrap()
-    .unwrap();
+    tokio::task::spawn_blocking(writer).await.unwrap().unwrap();
     drop(c);
     for client in s.clients {
         client.shutdown().await.unwrap();

@@ -101,7 +101,7 @@ impl Session {
     /// has to publish the next one, that is not yet a final loss of access.
     pub(super) fn retired(&self) -> Error {
         if self.owner == Owner::Publishing {
-            Error::new("authority-busy", "Session membership is being published")
+            Error::new("authority-busy", crate::events::admission::UNPUBLISHED)
         } else {
             Error::forbidden()
         }

@@ -630,7 +630,7 @@ async fn scenario(algorithm: &str, end: bool, roles: bool, gates: bool, ice: boo
     command(&mut first, replay).await;
     assert_eq!(record(&f, &f.client, "rtc-select-a"), original);
     assert_eq!(controllers[0].revision(), 2);
-    nothing_stored(&original);
+    one_attempt(&original);
     assert_eq!(host.adapter().total_allocations(), 2);
     command(
         &mut first,
@@ -819,7 +819,7 @@ async fn scenario(algorithm: &str, end: bool, roles: bool, gates: bool, ice: boo
         command(&mut first, request.clone()).await;
         let ended = completed(&f, &f.client, "rtc-end-a").await;
         assert_eq!(ended.result.as_ref().unwrap()["ended"], true);
-        nothing_stored(&ended);
+        one_attempt(&ended);
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 if host.adapter().route_count() == 1

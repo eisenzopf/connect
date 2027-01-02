@@ -182,6 +182,17 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
                             // uncertain outcomes never select this branch.
                             problem: connect_media::replace::FinishProblem::NotPublished,
                         },
+                        // The deadline row leaves preparation only, and an
+                        // issued cut returns there only once it was answered
+                        // as not made, or was never sent. So nothing was
+                        // switched. A dialled phone still waits for its own
+                        // teardown.
+                        Effect::Settle {
+                            state: connect_session_runtime::ReceiptState::Expired,
+                            ..
+                        } if entry.cut_issued && entry.telephone.is_none() => {
+                            Finish::ExpiredAfterTeardown
+                        }
                         Effect::Settle { state, .. } => {
                             finish_for(state, entry.result_json.get().cloned())
                         }
