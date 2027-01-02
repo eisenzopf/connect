@@ -446,10 +446,11 @@ impl Proposal {
                     effects.extend(session.detach(id));
                 }
             }
-            // A grace timer depends on actual public flow at publication.
+            // A grace timer depends on actual public flow at publication, or
+            // on nobody being left who could still bring one.
             // Never retain the isolated preview's clock or route handle.
-            if candidate.live == 0 || (had_public && session.public_participants() == 0) {
-                candidate.lost_last(session, had_public || candidate.started);
+            if candidate.deserted() || (had_public && session.public_participants() == 0) {
+                candidate.lost_last(session, true);
             }
         }
         if self.reserved.is_some() {

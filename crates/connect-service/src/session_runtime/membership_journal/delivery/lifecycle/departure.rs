@@ -74,6 +74,23 @@ impl Live {
 }
 
 impl DeliveryIndex {
+    /// The removal of the last person who could answer was this call's end.
+    /// No command says so, neither now nor after a restart.
+    fn ended_by_removal(&self, sid: &str) -> Result<(), Refusal> {
+        let mut index = self.index.lock().map_err(|_| Refusal::Unavailable)?;
+        if let Some(session) = index.sessions.get_mut(sid) {
+            session.close();
+            session.replay.retire();
+        }
+        drop(index);
+        if let Some(events) = self.events.get() {
+            if let Some(live) = events.lock().sessions.get_mut(sid) {
+                live.retire();
+            }
+        }
+        Ok(())
+    }
+
     fn departure(&self, sid: &str, pid: &str, epoch: u64, cause: Departure) -> Result<(), Refusal> {
         if let Some(events) = self.events.get() {
             if let Some(live) = events.lock().sessions.get_mut(sid) {
@@ -118,8 +135,17 @@ impl DeliveryIndex {
                 },
             ),
             Change::ParticipantRemoved {
-                participant, epoch, ..
-            } => self.departure(sid, participant.as_str(), *epoch, Departure::Kicked),
+                participant,
+                epoch,
+                ending,
+                ..
+            } => {
+                self.departure(sid, participant.as_str(), *epoch, Departure::Kicked)?;
+                if ending.is_some() {
+                    self.ended_by_removal(sid)?;
+                }
+                Ok(())
+            }
             _ => Ok(()),
         }
     }
