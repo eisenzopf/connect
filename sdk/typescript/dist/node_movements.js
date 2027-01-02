@@ -239,9 +239,11 @@ export function handoffResult(value, ctx, saved) {
     return Object.freeze({
         ...t,
         ...(roleChange === undefined ? {} : { roleChange }),
-        ...(kept === null ? {} : {
-            conversationRolesNotApplied: kept,
-        }),
+        ...(kept === null
+            ? {}
+            : {
+                conversationRolesNotApplied: kept,
+            }),
     });
 }
 export function moveResult(value, ctx, saved) {
