@@ -80,12 +80,25 @@ fn wide() -> Scope {
 }
 impl Stage {
     pub(super) async fn start() -> Self {
+        Self::start_with_chunk_bound(None).await
+    }
+    /// The same stage on a server whose configured chunk bound is not the
+    /// default (32 KiB): the server is started again with that one limit
+    /// before anybody signs in.
+    pub(super) async fn start_with_chunk_bound(bytes: Option<u32>) -> Self {
         assert_eq!(
             std::env::var(IGNORED).as_deref(),
             Ok("1"),
             "set {IGNORED}=1 and the installed consumer"
         );
-        let f = Fixture::with_native_end_scope("EdDSA", 16).await;
+        let mut f = Fixture::with_native_end_scope("EdDSA", 16).await;
+        if let Some(bytes) = bytes {
+            f.server.shutdown().await.unwrap();
+            f.config.limits.artifact_chunk_bytes = bytes;
+            f.server = RunningCanonicalServer::start(f.config.clone()).await.unwrap();
+            f.client.endpoint = f.server.address;
+            f.peer.endpoint = f.server.address;
+        }
         let operator = f.server.store.authenticate(&f.admin).unwrap().identity_id;
         let member = f.client.identity_id.clone();
         let peer = f.peer.identity_id.clone();

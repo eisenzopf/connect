@@ -712,6 +712,50 @@ async fn raw_bytes(s: &mut Stage, cid: &str) {
         "invalid-request",
     )
     .await;
+    // A file of no bytes does not exist on this server: the server refuses
+    // its begin, the same on both paths, so the refusal of empty data by the
+    // package shuts out nothing the server would take.
+    let (arguments, operation) = begin(&cid, "py-empty-begin", 0);
+    s.refused_as_http("member", "Conversation.files.begin", arguments, operation, "invalid-request")
+        .await;
+    // A read may ask for the server's bound and not for more; the largest
+    // number the package lets through is refused by the server on both paths.
+    for (limit, served) in [(32 * 1024u64, true), (32 * 1024 + 1, false), (u64::from(u32::MAX), false)] {
+        let arguments = json!({"conversation_id":cid,"file_id":file,"offset":0,"limit":limit});
+        let operation = json!({"op":"artifact_get","conversation_id":cid,"artifact_id":file,"offset":0,"limit":limit});
+        if served {
+            let part = s
+                .reads_as_http("member", "Conversation.files.read", arguments, operation, "artifact_chunk")
+                .await;
+            assert_eq!(STANDARD.decode(part["data"].as_str().unwrap()).unwrap(), &whole[..32 * 1024]);
+        } else {
+            s.refused_as_http("member", "Conversation.files.read", arguments, operation, "invalid-request")
+                .await;
+        }
+    }
+    // append carries the server's whole bound (32 KiB) in one call.
+    let full = s
+        .call(
+            "member",
+            "Conversation.files.begin",
+            json!({"conversation_id":cid,"operation_id":"py-full-begin","input":{"name":"full.bin",
+                "media_type":"application/octet-stream","size":32 * 1024,
+                "sha256":hex::encode(Sha256::digest(&whole[..32 * 1024])),"to":"all"}}),
+        )
+        .await
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let appended = s
+        .call(
+            "member",
+            "Conversation.files.append",
+            json!({"conversation_id":cid,"operation_id":"py-full-append","file_id":full,"offset":0,"data":STANDARD.encode(&whole[..32 * 1024])}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(appended["received"], 32 * 1024);
     // Through the function the 413 without a problem object is a protocol
     // error, and no problem is made up. Another sign-in sends it, and last,
     // because the package closes a client after a protocol error.
@@ -728,6 +772,127 @@ async fn raw_bytes(s: &mut Stage, cid: &str) {
         ("protocol", None),
         "no problem object came, so none is made up: {refusal:?}"
     );
+}
+
+/// One whole MiB in one call each way, on the plain route and on a link: the
+/// bound of the byte routes and of the helper's line. The server is
+/// configured with a chunk bound of 1 MiB, the largest it accepts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "Requires installed Python application consumer and explicit CONNECT_GATE6_PYTHON_APPLICATION=1"]
+async fn python_sdk_file_chunk_of_one_mib_goes_both_ways() {
+    let mut s = Stage::start_with_chunk_bound(Some(1024 * 1024)).await;
+    let cid = s.conversation("python-mib-room", &["peer"]).await;
+    let mib: Vec<u8> = (0..1024 * 1024u32).map(|n| (n % 239) as u8).collect();
+    let whole: Vec<u8> = mib.iter().chain(&mib).copied().collect();
+    let begun = s
+        .call(
+            "member",
+            "Conversation.files.begin",
+            json!({"conversation_id":cid,"operation_id":"py-mib-begin","input":{"name":"two-mib.bin",
+                "media_type":"application/octet-stream","size":whole.len(),
+                "sha256":hex::encode(Sha256::digest(&whole)),"to":"all"}}),
+        )
+        .await
+        .unwrap();
+    let file = begun["id"].as_str().unwrap().to_owned();
+    let first = s
+        .call(
+            "member",
+            "Conversation.files.upload",
+            json!({"conversation_id":cid,"operation_id":"py-mib-upload","file_id":file,"offset":0,"data":STANDARD.encode(&mib)}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first["received"], mib.len());
+    let link = s
+        .call(
+            "member",
+            "Conversation.files.issue_upload_link",
+            json!({"conversation_id":cid,"file_id":file,"expires_in":60}),
+        )
+        .await
+        .unwrap();
+    let second = s
+        .call(
+            "member",
+            "Conversation.files.upload_by_link",
+            json!({"conversation_id":cid,"operation_id":"py-mib-link","link":link,"offset":mib.len(),"data":STANDARD.encode(&mib)}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(second["received"], whole.len());
+    // One byte more than a MiB is refused by the package: nothing is sent.
+    let mut over = mib.clone();
+    over.push(1);
+    s.not_sent(
+        "Conversation.files.upload",
+        json!({"conversation_id":cid,"operation_id":"py-mib-over","file_id":file,"offset":0,"data":STANDARD.encode(&over)}),
+    )
+    .await;
+    s.call(
+        "member",
+        "Conversation.files.finish",
+        json!({"conversation_id":cid,"operation_id":"py-mib-finish","file_id":file}),
+    )
+    .await
+    .unwrap();
+    let back = s
+        .call(
+            "member",
+            "Conversation.files.download",
+            json!({"conversation_id":cid,"file_id":file,"offset":0,"limit":mib.len()}),
+        )
+        .await
+        .unwrap();
+    assert_eq!((back["offset"].as_u64(), back["eof"].as_bool()), (Some(0), Some(false)));
+    assert_eq!(STANDARD.decode(back["data"]["bytes"].as_str().unwrap()).unwrap(), mib);
+    s.not_sent(
+        "Conversation.files.download",
+        json!({"conversation_id":cid,"file_id":file,"offset":0,"limit":mib.len() + 1}),
+    )
+    .await;
+    let mut draft = MessageDraft::text(MessageAudience::all(), "two MiB");
+    draft.attachments.push(AttachmentRef {
+        id: file.clone(),
+        content_type: "application/octet-stream".into(),
+        size_bytes: whole.len() as u64,
+    });
+    let message = s
+        .control("member")
+        .await
+        .send_message("py-mib-send", &cid, "py-mib-message", draft)
+        .await
+        .unwrap()
+        .message_id;
+    let link = s
+        .call(
+            "peer",
+            "Conversation.files.issue_download_link",
+            json!({"conversation_id":cid,"file_id":file,"message_id":message,"expires_in":60}),
+        )
+        .await
+        .unwrap();
+    let rest = s
+        .call(
+            "peer",
+            "Conversation.files.download_by_link",
+            json!({"conversation_id":cid,"link":link,"offset":mib.len(),"limit":mib.len()}),
+        )
+        .await
+        .unwrap();
+    assert_eq!((rest["offset"].as_u64(), rest["eof"].as_bool()), (Some(mib.len() as u64), Some(true)));
+    assert_eq!(STANDARD.decode(rest["data"]["bytes"].as_str().unwrap()).unwrap(), mib);
+    s.finish(&[
+        "Conversation.files.begin",
+        "Conversation.files.upload",
+        "Conversation.files.issue_upload_link",
+        "Conversation.files.upload_by_link",
+        "Conversation.files.finish",
+        "Conversation.files.download",
+        "Conversation.files.issue_download_link",
+        "Conversation.files.download_by_link",
+    ])
+    .await;
 }
 
 /// The server checks one file of a tenant at a time. While the check of
