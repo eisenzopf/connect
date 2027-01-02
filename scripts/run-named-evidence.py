@@ -33,10 +33,15 @@ file). Only the final check can say that those lines are valid, so without --fin
 then made once over all the directories:  check-named-evidence-ran.py --final --results A --results B.
 --list prints the commands and runs nothing.
 
---place NAME runs the programs that scripts/fixtures/confirming-run-places.tsv gives to NAME (two Linux
-machines share the last step; the file is committed before the run). Each result file says "place NAME arch
-<machine>". The final check, made once over both directories, refuses a result that is not from its
-program's place and stops on a second result file for one program; a red program is never moved.
+--place NAME runs the programs that scripts/fixtures/confirming-run-places.tsv gives to NAME (the guest and the
+cloud machines share the last step; the file is committed before the run). Each result file says "place NAME
+arch <machine>" and its program file, size and stack setting; the folder gets machine.json. A program with the
+place "spread" runs here only the parts that confirming-run-part-places.tsv gives to NAME, one part file each.
+The final check, made once over all directories, refuses a result that is not from its program's place or
+without its machine record, and stops on a second result file for one program; a red program is never moved.
+--repeat-timed crate--program::test (with --place and --out) runs one red test once more, alone: only a test
+that confirming-run-timed-tests.tsv names, in the folder of its red result, or with --place guest in the ARM
+Linux guest after it was red twice (lib/cloud_machines.py).
 
 --single-guest runs every assigned program on one local Ubuntu 24.04 ARM64 guest, in a fresh
 folder with the exact --before-final command in confirming-run-commands.txt. The incoming-call
@@ -55,6 +60,7 @@ all of them: only the exact file that cargo named and that ran, only when the ru
 records were read back (scripts/lib/program_files.py). Each run log names the file's sha256 and size.
 """
 import argparse
+import glob
 import hashlib
 import json
 import os
@@ -63,10 +69,11 @@ import shlex
 import signal
 import subprocess
 import sys
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
-from lib import guest_dedicated, named_evidence, program_files, program_parts, single_guest  # noqa: E402
+from lib import cloud_machines, guest_dedicated, named_evidence, program_files, program_parts, single_guest  # noqa: E402
 from lib.judging_run import refuse_recording  # noqa: E402
 
 # The features each crate's tests are built with. A crate not listed is built without features. For
@@ -219,13 +226,142 @@ def run_parts(stem, rows, run, binary, listed, head, limits, repo, env):
             " ; ".join(shlex.join(run + words) for _, words in rows), codes, files)
 
 
-def result_file(crate, program, commit, tree, listed, states, ran, digest, place="one", guest_run=None, measurement_digest=None, parts=None):
+def run_spread(name, mine, rows, run, binary, listed, head, limits, repo, env, out, stamp):
+    """Runs this machine's parts of a program that is spread over machines and writes one part file for each:
+    (all green, {path: bytes written}, output logs). Every machine lists the whole program and every part."""
+    stem = os.path.join(out, "logs", name)
+    lists = {part: test_names(binary, words, repo, env) for part, words in rows}
+    whole = program_parts.list_text(listed).encode()
+    files, outputs, green = {f"{stem}.whole.list": whole}, [], True
+    wrong = program_parts.coverage_problem(listed, list(lists.values()))
+    if wrong:
+        print(f"{wrong}\t{name}", flush=True)
+    for part, words in rows:
+        if part not in mine:
+            continue
+        files[f"{stem}.{part}.list"] = program_parts.list_text(lists[part]).encode()
+    for path, data in files.items():
+        with open(path, "wb") as handle:
+            handle.write(data)
+    for part, words in rows:
+        if part not in mine:
+            continue
+        before, limit = program_files.digest(binary), limits[f"{name}.{part}"]
+        code, data = run_once(run + words, f"{stem}.{part}.libtest.log", f"{stem}.{part}.log",
+                              head(limit, before, f" part {part}"), limit, repo, env)
+        said = str(code).replace(" ", "-")
+        states = program_parts.states(lists[part], named_evidence.read_run_log(data.decode(errors="replace")), said)
+        if wrong or program_files.digest(binary) != before:
+            states = dict.fromkeys(lists[part], "fail")
+        text = cloud_machines.part_text(name, part, *stamp[:2], lists[part], states, data, program_parts.sha(whole), before,
+                                        os.stat(binary).st_size, env.get("RUST_MIN_STACK", "not-set"), said, named_evidence.JUDGED,
+                                        stamp[2], shlex.join(run + words))
+        path = os.path.join(out, f"{name}.{part}.part")
+        with open(path, "w") as handle:
+            handle.write(text)
+        files.update({f"{stem}.{part}.libtest.log": data, path: text.encode()})
+        outputs.append(f"{stem}.{part}.log")
+        counts = {state: sum(1 for one in states.values() if one == state) for state in named_evidence.STATES}
+        print(f"RAN PART\t{name}.{part}\texit {code}\t" + "\t".join(f"{counts[state]} {state}" for state in named_evidence.STATES), flush=True)
+        green = green and not counts["fail"] and code == 0
+    return green, files, outputs
+
+
+def build_program(run, env, repo, log_path, program):
+    """Builds one test program: the path cargo names for it, or None."""
+    with open(log_path, "w") as log:
+        built = subprocess.run(run[:run.index("--")] + ["--no-run", "--message-format=json"], cwd=repo, env=env,
+                               stdout=subprocess.PIPE, stderr=log, text=True)
+    binary = None
+    for line in built.stdout.splitlines():
+        try:
+            message = json.loads(line)
+        except ValueError:
+            continue
+        if message.get("reason") == "compiler-artifact" and message.get("executable") and message.get("profile", {}).get("test") and (
+                "lib" in message["target"]["kind"] if program == "lib"
+                else message["target"]["name"] == program and "test" in message["target"]["kind"]):
+            binary = message["executable"]
+    return None if built.returncode else binary
+
+
+def repeat_timed(args, git, known, assigned, parser):
+    """Runs one red test once more, alone. Only a test of the committed list, only once, only where it was red
+    (or, with the place guest, in the ARM Linux guest after it was red twice on its machine)."""
+    name, _, test = args.repeat_timed.partition("::")
+    crate, _, program = name.rpartition("--")
+    if (crate, program) not in known or not test:
+        parser.error("--repeat-timed takes crate--program::the test's full name")
+    if (crate, program) in named_evidence.RELEASE_MEASUREMENTS or not cloud_machines.may_repeat(args.repo, crate, program, test):
+        parser.error(f"{cloud_machines.TIMED} does not name this test: a red that is not about a judged time is never repeated")
+    place = assigned.get((crate, program))
+    if place == cloud_machines.SPREAD:
+        place = None  # the part that holds the test says it below
+    if git("status", "--porcelain"):
+        parser.error("the checkout is not clean")
+    cloud_machines.refuse_root()
+    commit, tree = git("rev-parse", "HEAD"), git("rev-parse", "HEAD^{tree}")
+    out = os.path.abspath(args.out)
+    if any(one.get("program") == name and one.get("test") == test and one.get("place") == args.place
+           for one in (cloud_machines.read_repeats(out) if os.path.isdir(out) else [])):
+        parser.error("this test was repeated here already; one repeat, and it stays")
+    if args.place == cloud_machines.GUEST:
+        if (platform.system(), platform.machine()) != ("Linux", "aarch64") or place == cloud_machines.GUEST:
+            parser.error("the deciding run is for a test of a cloud program, in the ARM Linux guest")
+    else:
+        wrong = cloud_machines.record_problem(out, args.place, commit, tree)
+        if wrong:
+            parser.error(f"a repeat runs on the machine of the red result, in its folder: {wrong}")
+        red = False
+        for path in [os.path.join(out, name + ".tsv")] + sorted(glob.glob(os.path.join(out, name + ".*.part"))):
+            if os.path.isfile(path):
+                with open(path) as handle:
+                    lines = handle.read().splitlines()
+                said = f" place {args.place} arch " in lines[0].partition(" command ")[0]
+                red = red or (said and f"{test}\tfail" in lines[1:])
+        if not red or place not in (None, args.place):
+            parser.error("this folder holds no red result of this test from this place")
+    os.makedirs(os.path.join(out, "logs"), exist_ok=True)
+    short = cloud_machines.is_cloud(args.place) and cloud_machines.disk_problem(args.place, target_folder(args.repo))
+    if short:
+        print(short, flush=True)
+        return 1
+    os.environ.update(cloud_machines.build_environment(args.place))
+    run, env = command(crate, program, 1), dict(os.environ, **ENVIRONMENT.get((crate, program), {}))
+    stem = cloud_machines.repeat_stem(out, name, args.place, test)
+    binary = build_program(run, env, args.repo, stem + ".build.log", program)
+    if not binary:
+        print(f"NOT BUILT\t{name}\tno repeat is recorded")
+        return 1
+    digest, size = program_files.digest(binary), os.stat(binary).st_size
+    ran = run + ["--exact", test]
+    limit = time_limits(args.repo).get(name, args.time_limit)
+    code, data = run_once(ran, stem + ".libtest.log", stem + ".log",
+                          log_head(f"{name} repeat of {test} alone commit {commit} tree {tree} time limit {limit} s", digest, size, env),
+                          limit, args.repo, env, True)
+    states = named_evidence.read_run_log(data.decode(errors="replace"))
+    state = states.get(test, "fail") if list(states) == [test] and code in (0, 101) else "fail"
+    if (git("rev-parse", "HEAD"), git("status", "--porcelain")) != (commit, ""):
+        print("FAIL: the commit or a file that is not ignored changed while the test ran; no repeat is recorded")
+        return 1
+    cloud_machines.add_repeat(out, {
+        "program": name, "test": test, "place": args.place, "arch": platform.machine(), "os": platform.system(), "commit": commit,
+        "tree": tree, "program_sha256": digest, "bytes": size, "stack": env.get("RUST_MIN_STACK", "not-set"), "command": shlex.join(ran),
+        "exit": code, "state": state, "libtest": os.path.relpath(stem + ".libtest.log", out), "log": os.path.relpath(stem + ".log", out),
+        "libtest_sha256": cloud_machines.sha(data), "tests_at_once": 1, "load_before": cloud_machines.load(),
+        "ended": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+    print(f"REPEATED ALONE\t{name}\t{test}\t{state}\ton {args.place}; the final check prints it", flush=True)
+    return 0 if state == "pass" else 1
+
+
+def result_file(crate, program, commit, tree, listed, states, ran, digest, place="one", guest_run=None, measurement_digest=None, parts=None,
+                built=""):
     """The text of one result file. `states` is what libtest's file said; a listed test it does not
     hold did not finish and is a failure."""
     location = single_guest.stamp(guest_run) if guest_run else f"place {place} arch {platform.machine()}"
     proof = f"measurement {measurement_digest} " if measurement_digest else ""
     said = parts or f"results {digest}"
-    lines = [f"# {crate}--{program} commit {commit} tree {tree} listed {len(listed)} {said} "
+    lines = [f"# {crate}--{program} commit {commit} tree {tree} listed {len(listed)} {said} {built}"
              f"{proof}{named_evidence.JUDGED} {location} command {ran}"]
     lines += [f"{name}\t{states.get(name, 'fail')}" for name in listed]
     return "\n".join(lines) + "\n"
@@ -245,6 +381,8 @@ def main():
     parser.add_argument("--time-limit", type=int, default=3600, help="seconds per program")
     parser.add_argument("--before-final", action="append", default=[], help="a command that must exit 0; may repeat")
     parser.add_argument("--delete-programs", action="store_true", help="delete each test program after a green run whose records were read back")
+    parser.add_argument("--repeat-timed", metavar="crate--program::test",
+                        help="with --place and --out: run this red test once more, alone (only a test of the committed list of timed tests)")
     parser.add_argument("--final", action="store_true", help="end with check-named-evidence-ran.py --final")
     parser.add_argument("--list", action="store_true", help="print the commands and run nothing")
     args = parser.parse_args()
@@ -280,9 +418,23 @@ def main():
         without = [f"{crate}--{program}" for crate, program in wanted if (crate, program) not in assigned]
         if without:
             parser.error("no place for: " + ", ".join(without))
-        if args.place not in assigned.values():
+        wrong = cloud_machines.assignment_problem(assigned, program_parts.read(args.repo), cloud_machines.part_places(args.repo))
+        if wrong:
+            parser.error(wrong)
+        if args.repeat_timed:
+            if not args.out or args.only or args.final or args.before_final or args.list:
+                parser.error("--repeat-timed takes --place and --out only")
+            return repeat_timed(args, git, set(wanted), assigned, parser)
+        own_parts = {key: [part for part, place in parts.items() if place == args.place]
+                     for key, parts in cloud_machines.part_places(args.repo).items()}
+        if args.place == cloud_machines.SPREAD or (args.place not in assigned.values() and not any(own_parts.values())):
             parser.error(f"no program is given to place {args.place}")
-        wanted = [key for key in wanted if assigned[key] == args.place]
+        if args.place != cloud_machines.GUEST and args.threads != 1:
+            parser.error("a cloud place runs one test at a time")
+        wanted = [key for key in wanted if assigned[key] == args.place or own_parts.get(key)]
+    elif args.repeat_timed:
+        parser.error("--repeat-timed needs --place")
+    own_parts = own_parts if args.place else {}
     if args.single_guest and set(wanted) != set(named_evidence.places(args.repo) or {}):
         parser.error("--single-guest requires the complete committed assignment")
     wanted = in_run_order(args.repo, wanted)
@@ -295,11 +447,19 @@ def main():
             parser.error(f"no time limit for {'--'.join(key)}: " + ", ".join(without))
     if args.list:
         for crate, program in wanted:
-            for _, words in divisions.get((crate, program), [("", [])]):
-                print(" ".join([f"{k}={v}" for k, v in ENVIRONMENT.get((crate, program), {}).items()] + [shlex.join(command(crate, program, args.threads) + words)]))
+            for part, words in divisions.get((crate, program), [("", [])]):
+                if own_parts.get((crate, program)) and part not in own_parts[(crate, program)]:
+                    continue
+                print(" ".join([f"{k}={v}" for k, v in {**cloud_machines.build_environment(args.place), **ENVIRONMENT.get((crate, program), {})}.items()]
+                               + [shlex.join(command(crate, program, args.threads) + words)]))
         return 0
     if not args.out:
         parser.error("--out is required")
+    short = cloud_machines.is_cloud(args.place) and cloud_machines.disk_problem(args.place, target_folder(args.repo))
+    if short:
+        print(short, flush=True)
+        return 1
+    os.environ.update(cloud_machines.build_environment(args.place))
     changed = git("status", "--porcelain")
     if changed:
         print(f"REFUSED: {len(changed.splitlines())} files differ from the commit or are untracked and not ignored; results would belong to no commit")
@@ -313,6 +473,7 @@ def main():
         folder = guest_dedicated.prepare(args.out, guest_run)
     files = {}
     os.makedirs(os.path.join(args.out, "logs"), exist_ok=True)
+    machine = cloud_machines.begin(args.out, args.place, commit, tree, args.threads) if args.place else None
     bad = retired = 0
     for crate, program in wanted:
         earlier = [entry for folder in (args.out, os.path.join(args.out, "logs")) for entry in os.listdir(folder)
@@ -327,6 +488,8 @@ def main():
         limit = limits.get(name, args.time_limit)
         env = dict(os.environ, **ENVIRONMENT.get((crate, program), {}))
         build = run[:run.index("--")] + ["--no-run", "--message-format=json"]
+        if machine:
+            cloud_machines.built(machine, name, build)
         if programs:
             programs.make_room()
         build_log = os.path.join(args.out, "logs", name + ".build.log")
@@ -360,6 +523,15 @@ def main():
             return log_head(f"{name}{part} commit {commit} tree {tree} time limit {limit} s{stamp}", digest, size, env)
 
         division, report, record = divisions.get((crate, program)), None, None
+        if own_parts.get((crate, program)):
+            green, kept, outputs = run_spread(name, own_parts[(crate, program)], division, run, binary, listed, head, limits,
+                                              args.repo, env, args.out, (commit, tree, args.place))
+            bad += not green
+            if programs:
+                records = {path: program_parts.sha(content) for path, content in kept.items()}
+                records.update({path: program_files.digest(path) for path in (build_log, *outputs)})
+                programs.done(name, binary, program, built_digest, records, green)
+            continue
         if division:
             states, record, ran, codes, kept = run_parts(stem, division, run, binary, listed, head, limits, args.repo, env)
             outputs = [f"{stem}.{part}.log" for part, _ in division]
@@ -372,7 +544,8 @@ def main():
             if measurement:
                 report = program_files.digest(stem + ".log")
         text = result_file(crate, program, commit, tree, listed, states, ran, hashlib.sha256(data or b"").hexdigest(),
-                           args.place or "one", guest_run, report, record)
+                           args.place or "one", guest_run, report, record,
+                           f"program {built_digest} bytes {size} stack {env.get('RUST_MIN_STACK', 'not-set')} ")
         result_path = os.path.join(args.out, name + ".tsv")
         with open(result_path, "w") as handle:
             handle.write(text)
@@ -410,7 +583,14 @@ def main():
         bad += code != 0
     if (git("rev-parse", "HEAD"), git("status", "--porcelain")) != (commit, ""):
         print("FAIL: the commit or a file that is not ignored changed while the programs ran")
+        if machine:
+            cloud_machines.finish(args.out, machine, False)
         return 1
+    if machine:
+        cloud_machines.finish(args.out, machine, True)
+    for log in cloud_machines.not_checked(args.out):
+        print(f"A TEST SAID NOT CHECKED\t{log}\tits program belongs in a place where the test can check", flush=True)
+        bad += 1
     if guest_run:
         single_guest.finish(args.out, guest_run, files, not bad, exceptions, commit, tree)
     if args.final:

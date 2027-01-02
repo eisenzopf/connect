@@ -11,7 +11,7 @@ import os
 import re
 import sys
 
-from . import program_parts
+from . import cloud_machines, program_parts
 
 NAMING = ["scripts/*.py", "scripts/*.mjs", "scripts/*.sh", "scripts/lib/**/*", "scripts/fixtures/**/*", "scripts/video/*",
           "docs/evidence/gate-6/*.json", "docs/gate-6-acceptance.json", "docs/gate-6-uctp-coverage.json",
@@ -383,7 +383,8 @@ def measurement_problem(path, head, key, tests, commit, tree, libtest):
     return None
 
 
-def read_results(directories, commit=None, tree=None, not_before=None, problems=None, with_logs=False, assigned=None, parts=None):
+def read_results(directories, commit=None, tree=None, not_before=None, problems=None, with_logs=False, assigned=None, parts=None,
+                 repo=None, notices=None):
     """(crate, program) -> {test: state}. One file per program, written by the runner from the binary's own
     listing. First line:
 
@@ -398,8 +399,13 @@ def read_results(directories, commit=None, tree=None, not_before=None, problems=
     the file libtest itself wrote. The header carries its sha256 ("results <64 hex>"), and every listed
     test must have in it the state the result file gives (a test it does not hold must read fail). So a
     state changed by hand in a result file is refused. A program that `parts` divides (program_parts.read)
-    has one such file and one list for each part instead, and no other program may."""
-    out = {}
+    has one such file and one list for each part instead, and no other program may.
+
+    A result from a cloud place (any place but "guest") needs its folder's machine record and, in its first
+    line, its program file, size and stack setting. A program with the place "spread" has one part file from
+    each machine instead of a result file. With `repo`, a red test of a cloud result counts as passed where its
+    one repeat allows it; `notices` takes a line for each (all three: lib/cloud_machines.py)."""
+    out, origin, records = {}, {}, {}
     for directory in directories:
         for path in sorted(glob.glob(os.path.join(directory, "**", "*.tsv"), recursive=True)):
             with open(path) as handle:
@@ -442,6 +448,12 @@ def read_results(directories, commit=None, tree=None, not_before=None, problems=
                         wrong = "RESULT OF A PROGRAM WITHOUT A PLACE"
                     elif not said or said.group(1) != assigned[(crate, program)]:
                         wrong = f"RESULT NOT FROM ITS PLACE ({assigned[(crate, program)]})"
+                    elif said.group(1) not in cloud_machines.NOT_CLOUD and with_logs:
+                        wrong = cloud_machines.record_problem(directory, said.group(1), commit, tree, records)
+                        if not wrong and not cloud_machines.BUILT.search(head.split(" command ", 1)[0]):
+                            wrong = "CLOUD RESULT WITHOUT ITS PROGRAM FILE AND STACK SETTING"
+                    if not wrong:
+                        origin[(crate, program)] = dict.fromkeys(tests, (directory, said.group(1)))
                 divided = (parts or {}).get((crate, program))
                 if not wrong and with_logs and divided:
                     wrong = program_parts.problem(path, head, tests, divided, read_run_log)
@@ -466,6 +478,12 @@ def read_results(directories, commit=None, tree=None, not_before=None, problems=
             if (crate, program) in out:
                 raise SystemExit(f"{path}: second result file for {word}")
             out[(crate, program)] = tests
+    if commit is not None and assigned is not None:
+        cloud_machines.join_spread(directories, commit, tree, not_before, assigned, parts or {}, cloud_machines.part_places(repo) if repo else {},
+                                   read_run_log, JUDGED, problems, out, origin, records)
+    if commit is not None and assigned is not None and repo:
+        cloud_machines.apply_repeats(repo, directories, commit, tree, out, origin, read_run_log, problems,
+                                     notices if notices is not None else [])
     return out
 
 

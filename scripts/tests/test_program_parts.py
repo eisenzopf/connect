@@ -165,7 +165,7 @@ class Parts(unittest.TestCase):
             self.assertEqual(runner.log_head("x--y commit c", "a" * 64, 7, env).splitlines(),
                              ["# x--y commit c", f"# program sha256 {'a' * 64} bytes 7", f"# RUST_MIN_STACK {said}"])
         source = (SCRIPTS / "run-named-evidence.py").read_text()
-        self.assertEqual(source.count("log_head("), 2)  # its definition, and the one place that writes a log's head
+        self.assertEqual(source.count("log_head("), 3)  # its definition, the head of a run's log, and of a repeat's log
         self.assertIn("env = dict(os.environ, **ENVIRONMENT.get((crate, program), {}))", source)
 
     def test_a_program_that_reaches_its_time_limit_is_ended_with_everything_it_started(self):

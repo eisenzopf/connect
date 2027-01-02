@@ -722,7 +722,7 @@ class NamedEvidence(unittest.TestCase):
             self.assertIn("--locked --offline --no-fail-fast", line)
         self.assertRegex(commands[-3], r'^python3 scripts/run-named-evidence\.py --place guest ')
         self.assertNotIn("--final", commands[-3])
-        self.assertRegex(commands[-2], r'^python3 scripts/check-named-evidence-ran\.py --final --results \S+ --results \S+$')
+        self.assertRegex(commands[-2], r'^python3 scripts/check-named-evidence-ran\.py --final --results \S+(?: --results \S+cloud-\d\d){13}$')
         # The very last command fails when the run changed the tree, and passes on a clean one.
         self.assertIn("git status --porcelain", commands[-1])
         with tempfile.TemporaryDirectory() as folder:
@@ -926,7 +926,10 @@ class NamedEvidence(unittest.TestCase):
 
     def test_every_program_of_the_runner_has_exactly_one_place(self):
         assigned = named_evidence.places(str(SCRIPTS.parent))
-        self.assertEqual(set(assigned.values()), {"guest", "cloud"})
+        machines = [f"cloud-{number:02d}" for number in range(1, 14)]
+        from lib import cloud_machines
+        parts = {place for rows in cloud_machines.part_places(str(SCRIPTS.parent)).values() for place in rows.values()}
+        self.assertEqual(set(assigned.values()) | parts, {"guest", "spread", *machines})
         env = {k: v for k, v in os.environ.items() if k != "CONNECT_TEST_RECORDS_SILENCE"}
         runner = [sys.executable, str(SCRIPTS / "run-named-evidence.py"), "--list"]
         count = lambda more: sum(" cargo test " in " " + line for line in subprocess.run(
@@ -935,17 +938,9 @@ class NamedEvidence(unittest.TestCase):
         # A program in parts is one program with one command for each part.
         more = sum(len(rows) - 1 for rows in program_parts.read(str(SCRIPTS.parent)).values())
         self.assertEqual(whole, len(assigned) + more)
-        self.assertEqual(count(["--place", "guest"]) + count(["--place", "cloud"]), whole)
-        # Everything of the server and the service stays in the gate's own guest.
-        self.assertTrue(all(place == "guest" for (crate, _), place in assigned.items() if crate in ("connect-server", "connect-service")))
-        # The second place gets only what the written rule lets go: no judged wall-clock time, no guest fixture.
-        from lib import confirming_places
-        repo, known = str(SCRIPTS.parent), named_evidence.programs(str(SCRIPTS.parent))
-        for (crate, program), place in sorted(assigned.items()):
-            found = confirming_places.needs_the_guest(repo, crate, program, known[(crate, program)])
-            self.assertEqual(place, "guest" if any(found) else "cloud", f"{crate}--{program}: clock {found[0]}, fixture {found[1]}")
-        self.assertTrue(any(confirming_places.CLOCK.findall("assert!(started.elapsed() < Duration::from_secs(1));")))
-        self.assertTrue(any(confirming_places.FIXTURE.findall('env::var("CONNECT_GATE6_AV_FIXTURE_DIR")')))
+        # The guest and the cloud machines together run every command once; a spread program's parts are shared out.
+        self.assertEqual(sum(count(["--place", place]) for place in ["guest", *machines]), whole)
+        # The rule of the places and its committed files: scripts/tests/test_cloud_machines.py.
 
     def test_results_must_belong_to_the_commit_and_hold_the_whole_listing(self):
         root = Path(tempfile.mkdtemp())

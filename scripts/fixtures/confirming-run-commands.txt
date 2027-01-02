@@ -27,11 +27,25 @@ python3 scripts/run-gate6-sdk-tests.py sdk/tests/*.test.mjs
 
 # Last: every named evidence program and library by name, the gate checks that write the dedicated logs of
 # ignored tests, and the final check. Red, missing, ignored without its log, or 'not run' fails the run.
-# The programs are shared by two Linux places as scripts/fixtures/confirming-run-places.tsv says (committed
-# before the run): this guest, and a second Linux machine that runs, on a clean checkout of the same commit,
-#     python3 scripts/run-named-evidence.py --place cloud --out .local/gate-6/named-evidence-cloud
-# Its whole folder (result files and logs/) is copied here unchanged before the final check. Each program
-# runs in exactly one place; a red one is never moved; the check refuses a result that is not from its place.
+# The programs are shared by the guest and 13 x86-64 Linux cloud machines as scripts/fixtures/confirming-run-places.tsv
+# and confirming-run-part-places.tsv say (committed before the run; owner's choice of 2027-01-01, reviewer's
+# conditions). Machine NN (01 to 13) runs, on a clean checkout of the same commit, with ffmpeg installed,
+# CONNECT_GATE6_FFMPEG exported as its absolute path, CONNECT_TEST_RECORDS_SILENCE unset, as an ordinary user
+# (the runner refuses root and records the user), and nothing else running:
+#     python3 scripts/run-named-evidence.py --place cloud-NN --delete-programs --out .local/gate-6/named-evidence-cloud-NN
+# One test at a time; the runner refuses another setting and writes machine.json (the machine, the compiler,
+# the clean checkout before and after, the sum of every result file). gate6_canonical_runtime is spread: machines
+# 01, 02 and 03 each list the whole program and run one of its three parts. Each machine's whole folder is copied
+# to the guest unchanged, as .local/gate-6/named-evidence-cloud-NN, before the final check. Each program runs in
+# exactly one place; a red one is never moved; the check refuses a result that is not from its place or whose
+# folder lacks its machine record, and a spread program whose parts are not exactly its committed ones.
+# A red test runs again only if scripts/fixtures/confirming-run-timed-tests.tsv names it, once, alone, on the same
+# machine and into the same folder:
+#     python3 scripts/run-named-evidence.py --place cloud-NN --out .local/gate-6/named-evidence-cloud-NN --repeat-timed 'crate--program::full::test::name'
+# Red again, it runs once alone in the guest, which decides (a folder of its own, given to the final check too):
+#     python3 scripts/run-named-evidence.py --place guest --out .local/gate-6/named-evidence-decided --repeat-timed 'crate--program::full::test::name'
+# The first result stays red in its file; the final check prints every such test, and the release notes name each.
+# A red that the list does not name is never repeated.
 # For one local Ubuntu 24.04 ARM64 guest, select this mode before starting. Keep every preceding command
 # and the final clean-tree check. Replace only the next two named-evidence commands with this one:
 #   python3 scripts/run-named-evidence.py --single-guest --delete-programs --out .local/gate-6/named-evidence-single --before-final 'python3 scripts/check-gate6-incoming-calls.py --carried-by G6-100 --refusal-only' --final
@@ -61,7 +75,8 @@ cargo build --locked --offline -p connect-server --features test-support,fault-i
 # a planted fault, another limit, another commit, a missing or extra test and packages that differ from the tree.
 sh scripts/gate6-sdk-step-19.sh sdk-011
 python3 scripts/run-named-evidence.py --place guest --delete-programs --out .local/gate-6/named-evidence --before-final 'python3 scripts/check-gate6-incoming-calls.py --carried-by G6-100 --refusal-only' --before-final 'python3 scripts/check-gate6-sdk-http.py --sdk-results .local/gate-6/sdk-011'
-python3 scripts/check-named-evidence-ran.py --final --results .local/gate-6/named-evidence --results .local/gate-6/named-evidence-cloud
+# When a test was decided in the guest, its folder is one more --results .local/gate-6/named-evidence-decided.
+python3 scripts/check-named-evidence-ran.py --final --results .local/gate-6/named-evidence --results .local/gate-6/named-evidence-cloud-01 --results .local/gate-6/named-evidence-cloud-02 --results .local/gate-6/named-evidence-cloud-03 --results .local/gate-6/named-evidence-cloud-04 --results .local/gate-6/named-evidence-cloud-05 --results .local/gate-6/named-evidence-cloud-06 --results .local/gate-6/named-evidence-cloud-07 --results .local/gate-6/named-evidence-cloud-08 --results .local/gate-6/named-evidence-cloud-09 --results .local/gate-6/named-evidence-cloud-10 --results .local/gate-6/named-evidence-cloud-11 --results .local/gate-6/named-evidence-cloud-12 --results .local/gate-6/named-evidence-cloud-13
 # Very last: no step of the run may have changed a tracked file or left a file that is not ignored (some
 # gate checks rewrite their evidence record when run without arguments; a changed record changes what the
 # final check reads). The final check refuses a tree that is not clean at its start; this refuses one at the end.

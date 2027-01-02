@@ -1,0 +1,5 @@
+# The machine of each part of a program whose place is spread: crate--program<TAB>part<TAB>place. The parts are
+# those of confirming-run-parts.tsv. Every machine lists the whole program and all its parts and runs its own.
+connect-server--gate6_canonical_runtime	replacement	cloud-01
+connect-server--gate6_canonical_runtime	native	cloud-02
+connect-server--gate6_canonical_runtime	rest	cloud-03
