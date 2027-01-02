@@ -11,6 +11,7 @@ use connect_server::{
 };
 use std::{path::PathBuf, time::Duration};
 
+pub mod contacts;
 pub mod files;
 
 pub struct Fixture {
