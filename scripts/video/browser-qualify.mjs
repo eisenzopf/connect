@@ -649,7 +649,7 @@ try {
         relay_path:spec.requireRelay?{before:relayBefore,after:relayAfter,final:relayFinal}:undefined,
         owned_media_proxy:spec.ownedMediaProxy?{before:proxyBefore,final:proxyFinal}:undefined,
         owned_container_bridge:bridgeFinal,
-        teardown_seconds:teardown,paired_termination:pairedTermination,
+        teardown_seconds:teardown,paired_termination:pairedTermination,local_capture_ended:ended,
         ended_unix_seconds:Date.now()/1000}));
     if(!passed)process.exitCode=1;
     }

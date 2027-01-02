@@ -1,0 +1,21 @@
+
+running 1 test
+test canonical_webrtc_browser::canonical_chrome_signed_av_normal_trust_clean_eddsa ... Initialized local installation: /tmp/.tmpsKaLq4/state
+[2m2027-01-02T07:01:04.641975Z[0m [33m WARN[0m [2mrtc_ice::agent[0m[2m:[0m [controlled]: pingAllCandidates called with no candidate pairs. Connection is not possible yet.
+[2m2027-01-02T07:01:04.641975Z[0m [33m WARN[0m [2mrtc_ice::agent[0m[2m:[0m [controlled]: pingAllCandidates called with no candidate pairs. Connection is not possible yet.
+[2m2027-01-02T07:01:04.642087Z[0m [33m WARN[0m [2mrtc_dtls::config[0m[2m:[0m conn.remote_addr is empty, please set explicitly server_name in Config! Use default "localhost" as server_name now
+[2m2027-01-02T07:01:04.642087Z[0m [33m WARN[0m [2mrtc_dtls::config[0m[2m:[0m conn.remote_addr is empty, please set explicitly server_name in Config! Use default "localhost" as server_name now
+[2m2027-01-02T07:02:08.441592Z[0m [33m WARN[0m [2mconnect_service::session_runtime[0m[2m:[0m Owner route view fenced a Store-admitted packet [3mconnection[0m[2m=[0m"conn_996d071e8f6a4c79a17f1d5c8a65508e" [3mversion[0m[2m=[0m5 [3mfenced[0m[2m=[0m1
+
+thread 'canonical_webrtc_browser::canonical_chrome_signed_av_normal_trust_clean_eddsa' (8859) panicked at crates/connect-server/tests/support/canonical_webrtc_browser.rs:1126:5:
+browser qualification failed; inspect private report
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    canonical_webrtc_browser::canonical_chrome_signed_av_normal_trust_clean_eddsa
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 195 filtered out; finished in 66.16s
+

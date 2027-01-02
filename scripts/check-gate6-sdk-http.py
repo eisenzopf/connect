@@ -228,6 +228,7 @@ def main():
         parity = sys.modules['sdk_parity']
         report = json.loads((directory / 'result.json').read_text())
         require(report['commit'] == commit, 'the run is of another commit')
+        starts = tool['repeat'].told(report['tests'])
         problem = sound_problem(json.loads((sound / 'summary.json').read_text()))
         require(not problem, problem)
         names = committed((ROOT / REQUIRED).read_text(), (ROOT / EXCEPTIONS).read_text())
@@ -265,13 +266,16 @@ def main():
         folder.mkdir(parents=True, exist_ok=True)
         for program, entries in accepted.items():
             (folder / f'{program}.log').write_text(receipt(program, directory.name, commit, tree, report,
-                                                           digest(ROOT / WRAPPER), min(versions), entries))
+                                                           digest(ROOT / WRAPPER), min(versions), entries)
+                                                   + ''.join(f'# the same run, another program: {line}\n' for line in starts))
         require((git('rev-parse', 'HEAD'), git('status', '--porcelain')) == (commit, ''), 'the checkout changed meanwhile')
     except (Refused, ValueError, OSError, KeyError, subprocess.SubprocessError) as error:
         print(f'FAIL: SDK-HTTP receipt refused: {error}')
         return 1
     print(f'SDK-HTTP receipt: {sum(PROGRAMS.values())} tests of {len(PROGRAMS)} programs on {commit}, '
           f'Chrome {min(versions)}, plant: none; logs in {LOGS}/')
+    for line in starts:
+        print(f'the same run, another program: {line}')
     return 0
 
 

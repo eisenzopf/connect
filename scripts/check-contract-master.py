@@ -1702,8 +1702,11 @@ def main():
     calls=sum(v for k,v in counts.items() if k.startswith('Call · '))
     print(f'{len(rows)} rows including {calls} route steps, {len(paths)} fingerprinted sources. Reference checks only.')
     if args.sdk_results:
-        tests = runpy.run_path(str(ROOT/'scripts/check-gate-6-sdks.py'))['verify_evidence'](args.sdk_results)
+        tool = runpy.run_path(str(ROOT/'scripts/check-gate-6-sdks.py'))
+        tests = tool['verify_evidence'](args.sdk_results)
         print(f'G6-070 verified {tests} installed SDK results against this commit.')
+        for line in tool['repeat'].told(json.loads((args.sdk_results/'result.json').read_text())['tests']):
+            print('G6-070', line)
     if args.strict:
         # The frozen API describes promises. Its historical implementation flags must stay false.
         limits=owner_accepted(rows)
