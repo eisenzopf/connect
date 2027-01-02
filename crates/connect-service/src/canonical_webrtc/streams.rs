@@ -22,9 +22,11 @@ pub(crate) fn engine_error(error: ParticipantControlError) -> Error {
     tracing::debug!(target: "connect_service::canonical_webrtc", ?error, "RTC original stream engine outcome");
     use rvoip_core::stream_lifecycle::MediaTransitionError;
     match error {
-        ParticipantControlError::Media(StreamControlError::Backpressure) => {
-            Error::new("authority-busy", "RTC subscription catalog is busy")
-        }
+        // Somebody else is changing the same Session's media right now. That
+        // refuses nobody: the caller waits for that holder and plans again.
+        ParticipantControlError::Media(
+            StreamControlError::Backpressure | StreamControlError::MetadataBusy,
+        ) => Error::new("authority-busy", "RTC subscription catalog is busy"),
         ParticipantControlError::Media(StreamControlError::Model(
             MediaTransitionError::Conflict,
         )) => Error::new("conflict", "RTC subscription revision conflicts"),
@@ -222,5 +224,21 @@ impl Runtime {
             ));
         }
         Ok(plan)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two people choose what to receive at the same moment. Neither lost a
+    /// right, so neither may be told so; a real refusal stays one.
+    #[test]
+    fn a_busy_catalog_is_told_as_busy_and_a_lost_right_as_forbidden() {
+        let told = |error| engine_error(ParticipantControlError::Media(error)).code;
+        assert_eq!(told(StreamControlError::MetadataBusy), "authority-busy");
+        assert_eq!(told(StreamControlError::Backpressure), "authority-busy");
+        assert_eq!(told(StreamControlError::Authority), "forbidden");
+        assert_eq!(told(StreamControlError::NotReady), "not-found");
     }
 }
