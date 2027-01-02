@@ -42,6 +42,14 @@ program's place and stops on a second result file for one program; a red program
 folder with the exact --before-final command in confirming-run-commands.txt. The incoming-call
 address and the verified AV fixture directory and ffmpeg must be available on the guest. No --place
 or --only. Use --final or check the same folder with --single-guest --final.
+
+A program that scripts/fixtures/confirming-run-parts.tsv divides runs part after part from one program
+file, each part with its own log, list and time limit (scripts/lib/program_parts.py); it still has one
+result file. Such a program is not run a second time into the same DIR: a red part stays there.
+
+--delete-programs deletes each test program's file after its run, for a guest whose disk does not hold
+all of them: only the exact file that cargo named and that ran, only when the run was green and its
+records were read back (scripts/lib/program_files.py). Each run log names the file's sha256 and size.
 """
 import argparse
 import hashlib
@@ -54,7 +62,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
-from lib import guest_dedicated, named_evidence, single_guest  # noqa: E402
+from lib import guest_dedicated, named_evidence, program_files, program_parts, single_guest  # noqa: E402
 from lib.judging_run import refuse_recording  # noqa: E402
 
 # The features each crate's tests are built with. A crate not listed is built without features. For
@@ -108,12 +116,78 @@ def command(crate, program, threads):
             "--", *output, f"--test-threads={threads}"]
 
 
-def result_file(crate, program, commit, tree, listed, states, ran, digest, place="one", guest_run=None, measurement_digest=None):
+def target_folder(repo):
+    found = subprocess.run(["cargo", "metadata", "--locked", "--offline", "--no-deps", "--format-version", "1"], cwd=repo,
+                           check=True, capture_output=True, text=True).stdout
+    return json.loads(found)["target_directory"]
+
+
+def test_names(binary, filters, repo, env):
+    """The program's own list of its tests, ignored ones included, with these name filters."""
+    listing = subprocess.run([binary, "--list", "--format=terse", "--include-ignored", *filters], cwd=repo, env=env,
+                             capture_output=True, text=True, check=True).stdout
+    return [line[:-len(": test")] for line in listing.splitlines() if line.endswith(": test")]
+
+
+def run_once(run, results, output, first_lines, limit, repo, env, last_line=False):
+    """Runs one cargo command with libtest's file at `results` and its output at `output`: (exit, libtest's bytes)."""
+    if os.path.exists(results):
+        os.remove(results)
+    with open(output, "w") as log:
+        log.write(first_lines)
+        log.flush()
+        try:
+            code = subprocess.run(run + ["--logfile", results], cwd=repo, env=env, stdout=log,
+                                  stderr=subprocess.STDOUT, timeout=limit).returncode
+        except subprocess.TimeoutExpired:
+            code = "time limit"
+        if last_line:
+            log.write(f"\n# cargo exit {code}\n")
+    if not os.path.isfile(results):
+        open(results, "w").close()
+    with open(results, "rb") as handle:
+        return code, handle.read()
+
+
+def run_parts(stem, rows, run, binary, listed, head, limits, repo, env):
+    """Runs a divided program's parts in turn: (states, record for the first line, commands, exits, files)."""
+    files = {f"{stem}.whole.list": program_parts.list_text(listed).encode()}
+    lists = {part: test_names(binary, words, repo, env) for part, words in rows}
+    for part, names in lists.items():
+        files[f"{stem}.{part}.list"] = program_parts.list_text(names).encode()
+    for path, data in files.items():
+        with open(path, "wb") as handle:
+            handle.write(data)
+    states, record, codes = {}, [], []
+    for part, words in rows:
+        before = program_files.digest(binary)
+        limit = limits[f"{os.path.basename(stem)}.{part}"]
+        code, data = run_once(run + words, f"{stem}.{part}.libtest.log", f"{stem}.{part}.log",
+                              head(limit, before, f" part {part}"), limit, repo, env)
+        files[f"{stem}.{part}.libtest.log"] = data
+        codes.append(code)
+        said = str(code).replace(" ", "-")
+        states.update(program_parts.states(lists[part], named_evidence.read_run_log(data.decode(errors="replace")), said))
+        record.append((part, program_parts.sha(data), program_parts.sha(files[f"{stem}.{part}.list"]), before, said))
+        print(f"PART\t{os.path.basename(stem)}.{part}\texit {code}\t{len(lists[part])} tests", flush=True)
+    after = program_files.digest(binary) if os.path.isfile(binary) else "0" * 64
+    wrong = program_parts.coverage_problem(listed, list(lists.values()))
+    if not wrong and {row[3] for row in record} != {after}:
+        wrong = "PARTS OF MORE THAN ONE PROGRAM FILE"
+    if wrong:
+        print(f"{wrong}\t{os.path.basename(stem)}", flush=True)
+        states = dict.fromkeys(listed, "fail")
+    return (states, program_parts.header(record, program_parts.sha(files[f"{stem}.whole.list"]), after),
+            " ; ".join(shlex.join(run + words) for _, words in rows), codes, files)
+
+
+def result_file(crate, program, commit, tree, listed, states, ran, digest, place="one", guest_run=None, measurement_digest=None, parts=None):
     """The text of one result file. `states` is what libtest's file said; a listed test it does not
     hold did not finish and is a failure."""
     location = single_guest.stamp(guest_run) if guest_run else f"place {place} arch {platform.machine()}"
     proof = f"measurement {measurement_digest} " if measurement_digest else ""
-    lines = [f"# {crate}--{program} commit {commit} tree {tree} listed {len(listed)} results {digest} "
+    said = parts or f"results {digest}"
+    lines = [f"# {crate}--{program} commit {commit} tree {tree} listed {len(listed)} {said} "
              f"{proof}{named_evidence.JUDGED} {location} command {ran}"]
     lines += [f"{name}\t{states.get(name, 'fail')}" for name in listed]
     return "\n".join(lines) + "\n"
@@ -132,6 +206,7 @@ def main():
     parser.add_argument("--threads", type=int, default=1)
     parser.add_argument("--time-limit", type=int, default=3600, help="seconds per program")
     parser.add_argument("--before-final", action="append", default=[], help="a command that must exit 0; may repeat")
+    parser.add_argument("--delete-programs", action="store_true", help="delete each test program after a green run whose records were read back")
     parser.add_argument("--final", action="store_true", help="end with check-named-evidence-ran.py --final")
     parser.add_argument("--list", action="store_true", help="print the commands and run nothing")
     args = parser.parse_args()
@@ -172,9 +247,17 @@ def main():
         wanted = [key for key in wanted if assigned[key] == args.place]
     if args.single_guest and set(wanted) != set(named_evidence.places(args.repo) or {}):
         parser.error("--single-guest requires the complete committed assignment")
+    divisions, limits = program_parts.read(args.repo), time_limits(args.repo)
+    for key, rows in divisions.items():
+        if key in named_evidence.RELEASE_MEASUREMENTS or key == guest_dedicated.AV_PROGRAM:
+            parser.error(f"{'--'.join(key)} cannot run in parts")
+        without = [part for part, _ in rows if f"{'--'.join(key)}.{part}" not in limits]
+        if without:
+            parser.error(f"no time limit for {'--'.join(key)}: " + ", ".join(without))
     if args.list:
         for crate, program in wanted:
-            print(" ".join([f"{k}={v}" for k, v in ENVIRONMENT.get((crate, program), {}).items()] + [shlex.join(command(crate, program, args.threads))]))
+            for _, words in divisions.get((crate, program), [("", [])]):
+                print(" ".join([f"{k}={v}" for k, v in ENVIRONMENT.get((crate, program), {}).items()] + [shlex.join(command(crate, program, args.threads) + words)]))
         return 0
     if not args.out:
         parser.error("--out is required")
@@ -192,7 +275,12 @@ def main():
     files = {}
     os.makedirs(os.path.join(args.out, "logs"), exist_ok=True)
     bad = retired = 0
-    limits = time_limits(args.repo)
+    for crate, program in wanted:
+        earlier = [entry for folder in (args.out, os.path.join(args.out, "logs")) for entry in os.listdir(folder)
+                   if entry.startswith(f"{crate}--{program}.")]
+        if (crate, program) in divisions and earlier:
+            parser.error(f"{crate}--{program} runs in parts and already has records in this folder; they stay, use another folder")
+    programs = program_files.Programs(target_folder(args.repo), lambda line: print(line, flush=True)) if args.delete_programs else None
     for crate, program in wanted:
         name = f"{crate}--{program}"
         measurement = (crate, program) in named_evidence.RELEASE_MEASUREMENTS
@@ -200,7 +288,10 @@ def main():
         limit = limits.get(name, args.time_limit)
         env = dict(os.environ, **ENVIRONMENT.get((crate, program), {}))
         build = run[:run.index("--")] + ["--no-run", "--message-format=json"]
-        with open(os.path.join(args.out, "logs", name + ".build.log"), "w") as log:
+        if programs:
+            programs.make_room()
+        build_log = os.path.join(args.out, "logs", name + ".build.log")
+        with open(build_log, "w") as log:
             built = subprocess.run(build, cwd=args.repo, env=env, stdout=subprocess.PIPE, stderr=log, text=True)
         binary = None
         for line in built.stdout.splitlines():
@@ -221,40 +312,33 @@ def main():
             bad += 1
             continue
         dedicated_av = guest_run and (crate, program) == guest_dedicated.AV_PROGRAM
-        if dedicated_av:
-            listed_digest = guest_dedicated.binary_digest(binary)
-        listing = subprocess.run([binary, "--list", "--format=terse", "--include-ignored"], cwd=args.repo, env=env,
-                                 capture_output=True, text=True, check=True).stdout
-        listed = [line[:-len(": test")] for line in listing.splitlines() if line.endswith(": test")]
-        results = os.path.join(args.out, "logs", name + ".libtest.log")
-        if os.path.exists(results):
-            os.remove(results)
-        output = os.path.join(args.out, "logs", name + ".log")
-        with open(output, "w") as log:
+        built_digest, size = program_files.digest(binary), os.stat(binary).st_size
+        listed = test_names(binary, [], args.repo, env)
+        stem = os.path.join(args.out, "logs", name)
+
+        def head(limit, digest, part=""):
             stamp = f" run {guest_run}" if measurement and guest_run else ""
-            log.write(f"# {name} commit {commit} tree {tree} time limit {limit} s{stamp}\n")
-            log.flush()
-            try:
-                code = subprocess.run(run + ["--logfile", results], cwd=args.repo, env=env, stdout=log,
-                                      stderr=subprocess.STDOUT, timeout=limit).returncode
-            except subprocess.TimeoutExpired:
-                code = "time limit"
+            return (f"# {name}{part} commit {commit} tree {tree} time limit {limit} s{stamp}\n"
+                    f"# program sha256 {digest} bytes {size}\n")
+
+        division, report, record = divisions.get((crate, program)), None, None
+        if division:
+            states, record, ran, codes, kept = run_parts(stem, division, run, binary, listed, head, limits, args.repo, env)
+            outputs = [f"{stem}.{part}.log" for part, _ in division]
+            code = next((one for one in codes if one != 0), 0)
+            data = None
+        else:
+            code, data = run_once(run, stem + ".libtest.log", stem + ".log", head(limit, built_digest), limit, args.repo, env, measurement)
+            kept, outputs, ran = {stem + ".libtest.log": data}, [stem + ".log"], shlex.join(run)
+            states = named_evidence.read_run_log(data.decode(errors="replace"))
             if measurement:
-                log.write(f"\n# cargo exit {code}\n")
-        report = None
-        if measurement:
-            with open(output, "rb") as handle:
-                report = hashlib.sha256(handle.read()).hexdigest()
-        if not os.path.isfile(results):
-            open(results, "w").close()
-        with open(results, "rb") as handle:
-            data = handle.read()
-        states = named_evidence.read_run_log(data.decode(errors="replace"))
-        text = result_file(crate, program, commit, tree, listed, states, shlex.join(run), hashlib.sha256(data).hexdigest(),
-                           args.place or "one", guest_run, report)
+                report = program_files.digest(stem + ".log")
+        text = result_file(crate, program, commit, tree, listed, states, ran, hashlib.sha256(data or b"").hexdigest(),
+                           args.place or "one", guest_run, report, record)
         result_path = os.path.join(args.out, name + ".tsv")
         with open(result_path, "w") as handle:
             handle.write(text)
+        issue = None
         if measurement:
             issue = named_evidence.measurement_problem(result_path, text.partition("\n")[0], (crate, program),
                                                        {test: states.get(test) for test in listed}, commit, tree, data)
@@ -270,8 +354,17 @@ def main():
             print(f"RETIRED, RED\t{name}\t{len(excused)} tests, each with a signed line; the final check judges the lines", flush=True)
         retired += len(excused)
         bad += (bool(counts["fail"]) or code != 0) and not excused
+        green = not counts["fail"] and code == 0 and not issue
         if dedicated_av:
-            bad += not guest_dedicated.av(args.repo, folder, binary, listed_digest, exceptions, commit)
+            passed = guest_dedicated.av(args.repo, folder, binary, built_digest, exceptions, commit)
+            bad += not passed
+            green = green and passed
+        if programs:
+            # What was written is the record; build and run logs are complete only now.
+            records = {path: program_parts.sha(content) for path, content in {**kept, result_path: text.encode()}.items()}
+            records.update({path: program_files.digest(path) for path in (build_log, *outputs)})
+            named = crate.replace("-", "_") if program == "lib" else program
+            programs.done(name, binary, named, built_digest, records, green)
     for extra in args.before_final:
         code = (guest_dedicated.refusal(args.repo, folder) if guest_run
                 else subprocess.run(extra, shell=True, cwd=args.repo).returncode)

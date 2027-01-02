@@ -58,7 +58,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from lib import named_evidence, single_guest, single_guest_scope
+from lib import named_evidence, program_parts, single_guest, single_guest_scope
 from lib.judging_run import refuse_recording
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -125,7 +125,8 @@ def main():
         parser.error("single-guest results cannot be used in a split run")
     if args.final and len(args.results) > 1 and assigned is None:
         problems.append(f"PLACES MISSING\t{named_evidence.PLACES}\tresults from more than one directory need the committed assignment")
-    results = named_evidence.read_results(args.results, commit, tree, made, problems, with_logs=args.final, assigned=assigned)
+    results = named_evidence.read_results(args.results, commit, tree, made, problems, with_logs=args.final, assigned=assigned,
+                                          parts=program_parts.read(args.repo))
     lines, failures, programs, tests = named_evidence.judge(
         args.repo, results, exceptions, problems=problems, final=args.final, log_root=args.log_root,
         commit=commit, tree=tree, single_guest=args.single_guest)

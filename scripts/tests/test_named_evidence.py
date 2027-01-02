@@ -11,7 +11,7 @@ import unittest
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
-from lib import named_evidence
+from lib import named_evidence, program_parts
 
 LONG = "a_person_who_left_is_told_once_and_only_once"
 PROGRAM = ("connect-server", "gate9_sample_program")
@@ -397,8 +397,9 @@ class NamedEvidence(unittest.TestCase):
         runner = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(runner)
         limits = runner.time_limits(str(SCRIPTS.parent))
-        self.assertGreater(limits["connect-server--gate6_canonical_runtime"], 3600)
+        self.assertGreater(limits["connect-server--gate6_canonical_runtime.replacement"], 3600)
         known = set(Path(SCRIPTS / "fixtures" / "confirming-run-places.tsv").read_text().replace("\t", "\n").split("\n"))
+        known |= {f"{'--'.join(key)}.{part}" for key, rows in program_parts.read(str(SCRIPTS.parent)).items() for part, _ in rows}
         self.assertEqual(set(limits) - known, set())
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "scripts" / "fixtures").mkdir(parents=True)
@@ -803,7 +804,9 @@ class NamedEvidence(unittest.TestCase):
         count = lambda more: sum(" cargo test " in " " + line for line in subprocess.run(
             runner + more, capture_output=True, text=True, env=env).stdout.splitlines())
         whole = count([])
-        self.assertEqual(whole, len(assigned))
+        # A program in parts is one program with one command for each part.
+        more = sum(len(rows) - 1 for rows in program_parts.read(str(SCRIPTS.parent)).values())
+        self.assertEqual(whole, len(assigned) + more)
         self.assertEqual(count(["--place", "guest"]) + count(["--place", "cloud"]), whole)
         # Everything of the server and the service stays in the gate's own guest.
         self.assertTrue(all(place == "guest" for (crate, _), place in assigned.items() if crate in ("connect-server", "connect-service")))

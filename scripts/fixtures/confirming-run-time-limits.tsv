@@ -1,3 +1,6 @@
 # Programs that may take longer than run-named-evidence.py's --time-limit (3600 s), one test at a time:
 # crate--program<TAB>seconds<TAB>the measured time that asks for it. Both validators read every change.
-connect-server--gate6_canonical_runtime	36000	675 tests one at a time; 98 tests took 55 minutes on the builder's machine on 434fcc53e, so about 6.5 hours whole
+# A program that confirming-run-parts.tsv divides has one line for each part, as crate--program.part.
+connect-server--gate6_canonical_runtime.replacement	21600	the whole program took 11443 s on the ARM guest on 3b2feee44 (708 tests); this part was not timed alone yet
+connect-server--gate6_canonical_runtime.native	14400	the whole program took 11443 s on the ARM guest on 3b2feee44 (708 tests); this part was not timed alone yet
+connect-server--gate6_canonical_runtime.rest	7200	the whole program took 11443 s on the ARM guest on 3b2feee44 (708 tests); this part was not timed alone yet

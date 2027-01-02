@@ -29,7 +29,7 @@ python3 scripts/run-gate6-sdk-tests.py sdk/tests/*.test.mjs
 # runs in exactly one place; a red one is never moved; the check refuses a result that is not from its place.
 # For one local Ubuntu 24.04 ARM64 guest, select this mode before starting. Keep every preceding command
 # and the final clean-tree check. Replace only the next two named-evidence commands with this one:
-#   python3 scripts/run-named-evidence.py --single-guest --out .local/gate-6/named-evidence-single --before-final 'python3 scripts/check-gate6-incoming-calls.py --carried-by G6-100 --refusal-only' --final
+#   python3 scripts/run-named-evidence.py --single-guest --delete-programs --out .local/gate-6/named-evidence-single --before-final 'python3 scripts/check-gate6-incoming-calls.py --carried-by G6-100 --refusal-only' --final
 # The single guest lists the pinned macOS ARM64 voice-retirement load test as ignored.
 # Its receipt identifies that test and the two macOS Keychain cases as NOT RUN, never passed.
 # Both listener tests in that same binary and the Linux protected environment tests must pass.
@@ -39,9 +39,12 @@ python3 scripts/run-gate6-sdk-tests.py sdk/tests/*.test.mjs
 # blue.vp8 and green.vp8 with their verified vp8-sha256.json in its parent). Only the five dedicated
 # ignored AV cases run from the listed binary. The exact hook runs the two telephone refusals. Both
 # dedicated logs are private to this run. Recheck with --single-guest --final --results DIR and no --log-root.
+# --delete-programs: the guest's disk does not hold every test program. Each goes after its green run, when its
+# records were read back; a red one stays while there is room. gate6_canonical_runtime runs in the three parts
+# of scripts/fixtures/confirming-run-parts.tsv, one after another.
 # G6-100 is a label the incoming-call check copies into its report; it decides nothing. The check has no
 # Gate 6 row of its own yet; when it has one, this line changes by a patch.
-python3 scripts/run-named-evidence.py --place guest --out .local/gate-6/named-evidence --before-final 'python3 scripts/check-gate6-incoming-calls.py --carried-by G6-100 --refusal-only'
+python3 scripts/run-named-evidence.py --place guest --delete-programs --out .local/gate-6/named-evidence --before-final 'python3 scripts/check-gate6-incoming-calls.py --carried-by G6-100 --refusal-only'
 python3 scripts/check-named-evidence-ran.py --final --results .local/gate-6/named-evidence --results .local/gate-6/named-evidence-cloud
 # Very last: no step of the run may have changed a tracked file or left a file that is not ignored (some
 # gate checks rewrite their evidence record when run without arguments; a changed record changes what the
