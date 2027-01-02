@@ -175,3 +175,78 @@ async fn whoever_lost_the_right_to_an_offer_is_told_nothing_else() {
     let _ = call.remote.client.shutdown().await;
     host.finish().await;
 }
+
+/// What happens to other people in the moment after a device got its answer
+/// and before the server asks for its parameters.
+#[derive(Clone, Copy, Debug)]
+enum Meanwhile {
+    /// The first sound of the two others starts the call.
+    Active,
+    /// Somebody else's device gets its connection.
+    Joined,
+}
+
+/// Nobody's rights change in that moment, so the device gets in.
+async fn joins_while(meanwhile: Meanwhile) {
+    let host = Host::start("EdDSA").await;
+    let mut call = negotiate_call(&host).await;
+    let cid = call.cid.clone();
+    let (config, _) = host.device(&host.peer.identity_id, "between", &["stream.subscribe"]);
+    let mut client = CanonicalClient::open(config.clone()).await.unwrap();
+    let (other, _) = host.device(&host.owner.identity_id, "other", &["stream.subscribe"]);
+    let mut other = CanonicalClient::open(other).await.unwrap();
+    let go_on = CancellationToken::new();
+    let service = &host.server().service;
+    service
+        .hold_answered_offer_for_test("between", go_on.clone())
+        .unwrap();
+    let scope = connect_client::canonical::CommandScope {
+        conversation_id: Some(cid.clone()),
+        session_id: Some(SESSION.into()),
+        connection_id: Some("between".into()),
+        operation_id: Some("between".into()),
+        expected_revision: Some(0),
+    };
+    let offered = offer("between-voice");
+    client
+        .send_value("connection.offer", offered.clone(), scope.clone())
+        .await
+        .unwrap();
+    let answer = receive_control(&mut client).await.unwrap();
+    assert_eq!(answer.kind(), "connection.answer");
+    match meanwhile {
+        Meanwhile::Active => activate_call(&mut call).await,
+        Meanwhile::Joined => {
+            join_audio(&mut other, &cid, "other", "other", "other-voice").await;
+            wait_completed(&host, &host.owner.credential, &cid, "other").await;
+        }
+    }
+    go_on.cancel();
+    let callback = receive_control(&mut client).await.unwrap();
+    assert_eq!(
+        callback.kind(),
+        "connection.offer",
+        "{meanwhile:?} {:?}",
+        callback.original()
+    );
+    let mirrored = mirrored_answer(&callback, &offered["capabilities"]);
+    client
+        .answer_connection_offer(&callback, serde_json::from_value(mirrored).unwrap(), &scope)
+        .await
+        .unwrap();
+    wait_completed(&host, &config.credential, &cid, "between").await;
+    for client in [client, other, call.old.client, call.remote.client] {
+        let _ = client.shutdown().await;
+    }
+    host.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_joins_while_the_call_becomes_active_right_after_its_answer() {
+    joins_while(Meanwhile::Active).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_joins_while_somebody_else_connects_right_after_its_answer() {
+    joins_while(Meanwhile::Joined).await;
+}
