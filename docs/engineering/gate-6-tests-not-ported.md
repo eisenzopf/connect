@@ -1276,3 +1276,24 @@ name and must pass in the same run, or the retired line does not count.
 - `local_decision_and_completion_are_atomic_and_cancel_after_commit_cannot_undo_it` in `transitions::tests`
 - `protected_graph_commit_and_reconciliation_wait_for_current_delivery` in `transitions::tests`
 - `stale_lease_and_membership_readmission_cannot_restore_old_execution_authority` in `transitions::tests`
+
+## Retired tests of a moved phone as one of a private pair (v0.1.1)
+
+These 12 library tests of `connect-store` (program `lib`) fail in their own fixture, which moves a call to a phone
+through the Store without the running service; the Store refuses that on purpose. In v0.1.1 a moved phone is never
+one of a private pair. For the old path itself it is not known whether the product still does this; the refusal and
+the silence are proved today by the covering tests named on each line of
+[the exception list](../../scripts/fixtures/named-evidence-exceptions.tsv).
+
+- `sip_primary_captured_audience_records_its_generation_and_establishes_current_typed_context` in `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::private_primary`
+- `sip_primary_fresh_packet_pair_grants_only_its_current_registered_native_connection` in `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::private_primary`
+- `sip_primary_plan_cannot_activate_the_phone_or_give_private_audio_to_the_retained_remote` in `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::private_primary`
+- `sip_primary_private_dtmf_does_not_require_offer_subscribe_or_codec_permissions` in `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::private_primary`
+- `sip_primary_private_dtmf_pairs_use_only_the_exact_registered_consultant` in `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::private_primary`
+- `sip_primary_private_dtmf_rechecks_independent_current_named_signal_permissions` in `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::private_primary`
+- `sip_primary_private_grants_cannot_be_borrowed_by_a_public_sibling_of_the_consultant` in `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::private_primary`
+- `sip_primary_read_owns_only_typed_private_edges_and_releases_all_idle_readers` in `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::private_primary`
+- `sip_primary_read_refuses_incomplete_duplicated_and_borrowed_private_sets` in `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::private_primary`
+- `sip_primary_read_requires_current_named_receive_and_reciprocal_participant_ceilings` in `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::private_primary`
+- `sip_primary_received_private_dtmf_freezes_only_its_physical_partner_and_rechecks_on_write` in `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::private_primary`
+- `sip_primary_return_grants_restore_only_the_original_call_and_exclude_the_consultant` in `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::private_primary`
