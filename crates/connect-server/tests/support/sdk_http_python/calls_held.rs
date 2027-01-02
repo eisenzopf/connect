@@ -101,7 +101,7 @@ async fn python_sdk_calls_release_of_a_held_call_matches_http() {
         assert_eq!(told.operation["id"], unsure.as_str());
         let still = s
             .reads_as_http(
-                "releaser",
+                "peer",
                 status,
                 json!({"conversation_id":cid,field:id}),
                 json!({"op":status_op,"conversation_id":cid,field:id}),
