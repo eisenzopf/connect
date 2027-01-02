@@ -29,6 +29,60 @@ fn try_writer(store: &Store) -> connect_durable::Result<Durable> {
     )
 }
 
+/// A Session host that holds no facts of its own. The transition journal's
+/// rows are the Store's to project; the host only has to be there.
+struct Host;
+impl connect_store::RuntimeSessionMedia for Host {
+    fn snapshot_ready(&self, _: &str) -> bool {
+        true
+    }
+    fn journal(
+        &self,
+        _: i64,
+        _: i64,
+        _: &[u8],
+        _: &connect_store::Actor,
+        _: &str,
+        _: u64,
+    ) -> connect_protocol::Result<
+        Option<(
+            String,
+            connect_protocol::events::JournalData,
+            Option<String>,
+        )>,
+    > {
+        Ok(None)
+    }
+    fn event(
+        &self,
+        _: &str,
+        _: &str,
+    ) -> Option<(
+        connect_protocol::events::JournalData,
+        Vec<connect_protocol::membership::MemberView>,
+    )> {
+        None
+    }
+    fn status(&self, _: &str) -> Option<connect_store::RuntimeSessionStatus> {
+        None
+    }
+    fn subjects(&self, _: &str, _: usize) -> Vec<String> {
+        Vec::new()
+    }
+    fn wake(&self, _: &str) {}
+    fn connected(
+        &self,
+        _: &str,
+        _: connect_store::RuntimeTelephoneFlow,
+    ) -> connect_protocol::Result<()> {
+        Err(connect_protocol::Error::forbidden())
+    }
+    fn retired(&self, _: &str, _: &str, _: u64) {}
+    fn joined(&self, _: &str, _: &str, _: u64) -> bool {
+        false
+    }
+}
+
 #[path = "common/roster.rs"]
 mod roster;
 use roster::roster;
@@ -39,21 +93,20 @@ async fn fresh_store_and_restart_preserve_session_audience_checks() {
     let path = dir.path().join("state.sqlite3");
     let store = Store::initialize(&path, Limits::default()).unwrap();
     let owner = store.create_identity("owner").unwrap().id;
-    let db = writer(&store);
-    let tenant = store.identity_durable_keys(&owner).unwrap().tenant_id;
-    let principal = owner.clone();
-    let id = db
-        .write(move |tx| {
-            let tenant = tx.provision_tenant(&tenant)?;
-            tx.provision_principal(tenant, &principal)
-        })
-        .await
-        .unwrap()
-        .value;
-    store
-        .record_identity_durable_keys(&owner, id.tenant().get(), id.get())
-        .unwrap();
     let peer = store.create_identity("peer").unwrap().id;
+    // The installation's own Session writer must be bound before a live room
+    // can be created. Activation assigns the durable keys of both identities.
+    let host: std::sync::Arc<dyn connect_store::RuntimeSessionMedia> = std::sync::Arc::new(Host);
+    let mount = |installation: &Store| {
+        let db = std::sync::Arc::new(writer(installation));
+        installation.bind_session_writer(&db).unwrap();
+        installation.load_runtime_memberships().unwrap();
+        installation
+            .install_runtime_media(std::sync::Arc::downgrade(&host))
+            .unwrap();
+        db
+    };
+    let db = mount(&store);
     let key = store
         .issue(
             &owner,
@@ -75,7 +128,6 @@ async fn fresh_store_and_restart_preserve_session_audience_checks() {
         panic!("expected conversation")
     };
     let cid = room.id;
-    store.load_runtime_memberships().unwrap();
     let before = store
         .conversation_snapshot(
             &key,
@@ -129,12 +181,11 @@ async fn fresh_store_and_restart_preserve_session_audience_checks() {
     let delivered = read(&store, &before).unwrap();
     assert_eq!(delivered.len(), 1);
     assert_eq!(delivered[0].event_id, "rt-authorized");
-    db.close();
     drop(store);
+    drop(db);
     let store = Store::open(&path, Limits::default()).unwrap();
-    let db = writer(&store);
+    let db = mount(&store);
     store.verify_durable_bindings().unwrap();
-    store.load_runtime_memberships().unwrap();
     assert!(read(&store, &before).unwrap().is_empty());
     store
         .publish_runtime_roster(roster(&store, &key, &cid, &owner))
@@ -149,9 +200,27 @@ async fn fresh_store_and_restart_preserve_session_audience_checks() {
     assert_eq!(replay, delivered);
     // An administrative handle has no runtime owner, even in the same process.
     let admin = Store::open_administration(&path, Limits::default()).unwrap();
+    // It does not know the running installation's key, and a key that it
+    // issues itself reads nothing either.
+    assert_eq!(read(&admin, &before).unwrap_err().code, "unauthorized");
+    let own = admin
+        .issue(
+            &owner,
+            Scope::operator(),
+            chrono::Utc::now().timestamp() + 3600,
+        )
+        .unwrap()
+        .id;
+    let query = EventQuery {
+        after: Some(before.clone()),
+        ..Default::default()
+    };
     assert_eq!(
-        read(&admin, &before).unwrap_err().code,
-        "storage-unavailable"
+        admin
+            .conversation_events(&own, &cid, query)
+            .unwrap_err()
+            .code,
+        "forbidden"
     );
     let mut next = roster(&store, &key, &cid, &owner);
     next.members
@@ -165,7 +234,7 @@ async fn fresh_store_and_restart_preserve_session_audience_checks() {
         read(&store, &before).unwrap().is_empty(),
         "stale recipient epoch"
     );
-    db.close();
+    drop(db);
 }
 
 #[tokio::test]
