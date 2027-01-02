@@ -9,6 +9,8 @@ use connect_protocol::{
 
 #[path = "waits.rs"]
 mod waits;
+#[path = "waits_rights.rs"]
+mod waits_rights;
 
 /// `unsupported-feature` of the server, as the SDK names every 501.
 const UNSUPPORTED: &str = "unsupported-command";
