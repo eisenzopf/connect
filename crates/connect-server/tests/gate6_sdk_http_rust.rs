@@ -74,6 +74,12 @@ async fn rust_sdk_receipts_functions_match_http() {
     f.server.shutdown().await.unwrap();
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rust_sdk_conversations_functions_match_http() {
+    let f = Fixture::new().await;
+    sdk_application::conversations::run(&f).await;
+    f.server.shutdown().await.unwrap();
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rust_sdk_calls_functions_match_http() {
     let f = Fixture::new().await;
     sdk_application::calls::run(&f).await;

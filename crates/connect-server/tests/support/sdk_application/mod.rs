@@ -15,6 +15,7 @@ pub mod availability;
 pub mod calls;
 pub mod contacts;
 pub mod context;
+pub mod conversations;
 pub mod directory;
 pub mod files;
 pub mod inbox;
