@@ -1290,6 +1290,7 @@ mod tests {
             identity: ident("mod"),
             admin: true,
             manage_sessions: false,
+            place: None,
         };
         applied(c.invite(
             &orig("i"),

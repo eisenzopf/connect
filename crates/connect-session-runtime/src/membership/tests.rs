@@ -18,6 +18,7 @@ pub(crate) fn admin(s: &str) -> Actor {
         identity: ident(s),
         admin: true,
         manage_sessions: false,
+        place: None,
     }
 }
 pub(crate) fn cid(s: &str) -> ConversationId {

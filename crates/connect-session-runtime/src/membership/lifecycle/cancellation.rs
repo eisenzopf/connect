@@ -79,11 +79,12 @@ impl SessionMembership {
         request: CancelInvitation<'_>,
     ) -> Result<Answer, Refusal> {
         self.require_routes(session)?;
-        if !self.is_manager(actor) || self.actor(actor) != Some(request.by) {
-            return Err(Refusal::Forbidden);
-        }
-        let by = &self.presence[request.by];
-        if by.epoch != request.epoch || by.identity != actor.identity {
+        let by = self.deciding_member(actor).ok_or(Refusal::Forbidden)?;
+        if !self.is_manager(actor)
+            || by.participant != *request.by
+            || by.epoch != request.epoch
+            || by.identity != actor.identity
+        {
             return Err(Refusal::Forbidden);
         }
         let command = Command::new(original, actor, Verb::Cancel);

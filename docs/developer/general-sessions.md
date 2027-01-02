@@ -217,7 +217,8 @@ or Conversation membership alone does not supply that right. Adding media to an
 active Session is available to a current present Participant who has accepted
 those media, under the same recipient ceiling. Other management
 actions require the Session creator or explicit `session.manage`/administration
-authority. Role labels grant
+authority. A member of the Conversation with that authority needs no appearance
+in the Session to cancel it, end it or change its codecs. Role labels grant
 no permissions. The current recipient ceiling covers affected Participants;
 a narrow credential cannot end a wider Session.
 

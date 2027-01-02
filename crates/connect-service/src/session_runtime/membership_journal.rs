@@ -428,6 +428,19 @@ fn check_policy(
 }
 
 impl Admission {
+    /// The caller with the place this directory gives them, so a manager who
+    /// is not in the call can still end it, cancel it or change its codecs.
+    fn caller(&self) -> Result<Actor, Refusal> {
+        let member = self.directory.member(self.actor.identity.as_str())?;
+        Ok(Actor {
+            place: Some((
+                ParticipantId::new(&member.participant).map_err(|_| Refusal::InvalidRequest)?,
+                member.epoch,
+            )),
+            ..self.actor.clone()
+        })
+    }
+
     fn prepare(
         &self,
         request: &Request,
@@ -1145,7 +1158,7 @@ impl Turn {
             (Some(_), Some(_)) => return Err(Refusal::WrongScope),
         };
         let draft = MembershipRequest {
-            actor: admission.actor.clone(),
+            actor: admission.caller()?,
             expected: request.expected_revision,
             deadline: admission.deadline,
             action,
