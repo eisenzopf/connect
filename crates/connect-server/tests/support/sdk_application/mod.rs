@@ -14,6 +14,7 @@ use std::{path::PathBuf, time::Duration};
 pub mod availability;
 pub mod contacts;
 pub mod context;
+pub mod directory;
 pub mod files;
 pub mod inbox;
 pub mod tasks;
