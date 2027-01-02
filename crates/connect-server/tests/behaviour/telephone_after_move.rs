@@ -4,6 +4,8 @@ use super::*;
 use connect_client::canonical::CanonicalHttpClient;
 use connect_protocol::connection_control::OfferIntent;
 
+#[path = "telephone_beside_a_listener.rs"]
+mod beside_a_listener;
 #[path = "telephone_consult_moved_phone.rs"]
 mod consult_moved_phone;
 #[path = "telephone_left_device.rs"]
@@ -30,6 +32,34 @@ fn failed(step: &str) -> impl Fn(connect_client::ClientError) -> String + '_ {
 
 fn shown(update: &OperationUpdated) -> String {
     serde_json::to_value(update).unwrap().to_string()
+}
+
+/// A person's role in the call from now on, set by somebody who may.
+async fn give_role(
+    reader: &CanonicalClientConfig,
+    cid: &str,
+    person: &str,
+    operation: &str,
+    role: &str,
+) {
+    use connect_client::session_control::{Action, Request};
+    let mut client = CanonicalClient::open(reader.clone()).await.unwrap();
+    let revision = session_revision(&mut client, cid).await;
+    client
+        .session_command(Request {
+            operation_id: operation.into(),
+            conversation_id: cid.into(),
+            session_id: SESSION.into(),
+            by_participant: None,
+            expected_revision: Some(revision),
+            action: Action::Role {
+                participant_id: person.into(),
+                role: role.into(),
+            },
+        })
+        .await
+        .unwrap();
+    let _ = client.shutdown().await;
 }
 
 /// A person who accepted the call but has no media of their own yet.
