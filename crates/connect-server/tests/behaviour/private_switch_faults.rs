@@ -710,12 +710,26 @@ async fn a_removal_is_saved_once_a_waiting_handoff_can_be_saved() {
             assert!(Instant::now() < until, "the removal was not saved: {view}");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        // The switch was applied, so its record is saved as done.
-        s.desk.settled(&call, "handoff").await;
         silent(&s.at_caller, &[PRIVATE], "private audio was released");
     })
     .await;
+    // The call can be ended whatever became of the handoff's own record.
     scene.hang_up(&mut call).await;
+    // The switch was applied, so that record is saved as done. It is checked
+    // last, so that a record left open hides nothing of the above.
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        let record = scene.record(&call, "handoff").await;
+        let state = record["state"].as_str().unwrap();
+        if state == "completed" {
+            break;
+        }
+        assert_eq!(state, "preparing", "{record}");
+        if Instant::now() > until {
+            panic!("the handoff behind the removal stays \"preparing\": {record}");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     scene.close_unsettled(call).await;
 }
 
