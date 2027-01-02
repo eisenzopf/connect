@@ -143,6 +143,33 @@ impl Scene {
     async fn nobody_hears(&self, call: &Call) {
         on_air(call, self.voices(), self.quiet()).await;
     }
+    /// Everybody may speak for this long and nobody is heard.
+    async fn silent_for(&self, call: &Call, time: Duration) {
+        on_air(call, self.voices(), async {
+            // Packets already on the wire may still arrive.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let from = Instant::now();
+            tokio::time::sleep(time).await;
+            for heard in [&self.at_caller, &self.at_agent, &self.at_consulted] {
+                let late = heard.lock().unwrap().iter().filter(|a| a.0 > from).count();
+                assert_eq!(late, 0, "somebody is heard after the hang-up");
+            }
+        })
+        .await;
+    }
+    /// The Session as the Conversation's snapshot holds it, read over HTTP.
+    async fn session_read(&mut self, call: &Call) -> Value {
+        let snapshot = self
+            .desk
+            .controller
+            .conversation_snapshot(&call.cid, serde_json::from_value(json!({})).unwrap())
+            .await
+            .unwrap();
+        let view = serde_json::to_value(&snapshot).unwrap();
+        let items = view["items"].as_array().unwrap();
+        let session = items.iter().find(|item| item["kind"] == "session");
+        session.unwrap_or_else(|| panic!("no Session: {view}"))["data"].clone()
+    }
     /// Nobody hears anybody from now on, while others may speak.
     async fn quiet(&self) {
         // Packets already on the wire may still arrive.
@@ -479,6 +506,103 @@ async fn a_hang_up_behind_a_waiting_handoff_is_saved_with_nobody_looking() {
         session["data"]["state"], session["data"]["updated_at"]
     );
     assert_eq!(session["data"]["state"], "ended", "{session}");
+    scene.close_unsettled(call).await;
+}
+
+/// Storage fails for longer than the hang-up's own limit of ten seconds, so
+/// no waiting command is left when it works again. The server then ends the
+/// call as its own. Nobody is heard from the hang-up on. With storage back
+/// and nothing happening, nothing notices: the end is saved at the next
+/// request, so the read after the first one shows the call as ended. The
+/// other person cannot hang up a second time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hang_up_ends_the_call_after_storage_failed_for_longer_than_its_limit() {
+    let (mut call, mut scene) = Scene::new().await;
+    unsaved_handoff(&call, &mut scene).await;
+    let asked = Instant::now();
+    let unanswered = scene.ask_end(&mut call, "hang-up").await.unwrap_err();
+    assert!(unanswered.contains("Timeout"), "{unanswered}");
+    let outage = Duration::from_secs(12).saturating_sub(asked.elapsed());
+    scene.silent_for(&call, outage).await;
+    scene.faults.hold_outcomes(false);
+    println!("storage returned {:?} after the hang-up", asked.elapsed());
+    scene.silent_for(&call, Duration::from_secs(8)).await;
+    let first = scene.session_read(&call).await;
+    println!("the first read shows the Session {}", first["state"]);
+    scene.silent_for(&call, Duration::from_secs(2)).await;
+    let second = scene.session_read(&call).await;
+    println!(
+        "the second read shows the Session {} for the reason {}",
+        second["state"], second["ended_reason"]
+    );
+    assert_eq!(second["state"], "ended", "{second}");
+    let revision = second["topology_revision"].as_u64().unwrap();
+    let end = Action::End {
+        reason_code: 200,
+        reason: "finished".into(),
+    };
+    let again = call
+        .retained
+        .session_command(request(&call.cid, "second-hang-up", revision, end))
+        .await
+        .map(drop)
+        .map_err(|error| format!("{error:?}"));
+    println!("the other person's hang-up afterwards: {again:?}");
+    assert!(again.unwrap_err().contains("\"forbidden\""));
+    scene.silent_for(&call, Duration::from_secs(1)).await;
+    scene.close_unsettled(call).await;
+}
+
+/// Somebody leaves in the same state, and storage fails for longer than the
+/// leave's limit. The one who left hears nobody from then on and the others
+/// go on talking. The leave itself is not recorded. The other person can
+/// still end the call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn leaving_while_storage_fails_for_long_leaves_the_call_to_the_others() {
+    let (mut call, mut scene) = Scene::new().await;
+    unsaved_handoff(&call, &mut scene).await;
+    let revision = replace_support::topology_revision(&call).await;
+    let leave = Action::Leave {
+        participant_id: scene.desk.primary.clone(),
+    };
+    let unanswered = call
+        .old
+        .session_command(request(&call.cid, "leave", revision, leave))
+        .await
+        .map(drop)
+        .unwrap_err();
+    assert!(
+        format!("{unanswered:?}").contains("Timeout"),
+        "{unanswered:?}"
+    );
+    let heard = |arrivals: &Arrivals, from: Instant| {
+        let all = arrivals.lock().unwrap();
+        all.iter().filter(|a| a.0 > from).count()
+    };
+    let voices = scene.voices();
+    for (part, time) in [("while storage fails", 7), ("after storage works", 8)] {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let from = Instant::now();
+        let wait = tokio::time::sleep(Duration::from_secs(time));
+        on_air(&call, voices.clone(), wait).await;
+        let left = heard(&scene.at_agent, from);
+        let other = heard(&scene.at_consulted, from);
+        println!("{part}: the one who left heard {left} packets, the consulted person {other}");
+        assert_eq!(left, 0, "the one who left hears the call {part}");
+        assert!(other > 50, "the others lost each other {part}: {other}");
+        scene.faults.hold_outcomes(false);
+    }
+    let revision = replace_support::topology_revision(&call).await;
+    let end = Action::End {
+        reason_code: 200,
+        reason: "finished".into(),
+    };
+    call.retained
+        .session_command(request(&call.cid, "caller-ends", revision, end))
+        .await
+        .unwrap();
+    let ended = scene.session_read(&call).await;
+    assert_eq!(ended["state"], "ended", "{ended}");
     scene.close_unsettled(call).await;
 }
 

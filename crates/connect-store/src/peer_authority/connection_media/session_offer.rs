@@ -18,7 +18,7 @@ mod flow;
 mod held;
 pub(crate) use held::{
     connection_participant, held_by, held_connection, held_port_ended, held_port_live,
-    hidden_preparation,
+    held_port_was_ready, hidden_preparation,
 };
 pub(super) use held::{held_occupant, held_slot, installed_roster, receiver_revision};
 mod private_scope;
@@ -130,6 +130,10 @@ impl Active {
     }
     pub(super) fn current(&self) -> bool {
         self.valid(self.media_credential())
+    }
+    /// It was published as ready, whatever became of it since.
+    fn was_ready(&self) -> bool {
+        self.ready_streams.get().is_some()
     }
     /// This connection was ended or withdrawn. It never comes back.
     pub(super) fn retired(&self) -> bool {

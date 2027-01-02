@@ -343,6 +343,33 @@ pub(crate) fn held_port_live(
     }))
 }
 
+/// Whether the owner still lists the exact port that a plan captured, though
+/// its member, login or device may have lost it already. Such a port is ending
+/// and carries nothing. One that was never ready does not count.
+pub(crate) fn held_port_was_ready(
+    c: &Connection,
+    session: &str,
+    id: &str,
+    runtime_connection: &str,
+    generation: u64,
+    (participant, epoch): (&str, u64),
+) -> Result<bool> {
+    let Some(owner) = crate::authority_facts::active_owner(c) else {
+        return Ok(false);
+    };
+    crate::authority_facts::used_process_state();
+    Ok(owner
+        .session_offers
+        .lookup(session, id)?
+        .is_some_and(|now| {
+            now.runtime_connection_id() == runtime_connection
+                && now.generation() == generation
+                && now.participant_id() == participant
+                && now.membership_epoch() == epoch
+                && now.session_active().is_some_and(|port| port.was_ready())
+        }))
+}
+
 /// The connection that now serves the slot of `id`: itself, or the last device
 /// that replaced it. The owner carries a slot's connections forward.
 pub(in crate::peer_authority::connection_media) fn held_occupant(

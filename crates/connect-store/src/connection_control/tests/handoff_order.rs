@@ -383,7 +383,8 @@ async fn a_later_handoff_ends_what_an_older_one_let_its_observer_hear() {
 }
 
 /// The switch is recorded, and the connections it was made with are checked
-/// once more. One that ended since is still that connection. Another turn, a
+/// once more. One that ended since is still that connection, and so is one
+/// whose person just lost it and that is not taken away yet. Another turn, a
 /// later membership or another person on it is not.
 #[tokio::test]
 async fn a_connection_of_the_running_call_counts_only_as_the_switch_found_it() {
@@ -412,9 +413,45 @@ async fn a_connection_of_the_running_call_counts_only_as_the_switch_found_it() {
         assert!(!counts(person, later_member));
         assert!(!counts(person, someone_else));
     }
+    // The moment inside a removal: the right is gone, the connection is listed.
+    let admin = f.store.revalidate(&f.admin).unwrap();
+    f.store.revoke(&admin, &f.keys[2]).unwrap();
+    assert!(f.store.revalidate(&f.keys[2]).is_err());
+    assert!(counts(2, as_found), "it is ending since the switch");
+    for change in [later_turn, later_member, someone_else] {
+        assert!(!counts(2, change), "ending, and not the one of the switch");
+    }
     offers.remove(2).retire();
     assert!(counts(2, as_found), "it ended after the switch");
     assert!(!counts(2, later_member), "ended, and of a later membership");
     let done = f.store.complete_native_handoff(&receipt).unwrap();
     assert_eq!(done.unwrap().state, OperationState::Completed);
+}
+
+/// The same moment, and the handoff is completed in it. That records what was
+/// heard and gives the person who is being removed nothing back.
+#[tokio::test]
+async fn a_handoff_completes_while_its_new_speaker_is_being_removed() {
+    let (f, mut offers) = call().await;
+    let _watch = f.store.start_media_authorization_watcher().unwrap();
+    f.engage_session();
+    let people: Vec<_> = offers.iter().map(|o| o.origin().clone()).collect();
+    let sources = [0, 1, 2, 3].map(|person| people[person].clone());
+    let handoff = admit(&f, &sources, 0, "direct", |_| true);
+    let (receipt, _) = switch(&f, &sources, &handoff, None, 1, &[], || {});
+    let admin = f.store.revalidate(&f.admin).unwrap();
+    f.store.revoke(&admin, &f.keys[2]).unwrap();
+    let done = f.store.complete_native_handoff(&receipt).unwrap();
+    assert_eq!(
+        done.expect("refused while they are being removed").state,
+        OperationState::Completed
+    );
+    for (to, from) in [(1, 2), (2, 1), (2, 0), (2, 3)] {
+        assert!(!hears(&f.store, &people[to], &people[from]), "{to} {from}");
+    }
+    assert!(hears(&f.store, &people[0], &people[1]), "the others go on");
+    let refused = f.store.revalidate(&f.keys[2]);
+    assert!(refused.is_err(), "the record gives no right back");
+    offers.remove(2).retire();
+    assert!(!hears(&f.store, &people[1], &people[2]));
 }
