@@ -221,6 +221,15 @@ impl Stage {
             &json!({"action":"call","as":who,"function":function,"arguments":arguments}),
         )
         .unwrap();
+        self.answer(bytes).await
+    }
+    /// A line of the helper that no function of the package writes, sent
+    /// through the client's own helper process.
+    pub(super) async fn helper_line(&mut self, who: &str, line: Value) -> Result<Value, Refusal> {
+        let bytes = serde_json::to_vec(&json!({"action":"helper-line","as":who,"line":line})).unwrap();
+        self.answer(bytes).await
+    }
+    async fn answer(&mut self, mut bytes: Vec<u8>) -> Result<Value, Refusal> {
         bytes.push(b'\n');
         self.input.write_all(&bytes).await.unwrap();
         let answer = self.line("answer").await;

@@ -177,7 +177,7 @@ class Files:
     async def read(self, file_id: str, offset: int, limit: int, options: RequestOptions) -> Json:
         return await _operate(self._client, {"op": "artifact_get", "conversation_id": self._cid,
                                              "artifact_id": _name(file_id, False), "offset": _whole(offset, False),
-                                             "limit": _whole(limit, False, _U32, 1)}, _read(options), False)
+                                             "limit": _whole(limit, False, CHUNK_BYTES + 1, 1)}, _read(options), False)
 
     async def inspect(self, file_id: str, options: RequestOptions) -> Json:
         return await _operate(self._client, {"op": "artifact_inspect", "conversation_id": self._cid,
@@ -196,7 +196,7 @@ class Files:
     async def read_by_link(self, file_id: str, link: str, offset: int, limit: int, options: RequestOptions) -> Json:
         return await _operate(self._client, {"op": "artifact_link_get", "conversation_id": self._cid,
                                              "artifact_id": _name(file_id, False), "link": _text(link, False, LINK_BYTES),
-                                             "offset": _whole(offset, False), "limit": _whole(limit, False, _U32, 1)},
+                                             "offset": _whole(offset, False), "limit": _whole(limit, False, CHUNK_BYTES + 1, 1)},
                               _read(options), False)
 
     async def append_by_link(self, file_id: str, link: str, offset: int, data: bytes, options: MutationOptions) -> Json:

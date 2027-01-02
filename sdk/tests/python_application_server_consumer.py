@@ -128,6 +128,12 @@ async def run():
             if who not in clients:
                 clients[who] = Client(spec['clients'][who], spec['executable'])
             try:
+                if request['action'] == 'helper-line':
+                    # A request the package's own functions never write, put on
+                    # the helper's line as it is, to show what the helper does with it.
+                    emit({'phase': 'answer', 'ok': await clients[who]._helper.request(
+                        request['line'], RequestOptions(8000), lambda value: value, None, False)})
+                    continue
                 emit({'phase': 'answer', 'ok': await CALLS[request['function']](clients[who], request['arguments'])})
             except SdkError as error:
                 problem = error.problem

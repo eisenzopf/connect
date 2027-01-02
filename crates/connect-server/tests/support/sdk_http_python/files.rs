@@ -720,7 +720,7 @@ async fn raw_bytes(s: &mut Stage, cid: &str) {
         .await;
     // A read may ask for the server's bound and not for more; the largest
     // number the package lets through is refused by the server on both paths.
-    for (limit, served) in [(32 * 1024u64, true), (32 * 1024 + 1, false), (u64::from(u32::MAX), false)] {
+    for (limit, served) in [(32 * 1024u64, true), (32 * 1024 + 1, false), (1024 * 1024, false)] {
         let arguments = json!({"conversation_id":cid,"file_id":file,"offset":0,"limit":limit});
         let operation = json!({"op":"artifact_get","conversation_id":cid,"artifact_id":file,"offset":0,"limit":limit});
         if served {
@@ -1040,4 +1040,135 @@ async fn python_sdk_file_read_is_refused_while_a_file_check_is_held() {
         "Conversation.files.download_by_link",
     ])
     .await;
+}
+
+/// A link the running server issued goes through the helper's bytes verb in
+/// both directions: the bytes arrive, and they are the bytes plain HTTP gives
+/// for the same link.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "Requires installed Python application consumer and explicit CONNECT_GATE6_PYTHON_APPLICATION=1"]
+async fn python_sdk_file_link_from_the_server_goes_through_the_bytes_verb() {
+    let mut s = Stage::start().await;
+    let cid = s.conversation("python-link-room", &["peer"]).await;
+    let whole: Vec<u8> = (0..3000u32).map(|n| (n % 233) as u8).collect();
+    let file = s
+        .call(
+            "member",
+            "Conversation.files.begin",
+            json!({"conversation_id":cid,"operation_id":"py-link-begin","input":{"name":"link.bin",
+                "media_type":"application/octet-stream","size":whole.len(),
+                "sha256":hex::encode(Sha256::digest(&whole)),"to":"all"}}),
+        )
+        .await
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let up = s
+        .call(
+            "member",
+            "Conversation.files.issue_upload_link",
+            json!({"conversation_id":cid,"file_id":file,"expires_in":60}),
+        )
+        .await
+        .unwrap();
+    // The server's link, not one written by the test: several hundred
+    // characters of path.
+    assert!(up["path"].as_str().unwrap().len() > 512, "a real link");
+    let sent = s
+        .call(
+            "member",
+            "Conversation.files.upload_by_link",
+            json!({"conversation_id":cid,"operation_id":"py-link-upload","link":up,"offset":0,"data":STANDARD.encode(&whole)}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sent["received"], whole.len());
+    s.call(
+        "member",
+        "Conversation.files.finish",
+        json!({"conversation_id":cid,"operation_id":"py-link-finish","file_id":file}),
+    )
+    .await
+    .unwrap();
+    let mut draft = MessageDraft::text(MessageAudience::all(), "by link");
+    draft.attachments.push(AttachmentRef {
+        id: file.clone(),
+        content_type: "application/octet-stream".into(),
+        size_bytes: whole.len() as u64,
+    });
+    let message = s
+        .control("member")
+        .await
+        .send_message("py-link-send", &cid, "py-link-message", draft)
+        .await
+        .unwrap()
+        .message_id;
+    let down = s
+        .call(
+            "peer",
+            "Conversation.files.issue_download_link",
+            json!({"conversation_id":cid,"file_id":file,"message_id":message,"expires_in":60}),
+        )
+        .await
+        .unwrap();
+    let path = down["path"].as_str().unwrap().to_owned();
+    assert!(path.len() > 512, "a real link");
+    let got = s
+        .call(
+            "peer",
+            "Conversation.files.download_by_link",
+            json!({"conversation_id":cid,"link":down,"offset":1000,"limit":5000}),
+        )
+        .await
+        .unwrap();
+    assert_eq!((got["offset"].as_u64(), got["eof"].as_bool()), (Some(1000), Some(true)));
+    let bytes = STANDARD.decode(got["data"]["bytes"].as_str().unwrap()).unwrap();
+    assert_eq!(bytes, &whole[1000..]);
+    let (plain, marks) = s
+        .http_bytes("peer", None, &format!("{path}?offset=1000&limit=5000"))
+        .await
+        .unwrap();
+    assert_eq!((plain, marks), (bytes, Some((1000, true))));
+    s.finish(&[
+        "Conversation.files.begin",
+        "Conversation.files.issue_upload_link",
+        "Conversation.files.upload_by_link",
+        "Conversation.files.finish",
+        "Conversation.files.issue_download_link",
+        "Conversation.files.download_by_link",
+    ])
+    .await;
+}
+
+/// A request the helper cannot read is refused by the helper before anything
+/// is sent, and the same helper process answers the next call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "Requires installed Python application consumer and explicit CONNECT_GATE6_PYTHON_APPLICATION=1"]
+async fn python_sdk_malformed_request_leaves_the_helper_alive() {
+    let mut s = Stage::start().await;
+    let cid = s.conversation("python-malformed-room", &["peer"]).await;
+    let read = json!({"conversation_id":cid});
+    let before = s.call("member", "Conversation.membership.snapshot", read.clone()).await.unwrap();
+    for line in [
+        json!({"type":"application","operation":{"op":"no_such_operation"}}),
+        json!({"type":"application","operation":{"op":"availability_get","identity_id":"x","more":1}}),
+        json!({"type":"application","operation":"availability_get"}),
+        json!({"type":"application_bytes","direction":"sideways","conversation_id":cid,"artifact_id":"art_1","offset":0,"limit":1}),
+        json!({"type":"application_bytes","direction":"download","conversation_id":cid,"artifact_id":"art_1","offset":0,"limit":0}),
+    ] {
+        let refusal = s
+            .helper_line("member", line.clone())
+            .await
+            .expect_err("a malformed request");
+        assert_eq!(
+            (refusal.kind.as_str(), refusal.certainty.as_str(), &refusal.problem),
+            ("validation", "not-submitted", &None),
+            "{line}: {refusal:?}"
+        );
+        // The same client, and so the same helper process, answers again.
+        let after = s.call("member", "Conversation.membership.snapshot", read.clone()).await.unwrap();
+        assert_eq!(after["members"], before["members"], "after {line}");
+    }
+    s.finish(&["Conversation.membership.snapshot"]).await;
 }
