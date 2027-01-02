@@ -692,31 +692,45 @@ impl Writer {
             }
             let address =
                 SessionId::new(&request.session_id).map_err(|_| Refusal::InvalidRequest)?;
-            self.activate_if_cold(&admission, &address, generation)
-                .await?;
-            let retained = admission.clone();
+            let retained = admission;
             let admitted = directory.clone();
             let current = move || current() && admitted.publication_current(generation);
-            let stage = match self.turn().stage_bound(
-                &self.runtime,
-                admission,
-                request,
-                Some(self),
-                task.as_ref().map(|t| t.intent().to_owned()),
-            ) {
-                Ok(stage) => stage,
-                Err(error) => {
-                    // A conflict can disclose a saved original or the outcome of
-                    // a competing decision. A revoked admission may observe neither.
-                    if error.code() == "conflict" && !current() {
-                        return Err(Refusal::Forbidden);
-                    }
-                    if matches!(error.code(), "conflict" | "invalid-request") {
-                        if let Some(task) = task {
-                            task.refused().map_err(|_| Refusal::Forbidden)?;
+            let stage = loop {
+                let found = self
+                    .activate_if_cold(&retained, &address, generation)
+                    .await?;
+                #[cfg(test)]
+                if let Some(slot) = found {
+                    self.host.put_away_for_test(slot, &request.operation_id);
+                }
+                match self.turn().stage_bound(
+                    &self.runtime,
+                    retained.clone(),
+                    request.clone(),
+                    Some(self),
+                    task.as_ref().map(|t| t.intent().to_owned()),
+                ) {
+                    Ok(stage) => break stage,
+                    // An ended Session's slot is put away as soon as nothing
+                    // holds it, also between that lookup and this turn. What
+                    // was decided is saved, so look it up again. Each round
+                    // has seen one slot go.
+                    Err(Refusal::Unavailable)
+                        if found.is_some_and(|slot| self.runtime.key(slot).is_err())
+                            && tick(self.clock) < deadline => {}
+                    Err(error) => {
+                        // A conflict can disclose a saved original or the outcome of
+                        // a competing decision. A revoked admission may observe neither.
+                        if error.code() == "conflict" && !current() {
+                            return Err(Refusal::Forbidden);
                         }
+                        if matches!(error.code(), "conflict" | "invalid-request") {
+                            if let Some(task) = task {
+                                task.refused().map_err(|_| Refusal::Forbidden)?;
+                            }
+                        }
+                        return Err(error);
                     }
-                    return Err(error);
                 }
             };
             match stage {
