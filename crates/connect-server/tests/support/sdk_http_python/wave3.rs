@@ -11,7 +11,7 @@ use super::*;
 pub(crate) use base64::engine::general_purpose::STANDARD;
 pub(crate) use connect_client::canonical::CanonicalClient;
 
-#[path = "../sdk_application/incoming_contacts.rs"]
+#[path = "../sdk_application/wave3/incoming_contacts.rs"]
 mod incoming_contacts;
 #[path = "wave3/administration.rs"]
 mod administration;
