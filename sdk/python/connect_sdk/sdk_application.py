@@ -28,6 +28,8 @@ APPEND_BYTES = 32 * 1024
 CHUNK_BYTES = 1024 * 1024
 # The server bounds the whole path of a file link at 8,192 bytes.
 LINK_BYTES = 8192
+# The server gives at most 100 invitations in one page and refuses a page of none.
+INVITATION_PAGE = 100
 
 
 def _refuse(mutation: bool) -> Never:
@@ -383,7 +385,7 @@ async def membership_invitations(client: Client, input: Any, options: Any) -> Js
     value = _fields(input, ("limit",), ("after",), False)
     after = value.get("after")
     return await _operate(client, {"op": "membership_invitations", "after": None if after is None else _text(after, False),
-                                   "limit": _whole(value["limit"], False, _U32)}, _read(options), False)
+                                   "limit": _whole(value["limit"], False, INVITATION_PAGE + 1, 1)}, _read(options), False)
 
 
 @dataclass(frozen=True, repr=False)

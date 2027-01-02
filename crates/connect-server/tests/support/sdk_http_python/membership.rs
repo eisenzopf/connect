@@ -139,9 +139,20 @@ async fn python_sdk_membership_functions_match_http() {
     let (arguments, operation) = page(10);
     s.refused_as_http("narrow", "Client.membership_invitations", arguments, operation, "forbidden")
         .await;
-    let (arguments, operation) = page(0);
-    s.refused_as_http("outsider", "Client.membership_invitations", arguments, operation, "invalid-request")
+    // The server's bound for a page is 1 to 100. The package holds the same
+    // bound: the largest page is served, and neither 0 nor 101 is sent.
+    let (arguments, operation) = page(100);
+    s.reads_as_http("outsider", "Client.membership_invitations", arguments, operation, "membership_invitations")
         .await;
+    for limit in [0, 101] {
+        let (arguments, operation) = page(limit);
+        assert_eq!(
+            s.http("outsider", operation).await.unwrap_err().0,
+            "invalid-request",
+            "the server's own bound, limit {limit}"
+        );
+        s.not_sent("Client.membership_invitations", arguments).await;
+    }
     s.not_sent("Client.membership_invitations", json!({"input":{"limit":"ten"}})).await;
 
     // decline: only the invited person may; then it is gone
