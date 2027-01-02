@@ -858,7 +858,7 @@ def run(node_sdk=False, python_sdk=False, video_feedback=False, consultation_ret
             ("native-ice-restart", "webtransport", "canonical_websocket_control::webrtc::subscriptions::signed_rtc_ice_restart_", 2),
             ("native-endpoint-reservation-contention", "store", "connection_control::tests::replacement_sources::custody::endpoint_reservation_refuses_contended_sql_or_authority_without_custody_or_effect", 1),
             ("native-return-reservation-contention", "store", "connection_control::tests::consultation_returns::native_return_reservation_refuses_contended_sql_or_authority_without_effect", 1),
-            ("native-candidate-recovery", "store", "connection_control::tests::replacement_sources::commit::candidate_adoption_successor_recovery_never_reconstructs_old_offer_from_new_mapping", 1),
+            ("native-candidate-recovery", "store", "connection_control::tests::native_wire::offer_delivery::history::restart_after_commit_without_a_release_never_reconstitutes_a_live_offer", 1),
             *RUST_CONSULTATION_CASES,
             ("addressing", "library", "canonical_webrtc::addressing::tests::", 4),
             ("config", "library", "canonical_webrtc::config::tests::", 4),
