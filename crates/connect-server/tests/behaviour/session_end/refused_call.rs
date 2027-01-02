@@ -8,10 +8,16 @@ use connect_client::{
 use std::time::Duration;
 
 #[path = "../replace_harness.rs"]
-mod replace_harness;
-use replace_harness::*;
+pub(super) mod replace_harness;
+pub(super) use replace_harness::*;
 
-fn command(cid: &str, call: &str, name: &str, revision: Option<u64>, action: Action) -> Request {
+pub(super) fn command(
+    cid: &str,
+    call: &str,
+    name: &str,
+    revision: Option<u64>,
+    action: Action,
+) -> Request {
     Request {
         operation_id: format!("{call}-{name}"),
         conversation_id: cid.into(),
@@ -36,21 +42,21 @@ fn ring(cid: &str, call: &str, callee: &str) -> Request {
     command(cid, call, "ring", None, invite)
 }
 
-fn over() -> Action {
+pub(super) fn over() -> Action {
     Action::End {
         reason_code: 200,
         reason: "over".into(),
     }
 }
 
-async fn open(host: &Host, identity: &str, rights: &[&str]) -> CanonicalHttpClient {
+pub(super) async fn open(host: &Host, identity: &str, rights: &[&str]) -> CanonicalHttpClient {
     let key = host.issue(identity, rights);
     let config = host.http_config(&key.token);
     CanonicalHttpClient::open(config).await.unwrap()
 }
 
 /// Add `who` to the conversation, or remove them if they are in it.
-async fn change(owner: &mut CanonicalHttpClient, cid: &str, name: &str, who: &str) {
+pub(super) async fn change(owner: &mut CanonicalHttpClient, cid: &str, name: &str, who: &str) {
     for attempt in 0..100 {
         let rooms = owner.list_conversations(Default::default()).await.unwrap();
         let room = rooms.conversations.iter().find(|r| r.id == cid).unwrap();
@@ -73,7 +79,7 @@ async fn change(owner: &mut CanonicalHttpClient, cid: &str, name: &str, who: &st
     }
 }
 
-const MANAGE: [&str; 3] = [
+pub(super) const MANAGE: [&str; 3] = [
     "conversation.participant.add",
     "conversation.participant.remove",
     "conversation.close",

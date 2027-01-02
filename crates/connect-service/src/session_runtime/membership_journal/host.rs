@@ -822,6 +822,9 @@ impl Writer {
                 )
                 .map_err(refused)?;
         }
+        if !closed {
+            owner.members_changed(next.revision());
+        }
         next.owner = old.owner.clone();
         next.receipts = old.receipts.clone();
         Ok(())
