@@ -1,5 +1,5 @@
 import { validAgent, agentSupported } from "./agent_observations.js";
-import { object } from "./validation.js";
+import { object, utf8Length, wellFormed } from "./validation.js";
 import { text, nil, num, epoch, closed, list, sessionSnapshot, closureReason, departure, } from "./event_session.js";
 const states = [
     "accepted",
@@ -467,7 +467,7 @@ function observation(v, page) {
         !num(v.observed_at) ||
         !draft(v.data))
         return false;
-    if (Buffer.byteLength(JSON.stringify(v.data)) >
+    if (utf8Length(JSON.stringify(v.data)) >
         (v.data.kind === "agent" ? 70 * 1024 : 16 * 1024))
         return false;
     const routes = page.routes;
@@ -534,7 +534,7 @@ function safeJson(value) {
             continue;
         }
         if (typeof v === "string") {
-            if (Buffer.from(v, "utf8").toString("utf8") !== v)
+            if (!wellFormed(v))
                 return false;
             continue;
         }
@@ -552,7 +552,7 @@ function safeJson(value) {
 }
 export function validEvents(kind, v, validate, depth) {
     try {
-        return (Buffer.byteLength(JSON.stringify(v)) <= 512 * 1024 &&
+        return (utf8Length(JSON.stringify(v)) <= 512 * 1024 &&
             safeJson(v) &&
             validEventBody(kind, v, validate, depth));
     }

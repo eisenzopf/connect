@@ -20,3 +20,16 @@ export function shape(value, strings = [], nullable = [], extra = []) {
     return (fields(value, strings, nullable) &&
         Object.keys(value).every((k) => allowed.has(k)));
 }
+/** Bytes of a string as UTF-8. Also where there is no Node `Buffer`: the
+ * browser reads the same answers. */
+export const utf8Length = (text) => new TextEncoder().encode(text).length;
+/** False for a string with a lone surrogate, which UTF-8 cannot carry. */
+export function wellFormed(text) {
+    try {
+        encodeURIComponent(text);
+        return true;
+    }
+    catch {
+        return false;
+    }
+}
