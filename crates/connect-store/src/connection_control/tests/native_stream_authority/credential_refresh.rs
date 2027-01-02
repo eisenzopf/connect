@@ -21,7 +21,10 @@ fn setup() -> (
     (f, request, origin, next)
 }
 
-pub(super) fn bind_successor(f: &Fixture, request: &mut PeerAuthorityRequest) -> String {
+pub(in crate::connection_control::tests) fn bind_successor(
+    f: &Fixture,
+    request: &mut PeerAuthorityRequest,
+) -> String {
     let scope = f.store.revalidate(&f.keys[0]).unwrap().scope;
     bind_scoped_successor(f, request, 0, scope)
 }

@@ -3,8 +3,10 @@
 //! lets nothing pass but that end either, and it waits for nothing.
 use super::*;
 use crate::{
-    connection_control::tests::control_receipt::Attempt, AuthorityWait, PeerAuthorityGuard,
-    PeerCommand, PreparedControl,
+    connection_control::tests::{
+        control_receipt::Attempt, native_stream_authority::credential_refresh::bind_successor,
+    },
+    AuthorityWait, PeerAuthorityGuard, PeerCommand, PreparedControl,
 };
 use connect_protocol::{
     events::SnapshotItem,
@@ -16,15 +18,15 @@ use serde_json::{json, Value};
 use std::{future::Future, task::Poll, time::Duration};
 use tokio::sync::Notify;
 
-type Prepared = (PreparedControl, PeerAuthorityGuard);
+pub(super) type Prepared = (PreparedControl, PeerAuthorityGuard);
 
 /// One live connection of a member who may change and end it.
-struct Call {
-    f: Fixture,
-    db: Arc<durable::Durable>,
+pub(super) struct Call {
+    pub(super) f: Fixture,
+    pub(super) db: Arc<durable::Durable>,
     _watcher: crate::media_authorization::OwnedWatcher,
-    lease: crate::SessionOfferLease,
-    signed: crate::PeerAuthorityRequest,
+    pub(super) lease: crate::SessionOfferLease,
+    pub(super) signed: crate::PeerAuthorityRequest,
 }
 
 fn binding() -> CodecBinding {
@@ -41,10 +43,15 @@ fn binding() -> CodecBinding {
 
 impl Call {
     async fn new() -> Self {
+        Self::offering(None).await
+    }
+
+    /// The same from a browser, if its description is given.
+    pub(super) async fn offering(sdp: Option<&str>) -> Self {
         let mut f = Fixture::new();
         let identity = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
         let mut scope = Scope::collaboration(vec!["*".into()]);
-        for operation in ["connection.update", "connection.end"] {
+        for operation in ["connection.update", "connection.end", "operation.cancel"] {
             if !scope.operations.iter().any(|s| s == operation) {
                 scope.operations.push(operation.into());
             }
@@ -55,12 +62,22 @@ impl Call {
             .unwrap()
             .id;
         let db = open(&f);
+        if sdp.is_some() {
+            let endpoint = extra_endpoint_for_transport(&f, EndpointTransport::Webrtc);
+            verify_web_rtc(&f, &endpoint);
+        }
         let _watcher = f.store.start_media_authorization_watcher().unwrap();
         f.store.bind_session_writer(&db).unwrap();
         f.store.load_runtime_memberships().unwrap();
         f.store.endpoint_directory().unwrap();
         let host = f.durable_principal(&db, 0).await;
-        let signed = f.native_request_for(0, 600, "active-0");
+        let mut signed = f.native_request_for(0, 600, "active-0");
+        if let Some(sdp) = sdp {
+            as_web_rtc(&mut signed);
+            if let PeerCommand::NativeConnectionOffer(wire) = &mut signed.command {
+                wire.offer["substrate_setup"]["sdp"] = json!(sdp);
+            }
+        }
         let streams = [binding()];
         f.bind_principal(host, 0);
         let lease = role_wake::activate_with(&f, &db, host, 0, &signed, Some(&streams)).await;
@@ -95,26 +112,26 @@ impl Call {
         (store.prepare_session_control(&proof).unwrap(), proof)
     }
 
-    fn quality(&self, id: &str, revision: u64) -> Prepared {
+    pub(super) fn quality(&self, id: &str, revision: u64) -> Prepared {
         let payload = json!({"action":"quality","quality_interval_ms":700});
         self.prepare(Command::Update, id, revision, payload)
     }
 
-    fn mute(&self, id: &str, revision: u64) -> Prepared {
+    pub(super) fn mute(&self, id: &str, revision: u64) -> Prepared {
         let payload = json!({"action":"mute","streams":["audio"]});
         self.prepare(Command::Update, id, revision, payload)
     }
 
-    fn end(&self, id: &str) -> Prepared {
+    pub(super) fn end(&self, id: &str) -> Prepared {
         let payload = json!({"reason_code":1000,"reason":"finished"});
         self.prepare(Command::End, id, 1, payload)
     }
 
-    fn reserve(&self, (control, proof): &Prepared) -> crate::Result<crate::ControlSlot> {
+    pub(super) fn reserve(&self, (control, proof): &Prepared) -> crate::Result<crate::ControlSlot> {
         control.reserve(&self.f.store, proof)
     }
 
-    fn refused(&self, prepared: &Prepared) -> bool {
+    pub(super) fn refused(&self, prepared: &Prepared) -> bool {
         self.reserve(prepared)
             .err()
             .is_some_and(|e| e.code == "conflict")
@@ -151,7 +168,7 @@ impl Call {
     }
 
     /// The control has done its work and is about to save its result.
-    async fn issue(&self, prepared: &Prepared) -> (crate::ControlSlot, Attempt) {
+    pub(super) async fn issue(&self, prepared: &Prepared) -> (crate::ControlSlot, Attempt) {
         let mut slot = self.reserve(prepared).unwrap();
         let issued = Attempt::begin(&self.db, &prepared.0).await;
         issued.dispatch(&mut slot, &prepared.0).unwrap();
@@ -371,5 +388,32 @@ async fn a_lost_end_admits_another_end_and_nothing_else() {
         }
         assert!(call.refused(&call.quality("second", 1)), "{before}");
         assert!(call.reserve(&call.end("end-again")).is_ok(), "{before}");
+    }
+}
+
+/// A new login for the connection would carry a state over that nobody
+/// knows. After a lost end it stays refused, unlike after one that did nothing.
+#[tokio::test]
+async fn a_lost_end_keeps_a_login_renewal_refused() {
+    for lost in [false, true] {
+        let call = Call::new().await;
+        let end = call.end("end");
+        if lost {
+            let (slot, _issued) = call.issue(&end).await;
+            drop(slot);
+        } else {
+            drop(call.reserve(&end).unwrap());
+        }
+        drop(end);
+        let mut request = call.signed.clone();
+        request.command = PeerCommand::Binding;
+        bind_successor(&call.f, &mut request);
+        let renewal = call.f.store.admit_native_credential_refresh(
+            &request,
+            std::slice::from_ref(call.lease.origin()),
+            &AuthorityWait::new(Duration::from_millis(200)),
+        );
+        let refused = renewal.err().map(|error| error.code);
+        assert_eq!(refused.as_deref(), lost.then_some("authority-busy"));
     }
 }
