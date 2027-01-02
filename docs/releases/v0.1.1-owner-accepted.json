@@ -65,7 +65,7 @@
     {
       "row": "TX/external",
       "item": "TX-025",
-      "status": "Conflict",
+      "status": "Partial",
       "row_sha256": "unset: set at freeze step 17 from the regenerated master and read by the reviewer",
       "date": "2027-01-01",
       "where": "decision card cmsg_01RHnd6RbRaSeBK2YzAXqPsk7P3YS5FB3zUSDZR3bR6Qa6 \"Accept the seven operations that save more than planned in v0.1.1?\", answered 22:31 UTC",
