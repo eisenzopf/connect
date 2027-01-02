@@ -1,3 +1,4 @@
+import { utf8Length } from "./validation.js";
 /** Provider roles/references and reported results are data, never authority. */
 export type AgentCompleteness = "partial" | "final" | "unavailable";
 export type AgentSpeakerRole = "user" | "assistant" | "system" | "other";
@@ -59,7 +60,7 @@ const closed = (v: unknown, keys: string): v is Record<string, unknown> =>
 const reference = (v: unknown) =>
     typeof v === "string" &&
     v.trim().length > 0 &&
-    Buffer.byteLength(v) <= 512 &&
+    utf8Length(v) <= 512 &&
     !/\p{Cc}/u.test(v);
 const nil = (v: unknown, f: (v: unknown) => boolean) => v === null || f(v);
 function gap(v: unknown): v is AgentObservationGap {
@@ -89,7 +90,7 @@ export function validAgent(v: unknown): boolean {
             (gap(v.missing_before) &&
                 v.missing_before.last_sequence < v.local_sequence)
         ) ||
-        Buffer.byteLength(JSON.stringify(v)) > 65536
+        utf8Length(JSON.stringify(v)) > 65536
     )
         return false;
     const c = v.content;

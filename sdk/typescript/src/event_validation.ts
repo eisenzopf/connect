@@ -1,5 +1,5 @@
 import { validAgent, agentSupported } from "./agent_observations.js";
-import { object } from "./validation.js";
+import { object, utf8Length, wellFormed } from "./validation.js";
 import {
     text,
     nil,
@@ -665,7 +665,7 @@ function observation(v: unknown, page: Obj): boolean {
     )
         return false;
     if (
-        Buffer.byteLength(JSON.stringify(v.data)) >
+        utf8Length(JSON.stringify(v.data)) >
         (v.data.kind === "agent" ? 70 * 1024 : 16 * 1024)
     )
         return false;
@@ -751,7 +751,7 @@ function safeJson(value: unknown): boolean {
             continue;
         }
         if (typeof v === "string") {
-            if (Buffer.from(v, "utf8").toString("utf8") !== v) return false;
+            if (!wellFormed(v)) return false;
             continue;
         }
         if (Array.isArray(v)) {
@@ -774,7 +774,7 @@ export function validEvents(
 ): boolean {
     try {
         return (
-            Buffer.byteLength(JSON.stringify(v)) <= 512 * 1024 &&
+            utf8Length(JSON.stringify(v)) <= 512 * 1024 &&
             safeJson(v) &&
             validEventBody(kind, v, validate, depth)
         );
