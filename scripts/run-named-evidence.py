@@ -25,6 +25,10 @@ under an ignored folder such as .local/), and fails when that changed while it r
 ignored test) runs after the programs; any exit but 0 fails the run, "not run" included. With --final
 the run ends with scripts/check-named-evidence-ran.py --final on DIR and exits with its result.
 
+A program is red when a test of it fails, except when every red test has a signed
+not-run-since-migration line and libtest itself ended the program (exit 101, every listed test in its
+file). Only the final check can say that those lines are valid, so without --final such a run exits 1.
+
 --only crate--program (may repeat) runs a part, for machines that share the work; the final check is
 then made once over all the directories:  check-named-evidence-ran.py --final --results A --results B.
 --list prints the commands and runs nothing.
@@ -187,7 +191,7 @@ def main():
         folder = guest_dedicated.prepare(args.out, guest_run)
     files = {}
     os.makedirs(os.path.join(args.out, "logs"), exist_ok=True)
-    bad = 0
+    bad = retired = 0
     limits = time_limits(args.repo)
     for crate, program in wanted:
         name = f"{crate}--{program}"
@@ -261,7 +265,11 @@ def main():
             files[name + ".tsv"] = hashlib.sha256(text.encode()).hexdigest()
         counts = {state: sum(1 for test in listed if states.get(test, "fail") == state) for state in named_evidence.STATES}
         print(f"RAN\t{name}\texit {code}\t" + "\t".join(f"{counts[state]} {state}" for state in named_evidence.STATES), flush=True)
-        bad += bool(counts["fail"]) or code != 0
+        excused = named_evidence.only_retired_failed(crate, program, listed, states, code, exceptions)
+        if excused:
+            print(f"RETIRED, RED\t{name}\t{len(excused)} tests, each with a signed line; the final check judges the lines", flush=True)
+        retired += len(excused)
+        bad += (bool(counts["fail"]) or code != 0) and not excused
         if dedicated_av:
             bad += not guest_dedicated.av(args.repo, folder, binary, listed_digest, exceptions, commit)
     for extra in args.before_final:
@@ -280,7 +288,9 @@ def main():
         if bad and not check:
             print("FAIL: a program was red, was not built, or a command before the final check did not exit 0")
         return 1 if check or bad else 0
-    return 1 if bad else 0
+    if retired and not bad:
+        print(f"NOT JUDGED: {retired} red tests have signed lines; only the final check says whether the lines are valid")
+    return 1 if bad or retired else 0
 
 
 if __name__ == "__main__":
