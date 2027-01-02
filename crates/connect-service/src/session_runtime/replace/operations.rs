@@ -343,11 +343,16 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
 
     #[cfg(test)]
     pub(crate) fn cancel(&self, slot: SlotRef, original: &OriginalId) -> ReplaceStatus {
-        let accepted = self
-            .carriers
-            .lock()
-            .get(original)
-            .and_then(|entry| entry.acceptance().ok());
+        let accepted = self.carriers.lock().get(original).and_then(|entry| {
+            let accepted = entry.acceptance().ok();
+            // A real cancel names the saved move. Without one this helper
+            // would do nothing, and the test would depend on the disk.
+            assert!(
+                accepted.is_some() || entry.finished.is_some(),
+                "the test cancels a move whose acceptance is not saved yet"
+            );
+            accepted
+        });
         if let Some(accepted) = accepted {
             self.cancel_record(
                 slot,

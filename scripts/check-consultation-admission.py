@@ -39,9 +39,9 @@ RULES = {
 # code too, since a new caller could keep the same tokens or move a cfg boundary.
 # This is not a claim of absence for generated code or arbitrary dynamic dispatch.
 SITES = {
-    "service/src/canonical_consultation/live.rs": "77f373fd47a12579273822813a863c9b4c98b4d4024709a1ad24558bc89c54da",
+    "service/src/canonical_consultation/live.rs": "509ac4e1ebaa8b574d72b5f1235e578fa99fb9c9ff32b518776c433e2ad01c1a",
     "service/src/canonical_transitions.rs": "b73c2cc68810d39879dbf18d9d2b5e152049ce5940e0517baff5baf1a1fc5cc7",
-    "service/src/peer_authority.rs": "eb1abeb0918ed18e5b8c6bc77deca33a3f89096dceced0fd6e4f558e4c9e026e",
+    "service/src/peer_authority.rs": "78d15d69914e1664a7c895755d1d9c6f99b027b009bc1585effe3f3e0bd510dc",
     "service/src/session_runtime/effect_entry.rs": "d0dcc8a3b156e70689264717e3f74a3830a9493f13d710ff5e98bdf0ac34be6e",
     "session-runtime/src/session/consultation.rs": "782babce23c7b895e71f651330d64a7c756f20342ef708055a29f67661ece88c",
     "session-runtime/src/session/consultation/tests.rs": "08a2559de6e0bb2c9cb74e1c72f123eb00383ffabb87c478c95e7eb95bbe318b",
@@ -52,7 +52,7 @@ SITES = {
 # Every place where the service tells a live Session that somebody's rights
 # changed. A new one needs the answer to one question: which lock keeps it out
 # while a consultation is being saved? None of these counts a test.
-TELLS = re.compile(r"\.(revoke_membership|fence_membership|finish_membership|withdraw)\(")
+TELLS = re.compile(r"\.(revoke_membership|fence_membership|finish_membership|withdraw|withdraw_before|replay_withdrawal)\(")
 JOURNAL = "service/src/session_runtime/membership_journal"
 TOLD = {
     "service/src/canonical_media/owner_program/credential.rs": 1,
@@ -62,7 +62,7 @@ TOLD = {
     # With a space for "_": the runner takes a bare name that is also a test program's for that program.
     **{f"{JOURNAL}/{name.replace(' ', '_')}.rs": count for name, count in {
         "consultation": 1, "host": 1, "races": 4, "receipt": 2, "recovery": 3, "replacement": 1,
-        "routed call": 1, "topology": 5, "withdrawal": 5}.items()},
+        "routed call": 1, "topology": 5, "withdrawal": 6}.items()},
 }
 TOKEN = re.compile(rb"\b(?:begin_consultation|SessionConsultDurable|SessionConsult)\b")
 RUNTIME = "2aa20eb2d7135c4d677cada100e082472986cfef"

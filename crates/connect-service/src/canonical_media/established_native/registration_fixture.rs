@@ -57,6 +57,7 @@ impl crate::Service {
             connection: &publisher,
             principal: &source.principal,
             purpose: MediaPurpose::Publish,
+            paused: None,
         };
         let receive = MediaScope {
             conversation: &conversation,
@@ -64,6 +65,7 @@ impl crate::Service {
             connection: &recipient,
             principal: &target.principal,
             purpose: MediaPurpose::Receive { source: &incoming },
+            paused: None,
         };
         let check =
             |request: &MediaScope<'_>, port: &SelectedRtpPort, binding: &ReadyMediaBinding| {
@@ -199,6 +201,7 @@ impl crate::Service {
                 connection: &ConnectionId::from_string(member.origin.runtime_connection_id()),
                 principal: &member.principal,
                 purpose,
+                paused: None,
             };
             ask(member, &scope, port)
         };
@@ -315,11 +318,26 @@ impl Policy {
                 transport_id: ingress.transport_id.clone(),
                 stream_generation: ingress.generation,
             };
+            let publish = MediaScope {
+                conversation: &incoming.conversation,
+                session: &session,
+                connection: publisher,
+                principal: &source.principal,
+                purpose: MediaPurpose::Publish,
+                paused: None,
+            };
             source_routes
-                .admit(None, None, edge.source.transport, ingress)
+                .admit(&publish, None, None, edge.source.transport, ingress)
                 .map_err(established_preparation_error)?;
+            let receive = MediaScope {
+                connection: recipient,
+                principal: &target.principal,
+                purpose: MediaPurpose::Receive { source: &incoming },
+                ..publish
+            };
             target_routes
                 .admit(
+                    &receive,
                     Some(&incoming),
                     Some(&source.origin),
                     edge.target.transport,

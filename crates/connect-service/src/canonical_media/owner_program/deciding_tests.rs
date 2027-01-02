@@ -276,6 +276,7 @@ impl Call {
                 None => MediaPurpose::Publish,
                 Some(source) => MediaPurpose::Receive { source },
             },
+            paused: None,
         };
         let camera = std::cell::Cell::new(false);
         let answer = routes.admit_installed(&scope, port.transport, &binding, &|| None, || {
@@ -435,6 +436,7 @@ async fn only_the_staged_public_video_edge_can_wait_for_the_peer_cut() {
         connection: program.owner.connection.connection(),
         principal: &program.principal,
         purpose: MediaPurpose::Receive { source: &source },
+        paused: None,
     };
     let rtc = Transport::WebRtc;
     let classify = |scope: &MediaScope<'_>, transport, binding: &ReadyMediaBinding| {

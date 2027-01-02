@@ -213,6 +213,8 @@ pub(super) struct Admission {
     room: String,
     session: String,
     owner: String,
+    /// Another phone rings for the same invitation and is not picked up yet.
+    beside_another: bool,
     wake: tokio::sync::Notify,
 }
 
@@ -233,10 +235,20 @@ impl StoreChangeSignal for Admission {
 
 impl Admission {
     pub(super) fn arm(f: &Fixture, room: &str, session: &str) -> Arc<Self> {
+        Self::arm_beside(f, room, session, false)
+    }
+
+    pub(super) fn arm_beside(
+        f: &Fixture,
+        room: &str,
+        session: &str,
+        beside_another: bool,
+    ) -> Arc<Self> {
         let observer = Arc::new(Self {
             room: room.into(),
             session: session.into(),
             owner: f.client.identity_id.clone(),
+            beside_another,
             wake: tokio::sync::Notify::new(),
         });
         let listener: Arc<dyn StoreChangeSignal> = observer.clone();
@@ -254,7 +266,19 @@ impl Admission {
                     .as_str()
                     .is_some_and(|id| id.starts_with("tinit_"))
         };
-        let mut rows = rows.iter().filter(matching);
+        // Of two phones, only the one that was picked up is meant.
+        let picked_up = rows
+            .iter()
+            .filter(matching)
+            .find(|r| r["action"]["accept"].is_string())
+            .map(|r| r["origin"].clone());
+        if self.beside_another && picked_up.is_none() {
+            return None;
+        }
+        let meant = |r: &&Value| {
+            matching(r) && (!self.beside_another || picked_up.as_ref() == Some(&r["origin"]))
+        };
+        let mut rows = rows.iter().filter(meant);
         let start = rows.next()?;
         let source = &start["action"]["prepare"];
         let connection = source["public"]["connection"].as_str().unwrap();

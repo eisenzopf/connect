@@ -266,3 +266,72 @@ async fn a_move_to_a_phone_stops_when_whoever_asked_for_it_is_revoked() {
         host.finish().await;
     }
 }
+
+/// The phone keys the last digit of its confirmation in a moment in which the
+/// sound path owns the phone's control metadata. The server looks at that
+/// key again as soon as the metadata is free, instead of giving the move up:
+/// the move completes and both hear each other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_confirmation_keyed_in_a_busy_moment_still_moves_the_call() {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(true).await).await;
+    let mut call = establish_call(&host).await;
+    let id = "busy-confirmation";
+    let held = host.server().service.hold_phone_confirmation_for_test(
+        id,
+        CONFIRMATION[2],
+        Duration::from_millis(300),
+    );
+    let mut transfer = start_transfer(&host, &call, &route, id).await;
+    let done = answer_and_confirm(&route.phone, &mut transfer.controller, &transfer.command).await;
+    assert_eq!(
+        held.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the busy moment never happened"
+    );
+    assert_eq!(
+        state_of(&done),
+        "completed",
+        "{}",
+        serde_json::to_value(&done).unwrap()
+    );
+    assert!(phone_hears(&mut call.remote, &route.phone).await > 30);
+    assert!(hears_phone(&route.phone, &mut call.remote).await > 30);
+    close(call).await;
+    host.finish().await;
+}
+
+/// The phone keys the rest of its confirmation while the sound path owns the
+/// phone's control metadata: the first key is held back for 250 ms, and the
+/// two keys after it arrive in that time. The phone library must keep them,
+/// in their order, until the metadata is free, and not hang the phone up:
+/// the move completes and both hear each other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn keys_that_arrive_in_a_busy_moment_still_move_the_call() {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(true).await).await;
+    let mut call = establish_call(&host).await;
+    let id = "busy-keys";
+    let held = host.server().service.hold_phone_confirmation_for_test(
+        id,
+        CONFIRMATION[0],
+        Duration::from_millis(250),
+    );
+    let mut transfer = start_transfer(&host, &call, &route, id).await;
+    let done = answer_and_confirm(&route.phone, &mut transfer.controller, &transfer.command).await;
+    assert_eq!(
+        held.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the busy moment never happened"
+    );
+    assert_eq!(
+        state_of(&done),
+        "completed",
+        "{}",
+        serde_json::to_value(&done).unwrap()
+    );
+    assert!(phone_hears(&mut call.remote, &route.phone).await > 30);
+    assert!(hears_phone(&route.phone, &mut call.remote).await > 30);
+    close(call).await;
+    host.finish().await;
+}

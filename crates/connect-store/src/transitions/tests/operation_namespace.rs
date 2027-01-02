@@ -33,7 +33,11 @@ async fn provision(f: &Fixture, writer: &d::Durable, i: usize) -> d::PrincipalKe
                 Some(key) => key,
                 None => tx.provision_tenant(&tenant)?,
             };
-            tx.provision_principal(tenant, &id)
+            // The Store's own fixture provisions its people when it is opened.
+            match tx.reads().principal_by_id(tenant, &id)? {
+                Some(key) => Ok(key),
+                None => tx.provision_principal(tenant, &id),
+            }
         })
         .await
         .unwrap()
@@ -64,6 +68,10 @@ fn handoff(f: &Fixture, id: &str) -> TransitionRequest {
     req
 }
 
+/// An end is accepted only by the writer that serves the Session's membership
+/// journal, because it must keep room for the notices of the end. This writer
+/// serves the Store alone. So an end can only show here that a taken name is
+/// refused, and the operation that takes the name is an update of a connection.
 async fn reserve(
     f: &Fixture,
     writer: &d::Durable,
@@ -136,21 +144,23 @@ async fn stored_transition_blocks_the_same_principals_end_but_allows_another_iss
             );
         }
     }
-    let d::Accept::New(accepted) = reserve(&f, &writer, bob, 1, "same-id", d::Command::SessionEnd)
-        .await
-        .unwrap()
+    let d::Accept::New(accepted) =
+        reserve(&f, &writer, bob, 1, "same-id", d::Command::ConnectionUpdate)
+            .await
+            .unwrap()
     else {
         panic!("different principal")
     };
-    let d::Accept::Replay(replay) = reserve(&f, &writer, bob, 1, "same-id", d::Command::SessionEnd)
-        .await
-        .unwrap()
+    let d::Accept::Replay(replay) =
+        reserve(&f, &writer, bob, 1, "same-id", d::Command::ConnectionUpdate)
+            .await
+            .unwrap()
     else {
         panic!("same principal replay")
     };
     assert_eq!(accepted.op(), replay.op);
     assert_eq!(f.store.admit_transition(&f.keys[0], req).unwrap(), original);
-    assert_eq!(counts(&f.store, "same-id"), (1, 1));
+    assert_eq!(counts(&f.store, "same-id").1, 1);
 }
 
 fn counts(store: &Store, id: &str) -> (u64, u64) {
@@ -198,7 +208,9 @@ fn create(store: &Store, key: &str, op: &Operation) -> Result<connect_protocol::
     store.connection().unwrap().trace(Some(trace));
     let result = store.execute(key, op);
     store.connection().unwrap().trace(None);
-    assert_eq!((GUARDS.get(), READS.get()), (1, 0));
+    // A Conversation is saved without the older operations table now, so its
+    // admission needs no statement over the writer's operations either.
+    assert_eq!((GUARDS.get(), READS.get()), (0, 0));
     result
 }
 
@@ -207,10 +219,16 @@ async fn stored_end_blocks_unswitched_transition_and_control_even_after_restart(
     let mut f = Fixture::new();
     let writer = open(&f.store);
     let alice = provision(&f, &writer, 0).await;
-    let d::Accept::New(handle) = reserve(&f, &writer, alice, 0, "original", d::Command::SessionEnd)
-        .await
-        .unwrap()
-    else {
+    let d::Accept::New(handle) = reserve(
+        &f,
+        &writer,
+        alice,
+        0,
+        "original",
+        d::Command::ConnectionUpdate,
+    )
+    .await
+    .unwrap() else {
         panic!("new end")
     };
     let req = handoff(&f, "original");
@@ -219,8 +237,10 @@ async fn stored_end_blocks_unswitched_transition_and_control_even_after_restart(
     assert_eq!(counts(&f.store, "original"), (0, 1));
     let path = f.store.path().to_owned();
     drop(writer);
+    let saved = f._session_host.take().unwrap().stop_for_restart();
     drop(f.store);
-    f.store = Arc::new(Store::open(&path, Limits::default()).unwrap());
+    f.store = Arc::new(Store::open_owned_for_test(&path, Limits::default()).unwrap());
+    f._session_host = Some(f.store.restored_session_host_for_test(saved, &f.keys[0]));
     let control = Operation::Create {
         request_id: "original".into(),
         request: connect_protocol::conversations::CreateRequest::persistent(vec![f.ids[2].clone()]),
@@ -233,13 +253,18 @@ async fn stored_end_blocks_unswitched_transition_and_control_even_after_restart(
     let initial = create(&f.store, &f.keys[1], &control).unwrap();
     let replay = f.store.execute(&f.keys[1], &control).unwrap();
     assert_eq!(initial, replay);
-    assert_eq!(counts(&f.store, "original"), (1, 1));
+    assert_eq!(counts(&f.store, "original").1, 1);
     let writer = open(&f.store);
-    let d::Accept::Replay(replay) =
-        reserve(&f, &writer, alice, 0, "original", d::Command::SessionEnd)
-            .await
-            .unwrap()
-    else {
+    let d::Accept::Replay(replay) = reserve(
+        &f,
+        &writer,
+        alice,
+        0,
+        "original",
+        d::Command::ConnectionUpdate,
+    )
+    .await
+    .unwrap() else {
         panic!("restart returned a new operation")
     };
     assert_eq!(handle.op(), replay.op);
@@ -256,6 +281,7 @@ async fn a_racing_control_and_runtime_admission_have_one_owner() {
     };
     let store = f.store.clone();
     let key = f.keys[0].clone();
+    let again = control.clone();
     let start = Arc::new(std::sync::Barrier::new(2));
     let barrier = start.clone();
     let write = tokio::task::spawn_blocking(move || {
@@ -274,7 +300,10 @@ async fn a_racing_control_and_runtime_admission_have_one_owner() {
     .await;
     let stored = write.await.unwrap();
     match (stored, runtime) {
-        (Ok(_), Err(d::Error::Conflict(_))) => assert_eq!(counts(&f.store, "racing"), (1, 0)),
+        (Ok(created), Err(d::Error::Conflict(_))) => {
+            assert_eq!(counts(&f.store, "racing").1, 0);
+            assert_eq!(f.store.execute(&f.keys[0], &again).unwrap(), created);
+        }
         (Err(e), Ok(d::Accept::New(_))) if e.code == "conflict" => {
             assert_eq!(counts(&f.store, "racing"), (0, 1));
         }

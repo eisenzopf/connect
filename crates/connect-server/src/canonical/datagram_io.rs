@@ -51,7 +51,38 @@ impl DatagramIo {
             .await
             .map_err(io::Error::other)
     }
+
+    /// An owner that is dropped cannot wait, but its peers must still be told.
+    /// The closes already queued on the endpoint leave through this runtime, so
+    /// it outlives the owner until they are out, and never longer than the cap.
+    pub(super) fn finish_closing(&mut self, endpoint: quinn::Endpoint) {
+        let Some(runtime) = self.0.take() else { return };
+        // A failed spawn drops the closure and with it the runtime, which may
+        // not happen inside an async context; keep a handle to take it back.
+        let owned = Arc::new(std::sync::Mutex::new(Some(runtime)));
+        let worker = owned.clone();
+        let take = |owned: &std::sync::Mutex<Option<tokio::runtime::Runtime>>| {
+            owned.lock().unwrap_or_else(|e| e.into_inner()).take()
+        };
+        let spawned = std::thread::Builder::new()
+            .name("connect-quic-close".into())
+            .spawn(move || {
+                let Some(runtime) = take(&worker) else { return };
+                runtime.block_on(async {
+                    let _ = tokio::time::timeout(CLOSE_FLUSH, endpoint.wait_idle()).await;
+                });
+                runtime.shutdown_background();
+            });
+        if spawned.is_err() {
+            if let Some(runtime) = take(&owned) {
+                runtime.shutdown_background();
+            }
+        }
+    }
 }
+
+/// Longest time a dropped server's socket stays open to say goodbye.
+const CLOSE_FLUSH: std::time::Duration = std::time::Duration::from_millis(500);
 
 impl Drop for DatagramIo {
     fn drop(&mut self) {

@@ -12,6 +12,19 @@ pub(crate) struct ConnectionScope<'a> {
     pub epochs: Option<&'a [(String, u64)]>,
 }
 
+/// How long the permission of one signed command has to hold.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Access {
+    /// Exactly as long as the roster it was read from.
+    Roster,
+    /// Its own departure may publish a new deadline first.
+    End,
+    /// The sender's own microphone or camera: as long as nobody's rights
+    /// change, also across somebody else's device move.
+    Gate,
+    Status,
+}
+
 impl Index {
     pub(crate) fn offer(
         &self,
@@ -23,7 +36,7 @@ impl Index {
         if actor.identity_id != offer.owner {
             return Err(Error::forbidden());
         }
-        self.connection_access(
+        self.connection_control(
             actor,
             ConnectionScope {
                 tenant: &offer.tenant,
@@ -50,8 +63,11 @@ impl Index {
                     None
                 },
             },
-            false,
-            status,
+            if status {
+                Access::Status
+            } else {
+                Access::Roster
+            },
         )
     }
 
@@ -60,24 +76,14 @@ impl Index {
         actor: &Actor,
         scope: ConnectionScope<'_>,
     ) -> Result<Generation> {
-        self.connection_control(actor, scope, false)
+        self.connection_control(actor, scope, Access::Roster)
     }
 
     pub(crate) fn connection_control(
         &self,
         actor: &Actor,
         scope: ConnectionScope<'_>,
-        ending: bool,
-    ) -> Result<Generation> {
-        self.connection_access(actor, scope, ending, false)
-    }
-
-    fn connection_access(
-        &self,
-        actor: &Actor,
-        scope: ConnectionScope<'_>,
-        ending: bool,
-        status: bool,
+        access: Access,
     ) -> Result<Generation> {
         let permits = |session: &Session| {
             session.view.is_open()
@@ -114,7 +120,7 @@ impl Index {
                     .iter()
                     .all(|id| session.identities.contains(id) && actor.permits_recipient(id))
         };
-        if ending {
+        if access == Access::End {
             self.inspect(scope.session, |session| {
                 if !permits(session) {
                     return Err(Error::forbidden());
@@ -126,9 +132,9 @@ impl Index {
                     .ok_or_else(|| session.retired())
             })?
             .ok_or_else(Error::forbidden)
-        } else if scope.epochs.is_some() {
+        } else if scope.epochs.is_some() || access == Access::Gate {
             self.control_access(scope.session, permits)
-        } else if status {
+        } else if access == Access::Status {
             self.status_read(scope.session, permits)?
                 .ok_or_else(Error::forbidden)
         } else {
@@ -150,7 +156,10 @@ pub(crate) struct NativeMember {
     pub memberships: Arc<[(String, u64)]>,
     /// For a private leg, whom an ordinary offer would have addressed now.
     pub once_public: Arc<[(String, u64)]>,
+    /// What this offer depends on while it waits for its client.
     pub generation: Generation,
+    /// The exact published roster. A device move stays bound to it.
+    pub roster: Generation,
     pub presence: Arc<Presence>,
     pub reconnect_deadline: Option<i64>,
 }
@@ -234,9 +243,12 @@ impl Index {
                 scopes.push(AuthorityScope::identity(&m.identity, Read)?);
             }
             audience.require_complete(count)?;
+            // Somebody who is gone is refused for good, before a retired roster
+            // may ask anyone to wait.
+            let participant = participant.ok_or_else(Error::forbidden)?;
             Ok(SignedOfferScope {
-                generation: session.generation.clone(),
-                participant: participant.ok_or_else(Error::forbidden)?,
+                generation: session.offer_access(audience)?,
+                participant,
                 scopes,
             })
         })?
@@ -357,7 +369,8 @@ impl Index {
                 subjects,
                 memberships: memberships.into(),
                 once_public,
-                generation: session.generation.clone(),
+                generation: session.offer_access(audience)?,
+                roster: session.generation.clone(),
                 reconnect_deadline: session.reconnect_deadline,
             })
         })?

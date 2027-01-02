@@ -8,11 +8,14 @@ use serde::Deserialize;
 use serde_json::json;
 use std::collections::BTreeMap;
 pub mod administrative;
+mod application;
 mod connection;
 pub mod media;
 pub mod media_ipc;
 mod movement;
+mod routes;
 pub use movement::{HandoffRequest, MoveRequest};
+pub use routes::{enrollment_claim_bytes, ENROLLMENT_CLAIM_PROFILE};
 mod managed;
 mod session;
 pub use connection::{
@@ -125,6 +128,48 @@ pub enum Action {
         input: MoveRequest,
     },
     CapabilitiesRefresh,
+    /// One `POST /v1/operations` body, sent once and answered as it is.
+    /// Parsed inside the verb: a body that is no operation is refused, and
+    /// the helper lives on.
+    Application {
+        operation: Value,
+    },
+    /// One chunk of a file on the raw byte routes. The values are checked
+    /// inside the verb, as for `application`.
+    ApplicationBytes {
+        direction: Value,
+        conversation_id: Value,
+        artifact_id: Value,
+        #[serde(default)]
+        link: Option<Value>,
+        offset: Value,
+        #[serde(default)]
+        limit: Option<Value>,
+        #[serde(default)]
+        data: Option<Value>,
+        #[serde(default)]
+        request_id: Option<Value>,
+    },
+    /// One function of `Client` on a route of its own: task access issue
+    /// and revoke, transport discovery. Parsed inside the verb.
+    ApplicationRoute {
+        route: Value,
+        #[serde(default)]
+        body: Option<Value>,
+        #[serde(default)]
+        mutation: Option<Value>,
+    },
+    /// One signed recording fetch of a Session. A record too large to come
+    /// with the answer is held under a handle for `record_download`.
+    RecordingFetch {
+        conversation_id: Value,
+        session_id: Value,
+        selector: Value,
+    },
+    /// One read of a record by a handle of this helper process.
+    RecordDownload {
+        reference: Value,
+    },
     ConsultationReturn {
         reference: Value,
         expected_revision: TopologyRevision,
@@ -327,6 +372,47 @@ pub async fn execute(client: &Client, request: Request) -> Result<Value> {
                 .return_to_retained(expected_revision, mutation.options(options))
                 .await?
                 .reference_json())
+        }
+        Action::Application { operation } => application::execute(client, operation, options).await,
+        Action::ApplicationBytes {
+            direction,
+            conversation_id,
+            artifact_id,
+            link,
+            offset,
+            limit,
+            data,
+            request_id,
+        } => {
+            let mut chunk = serde_json::Map::new();
+            for (name, value) in [
+                ("direction", Some(direction)),
+                ("conversation_id", Some(conversation_id)),
+                ("artifact_id", Some(artifact_id)),
+                ("link", link),
+                ("offset", Some(offset)),
+                ("limit", limit),
+                ("data", data),
+                ("request_id", request_id),
+            ] {
+                if let Some(value) = value {
+                    chunk.insert(name.into(), value);
+                }
+            }
+            application::bytes(client, Value::Object(chunk), options).await
+        }
+        Action::ApplicationRoute {
+            route,
+            body,
+            mutation,
+        } => routes::application_route(client, route, body, mutation, options).await,
+        Action::RecordingFetch {
+            conversation_id,
+            session_id,
+            selector,
+        } => routes::recording_fetch(client, conversation_id, session_id, selector, options).await,
+        Action::RecordDownload { reference } => {
+            routes::record_download(client, reference, options).await
         }
         Action::CapabilitiesRefresh => {
             serde_json::to_value(client.capabilities().refresh(options).await?)

@@ -284,6 +284,9 @@ pub struct Session {
     // Priority closures can race an in-flight journal result. Until the
     // ordered withdrawal turn runs, even a confirmed grant cannot reopen it.
     pub(crate) closing_epochs: Option<std::collections::BTreeMap<ParticipantId, u64>>,
+    /// Silenced by an end (`None`, everybody) or a leave that still waits for
+    /// the record of an earlier change. No permit comes back meanwhile.
+    pub(crate) hushed: BTreeMap<Option<ParticipantId>, u64>,
     moves: HashMap<OriginalId, Move>,
     busy: HashMap<ConnectionId, OriginalId>,
     consultations: consultation::Consultations,
@@ -355,6 +358,7 @@ impl Session {
             handoff_reservation: None,
             roster: None,
             closing_epochs: None,
+            hushed: BTreeMap::new(),
             moves: HashMap::new(),
             busy: HashMap::new(),
             consultations: consultation::Consultations::default(),
@@ -585,6 +589,10 @@ impl Session {
             typed::session_permit::{step, Event, GuardValues, SessionPermit, State},
             Effect as RuleEffect,
         };
+        let hushed = (!self.hushed.is_empty())
+            .then(|| [None, Some(participant.clone())])
+            .and_then(|who| who.iter().filter_map(|w| self.hushed.get(w)).max().copied());
+        let permit = permit.filter(|p| hushed.is_none_or(|epoch| p.epoch > epoch));
         let permit = permit.filter(|p| {
             self.closing_epochs
                 .as_ref()

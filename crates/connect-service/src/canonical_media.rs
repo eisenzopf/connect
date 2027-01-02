@@ -932,7 +932,7 @@ impl Policy {
             return Ok(previous.clone());
         }
         if entries.len() >= self.available_native_capacity() {
-            return Err(StreamControlError::Authority);
+            return Err(rvoip_core::stream_lifecycle::MediaTransitionError::Capacity.into());
         }
         let negotiated_remote = Published::new(plan.remote_capabilities().clone());
         let connection = Arc::new(Connection {
@@ -1413,6 +1413,9 @@ struct PacketEpoch(connect_store::NativeMediaSnapshotEpoch);
 impl rvoip_core::staged_streams::PacketEpoch for PacketEpoch {
     fn current(&self) -> bool {
         self.0.current()
+    }
+    fn paused(&self) -> bool {
+        !self.0.is_terminal()
     }
 }
 impl MediaAuthorityLease for Fresh {

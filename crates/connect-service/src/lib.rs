@@ -98,6 +98,8 @@ pub use canonical_media::switch_faults::{
 #[cfg(feature = "test-support")]
 pub use canonical_native_streams::selection_probe::SelectionReplyProbe;
 #[cfg(feature = "test-support")]
+pub use canonical_native_streams::update_probe::{UpdateProbe, UpdateStep};
+#[cfg(feature = "test-support")]
 pub use canonical_native_subscriptions::publisher_probe::PendingPublisherProbe;
 pub use connect_orchestration::compiler::MODEL_YAML;
 pub use connect_session_runtime::RuntimeModel;
@@ -367,6 +369,8 @@ impl Service {
             .journal_changes
             .set(self.changed.clone())
             .map_err(|_| Error::storage())?;
+        let signal: Arc<dyn connect_store::StoreChangeSignal> = self.changed.clone();
+        self.store.register_store_changes(&signal)?;
         self.store
             .install_routed_assistant_hosts(&self.runtime.endpoints)?;
         self.canonical_runtime

@@ -163,6 +163,8 @@ have no timestamp in the existing schema, so `created_at` is null with a
 timestamp-not-recorded note rather than a fabricated date. If a missing source
 also lost its attribution, `actor_id` is empty.
 
+In v0.1.1 a recall lists no call; see the release notes.
+
 Session and artifact bodies project current metadata rather than stale journal
 snapshots. Deleted, expired, missing or invalid artifact blobs have no body;
 recall never follows symlinks or exports file bytes/paths. Metadata is conversation

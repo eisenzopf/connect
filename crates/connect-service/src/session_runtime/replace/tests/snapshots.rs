@@ -209,6 +209,10 @@ async fn held_media_authority_is_fresh_and_never_assumed() {
     let unknown = r.carriers.authority(&o("op-nobody")).await;
     assert!(!unknown.credential_current && unknown.cancelled);
 
+    // The save of the acceptance is held back: a cancel can only name a saved
+    // move, and this must not depend on how fast the save is.
+    r.sink.hold();
+    r.sink.hold_accept.store(true, Ordering::Release);
     r.replacer
         .submit(r.slot, &grant(), submit("op-authority", 60_000))
         .unwrap();
@@ -222,6 +226,8 @@ async fn held_media_authority_is_fresh_and_never_assumed() {
     r.fresh.0.store(true, Ordering::Release);
 
     // Counter: a cancel was requested.
+    r.sink.release();
+    r.replacer.accepted(r.slot, &original).await.unwrap();
     r.replacer.cancel(r.slot, &original);
     assert!(r.carriers.authority(&original).await.cancelled);
     r.stop.cancel();

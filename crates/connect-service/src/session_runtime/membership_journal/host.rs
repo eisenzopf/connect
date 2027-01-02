@@ -35,8 +35,8 @@ type Room = Arc<super::counted::Cell>;
 
 #[derive(Default)]
 pub(crate) struct Host {
-    store: Option<Weak<Store>>,
-    server: std::sync::OnceLock<BackRef<Server>>,
+    pub(super) store: Option<Weak<Store>>,
+    pub(super) server: std::sync::OnceLock<BackRef<Server>>,
     owner: BackRef<SessionRuntime>,
     rooms: Mutex<HashMap<String, Room>>,
     pub(super) closes: std::sync::RwLock<HashMap<String, close_journal::Record>>,
@@ -62,7 +62,15 @@ pub(crate) struct Host {
     limit: Mutex<Option<std::time::Duration>>,
     #[cfg(test)]
     owed: std::sync::atomic::AtomicUsize,
+    pub(super) turns: switch_turn::Turns,
+    /// A switch took its Session's turn.
+    pub(super) switched: tokio::sync::Notify,
+    pub(super) ahead: switch_turn::Ahead,
 }
+
+/// The named fault point between a command's lookup and its turn.
+#[cfg(test)]
+pub(in crate::session_runtime) const PUT_AWAY_AFTER_LOOKUP: &str = "session.command/put-away";
 
 /// The named fault point after an end's private attempt is committed.
 #[cfg(any(test, feature = "fault-injection"))]
@@ -317,6 +325,7 @@ impl Host {
                 return Err(Refusal::WrongScope);
             }
         }
+        let caller = admission.caller()?;
         let turn = owner
             .turn(slot, |s| {
                 // This physical use can outlive the admission guards. Check the
@@ -333,12 +342,12 @@ impl Host {
                 let reserved = if routed_shutdown {
                     s.reserve_staged_shutdown(
                         stamp,
-                        &admission.actor,
+                        &caller,
                         request.expected_revision,
                         &request.operation_id,
                     )
                 } else {
-                    s.reserve_staged_end(stamp, &admission.actor, request.expected_revision)
+                    s.reserve_staged_end(stamp, &caller, request.expected_revision)
                 };
                 (reserved.map(|turn| (turn, s.attachment_ids())), Vec::new())
             })
@@ -512,6 +521,15 @@ impl Host {
         }
     }
 
+    /// A test lets the last holder go right after a command looked this slot up.
+    #[cfg(test)]
+    pub(super) fn put_away_for_test(&self, slot: SlotRef, operation: &str) {
+        if connect_durable::fault::hit(PUT_AWAY_AFTER_LOOKUP, operation) {
+            let owner = self.owner.upgrade().unwrap();
+            owner.close(slot).unwrap();
+        }
+    }
+
     pub(super) fn close_history_ready(&self) -> bool {
         self.ready.get().is_some()
     }
@@ -625,7 +643,13 @@ impl Host {
             return Ok(());
         };
         let store = store.upgrade().ok_or(Refusal::Unavailable)?;
-        let mut roster = views.snapshot(directory, session_k)?;
+        // The Store may show this Session under a newer directory already.
+        // Never take that back.
+        let ahead = self.ahead.of(directory, session_k)?;
+        let (directory, mut roster) = match &ahead {
+            Some(newer) => (newer.as_ref(), views.snapshot_ahead(newer, session_k)?),
+            None => (directory, views.snapshot(directory, session_k)?),
+        };
         if matches!(
             roster.session.state.as_str(),
             "active" | "ready" | "accepted"
@@ -691,7 +715,7 @@ impl Directory {
         Self::from_provisioning(tenant, input)
     }
 
-    fn from_provisioning(tenant: &TenantId, input: &Provisioning) -> ApiResult<Self> {
+    pub(super) fn from_provisioning(tenant: &TenantId, input: &Provisioning) -> ApiResult<Self> {
         let rows = input
             .members
             .iter()
@@ -775,8 +799,9 @@ impl Writer {
                 continue;
             }
             let original = withdrawal::binding_loss(old, prior).map_err(refused)?;
-            self.withdraw(
+            self.withdraw_before(
                 old,
+                next.provisioning.as_ref(),
                 &original,
                 &IdentityId::new(alias).map_err(|_| Error::storage())?,
                 RevocationCause::IdentityRevoked,
@@ -811,6 +836,9 @@ impl Writer {
                 )
                 .map_err(refused)?;
         }
+        if !closed {
+            owner.members_changed(next.revision());
+        }
         next.owner = old.owner.clone();
         next.receipts = old.receipts.clone();
         Ok(())
@@ -840,6 +868,7 @@ impl Writer {
             return Err(Error::forbidden());
         }
         let directory = Arc::new(directory);
+        self.host.ahead.caught_up(&directory)?;
         if room.is_some() {
             for (sid, k) in self.directory_sessions(&directory).map_err(refused)? {
                 // Membership writes fence every indexed Session in this room.
@@ -850,6 +879,9 @@ impl Writer {
                     tenant: directory.tenant.clone(),
                     session: sid,
                 };
+                if self.never_saved(&key).map_err(refused)? {
+                    continue;
+                }
                 match self.runtime.resolve(&key) {
                     Ok(_) => {}
                     Err(connect_session_runtime::RuntimeError::UnknownSession) => {
@@ -980,6 +1012,9 @@ impl Writer {
             closing: None,
             record_retention,
             original_request: None,
+            follows: None,
+            silences: None,
+            intervals: Some(proof.intervals()),
             gateway_digest: proof.gateway_digest(),
             actor,
             directory,
@@ -1006,6 +1041,7 @@ pub(crate) fn actor(proof: &RuntimeSessionAdmission) -> ApiResult<Actor> {
         identity: IdentityId::new(&proof.actor.identity_id).map_err(|_| Error::forbidden())?,
         admin: proof.actor.permits("admin"),
         manage_sessions: proof.actor.permits("session.manage"),
+        place: None,
     })
 }
 
@@ -1066,7 +1102,7 @@ impl Server {
             .operation(identity, operation)
     }
 
-    async fn provision(&self, conversation: &str) -> ApiResult<Provisioning> {
+    pub(super) async fn provision(&self, conversation: &str) -> ApiResult<Provisioning> {
         let store = self.media.store.clone();
         let cid = conversation.to_owned();
         tokio::task::spawn_blocking(move || store.runtime_session_directory(&cid))
@@ -1362,6 +1398,26 @@ impl crate::Service {
         writer.journal.fault_fail_next_commit(|facts| {
             facts.iter().any(|fact| {
                 serde_json::from_slice::<super::withdrawal::Withdrawal>(&fact.body).is_ok()
+            })
+        });
+        Some(())
+    }
+
+    /// The change of a Session that this operation asks for fails at its commit.
+    #[cfg(feature = "fault-injection")]
+    pub fn fail_session_change_for_test(&self, operation: &str) -> Option<()> {
+        let writer = self
+            .canonical_runtime
+            .get()?
+            .session_owner
+            .get()?
+            .membership
+            .get()?;
+        let operation = operation.to_owned();
+        writer.journal.fault_fail_next_commit(move |facts| {
+            facts.iter().any(|fact| {
+                serde_json::from_slice::<super::Body>(&fact.body)
+                    .is_ok_and(|body| body.request.operation_id == operation)
             })
         });
         Some(())

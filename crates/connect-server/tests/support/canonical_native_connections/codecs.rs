@@ -1294,13 +1294,51 @@ async fn session_item(client: &mut CanonicalClient, cid: &str, sid: &str) -> Val
 
 // connect-uctp.md: an explicit `conversation.close` blocks new work and ends
 // owned Sessions.
+/// Sends 30 loud packets and counts the packets with sound that the other
+/// person receives. The mixer numbers its packets itself, so only the sound
+/// tells whether somebody is heard.
+async fn loud_packets_heard(
+    clients: &mut [CanonicalClient],
+    from: usize,
+    handle: u16,
+    first: u32,
+) -> usize {
+    use rvoip_uctp::substrate::{
+        pack_rtp_datagram, unpack_rtp_datagram, RtpDatagram, RtpMediaPayload,
+    };
+    let mut heard = 0;
+    for seq in first..first + 30 {
+        let packet = pack_rtp_datagram(&RtpDatagram {
+            flags: 0,
+            stream_local_id: handle,
+            seq,
+            rtp: RtpMediaPayload {
+                payload: [[0x80; 8], [0x00; 8]].concat().repeat(10).into(),
+                payload_type: 0,
+                sequence_number: seq as u16,
+                timestamp: seq * 160,
+                ssrc: 0x4736_0001,
+            },
+        })
+        .unwrap();
+        let _ = clients[from].send_native_media_datagram(&packet);
+        let arrival = tokio::time::timeout(
+            Duration::from_millis(20),
+            clients[1 - from].receive_native_media_datagram(),
+        )
+        .await;
+        if let Ok(Ok(bytes)) = arrival {
+            let packet = unpack_rtp_datagram(&bytes).unwrap();
+            let silent = |b: &u8| matches!(*b, 0xff | 0x7f);
+            heard += usize::from(!packet.rtp.payload.iter().all(silent));
+        }
+    }
+    heard
+}
 #[tokio::test]
 async fn production_native_conversation_close_ends_its_live_session_and_sound_and_blocks_new_work()
 {
     use connect_client::conversations::CloseOptions;
-    use rvoip_uctp::substrate::{
-        pack_rtp_datagram, unpack_rtp_datagram, RtpDatagram, RtpMediaPayload,
-    };
     let Running {
         f,
         mut clients,
@@ -1309,41 +1347,27 @@ async fn production_native_conversation_close_ends_its_live_session_and_sound_an
         th,
     } = setup().await;
     assert_audio_reaches_other_participant(&mut clients, sh, &[th], 32000).await;
+    // The same count that must be zero after the close is not zero before it.
+    for (from, handle) in [(0usize, sh), (1usize, th)] {
+        let heard = loud_packets_heard(&mut clients, from, handle, 36000).await;
+        assert!(heard > 5, "person {from} was heard in {heard} packets");
+    }
     let closed = clients[1]
         .close_conversation("close-live-native-room", &cid, CloseOptions::default())
         .await
         .unwrap();
     assert!(closed.closed);
-    // No packet of either person reaches the other any more.
+    // Sound that was sent before the close may still be on its way.
+    for client in &mut clients {
+        let quiet = Duration::from_millis(100);
+        while let Ok(Ok(_)) =
+            tokio::time::timeout(quiet, client.receive_native_media_datagram()).await
+        {}
+    }
+    // No sound of either person reaches the other any more.
     for (from, handle) in [(0usize, sh), (1usize, th)] {
-        for seq in 40000..40030u32 {
-            let packet = pack_rtp_datagram(&RtpDatagram {
-                flags: 0,
-                stream_local_id: handle,
-                seq,
-                rtp: RtpMediaPayload {
-                    payload: vec![0x80; 160].into(),
-                    payload_type: 0,
-                    sequence_number: seq as u16,
-                    timestamp: seq * 160,
-                    ssrc: 0x4736_0001,
-                },
-            })
-            .unwrap();
-            let _ = clients[from].send_native_media_datagram(&packet);
-            let arrival = tokio::time::timeout(
-                Duration::from_millis(20),
-                clients[1 - from].receive_native_media_datagram(),
-            )
-            .await;
-            // Packets sent before the close may still be queued at the receiver.
-            if let Ok(Ok(bytes)) = arrival {
-                assert!(
-                    unpack_rtp_datagram(&bytes).unwrap().seq < 40000,
-                    "sound from person {from} arrived after the close"
-                );
-            }
-        }
+        let heard = loud_packets_heard(&mut clients, from, handle, 40000).await;
+        assert_eq!(heard, 0, "sound from person {from} arrived after the close");
     }
     let counts = f.server.service.canonical_runtime_snapshot().unwrap();
     assert_eq!(counts.connections, 0);
@@ -1353,6 +1377,42 @@ async fn production_native_conversation_close_ends_its_live_session_and_sound_an
     let session = session_item(&mut member, &cid, "native-session").await;
     assert_eq!(session["state"], "ended");
     assert_eq!(session["ended_reason"], "explicit closure");
+    // A member on a fresh connection cannot join the call that was closed.
+    let scope = CommandScope {
+        conversation_id: Some(cid.clone()),
+        session_id: Some("native-session".into()),
+        connection_id: Some("joins-after-the-close".into()),
+        operation_id: Some("join-after-close".into()),
+        expected_revision: Some(0),
+    };
+    let offer = json!({
+        "substrate": "quic",
+        "capabilities": {
+            "audio_codecs": [{"name": "pcmu", "params": {"sample_rate": 8000, "channels": 1}}],
+            "max_streams_per_connection": 8,
+            "identity_assurance_offered": "identified"
+        },
+        "streams_offered": [{"id": "voice", "kind": "audio", "direction": "sendrecv",
+            "codec_preferences": ["g.711-mu"]}]
+    });
+    let asked = member
+        .send(payload("connection.offer", offer), scope)
+        .await
+        .unwrap();
+    let answer = loop {
+        let frame = member.receive_control().await.unwrap();
+        if frame.original()["in_reply_to"] == asked.as_str() {
+            break frame;
+        }
+    };
+    let told = &answer.original()["payload"];
+    println!("joining after the close: {} {told}", answer.kind());
+    assert_ne!(answer.kind(), "connection.answer", "joined a closed call");
+    assert_eq!(answer.kind(), "error", "{told}");
+    assert_eq!(told["code"], 403, "{told}");
+    assert_eq!(told["reason"], "forbidden", "{told}");
+    let counts = f.server.service.canonical_runtime_snapshot().unwrap();
+    assert_eq!((counts.connections, counts.live_sessions), (0, 0));
     // The closed Conversation takes no new call.
     let mut http = CanonicalHttpClient::open(canonical_http_config(&f))
         .await

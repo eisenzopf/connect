@@ -18,7 +18,10 @@ impl NativeMove {
         deadline: i64,
     ) -> Result<(NativeMedia, NativeMedia), Refusal> {
         if let Some(line) = self.source.phone() {
-            if !line.in_slot(self.slot, source.generation) || !line.current() {
+            if line.slot() != self.slot
+                || line.generation_now() != Some(source.generation)
+                || !self.source.current_phone()
+            {
                 return Err(Refusal::forbidden());
             }
             let phone = project(

@@ -180,11 +180,20 @@ impl RuntimeControllerMembership {
         origin: &Arc<crate::NativeMediaOrigin>,
         publishing: bool,
     ) -> bool {
+        self.private_retained(origin, publishing, Reading::InForce)
+    }
+
+    pub fn private_retained(
+        &self,
+        origin: &Arc<crate::NativeMediaOrigin>,
+        publishing: bool,
+        reading: Reading,
+    ) -> bool {
         self.retained_native
             .as_ref()
             .is_some_and(|(original, end)| {
                 original.as_ptr() == Arc::as_ptr(origin)
-                    && end.physical.active()
+                    && end.physical.holds(reading)
                     && (!publishing || (end.sender && end.role.current()))
             })
     }
@@ -204,9 +213,13 @@ impl RuntimeControllerMembership {
 
     /// A physical observation can veto a line. It grants no packet rights.
     pub fn telephone_present(&self) -> bool {
+        self.telephone_holds(Reading::InForce)
+    }
+
+    fn telephone_holds(&self, reading: Reading) -> bool {
         self.telephone
             .as_ref()
-            .is_some_and(|ends| ends.iter().all(|e| e.physical.active()))
+            .is_some_and(|ends| ends.iter().all(|e| e.physical.holds(reading)))
     }
 
     /// A re-INVITE requires both directions of the original grant.
@@ -219,9 +232,13 @@ impl RuntimeControllerMembership {
 
     /// Preserving the dialog cannot revive either sender's old permission.
     pub fn telephone_sender_current(&self, from_target: bool) -> bool {
+        self.telephone_sender(from_target, Reading::InForce)
+    }
+
+    pub fn telephone_sender(&self, from_target: bool, reading: Reading) -> bool {
         self.telephone.as_ref().is_some_and(|ends| {
             let source = &ends[usize::from(!from_target)];
-            self.telephone_present() && source.sender && source.role.current()
+            self.telephone_holds(reading) && source.sender && source.role.current()
         })
     }
 
@@ -255,8 +272,18 @@ impl RuntimeControllerMembership {
     }
 
     pub fn telephone_role_current(&self, from_target: bool, role: &RuntimeTelephoneRole) -> bool {
+        self.telephone_role_holds(from_target, role, Reading::InForce)
+    }
+
+    pub fn telephone_role_holds(
+        &self,
+        from_target: bool,
+        role: &RuntimeTelephoneRole,
+        reading: Reading,
+    ) -> bool {
         self.telephone.as_ref().is_some_and(|ends| {
-            self.telephone_present() && role.exact(&ends[usize::from(!from_target)].physical)
+            self.telephone_holds(reading)
+                && role.exact(&ends[usize::from(!from_target)].physical, reading)
         })
     }
 

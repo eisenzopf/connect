@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('samples', type=Path)
-    parser.add_argument('--source-kind', choices=['initial-sip', 'established-sip'], default='initial-sip')
+    parser.add_argument('--source-kind', choices=['initial-sip', 'installed-sip'], default='initial-sip')
     args = parser.parse_args()
     raw = args.samples.read_bytes()
     assert len(raw) < 1024 * 1024
@@ -26,11 +26,11 @@ def main():
     frame_ids = set()
     for row in rows:
         assert row['calls'] == 1
-        if args.source_kind == 'established-sip':
+        if args.source_kind == 'installed-sip':
             assert row['private_audio_marked'] == [0, 0]
             assert len(row['outside']) == 1
             outside = row['outside'][0]
-            assert outside['source_kind'] == 'established-sip'
+            assert outside['source_kind'] == 'installed-sip'
             assert outside['record_id'] == row['moved_record'] and outside['generation'] == 2
             assert outside['route_credential_id'] and outside['route_owner_id'] != outside['identity_id']
             assert outside['connection_id'] != outside['runtime_connection_id']

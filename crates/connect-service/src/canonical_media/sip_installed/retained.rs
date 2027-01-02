@@ -3,6 +3,7 @@
 //! binds Core's new ports to the same SIP publisher and a new signed device.
 use super::*;
 use crate::canonical_media::{owner_move::NativeMove, owner_telephone::line::Line};
+use connect_store::Reading;
 use rvoip_core::staged_streams::{
     audience::AudioAudienceCommit, reliable_data::same_credential, StreamController,
 };
@@ -152,10 +153,10 @@ enum Mover {
 }
 
 impl Mover {
-    fn current(&self, speaks: bool) -> bool {
+    fn holds(&self, speaks: bool, reading: Reading) -> bool {
         match self {
             Self::Device { connection, role } => {
-                role.publication_direction_current()
+                role.publication_direction(reading)
                     && connection.upgrade().is_some_and(|native| {
                         !native.physical_retirement.peer_ended()
                             && native.origin.runtime_successor_current() == Some(true)
@@ -163,7 +164,7 @@ impl Mover {
             }
             Self::Phone(line) => line
                 .upgrade()
-                .is_some_and(|line| line.permits_sound(speaks)),
+                .is_some_and(|line| line.permits_sound(speaks, reading)),
         }
     }
 }
@@ -445,14 +446,32 @@ struct RetainedEpoch {
     expires: chrono::DateTime<chrono::Utc>,
     publication: PeerCutPublication,
 }
-impl PacketEpoch for RetainedEpoch {
-    fn current(&self) -> bool {
+impl RetainedEpoch {
+    fn installed(&self) -> bool {
         self.publication.is_published()
             && chrono::Utc::now() < self.expires
-            && self.phone.epoch.current()
             && !self.edge.source.is_retired()
             && !self.edge.target.is_retired()
-            && self.mover.current(self.speaks)
+    }
+    /// Why this direction does not admit a packet right now.
+    fn refusal(self: &Arc<Self>, scope: &MediaScope<'_>) -> StreamControlError {
+        if self.paused() {
+            scope.paused_by(self.clone())
+        } else {
+            StreamControlError::Authority
+        }
+    }
+}
+impl PacketEpoch for RetainedEpoch {
+    fn current(&self) -> bool {
+        self.installed()
+            && self.phone.epoch.current()
+            && self.mover.holds(self.speaks, Reading::InForce)
+    }
+    fn paused(&self) -> bool {
+        self.installed()
+            && self.phone.epoch.paused()
+            && self.mover.holds(self.speaks, Reading::MayResume)
     }
 }
 
@@ -536,6 +555,7 @@ impl RetainedProgramme {
             connection: other,
             principal: &self.into.principal,
             purpose: MediaPurpose::Receive { source: &source },
+            paused: None,
         };
         let target = &self.into.epoch.edge.target;
         assert!(self
@@ -572,9 +592,11 @@ impl RetainedProgramme {
             || scope.conversation != lease.owner.member.conversation()
             || !same_credential(scope.principal, &self.out.principal)
             || !source.matches(transport, binding)
-            || !lease.epoch.current()
         {
             return Err(StreamControlError::Authority);
+        }
+        if !lease.epoch.current() {
+            return Err(lease.epoch.refusal(scope));
         }
         Ok(lease.clone())
     }
@@ -589,7 +611,7 @@ impl RetainedProgramme {
                 "live":epoch.current(),
                 "publisher":epoch.phone.epoch.current(),
                 "published":epoch.publication.is_published(),
-                "mover":epoch.mover.current(epoch.speaks),
+                "mover":epoch.mover.holds(epoch.speaks, Reading::InForce),
                 "retired":[epoch.edge.source.is_retired(),epoch.edge.target.is_retired()],
             })
         };
@@ -636,9 +658,11 @@ impl RetainedProgramme {
             || source.membership_epoch != lease.source.epoch()
             || !edge.source.matches_source(source)
             || !edge.target.matches(transport, binding)
-            || !lease.epoch.current()
         {
             return Some(Err(StreamControlError::Authority));
+        }
+        if !lease.epoch.current() {
+            return Some(Err(lease.epoch.refusal(scope)));
         }
         #[cfg(feature = "test-support")]
         lease.counters[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);

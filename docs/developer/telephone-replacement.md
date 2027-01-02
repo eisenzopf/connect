@@ -44,7 +44,9 @@ SIP account, and its `secret_ref` equals the configured `route_reference`. The
 configured credential belongs to that route owner, permits `sip_dial` and
 `stream.subscribe`, and covers the logical member and retained recipient. Without
 `stream.subscribe` the telephone may not hear the call, so the move is refused
-before any dial. These are current checks at each
+before any dial. The person who stays must have a role that may speak. Beside
+somebody who may only listen, a move to a telephone or back from one is answered
+501 `unsupported_feature` before any dial, and the call goes on as it was. These are current checks at each
 phase and physical write; successful server startup does not preauthorize calls.
 The initiating operator and both original native connections retain their own
 current permissions. Endpoint verification alone does not establish readiness.
@@ -143,10 +145,11 @@ the old SIP credential. Replaying either movement preserves its original receipt
 without another telephone call.
 
 During a signed return from SIP to native, the phone keeps its current audio
-permissions while the replacement prepares. The new device may privately
-receive audio the phone already subscribes to when both the original audience
-and the candidate's receive permission allow that source. The candidate's
-microphone can exercise its decoder path during preparation. Its audio can
+permissions while the replacement prepares. A phone can hand back only to a
+device on QUIC or WebTransport, not to a WebRTC one. A new device on QUIC or
+WebTransport receives only silence of its own until the switch: what it will
+hear afterwards is no part of the preparation. The candidate's microphone can
+exercise its decoder path during preparation. Its audio can
 reach other participants only after a successful switch and only if its
 committed role permits publishing. An Observer keeps listening across the
 switch. [Device replacement design](connect-voip3-uctp-design.html#VC-D03)

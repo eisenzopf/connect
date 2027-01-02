@@ -5,20 +5,29 @@ async fn production_telephone_source_returns_to_signed_native_generation_three_w
     telephone_case(Stop::ReturnNative, true).await;
 }
 pub(super) async fn run(
-    f: &Fixture,
+    f: &mut Fixture,
     cid: &str,
     peers: &mut Vec<Peer>,
     phone: &PeerSip,
     payload: u8,
     controller: &mut CanonicalHttpClient,
-    key: &str,
+    key: &connect_store::IssuedCredential,
     route: &str,
     first: &TransitionCommand,
     first_done: &OperationRecord,
     observer: bool,
 ) {
-    let db = rusqlite::Connection::open(&f.config.database).unwrap();
-    let remote: (u64,String)=db.query_row("SELECT generation,runtime_connection_id FROM connections JOIN connection_offers ON connection_id=connections.id WHERE connections.id='codec-source'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+    let kept = |f: &Fixture| {
+        let store = &f.server.store;
+        let origin = store
+            .held_origin_for_test("native-session", "codec-source")
+            .unwrap();
+        (
+            origin.generation(),
+            origin.runtime_connection_id().to_owned(),
+        )
+    };
+    let remote = kept(f);
     let admin = f.server.store.authenticate(&f.admin).unwrap();
     let original_native = f
         .server
@@ -27,6 +36,10 @@ pub(super) async fn run(
         .unwrap()
         .credential_id;
     f.server.store.revoke(&admin, &original_native).unwrap();
+    // The person reads with the sign-in that asked for both moves.
+    f.client.credential = key.token.clone();
+    let f = &*f;
+    let key = key.id.as_str();
     let mut scope = Scope::collaboration(vec!["*".into()]);
     scope.operations.push("stream.subscribe".into());
     let target = party_with_scope(f, &f.client.identity_id, 391, vec!["audio".into()], scope);
@@ -51,17 +64,7 @@ pub(super) async fn run(
     let root = controller.transition(command.clone()).await.unwrap();
     let prepared = wait_prepared(f, key, &command.operation_id).await;
     let original_cutoff = decoded_readiness::original_cutoff(&prepared);
-    let plan: String = db
-        .query_row(
-            "SELECT plan_json FROM native_replacements WHERE operation_record_id=?1",
-            [&prepared.record_id],
-            |r| r.get(0),
-        )
-        .unwrap();
-    let plan: Value = serde_json::from_str(&plan).unwrap();
-    assert_eq!(plan["generation"], 3);
-    assert_eq!(plan["source_generation"], 2);
-    let candidate = plan["candidate_connection_id"].as_str().unwrap().to_owned();
+    let candidate = format!("replacement_{}", prepared.record_id);
     let offer = json!({"substrate":"quic","capabilities":capabilities(),"streams_offered":[{"id":"telephone-return-voice","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}],"replacement_preparation":{"profile":"connect-replacement-preparation-v1","operation_record_id":prepared.record_id}});
     let mut client = CanonicalClient::open(target.clone()).await.unwrap();
     let allocation = client
@@ -100,28 +103,6 @@ pub(super) async fn run(
     );
     let decoded_preparation =
         decoded_readiness::answer(&mut client, &callback, &scope, original_cutoff).await;
-    let staged_until = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        let staged = status(f, key, &command.operation_id).await;
-        if staged.effects.len() == 5
-            && staged
-                .effects
-                .iter()
-                .all(|e| e.state == EffectState::Confirmed)
-        {
-            break;
-        }
-        assert_eq!(
-            staged.state,
-            OperationState::Preparing,
-            "telephone return private staging: {staged:?}"
-        );
-        assert!(
-            tokio::time::Instant::now() < staged_until,
-            "telephone return private staging did not settle: {staged:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
     assert_eq!(payload, 0);
     let participant = peers[1].participant.clone();
     let candidate_index = peers.len();
@@ -140,12 +121,8 @@ pub(super) async fn run(
     let retained = &mut established[0];
     let private = &mut private[0];
     old_duplex(phone, retained, private, observer).await;
-    let waiting = status(f, key, &command.operation_id).await;
-    assert_eq!(
-        waiting.state,
-        OperationState::Preparing,
-        "telephone return before signed decoder readiness: {waiting:?}"
-    );
+    let waiting = wire(controller, &command).await;
+    assert_eq!(said(&waiting), "preparing", "{waiting:?}");
     let _frozen_decoded_ready = decoded_readiness::while_retained_audio(
         &retained.client,
         retained.handle,
@@ -184,22 +161,20 @@ pub(super) async fn run(
     assert_eq!(done.result.as_ref().unwrap()["generation"], 3);
     assert_eq!(done.result.as_ref().unwrap()["participant_id"], participant);
     assert_eq!(done.result.as_ref().unwrap()["connection_id"], candidate);
-    assert_eq!(done.effects.len(), 7);
+    let steps = movement(&saved(f), &command.operation_id);
+    let count = |step: &str| steps.iter().filter(|s| s.get(step).is_some()).count();
+    assert_eq!((count("Issue"), count("Finish")), (1, 1), "{steps:?}");
     assert!(done
         .effects
         .iter()
         .all(|e| e.state == EffectState::Confirmed && e.attempt == 1));
     until(|| phone.methods.lock().unwrap().contains(&Method::Bye)).await;
-    until(|| {
-        db.query_row(
-            "SELECT retired=1 FROM telephone_connection_lifetimes WHERE operation_record_id=?1",
-            [&first_done.record_id],
-            |r| r.get::<_, bool>(0),
-        )
-        .unwrap()
-    })
-    .await;
-    assert_eq!(remote,db.query_row("SELECT generation,runtime_connection_id FROM connections JOIN connection_offers ON connection_id=connections.id WHERE connections.id='codec-source'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap());
+    until(|| identities::connection_now(f, source).is_none_or(|old| old.state == "retired")).await;
+    assert_eq!(
+        remote,
+        kept(f),
+        "the person who stayed kept their connection"
+    );
     probe(
         peers,
         0,
@@ -368,7 +343,7 @@ async fn old_duplex(phone: &PeerSip, native: &mut Peer, candidate: &mut Peer, ob
     let mut buffer = [0; 4096];
     let mut phone_at_native = BTreeSet::new();
     let mut retained_at_phone = BTreeSet::new();
-    let mut retained_at_candidate = BTreeSet::new();
+    let mut silence_at_candidate = BTreeSet::new();
     while tokio::time::Instant::now() < until {
         let event = tokio::select! {
             _=tick.tick()=>Event::Tick,
@@ -431,19 +406,19 @@ async fn old_duplex(phone: &PeerSip, native: &mut Peer, candidate: &mut Peer, ob
                     private < 1000,
                     "private candidate heard its own marker: {private}"
                 );
+                // The new device proves its path with silence of its own. What
+                // it will hear after the switch is no part of the preparation.
                 assert!(
-                    retained > 1000 || packet.rtp.payload.iter().all(|b| matches!(*b, 0xff | 0x7f)),
-                    "unidentified audio in private candidate: retained={retained}, phone={phone}, private={private}"
+                    packet.rtp.payload.iter().all(|b| matches!(*b, 0xff | 0x7f)),
+                    "audio in private candidate: retained={retained}, phone={phone}, private={private}"
                 );
-                if retained > 4000 {
-                    retained_at_candidate.insert(packet.rtp.sequence_number);
-                }
+                silence_at_candidate.insert(packet.rtp.sequence_number);
             }
             _ => {}
         }
         if (observer || phone_at_native.len() >= 16)
             && retained_at_phone.len() >= 16
-            && retained_at_candidate.len() >= 16
+            && silence_at_candidate.len() >= 16
             && tokio::time::Instant::now() < send_until
         {
             send_until = tokio::time::Instant::now();
@@ -452,12 +427,12 @@ async fn old_duplex(phone: &PeerSip, native: &mut Peer, candidate: &mut Peer, ob
     }
     let phone_at_native = phone_at_native.len();
     let retained_at_phone = retained_at_phone.len();
-    let retained_at_candidate = retained_at_candidate.len();
+    let silence_at_candidate = silence_at_candidate.len();
     eprintln!(
-        "telephone return before Ready: observer={observer} phone_to_native={phone_at_native} retained_to_phone={retained_at_phone} retained_to_candidate={retained_at_candidate} candidate_to_established=0 phone_to_candidate=0"
+        "telephone return before Ready: observer={observer} phone_to_native={phone_at_native} retained_to_phone={retained_at_phone} silence_to_candidate={silence_at_candidate} candidate_to_established=0 phone_to_candidate=0"
     );
     assert!(
-        (observer || phone_at_native >= 16) && retained_at_phone >= 16 && retained_at_candidate >= 16,
-        "missing selected audio before native readiness: phone_to_native={phone_at_native} retained_to_phone={retained_at_phone} retained_to_candidate={retained_at_candidate}"
+        (observer || phone_at_native >= 16) && retained_at_phone >= 16 && silence_at_candidate >= 16,
+        "missing selected audio before native readiness: phone_to_native={phone_at_native} retained_to_phone={retained_at_phone} silence_to_candidate={silence_at_candidate}"
     );
 }

@@ -8,6 +8,7 @@ pub(super) enum Answer {
     Ready(Arc<[u8]>),
     Control(super::control::Witness),
     CodecRefused(super::control::CodecRefusal),
+    GatesRefused(super::control::GateRefusal),
     Cancelled,
     Failed(durable::FailureCode),
     Unknown,
@@ -52,6 +53,13 @@ impl Answer {
                     payload: None,
                 },
             )?,
+            Self::GatesRefused(refusal) if effect.is_some() => tx.finish_kept(
+                handle,
+                Outcome::Failed {
+                    code: refusal.code(),
+                    payload: None,
+                },
+            )?,
             Self::Failed(code) => tx.finish_kept(
                 handle,
                 Outcome::Failed {
@@ -82,7 +90,10 @@ impl Answer {
                             .map_err(|_| durable::Error::Storage)? = Some(proof);
                     }
                 }
-                Self::Failed(_) | Self::CodecRefused(_) | Self::Cancelled => {
+                Self::Failed(_)
+                | Self::CodecRefused(_)
+                | Self::GatesRefused(_)
+                | Self::Cancelled => {
                     tx.settle_effect(effect, Settlement::Failed, None)?;
                 }
                 Self::Unknown => {
@@ -100,6 +111,7 @@ impl Answer {
             Self::Control(witness) => (S::Succeeded, None, Some(witness.bytes())),
             Self::Cancelled => (S::Cancelled, None, None),
             Self::CodecRefused(_) => (S::Failed, Some(durable::FailureCode::Refused), None),
+            Self::GatesRefused(refusal) => (S::Failed, Some(refusal.code()), None),
             Self::Failed(code) => (S::Failed, Some(*code), None),
             Self::Unknown => (S::Unknown, None, None),
         };
@@ -240,7 +252,9 @@ impl Open {
         if !self.attempt.has_status_owner() {
             use connect_protocol::transitions::OperationState;
             let state = match answer {
-                Answer::Failed(_) | Answer::CodecRefused(_) => Some(OperationState::Failed),
+                Answer::Failed(_) | Answer::CodecRefused(_) | Answer::GatesRefused(_) => {
+                    Some(OperationState::Failed)
+                }
                 Answer::Cancelled => Some(OperationState::Cancelled),
                 _ => None,
             };

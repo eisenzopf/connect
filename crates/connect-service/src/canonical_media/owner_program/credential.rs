@@ -305,9 +305,12 @@ impl RtpCredentialOwner {
                 || !proof.current()
                 || self.previous.physical_retirement.peer_ended()
                 || self.previous.origin.session_offer_live() != Some(true)
-                || !old
-                    .successor
-                    .current(&old.from, &old.to, old.telephone_role.as_ref())
+                || !old.successor.current(
+                    &old.from,
+                    &old.to,
+                    old.telephone_role.as_ref(),
+                    Reading::InForce,
+                )
                 || !old
                     .retained
                     .upgrade()

@@ -186,7 +186,11 @@ export function movementCompletion(value, key, bad) {
         "session_revision",
         "conversation_revision",
         ...(key.command === "session.handoff"
-            ? ["native_handoff"]
+            ? [
+                "native_handoff",
+                "conversation_roles",
+                "conversation_roles_reason",
+            ]
             : [
                 "connection_id",
                 "replaces",
@@ -240,13 +244,21 @@ export function movementCompletion(value, key, bad) {
             }),
     };
     if (key.command === "session.handoff" && context.kind === "handoff") {
-        if ((context.candidate !== undefined &&
-            context.candidate !== null &&
-            admitted[0] !== context.candidate) ||
+        const kept = value.conversation_roles_reason;
+        if ((kept === undefined) !== (value.conversation_roles === undefined) ||
+            (kept !== undefined &&
+                (value.conversation_roles !== "not_applied" ||
+                    (kept !== "conversation-changed" &&
+                        kept !== "requester-not-manager") ||
+                    context.role.scope === "session" ||
+                    !jsonObject(value.native_handoff))) ||
+            (context.candidate !== undefined &&
+                context.candidate !== null &&
+                admitted[0] !== context.candidate) ||
             admitted[0] === key.scope.connectionId ||
             (context.outgoing === "leave") !==
                 retired.includes(key.scope.connectionId) ||
-            (context.role.scope === "session"
+            (context.role.scope === "session" || kept !== undefined
                 ? topology.conversationRevision !== undefined
                 : topology.conversationRevision !==
                     context.role.expected_conversation_revision + 1))
@@ -285,6 +297,9 @@ export function movementCompletion(value, key, bad) {
             ...topology,
             kind: "handoff",
             ...(roleChange === undefined ? {} : { roleChange }),
+            ...(kept === undefined ? {} : {
+                conversationRolesNotApplied: kept,
+            }),
         };
     }
     const activationState = value.activation_state;

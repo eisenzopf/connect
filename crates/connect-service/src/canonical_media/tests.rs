@@ -557,6 +557,7 @@ async fn queued_receive_registry_contention_returns_to_the_async_packet_owner() 
         connection: &receiver,
         principal: &principal,
         purpose: MediaPurpose::Receive { source: &source },
+        paused: None,
     };
     // Holding the actual control writer cannot stall readers of the published
     // map or turn a missing source into permission to deliver media.
@@ -599,6 +600,7 @@ async fn queued_source_registry_contention_returns_to_the_original_packet_owner(
         connection: &source,
         principal: &principal,
         purpose: MediaPurpose::Publish,
+        paused: None,
     };
     let held = policy.entries.lock().unwrap();
     let began = std::time::Instant::now();
@@ -645,6 +647,7 @@ async fn original_ingress_reads_published_absence_while_all_writers_are_excluded
         connection: &source,
         principal: &principal,
         purpose: MediaPurpose::Publish,
+        paused: None,
     };
     let busy = || {
         let began = std::time::Instant::now();
@@ -686,6 +689,7 @@ async fn original_ingress_reads_published_absence_while_all_writers_are_excluded
         connection: &source,
         principal: &principal,
         purpose: MediaPurpose::Control,
+        paused: None,
     };
     assert!(matches!(
         policy.current_original_ingress(&control),

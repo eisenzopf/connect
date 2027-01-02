@@ -384,6 +384,17 @@ async fn readable(f: &Fixture, token: &str, cid: &str, old: &str) -> Vec<Value> 
     seen
 }
 
+/// The revision of the members' list as the test reads it from the Store,
+/// or nothing while a change of that list keeps the reading out. Every other
+/// refusal fails the test.
+async fn revision(store: &connect_store::Store, admin: &str, cid: &str) -> Option<u64> {
+    match store.membership_snapshot(admin, cid) {
+        Ok(list) => Some(list.revision),
+        Err(busy) if busy.code == "authority-busy" => None,
+        Err(other) => panic!("{other:?}"),
+    }
+}
+
 /// What tells of a withdrawal: that somebody left, or that a device ended.
 fn tells_of_the_withdrawal(frame: &Value) -> bool {
     let text = frame.to_string();
@@ -439,7 +450,17 @@ async fn out_and_reading(readmitted: bool) {
             },
         ];
         for (index, change) in steps.into_iter().enumerate() {
-            let before = store.membership_snapshot(&admin, &cid).unwrap().revision;
+            let asked = Instant::now();
+            let before = loop {
+                if let Some(before) = revision(&store, &admin, &cid).await {
+                    break before;
+                }
+                assert!(
+                    asked.elapsed() < Duration::from_secs(1),
+                    "the list stays out"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            };
             let (service, admin_id) = (r.f.server.service.clone(), admin.clone());
             let request = MembershipRequest {
                 operation_id: format!("step-{index}"),
@@ -453,7 +474,12 @@ async fn out_and_reading(readmitted: bool) {
                 assert!(done.is_ok(), "{id}: {done:?}");
             }));
             let end = Instant::now() + Duration::from_secs(1);
-            while store.membership_snapshot(&admin, &cid).unwrap().revision == before {
+            // While the change is being saved this reading of the test may be
+            // told to come again. That is no revision yet.
+            while revision(&store, &admin, &cid)
+                .await
+                .is_none_or(|now| now == before)
+            {
                 assert!(Instant::now() < end, "the change waits for the call's list");
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }

@@ -1,11 +1,14 @@
-//! Signal permission on a telephone that the running Session installed itself.
+//! Signal and audience permission on a telephone that the running Session installed itself.
 //! Its custody is the live line: the original pair of members, the route's
 //! credential and the verified endpoint. Losing any one of them ends it. The
 //! names below only select current rows and grant nothing on their own. This
-//! origin can also identify the predecessor of a move back to a device. It
-//! never grants media, publication or the right to dial.
+//! origin can also identify the predecessor of a move back to a device, and
+//! name the line as a party of an audience change. It never grants
+//! publication or the right to dial.
 use super::*;
-use crate::transitions::native_replacements::{ProjectionPurpose, TelephoneRoute};
+use crate::transitions::native_replacements::{
+    ProjectionPurpose, TelephoneProjection, TelephoneRoute,
+};
 use crate::{
     AuthorityMode, InstallationOwnership, RuntimeControllerMembership, RuntimeCredentialWitness,
     VerifiedEndpoint,
@@ -24,6 +27,9 @@ pub struct InstalledTelephone {
     pub generation: u64,
     pub identity_id: String,
     pub route_credential_id: String,
+    pub codec: String,
+    /// The audience revision that Core had when the owner named the line.
+    pub receiver_revision: u64,
 }
 pub struct InstalledTelephoneOrigin {
     facts: InstalledTelephone,
@@ -31,6 +37,16 @@ pub struct InstalledTelephoneOrigin {
     membership: Arc<RuntimeControllerMembership>,
     credential: RuntimeCredentialWitness,
     endpoint: Arc<VerifiedEndpoint>,
+}
+/// The line's person during one audience change, under its complete interval.
+pub struct InstalledAudienceRead {
+    origin: Arc<InstalledTelephoneOrigin>,
+    _interval: Arc<AuthorityGuardSet>,
+    actor: Actor,
+    member: MemberView,
+    session: connect_protocol::session_control::SessionView,
+    role: String,
+    expires: i64,
 }
 pub struct InstalledSignalRead {
     origin: Arc<InstalledTelephoneOrigin>,
@@ -47,6 +63,7 @@ pub struct InstalledNativeSignalRead {
 redacted!(
     InstalledTelephone,
     InstalledTelephoneOrigin,
+    InstalledAudienceRead,
     InstalledSignalRead,
     InstalledNativeSignalRead
 );
@@ -142,7 +159,7 @@ impl InstalledTelephoneOrigin {
         }
         Ok(&self.credential)
     }
-    fn route(&self) -> Result<TelephoneRoute<'_>> {
+    fn route(&self, purpose: ProjectionPurpose) -> Result<TelephoneRoute<'_>> {
         let (f, e) = (&self.facts, &self.endpoint);
         Ok(TelephoneRoute {
             conversation_id: &f.conversation_id,
@@ -156,7 +173,7 @@ impl InstalledTelephoneOrigin {
             route_reference: e.secret_ref.as_deref().ok_or_else(Error::forbidden)?,
             route_owner_id: &e.route_owner,
             route_credential_id: &f.route_credential_id,
-            codec: None,
+            codec: matches!(purpose, ProjectionPurpose::Media).then_some(f.codec.as_str()),
         })
     }
     pub(super) fn scopes(&self, c: &Connection) -> Result<Vec<AuthorityScope>> {
@@ -171,6 +188,72 @@ impl InstalledTelephoneOrigin {
             scopes.push(AuthorityScope::identity(identity, AuthorityMode::Read)?);
         }
         AuthorityScope::merged(&scopes)
+    }
+    /// The live line under fresh current rights, for one audience change.
+    fn audience(
+        &self,
+        store: &Store,
+        c: &Connection,
+        until: i64,
+        purpose: ProjectionPurpose,
+    ) -> Result<TelephoneProjection> {
+        let owner = store.require_runtime_owner()?;
+        let (f, e) = (&self.facts, &self.endpoint);
+        if !std::ptr::eq(self.owner.as_ptr(), Arc::as_ptr(&owner))
+            || !self.credential.current_in(store)
+            || !store.endpoint_directory()?.current(e)
+            || crate::runtime_membership::topology::withdrawn(
+                &owner,
+                &f.connection_id,
+                f.generation,
+            )?
+        {
+            return Err(Error::forbidden());
+        }
+        let projected =
+            store.telephone_route_projection(c, &self.route(purpose)?, until, purpose)?;
+        if !self.current() {
+            return Err(Error::forbidden());
+        }
+        Ok(projected)
+    }
+    pub(crate) fn audience_facts(
+        &self,
+        store: &Store,
+        c: &Connection,
+        purpose: crate::connection_control::private_consultation::Purpose,
+    ) -> Result<(Vec<AuthorityScope>, serde_json::Value, i64)> {
+        let scopes = self.scopes(c)?;
+        let purpose = if purpose.media() {
+            ProjectionPurpose::Media
+        } else {
+            ProjectionPurpose::Signal
+        };
+        let p = self.audience(store, c, crate::now() + 5, purpose)?;
+        let (f, e) = (&self.facts, &self.endpoint);
+        let value = serde_json::json!({"source_kind":"installed-sip","record_id":f.record_id,"session_id":f.session_id,"connection_id":f.connection_id,"runtime_connection_id":f.runtime_connection_id,"sip_call_id":f.sip_call_id,"generation":f.generation,"participant_id":p.member.participant_id,"membership_epoch":p.member.membership_epoch,"identity_id":p.member.identity_id,"endpoint_id":e.id,"endpoint_revision":e.revision,"device_id":e.device,"route_credential_id":p.actor.credential_id,"route_owner_id":e.route_owner,"physical_expires_at":p.actor.expires_at});
+        Ok((scopes, value, p.expires))
+    }
+    pub(crate) fn audience_read_in(
+        self: &Arc<Self>,
+        store: &Store,
+        c: &Connection,
+        interval: Arc<AuthorityGuardSet>,
+        until: i64,
+    ) -> Result<InstalledAudienceRead> {
+        if !store.authority_covers(&interval, &self.scopes(c)?) {
+            return Err(Error::forbidden());
+        }
+        let p = self.audience(store, c, until, ProjectionPurpose::Media)?;
+        Ok(InstalledAudienceRead {
+            origin: self.clone(),
+            _interval: interval,
+            actor: p.actor,
+            member: p.member,
+            session: p.session,
+            role: p.role,
+            expires: p.expires,
+        })
     }
     pub(super) fn pair_scopes(
         &self,
@@ -202,7 +285,7 @@ impl InstalledTelephoneOrigin {
         {
             return Err(Error::forbidden());
         }
-        let route = self.route()?;
+        let route = self.route(ProjectionPurpose::Signal)?;
         let projected =
             store.telephone_route_projection(c, &route, until, ProjectionPurpose::Signal)?;
         projected.actor.require(direction.permission())?;
@@ -255,6 +338,29 @@ impl InstalledTelephoneOrigin {
             phone,
             native: native_read,
         })
+    }
+}
+impl InstalledAudienceRead {
+    pub fn current(&self) -> bool {
+        self.origin.current() && crate::now() < self.expires
+    }
+    pub fn origin(&self) -> &Arc<InstalledTelephoneOrigin> {
+        &self.origin
+    }
+    pub fn member(&self) -> &MemberView {
+        &self.member
+    }
+    pub fn route_actor(&self) -> &Actor {
+        &self.actor
+    }
+    pub fn session(&self) -> &connect_protocol::session_control::SessionView {
+        &self.session
+    }
+    pub fn role(&self) -> &str {
+        &self.role
+    }
+    pub fn expires_at(&self) -> i64 {
+        self.expires
     }
 }
 impl InstalledSignalRead {

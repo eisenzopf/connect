@@ -22,6 +22,9 @@ impl Participant {
     pub fn id(&self) -> &ParticipantId {
         &self.id
     }
+    pub(super) fn client(&self) -> &Client {
+        &self.client
+    }
     pub fn conversation_id(&self) -> &ConversationId {
         &self.conversation_id
     }

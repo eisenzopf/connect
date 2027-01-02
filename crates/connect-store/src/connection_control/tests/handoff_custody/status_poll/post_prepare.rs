@@ -82,7 +82,9 @@ fn prepared_and_submitting_get_crossing_lease_expiry_requires_original_recovery_
         let clock = crate::test_clock::Clock::at(crate::now());
         let lease = prepare(&f, &sources, &origin, OutgoingDisposition::Observe);
         let expiry = lease.expires_at();
-        let _attempt = started.then(|| begin(&f, lease));
+        // The worker of a started attempt is lost. While it lives, its own
+        // report is awaited and a Get has nothing to recover.
+        drop(started.then(|| begin(&f, lease)));
         let (claim, peer) = peer_get(&f, origin.request());
         let original = f
             .store
@@ -95,15 +97,13 @@ fn prepared_and_submitting_get_crossing_lease_expiry_requires_original_recovery_
             .store
             .observe_operation_get(&f.keys[0], &claim, Some(&peer));
         assert_eq!(refused.err().unwrap().code, "authority-busy");
-        let external = rusqlite::Connection::open(f.store.path()).unwrap();
-        let unchanged: (String, u64) = external
-            .query_row(
-                "SELECT state,revision FROM handoff_operations WHERE record_id=?1",
-                [origin.record_id()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!(unchanged, ("preparing".into(), original.revision));
+        // The attempt is journal state, which the Store folds on every read.
+        let unchanged =
+            crate::transitions::rows::by_record(&f.store.connection().unwrap(), origin.record_id())
+                .unwrap()
+                .record;
+        assert_eq!(unchanged.state, OperationState::Preparing);
+        assert_eq!(unchanged.revision, original.revision);
         drop(peer);
         let (claim, peer) = peer_get(&f, origin.request());
         assert!(!Store::peer_scopes(&peer).held_write_scopes().is_empty());

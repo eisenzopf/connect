@@ -1350,6 +1350,134 @@ async fn a_client_rejoining_after_a_restart_reads_its_old_departure_from_the_jou
     host.finish().await;
 }
 
+/// Everybody else loses the connection while somebody's device joins on a slow
+/// line. The call now waits for them, and nobody's rights changed, so the
+/// device gets in and holds the call for the others.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_device_joins_while_everybody_else_loses_the_connection() {
+    use connect_client::canonical::CanonicalClient;
+    let host = Host::start("EdDSA").await;
+    let call = establish_call(&host).await;
+    let (config, _) = host.device(&host.peer.identity_id, "slow", &["stream.subscribe"]);
+    let cid = &call.cid;
+    let mut slow = CanonicalClient::open(config.clone()).await.unwrap();
+    let held = hold_audio(&mut slow, cid, "slow-offer", "slow", "slow-voice").await;
+    let _ = call.old.client.shutdown().await;
+    let _ = call.remote.client.shutdown().await;
+    // The server notices it and publishes the members with a deadline.
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    let slow_handle = held.confirm(&mut slow).await;
+    wait_completed(&host, &config.credential, cid, "slow-offer").await;
+    let mut back = CanonicalClient::open(host.owner.clone()).await.unwrap();
+    let handle = join_audio(&mut back, cid, "back-offer", "back", "back-voice").await;
+    wait_completed(&host, &host.owner.credential, cid, "back-offer").await;
+    subscribe(&mut back, cid, "back", "back-hears", 1, "slow-voice").await;
+    let mut back = Party::new(back, "back", handle, 0x6261_6303);
+    let mut slow = Party::new(slow, "slow", slow_handle, 0x736c_6f03);
+    assert!(hears(&mut slow, &mut back).await, "slow→back");
+    let _ = back.client.shutdown().await;
+    let _ = slow.client.shutdown().await;
+    host.finish().await;
+}
+
+/// After a restart everybody comes back at once. One of them answers the
+/// server's parameter request late. In the meantime two others are back and
+/// talk, which ends the wait for the call. Nobody's rights changed, so all
+/// three get in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_client_rejoins_after_a_restart_while_the_others_are_already_back() {
+    use connect_client::canonical::CanonicalClient;
+    let mut host = Host::start("EdDSA").await;
+    let identity = host.server().store.create_identity(THIRD).unwrap().id;
+    let mut call = negotiate_call_with(&host, &[&identity]).await;
+    let cid = call.cid.clone();
+    let listens = &["stream.subscribe"];
+    let (friend, _) = host.device(&identity, THIRD, listens);
+    let mut client = CanonicalClient::open(friend.clone()).await.unwrap();
+    let handle = join_audio(&mut client, &cid, "third-offer", THIRD, "third-voice").await;
+    wait_completed(&host, &friend.credential, &cid, "third-offer").await;
+    // Everybody has to hear and be heard, or the call never starts.
+    let hears_remote = "third-hears-remote";
+    subscribe(&mut client, &cid, THIRD, hears_remote, 1, "remote-voice").await;
+    let hears_third = "old-hears-third";
+    let old = &mut call.old.client;
+    subscribe(old, &cid, OLD, hears_third, 2, "third-voice").await;
+    let mut third = Party::new(client, THIRD, handle, 0x7468_6902);
+    activate_call_with(&mut call, Some(&mut third)).await;
+    let (returning, _) = host.device(&host.peer.identity_id, "slow", listens);
+    host.restart().await;
+    for client in [call.old.client, call.remote.client, third.client] {
+        let _ = client.shutdown().await;
+    }
+    let mut quick = CanonicalClient::open(host.owner.clone()).await.unwrap();
+    let mut other = CanonicalClient::open(friend.clone()).await.unwrap();
+    let mut slow = CanonicalClient::open(returning.clone()).await.unwrap();
+    let held = hold_audio(&mut slow, &cid, "slow-offer", "slow", "slow-voice").await;
+    let quick_handle = join_audio(&mut quick, &cid, "quick-offer", "quick", "quick-voice").await;
+    wait_completed(&host, &host.owner.credential, &cid, "quick-offer").await;
+    let other_handle = join_audio(&mut other, &cid, "other-offer", "other", "other-voice").await;
+    wait_completed(&host, &friend.credential, &cid, "other-offer").await;
+    subscribe(&mut quick, &cid, "quick", "quick-hears", 1, "other-voice").await;
+    subscribe(&mut other, &cid, "other", "other-hears", 1, "quick-voice").await;
+    let mut quick = Party::new(quick, "quick", quick_handle, 0x7175_6903);
+    let mut other = Party::new(other, "other", other_handle, 0x6f74_6803);
+    assert!(hears(&mut other, &mut quick).await, "other→quick");
+    assert!(hears(&mut quick, &mut other).await, "quick→other");
+    let slow_handle = held.confirm(&mut slow).await;
+    wait_completed(&host, &returning.credential, &cid, "slow-offer").await;
+    let hears_slow = "quick-hears-slow";
+    let client = &mut quick.client;
+    subscribe(client, &cid, "quick", hears_slow, 2, "slow-voice").await;
+    let mut slow = Party::new(slow, "slow", slow_handle, 0x736c_6f03);
+    assert!(hears(&mut slow, &mut quick).await, "slow→quick");
+    for client in [quick.client, other.client, slow.client] {
+        let _ = client.shutdown().await;
+    }
+    host.finish().await;
+}
+
+/// A call starts with the first sound of everybody who accepted. Somebody's
+/// second device that joins on a slow line in that moment still gets in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_second_device_joins_while_the_call_becomes_active() {
+    use connect_client::canonical::CanonicalClient;
+    let host = Host::start("EdDSA").await;
+    let mut call = negotiate_call(&host).await;
+    let (config, _) = host.device(&host.peer.identity_id, "slow-second", &["stream.subscribe"]);
+    let mut client = CanonicalClient::open(config.clone()).await.unwrap();
+    let cid = call.cid.clone();
+    let held = hold_audio(&mut client, &cid, "second-offer", "second", "second-voice").await;
+    activate_call(&mut call).await;
+    let handle = held.confirm(&mut client).await;
+    wait_completed(&host, &config.credential, &cid, "second-offer").await;
+    subscribe(
+        &mut call.old.client,
+        &cid,
+        OLD,
+        "old-hears-second",
+        2,
+        "second-voice",
+    )
+    .await;
+    let mut second = Party::new(client, "second", handle, 0x7365_6303);
+    assert!(hears(&mut second, &mut call.old).await, "second→old");
+    let _ = second.client.shutdown().await;
+    let _ = call.old.client.shutdown().await;
+    let _ = call.remote.client.shutdown().await;
+    host.finish().await;
+}
+
+async fn hold_audio(
+    client: &mut connect_client::canonical::CanonicalClient,
+    cid: &str,
+    operation: &str,
+    connection: &str,
+    stream: &str,
+) -> HeldOffer {
+    let offer = serde_json::json!({"substrate":"quic","capabilities":pcmu_capabilities(),"streams_offered":[{"id":stream,"kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]});
+    hold_offer(client, (cid, SESSION), operation, connection, offer).await
+}
+
 async fn journal_position(
     client: &mut connect_client::canonical::CanonicalClient,
     cid: &str,
@@ -1620,6 +1748,8 @@ mod moved_device_ends;
 #[path = "replacement_candidate.rs"]
 mod replacement_candidate;
 
+#[path = "replace_live_listener.rs"]
+mod replace_live_listener;
 #[path = "replacement_refusals.rs"]
 mod replacement_refusals;
 #[path = "replacement_stop.rs"]

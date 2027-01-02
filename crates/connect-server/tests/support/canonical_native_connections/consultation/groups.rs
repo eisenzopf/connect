@@ -653,6 +653,7 @@ struct NativeProbeSequence {
     receiver: usize,
     /// Its place in the talk, counted by the sender from zero.
     number: usize,
+    arrived: tokio::time::Instant,
     handle: u16,
     sequence: u32,
     decoded_samples: usize,
@@ -827,6 +828,7 @@ async fn observe_audio(
                     original_sequences.push(NativeProbeSequence {
                         receiver: i,
                         number: frame_number(&packet.rtp.payload),
+                        arrived: tokio::time::Instant::now(),
                         handle: packet.stream_local_id,
                         sequence: packet.seq,
                         decoded_samples: pcm.len(),
@@ -843,7 +845,11 @@ async fn observe_audio(
                     if !allowed.contains(&i) {
                         eprintln!(
                             "native-audio-boundary-failure {}",
-                            json!({"probe":audio_probe_category(name),"source_index":source,"receiver_index":i,"allowed_indices":allowed,"sent_packets":sent_packets,"received_packets":received_packets[i],"non_silent_packets":counts[i]+1})
+                            json!({"probe":audio_probe_category(name),"source_index":source,"receiver_index":i,"allowed_indices":allowed,"sent_packets":sent_packets,"received_packets":received_packets[i],"non_silent_packets":counts[i]+1,
+                                "stream":packet.stream_local_id,"sequence":packet.seq,"stamp":packet.rtp.timestamp,
+                                // A frame of this talk carries its number. Any other
+                                // sound shows its own pattern in the bytes.
+                                "frame_number":frame_number(&packet.rtp.payload),"payload":&packet.rtp.payload[..]})
                         );
                     }
                     assert!(
@@ -1443,3 +1449,6 @@ mod sdk_movements;
 
 #[path = "groups/later_guest.rs"]
 mod later_guest;
+
+#[path = "groups/kept_sound.rs"]
+mod kept_sound;

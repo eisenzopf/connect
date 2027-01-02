@@ -14,18 +14,23 @@ async fn physical_cold_reopen_closes_its_pending_batch_without_async_custodian_p
     );
     let runtime = Runtime::new(store.clone()).unwrap();
     assert!(runtime.native_recovery_worker.lock().unwrap().is_none());
-    let cutoff = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    let cutoff = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
     let context =
         || NativeTransportContext::new(PeerTransport::Quic, CancellationToken::new(), cutoff, ());
+    let started = tokio::time::Instant::now();
     let first = runtime.physical(context()).unwrap();
+    let first_took = started.elapsed();
     let original = Arc::downgrade(&first);
     drop(first);
     assert!(original.upgrade().is_none());
     // No yield and no async custodian exists. A synchronous admission that waits
     // for such a task would consume its original cutoff and fail here.
+    // The limit is far above what a slow disk needs for two openings.
+    let started = tokio::time::Instant::now();
     let second = runtime.physical(context());
+    let second_took = started.elapsed();
     let elapsed_ok = tokio::time::Instant::now() < cutoff;
-    let success = second.is_ok();
+    let refused = second.as_ref().err().map(|error| error.code.clone());
     drop(second);
     let reaped = store.reap_idle_packet_observers().unwrap();
     runtime.stop.cancel();
@@ -35,8 +40,9 @@ async fn physical_cold_reopen_closes_its_pending_batch_without_async_custodian_p
         .await
         .unwrap();
     assert!(
-        success && elapsed_ok,
-        "cold physical reopen waited for an unavailable executor custodian"
+        refused.is_none() && elapsed_ok,
+        "cold physical reopen waited for an unavailable executor custodian: \
+         first {first_took:?}, second {second_took:?}, refused {refused:?}"
     );
     assert!(reaped);
 }

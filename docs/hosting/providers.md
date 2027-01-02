@@ -151,6 +151,13 @@ phone and send again: Connect must refuse. Reply START to allow new texts.
 If a text is `uncertain`, Connect doesn't send it again. Don't send it under a new
 ID to find out. More: [provider messages](../developer/canonical-provider-messages.md).
 
+**An account that only receives.** The account line `receive_only = true` is for a
+contributed connector that takes messages in and cannot send. Telnyx and Vapi don't
+need it. Its connector must declare `MessageReceive` and must not declare
+`MessageSend`; Connect never asks it to send and refuses at start when the line and
+the connector disagree. Without the line, every account's connector must be able to
+send. More: [connectors](../CONNECTORS.md).
+
 ## AI chat and voice with Vapi
 
 Chat and voice are separate. Each needs an AI Identity and its own verified

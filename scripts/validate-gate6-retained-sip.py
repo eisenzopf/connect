@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('observations', type=Path)
-    parser.add_argument('--source-kind', choices=['initial-sip', 'established-sip'], default='initial-sip')
+    parser.add_argument('--source-kind', choices=['initial-sip', 'installed-sip'], default='initial-sip')
     args = parser.parse_args()
     path = args.observations.resolve()
     assert path.is_relative_to((ROOT / '.local').resolve()), 'Use ignored fixture observations'
@@ -31,10 +31,10 @@ def main():
         remote = row['selection']['remote']
         assert remote['source_kind'] == args.source_kind
         assert remote['generation'] == (1 if args.source_kind == 'initial-sip' else 2)
-        if args.source_kind == 'established-sip':
+        if args.source_kind == 'installed-sip':
             assert remote['record_id'] == row['moved_record'] and row['moved_record']
             assert 'endpoint_credential_id' not in remote
-            assert row['prior_move'] == {'controller_revoked': True, 'source_credential_refused': True, 'preparation_expired': True, 'lifetime_current': True}
+            assert row['prior_move'] == {'record_id': row['moved_record'], 'generation': 2, 'state': 'ready'}
             assert row['replaced_native'] and row['replaced_native'] != row['remote']
         assert remote['connection_id'] == row['remote'] and 'key_id' not in remote
         assert row['calls'] == 1

@@ -665,6 +665,8 @@ impl Runtime {
         if let Initiator::Signed(_, physical) = &initiator {
             #[cfg(feature = "test-support")]
             selection_probe::hold_check(self, &armed.prepared);
+            #[cfg(feature = "test-support")]
+            update_probe::pause(self, &armed.prepared, update_probe::UpdateStep::Accepted).await;
             // Two people who choose at the same moment plan over the same
             // catalog. A lock in use is no verdict on the command: this
             // waits for its holder as the real attempt does.

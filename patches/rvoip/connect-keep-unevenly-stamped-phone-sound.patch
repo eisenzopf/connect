@@ -1,0 +1,70 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
+@@ -1210,14 +1210,19 @@ impl AudioMember {
+                 let same_original_clock = |chunk: &Chunk| {
+                     Arc::ptr_eq(&chunk.packet.source, &packet.source)
+                         && chunk.packet.ticket.same_generation(&packet.ticket)
+-                        && matches!(
+-                            (&chunk.packet.frame.source_clock, &packet.frame.source_clock),
+-                            (Some(prior), Some(current))
+-                                if prior.source_id == current.source_id
++                        && match (&chunk.packet.frame.source_clock, &packet.frame.source_clock) {
++                            (Some(prior), Some(current)) => {
++                                prior.source_id == current.source_id
+                                     && prior.generation == current.generation
+                                     && prior.supported == current.supported
+                                     && prior.rtp_offset == current.rtp_offset
+-                        )
++                            }
++                            // SIP names no clock. The same port in the same
++                            // generation is the same phone. Only the very same
++                            // stamp again then still replaces what it repeats.
++                            (None, None) => step > -(clock_quantum as i32),
++                            _ => false,
++                        }
+                 };
+                 let preserve = clock_quantum != 0
+                     && i64::from(step) >= -i64::from(clock_quantum)
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer.rs
+@@ -957,28 +957,35 @@ async fn guarded_mixer_contiguous_original_packets_remain_ordered_across_one_tic
+ async fn guarded_mixer_uneven_source_stamps_lose_no_original_frame() {
+     // A sender that reads its clock per packet stamps a few samples early or
+     // late, and can repeat a stamp. Every packet is still 20ms of its own audio.
+-    for (rate, start) in [(8000, 0u32), (48000, u32::MAX - 400)] {
++    // A phone does so too, and its packets name no clock at all.
++    for (rate, start, clocked) in [
++        (8000, 0u32, true),
++        (48000, u32::MAX - 400, true),
++        (8000, 0, false),
++        (48000, u32::MAX - 400, false),
++    ] {
+         let s = Scene::new(&four()[..2], rate).await;
+         s.bind(0, true).await;
+         s.bind(1, true).await;
+         let mut out = s.port(1).take_egress().unwrap();
+         let live = Arc::new(std::sync::atomic::AtomicBool::new(true));
+-        let clock = source_clock(81, 8000, start, 100u64 << 32, live);
++        let clock = clocked.then(|| source_clock(81, 8000, start, 100u64 << 32, live));
+         let mut last = None;
+         for (first, second) in [
+             ((1000, 0), (7000, 163)),
+             ((2000, 318), (6000, 481)),
+-            ((3000, 640), (5000, 640)),
++            // Without a clock the very same stamp replaces the packet before.
++            ((3000, 640), (5000, if clocked { 640 } else { 641 })),
+             ((4000, 960), (8000, 1119)),
+         ] {
+             for (value, stamp) in [first, second] {
+-                s.publish_clocked_ms(0, value, start.wrapping_add(stamp), 20, Some(clock.clone()));
++                s.publish_clocked_ms(0, value, start.wrapping_add(stamp), 20, clock.clone());
+             }
+             for (value, stamp) in [first, second] {
+                 s.mixer.tick();
+                 let queued = out
+                     .try_recv()
+-                    .unwrap_or_else(|_| panic!("the frame stamped {stamp} was lost"));
++                    .unwrap_or_else(|_| panic!("the frame stamped {stamp} was lost, clocked: {clocked}"));
+                 let frame = mixed_frame(queued).await;
+                 heard_frame(&frame, value);
+                 if let Some(last) = last.replace(frame.timestamp_rtp) {

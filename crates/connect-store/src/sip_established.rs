@@ -281,6 +281,10 @@ impl SipEstablishedPacketEpoch {
     pub fn current(&self) -> bool {
         self.0.current() && self.1.current()
     }
+    /// Ended for good, not only paused while a change is saved.
+    pub fn is_terminal(&self) -> bool {
+        self.0.is_terminal() || self.1.terminal()
+    }
 }
 
 impl<T> SipEstablishedMedia<T> {

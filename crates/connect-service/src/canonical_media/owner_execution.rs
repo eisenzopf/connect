@@ -111,6 +111,8 @@ impl Completion {
     async fn attempt(&mut self) -> Option<PublishedMove> {
         let root = self.root.clone();
         let root = &root;
+        #[cfg(feature = "test-support")]
+        root.listens_on_for_test();
         let prepared = match root.prepare_cut(&self.plan).await {
             Ok(prepared) => prepared,
             Err(Unprepared::Behind(person)) => {
@@ -217,6 +219,23 @@ impl Completion {
         // Capture the physical result before any delayed projection. No
         // later absence can reconstruct this witness or justify a retry.
         let observed = root.observation(&published, &successor.entry.origin);
+        // Asked for now: the end of the move takes its entry away.
+        let over = runtime
+            .replacer
+            .get()
+            .and_then(|replacer| replacer.saved_move(&root.original));
+        // The new device is confirmed gone after the switch, and the old one
+        // went with the switch. The move serves nobody any more, whether or
+        // not its stop could be recorded. The programme of the person beside
+        // it ends, as after a saved move whose other device ended, and the
+        // people who stay are heard on their ordinary routes again. Those
+        // routes make every check of their own.
+        let gone = move |device: &super::Connection| {
+            device.physical_retirement.detach();
+            if let Some(over) = &over {
+                over.store(true, Ordering::Release);
+            }
+        };
         #[cfg(feature = "test-support")]
         runtime
             .media
@@ -341,6 +360,10 @@ impl Completion {
                         ) {
                             runtime.retirement_failed.store(true, Ordering::Release);
                         }
+                        if stopped {
+                            gone(&successor.entry);
+                            root.hand_over_others(&runtime).await;
+                        }
                     });
                     self.answered = true;
                     return moved(Some(settlement));
@@ -390,6 +413,8 @@ impl Completion {
         if !recorded {
             unobserved("retirement");
         }
+        gone(&successor.entry);
+        root.hand_over_others(&runtime).await;
         self.answered = true;
         moved(None)
     }
@@ -454,6 +479,28 @@ impl NativeMove {
             }) {
                 tracing::warn!(code = %error.code, "Native replacement worker refused");
             }
+        }
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl NativeMove {
+    /// Freeze the receive drain that a browser's ready would have frozen.
+    fn listens_on_for_test(&self) {
+        use rvoip_core::staged_streams::receive_drain::ReceiveDrainLimit;
+        let (Ok(runtime), Some(prepared)) = (self.current(), self.prepared.get()) else {
+            return;
+        };
+        let Some(duration) = runtime.update_probe.listens_on.get().copied() else {
+            return;
+        };
+        if prepared.receive_drain().is_none() {
+            let not_after = tokio::time::Instant::now() + duration;
+            let limit = ReceiveDrainLimit {
+                duration,
+                not_after,
+            };
+            let _ = prepared.freeze_receive_drain(limit);
         }
     }
 }

@@ -707,7 +707,45 @@ pub async fn offer_media(
     connection: &str,
     offer: Value,
 ) -> Envelope {
-    let capabilities = &offer["capabilities"].clone();
+    let held = hold_offer(client, (cid, session), operation, connection, offer).await;
+    let answer = held.answer.clone();
+    held.confirm(client).await;
+    answer
+}
+
+/// An offer that the server has answered and whose parameter request the client
+/// has not confirmed yet, as on a slow line.
+pub struct HeldOffer {
+    answer: Envelope,
+    callback: Envelope,
+    capabilities: Value,
+    scope: CommandScope,
+}
+
+impl HeldOffer {
+    pub async fn confirm(self, client: &mut CanonicalClient) -> u16 {
+        let mirrored = mirrored_answer(&self.callback, &self.capabilities);
+        client
+            .answer_connection_offer(
+                &self.callback,
+                serde_json::from_value(mirrored).unwrap(),
+                &self.scope,
+            )
+            .await
+            .unwrap();
+        first_handle(&self.answer)
+    }
+}
+
+/// The first half of [`offer_media`].
+pub async fn hold_offer(
+    client: &mut CanonicalClient,
+    (cid, session): (&str, &str),
+    operation: &str,
+    connection: &str,
+    offer: Value,
+) -> HeldOffer {
+    let capabilities = offer["capabilities"].clone();
     let scope = CommandScope {
         conversation_id: Some(cid.into()),
         session_id: Some(session.into()),
@@ -734,15 +772,12 @@ pub async fn offer_media(
         "{:?}",
         callback.original()
     );
-    client
-        .answer_connection_offer(
-            &callback,
-            serde_json::from_value(mirrored_answer(&callback, capabilities)).unwrap(),
-            &scope,
-        )
-        .await
-        .unwrap();
-    answer
+    HeldOffer {
+        answer,
+        callback,
+        capabilities,
+        scope,
+    }
 }
 
 /// Both people's other devices get the refusal that any name in use gets.
@@ -992,13 +1027,17 @@ impl Party {
     }
     /// Send one marked 20 ms PCMU frame (an audible square wave, never silence).
     pub fn speak(&mut self) -> connect_client::Result<()> {
+        self.say(marked_frame())
+    }
+    /// Send one 20 ms PCMU frame with these samples.
+    pub fn say(&mut self, samples: Vec<u8>) -> connect_client::Result<()> {
         self.sequence = self.sequence.wrapping_add(1);
         let packet = pack_rtp_datagram(&RtpDatagram {
             flags: 0,
             stream_local_id: self.handle,
             seq: self.sequence,
             rtp: RtpMediaPayload {
-                payload: marked_frame().into(),
+                payload: samples.into(),
                 payload_type: 0,
                 sequence_number: self.sequence as u16,
                 timestamp: (self.clock.elapsed().as_micros() * 8 / 1000) as u32,

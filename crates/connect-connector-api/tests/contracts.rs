@@ -413,3 +413,107 @@ fn selected_account_reference_uses_declared_required_secret_without_provider_nam
         .validate_account_reference(&ambiguous, "ACCOUNT_REF")
         .is_err());
 }
+
+/// A connector that declares no secret field has nothing to bind to the
+/// account's reference. It is accepted only when the host calls it and it
+/// takes nothing in from outside.
+#[test]
+fn a_connector_without_a_secret_field_is_accepted_only_when_it_is_called_and_holds_no_secret() {
+    use std::collections::BTreeMap;
+    let none: BTreeMap<String, String> = BTreeMap::new();
+    let field = |name: &str, required: bool, secret: bool| ConfigField {
+        name: name.into(),
+        required,
+        secret,
+    };
+    // Sending only, and sending with context export: accepted under any
+    // account reference, since the reference names only the account.
+    for descriptor in [
+        Descriptor::one_way("called-only"),
+        Descriptor {
+            conversational: true,
+            ..Descriptor::one_way("called-only")
+        },
+    ] {
+        let manifest = Manifest::messaging(descriptor);
+        manifest
+            .validate_account_reference(&none, "ACCOUNT_REF")
+            .unwrap();
+        manifest
+            .validate_account_reference(&none, "OTHER_REF")
+            .unwrap();
+        // A setting that is not a secret does not change that.
+        let mut plain = manifest.clone();
+        plain.configuration.push(field("region", true, false));
+        plain
+            .validate_account_reference(&[("region".into(), "north".into())].into(), "ACCOUNT_REF")
+            .unwrap();
+        // It may not hold a secret reference it never declared, under a
+        // declared plain field or under no field at all.
+        assert!(plain
+            .validate_account_reference(
+                &[("region".into(), "secret:ACCOUNT_REF".into())].into(),
+                "ACCOUNT_REF"
+            )
+            .is_err());
+        assert!(manifest
+            .validate_account_reference(
+                &[("anything".into(), "secret:ACCOUNT_REF".into())].into(),
+                "ACCOUNT_REF"
+            )
+            .is_err());
+        // Every operation that takes something in, reads a status or carries
+        // a call needs a declared secret.
+        for operation in [
+            ConnectorOperation::MessageReceive,
+            ConnectorOperation::MessageStatus,
+            ConnectorOperation::VoiceStart,
+            ConnectorOperation::VoiceDiscover,
+            ConnectorOperation::VoiceStatus,
+            ConnectorOperation::VoiceReconcile,
+            ConnectorOperation::VoiceEnd,
+            ConnectorOperation::MediaExchange,
+            ConnectorOperation::LiveMedia,
+        ] {
+            let mut more = manifest.clone();
+            more.operations.insert(operation);
+            assert!(
+                more.validate_account_reference(&none, "ACCOUNT_REF")
+                    .is_err(),
+                "{operation:?} without a secret field"
+            );
+        }
+        // A secret field that is not required is still a declared secret: the
+        // rule for connectors with a secret applies and refuses it.
+        let mut optional = manifest.clone();
+        optional
+            .configuration
+            .push(field("callback-key", false, true));
+        assert!(optional
+            .validate_account_reference(&none, "ACCOUNT_REF")
+            .is_err());
+        assert!(optional
+            .validate_account_reference(
+                &[("callback-key".into(), "secret:ACCOUNT_REF".into())].into(),
+                "ACCOUNT_REF"
+            )
+            .is_err());
+    }
+    // With one required secret field the receiving connector is accepted as
+    // before, and only under its own reference.
+    let mut receiving = Manifest::messaging(Descriptor::one_way("receiving"));
+    receiving
+        .operations
+        .insert(ConnectorOperation::MessageReceive);
+    receiving
+        .configuration
+        .push(field("callback-key", true, true));
+    let bound: BTreeMap<String, String> =
+        [("callback-key".into(), "secret:ACCOUNT_REF".into())].into();
+    receiving
+        .validate_account_reference(&bound, "ACCOUNT_REF")
+        .unwrap();
+    assert!(receiving
+        .validate_account_reference(&bound, "OTHER_REF")
+        .is_err());
+}

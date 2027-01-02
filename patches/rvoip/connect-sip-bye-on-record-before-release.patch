@@ -1,0 +1,153 @@
+--- a/crates/sip/rvoip-sip/src/adapter.rs
++++ b/crates/sip/rvoip-sip/src/adapter.rs
+@@ -7914,6 +7914,42 @@
+         call.stops_cleanly_within_a_second().await;
+     }
+ 
++    /// The far end's BYE reached this exact call, so it is proof that the far
++    /// end is gone. Whoever sees our end of the call finished must find that
++    /// proof, also when the task that took the BYE in has not run again since
++    /// the call's state changed.
++    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++    async fn our_end_never_finishes_before_the_far_ends_bye_is_on_record() {
++        let call = AnsweredByFarEnd::start("far-end-bye-on-record").await;
++        let store = Arc::clone(&call.coordinator.helpers.state_machine.store);
++        let proof = store.hangup_control_exact(&call.handle).expect("live call");
++        let gate = crate::adapters::session_event_handler::bye_gate::hold(&call.handle);
++
++        let lane = store
++            .state_machine_lane_exact(&call.handle)
++            .expect("lane of the active call");
++        let held_lane = lane.lock_owned().await;
++        call.far_end_hangs_up().await;
++        tokio::time::sleep(Duration::from_millis(200)).await;
++        let end_adapter = Arc::clone(&call.adapter);
++        let end_connection = call.connection_id.clone();
++        let end = tokio::spawn(async move {
++            ConnectionAdapter::end(end_adapter.as_ref(), end_connection, EndReason::Normal).await
++        });
++        tokio::time::sleep(Duration::from_millis(200)).await;
++        drop(held_lane);
++
++        tokio::time::timeout(Duration::from_secs(1), end)
++            .await
++            .expect("our end does not wait for the task that took the BYE in")
++            .expect("end task")
++            .expect("the far end ended the call first");
++        assert!(proof.confirmed_bye(), "our end finished without the proof");
++        drop(gate);
++        call.assert_no_bye_of_ours().await;
++        call.stops_cleanly_within_a_second().await;
++    }
++
+     #[tokio::test]
+     async fn a_hang_up_that_finds_the_call_already_ended_counts_as_ended() {
+         let elapsed = tokio::time::timeout(Duration::ZERO, std::future::pending::<()>())
+--- a/crates/sip/rvoip-sip/src/adapters/session_event_handler.rs
++++ b/crates/sip/rvoip-sip/src/adapters/session_event_handler.rs
+@@ -410,6 +410,34 @@
+         .count()
+ }
+ 
++/// Holds the task that took a BYE in, right after its state change.
++#[cfg(test)]
++pub(crate) mod bye_gate {
++    use super::SessionRegistryHandle;
++    use std::sync::Mutex;
++    use tokio::sync::watch;
++
++    static HELD: Mutex<Vec<(SessionRegistryHandle, watch::Receiver<()>)>> = Mutex::new(Vec::new());
++
++    /// Dropping the returned sender opens the gate.
++    pub(crate) fn hold(handle: &SessionRegistryHandle) -> watch::Sender<()> {
++        let (open, held) = watch::channel(());
++        HELD.lock().unwrap().push((handle.clone(), held));
++        open
++    }
++
++    pub(super) async fn pass(handle: &SessionRegistryHandle) {
++        let held = {
++            let mut all = HELD.lock().unwrap();
++            let at = all.iter().position(|(held, _)| held == handle);
++            at.map(|at| all.swap_remove(at).1)
++        };
++        if let Some(mut held) = held {
++            let _ = held.changed().await;
++        }
++    }
++}
++
+ fn committed_bye_termination(
+     session_id: &SessionId,
+     result: &ProcessEventResult,
+@@ -6001,22 +6029,30 @@
+         let hangup = self.state_machine.store.hangup_control_exact(handle);
+         rvoip_sip_dialog::diagnostics::record_bye_cleanup_delivered();
+         let bye_guard = cleanup_diag::stage_guard(CleanupStage::ByeReceivedHandling, &session_id.0);
+-        let result = process_event_exact_on_fresh_task(
+-            Arc::clone(&self.state_machine),
+-            handle.clone(),
+-            EventType::DialogBYE,
+-        )
+-        .await
+-        .map_err(|error| {
++        // The BYE is recorded as the proof that the far end is gone before the
++        // call's lane is free again. Our own hang-up waits for that lane, and
++        // may release the call before this task runs again.
++        let state_machine = Arc::clone(&self.state_machine);
++        let bye_handle = handle.clone();
++        let task = AbortStateMachineTaskOnDrop::new(tokio::spawn(async move {
++            state_machine
++                .process_event_exact_then(&bye_handle, EventType::DialogBYE, |result| {
++                    let committed = committed_bye_termination(bye_handle.session_id(), result);
++                    if let (Ok(()), Some(control)) = (committed, hangup) {
++                        control.confirm_bye();
++                    }
++                })
++                .await
++        }));
++        let result = join_state_machine_task(task).await.map_err(|error| {
+             SessionError::InvalidTransition(format!(
+                 "DialogBYE lifecycle transition failed for session {} state {:?}: {}",
+                 session_id, initial_state, error
+             ))
+         })?;
++        #[cfg(test)]
++        bye_gate::pass(handle).await;
+         committed_bye_termination(&session_id, &result)?;
+-        if let Some(control) = hangup {
+-            control.confirm_bye();
+-        }
+         let api_event = crate::api::events::Event::CallEnded {
+             call_id: session_id.clone(),
+             reason: "BYE received".to_string(),
+--- a/crates/sip/rvoip-sip/src/state_machine/executor.rs
++++ b/crates/sip/rvoip-sip/src/state_machine/executor.rs
+@@ -2682,6 +2682,17 @@
+         handle: &SessionRegistryHandle,
+         event: EventType,
+     ) -> Result<ProcessEventResult, Box<dyn std::error::Error + Send + Sync>> {
++        self.process_event_exact_then(handle, event, |_| ()).await
++    }
++
++    /// The same, with `conclude` run on the result before the lane is free.
++    /// Whoever waits for the lane next finds what it recorded.
++    pub(crate) async fn process_event_exact_then(
++        &self,
++        handle: &SessionRegistryHandle,
++        event: EventType,
++        conclude: impl FnOnce(&ProcessEventResult),
++    ) -> Result<ProcessEventResult, Box<dyn std::error::Error + Send + Sync>> {
+         let _state_machine_lane = self.acquire_state_machine_lane_exact(handle).await?;
+         let session_id = handle.session_id();
+         let guard = cleanup_diag::stage_guard(
+@@ -2689,6 +2700,9 @@
+             format!("{}:{}", session_id, state_machine_event_name(&event)),
+         );
+         let result = Box::pin(self.process_event_inner(handle, event, None, None)).await;
++        if let Ok(result) = &result {
++            conclude(result);
++        }
+         match &result {
+             Ok(_) => guard.finish_success(),
+             Err(_) => guard.finish_failure(),

@@ -482,6 +482,9 @@ fn context(
                 if !original || selected != retained_connid {
                     return Err(Error::forbidden());
                 }
+                if slot["source_kind"] == "installed-sip" {
+                    return Err(crate::peer_authority::moved_telephone_stays());
+                }
                 store.sip_audience_snapshot_facts(
                     c,
                     slot,

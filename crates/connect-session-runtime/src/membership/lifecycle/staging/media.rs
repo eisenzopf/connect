@@ -166,9 +166,7 @@ impl Session {
             }
             let live = owner.current()?;
             let from = live.end_from()?;
-            let authorized = live.actor(actor).is_some_and(|id| {
-                live.state_of(id) == Some(PresenceState::Accepted) || live.is_manager(actor)
-            });
+            let authorized = live.may_end(actor);
             let revision = live.revision();
             let proposal = owner.exact(stamp)?;
             proposal.check_base(s)?;

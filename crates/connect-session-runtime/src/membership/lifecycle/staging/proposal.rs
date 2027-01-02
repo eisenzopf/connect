@@ -22,6 +22,18 @@ impl SessionMembership {
 }
 
 impl MembershipRequest {
+    /// The record of a handoff that already happened. It takes nobody's
+    /// consent and gives nobody a right, so a later removal can't undo it.
+    pub(crate) fn confirms_handoff(&self) -> bool {
+        matches!(
+            self.action,
+            MembershipAction::ConfirmTopology {
+                handoff: Some(_),
+                ..
+            }
+        )
+    }
+
     /// The published handoff cut whose reservation this exact confirmation
     /// commits: same move, same attempt, base `expected`.
     pub(super) fn reserved(&self, session: &Session) -> Option<crate::CutAttempt> {
@@ -144,25 +156,42 @@ impl MembershipRequest {
                 })
             }
             MembershipAction::Parameters { codec } => {
-                let command = Command::new(original, actor, Verb::Parameters);
+                let mut command = Command::new(original, actor, Verb::Parameters);
+                // A present member adds media for everybody. The service has
+                // already asked for that member's own acceptance of it.
+                let present = roster
+                    .actor(actor)
+                    .is_some_and(|id| roster.state_of(id) == Some(PresenceState::Accepted));
+                command.requires_manager = *codec || !present;
                 if let Some(revision) = roster.begin(command, expected, false)? {
                     return Ok(Answer::Replay { revision });
                 }
-                let by = roster.actor(actor).cloned().ok_or(Refusal::Forbidden)?;
-                if !roster.is_manager(actor) {
-                    return Err(Refusal::Forbidden);
+                // A codec change needs no place in the Session. An added
+                // medium still does.
+                let by = if *codec {
+                    roster.deciding_member(actor).map(|by| by.participant)
+                } else {
+                    roster.actor(actor).cloned()
                 }
+                .ok_or(Refusal::Forbidden)?;
                 use connect_orchestration::typed::connection_selection::{
-                    step, Event, GuardValues, State,
+                    step, Event, GuardValues, SessionEngagement, State,
                 };
                 use connect_orchestration::Effect;
+                // Before media starts, in grace and for a codec only a manager.
+                let authority = roster.is_manager(actor)
+                    || (!command.requires_manager
+                        && roster.chart_engagement() == SessionEngagement::Active);
+                if !authority {
+                    return Err(Refusal::Forbidden);
+                }
                 let event = if *codec {
                     Event::SessionUpdateRenegotiate
                 } else {
                     Event::SessionUpdateUpgrade
                 };
                 let inputs = GuardValues {
-                    fact_current_authority: roster.is_manager(actor),
+                    fact_current_authority: authority,
                     event_revision: expected,
                     fact_revision: Some(roster.revision()),
                     fact_compatible: roster.phase == Phase::Accepted,
@@ -417,15 +446,18 @@ impl Proposal {
             departed: Some(participant),
         } = &intent.fact
         {
+            // An invitation to come back may keep the membership epoch.
+            session.hushed.remove(&Some(participant.clone()));
             if let Some(before) = current.presence(participant) {
                 for id in &before.connections {
                     effects.extend(session.detach(id));
                 }
             }
-            // A grace timer depends on actual public flow at publication.
+            // A grace timer depends on actual public flow at publication, or
+            // on nobody being left who could still bring one.
             // Never retain the isolated preview's clock or route handle.
-            if candidate.live == 0 || (had_public && session.public_participants() == 0) {
-                candidate.lost_last(session, had_public || candidate.started);
+            if candidate.deserted() || (had_public && session.public_participants() == 0) {
+                candidate.lost_last(session, true);
             }
         }
         if self.reserved.is_some() {

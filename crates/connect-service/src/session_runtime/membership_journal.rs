@@ -27,6 +27,9 @@ pub(crate) mod counted;
 pub(crate) mod delivery;
 #[path = "membership_journal/end_attempt.rs"]
 mod end_attempt;
+#[path = "membership_journal/switch_turn.rs"]
+mod switch_turn;
+pub(crate) use switch_turn::{Following, Silences, SwitchTurn};
 #[path = "membership_journal/host.rs"]
 pub(crate) mod host;
 #[path = "membership_journal/projection.rs"]
@@ -281,8 +284,25 @@ pub(crate) struct Admission {
     pub initial: bool,
     pub pending: Option<PendingInvitation>,
     pub original_request: Option<Request>,
+    /// The switch whose record this end or leave waits for.
+    pub follows: Option<Following>,
+    /// Whose sound this end or leave stops before it waits for a record.
+    pub silences: Option<Silences>,
+    /// Given up before this command waits for another change of its Session.
+    pub intervals: Option<connect_store::RuntimeSessionIntervals>,
     pub gateway_digest: Option<String>,
     pub record_retention: Option<connect_protocol::record_retention::Policy>,
+}
+
+impl Admission {
+    /// The change that holds the Session's turn may need the very intervals
+    /// of this command to be recorded. Waiting with them would hold that
+    /// record back until this command runs out.
+    fn give_way(&self) {
+        if let Some(intervals) = &self.intervals {
+            intervals.give_up();
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -408,6 +428,19 @@ fn check_policy(
 }
 
 impl Admission {
+    /// The caller with the place this directory gives them, so a manager who
+    /// is not in the call can still end it, cancel it or change its codecs.
+    fn caller(&self) -> Result<Actor, Refusal> {
+        let member = self.directory.member(self.actor.identity.as_str())?;
+        Ok(Actor {
+            place: Some((
+                ParticipantId::new(&member.participant).map_err(|_| Refusal::InvalidRequest)?,
+                member.epoch,
+            )),
+            ..self.actor.clone()
+        })
+    }
+
     fn prepare(
         &self,
         request: &Request,
@@ -557,8 +590,8 @@ impl Writer {
 
     pub(crate) fn execute_with_task(
         &self,
-        admission: Admission,
-        request: Request,
+        mut admission: Admission,
+        mut request: Request,
         mut task: Option<Box<connect_store::RuntimeTaskSession>>,
         routed_shutdown: bool,
         current: impl Fn() -> bool + Send + Sync + 'static,
@@ -583,9 +616,16 @@ impl Writer {
                             .clock
                             .checked_add(std::time::Duration::from_millis(deadline))
                             .ok_or(Refusal::Unavailable)?;
-                        let turn = tokio::time::timeout_at(expires, turn.lock_owned())
-                            .await
-                            .map_err(|_| Refusal::Unavailable)?;
+                        let turn = match turn.clone().try_lock_owned() {
+                            Ok(turn) => turn,
+                            Err(_) => {
+                                admission.give_way();
+                                let turn = self.turn_for(&mut admission, &request, turn, &current);
+                                tokio::time::timeout_at(expires, turn)
+                                    .await
+                                    .map_err(|_| Refusal::Unavailable)??
+                            }
+                        };
                         // The previous decision wakes a lifecycle writer before it
                         // releases this turn. Let that writer finish under the same
                         // absolute cutoff. A withdrawal invalidates the waiter even
@@ -629,6 +669,18 @@ impl Writer {
                         (None, permit)
                     }
                 };
+            if let Some(revision) = admission
+                .follows
+                .as_ref()
+                .and_then(|switch| switch.revision(request.expected_revision))
+            {
+                // The caller named the revision before the switch. The journal
+                // keeps those words beside the revision this applies to.
+                admission
+                    .original_request
+                    .get_or_insert_with(|| request.clone());
+                request.expected_revision = Some(revision);
+            }
             if admission.closing.is_none()
                 && self
                     .host
@@ -653,31 +705,45 @@ impl Writer {
             }
             let address =
                 SessionId::new(&request.session_id).map_err(|_| Refusal::InvalidRequest)?;
-            self.activate_if_cold(&admission, &address, generation)
-                .await?;
-            let retained = admission.clone();
+            let retained = admission;
             let admitted = directory.clone();
             let current = move || current() && admitted.publication_current(generation);
-            let stage = match self.turn().stage_bound(
-                &self.runtime,
-                admission,
-                request,
-                Some(self),
-                task.as_ref().map(|t| t.intent().to_owned()),
-            ) {
-                Ok(stage) => stage,
-                Err(error) => {
-                    // A conflict can disclose a saved original or the outcome of
-                    // a competing decision. A revoked admission may observe neither.
-                    if error.code() == "conflict" && !current() {
-                        return Err(Refusal::Forbidden);
-                    }
-                    if matches!(error.code(), "conflict" | "invalid-request") {
-                        if let Some(task) = task {
-                            task.refused().map_err(|_| Refusal::Forbidden)?;
+            let stage = loop {
+                let found = self
+                    .activate_if_cold(&retained, &address, generation)
+                    .await?;
+                #[cfg(test)]
+                if let Some(slot) = found {
+                    self.host.put_away_for_test(slot, &request.operation_id);
+                }
+                match self.turn().stage_bound(
+                    &self.runtime,
+                    retained.clone(),
+                    request.clone(),
+                    Some(self),
+                    task.as_ref().map(|t| t.intent().to_owned()),
+                ) {
+                    Ok(stage) => break stage,
+                    // An ended Session's slot is put away as soon as nothing
+                    // holds it, also between that lookup and this turn. What
+                    // was decided is saved, so look it up again. Each round
+                    // has seen one slot go.
+                    Err(Refusal::Unavailable)
+                        if found.is_some_and(|slot| self.runtime.key(slot).is_err())
+                            && tick(self.clock) < deadline => {}
+                    Err(error) => {
+                        // A conflict can disclose a saved original or the outcome of
+                        // a competing decision. A revoked admission may observe neither.
+                        if error.code() == "conflict" && !current() {
+                            return Err(Refusal::Forbidden);
                         }
+                        if matches!(error.code(), "conflict" | "invalid-request") {
+                            if let Some(task) = task {
+                                task.refused().map_err(|_| Refusal::Forbidden)?;
+                            }
+                        }
+                        return Err(error);
                     }
-                    return Err(error);
                 }
             };
             match stage {
@@ -1092,7 +1158,7 @@ impl Turn {
             (Some(_), Some(_)) => return Err(Refusal::WrongScope),
         };
         let draft = MembershipRequest {
-            actor: admission.actor.clone(),
+            actor: admission.caller()?,
             expected: request.expected_revision,
             deadline: admission.deadline,
             action,

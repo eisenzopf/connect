@@ -111,6 +111,13 @@ impl JournalSignal {
         self.generation.load(std::sync::atomic::Ordering::Acquire)
     }
 }
+/// Every save wakes the readers itself, whichever command made it.
+impl connect_store::StoreChangeSignal for JournalSignal {
+    fn changed(&self, _: &connect_store::StoreChange) {}
+    fn journal_grew(&self) {
+        self.notify_waiters();
+    }
+}
 
 const MAX_SUBSCRIPTIONS: usize = 8;
 struct Pending {
@@ -532,6 +539,8 @@ impl Subscriptions {
                 // An empty selected page may skip only hidden rows. It owns no
                 // delivery grant while waiting; a wake was registered before SQL.
                 drop(read.proof);
+                #[cfg(feature = "test-support")]
+                empty_read::reached(sub.source.conversation()).await;
                 sub.observed = Some(generation);
                 sub.ready =
                     utc_deadline(sub.source.expires_at().min(sub.source.source_expires_at()));
@@ -567,6 +576,35 @@ impl Subscriptions {
             sub.ready = Instant::now();
             self.put(sub, true)?;
             return Ok(delivery);
+        }
+    }
+}
+/// A test saves something between a read that found nothing and its wait.
+#[cfg(feature = "test-support")]
+mod empty_read {
+    use super::{oneshot, Mutex, Service};
+    type Held = (String, oneshot::Sender<()>, oneshot::Receiver<()>);
+    static NEXT: Mutex<Option<Held>> = Mutex::new(None);
+
+    impl Service {
+        /// The first answer comes when the next such read of this
+        /// Conversation is done. It waits until the sender is used.
+        pub fn hold_empty_read_for_test(
+            &self,
+            conversation: &str,
+        ) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+            let (reached, read) = oneshot::channel();
+            let (go, held) = oneshot::channel();
+            *NEXT.lock().unwrap() = Some((conversation.to_owned(), reached, held));
+            (read, go)
+        }
+    }
+
+    pub(super) async fn reached(conversation: &str) {
+        let held = NEXT.lock().unwrap().take_if(|held| held.0 == conversation);
+        if let Some((_, reached, go)) = held {
+            let _ = reached.send(());
+            let _ = go.await;
         }
     }
 }

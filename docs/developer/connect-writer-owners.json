@@ -279,7 +279,7 @@
     "responsibility": "Private decision evidence pins the target operation. Replay checks the same original and current authority. No public inbox row is implied.",
     "owners": [
       "S/session_runtime/replace/decisions#append",
-      "S/session_runtime/replace/decisions#decide"
+      "S/session_runtime/replace/decisions#decide_current"
     ],
     "readers": [
       "S/session_runtime/replace/decisions#recorded_decision",

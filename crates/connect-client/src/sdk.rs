@@ -25,7 +25,10 @@
 //! # Ok(()) }
 //! ```
 mod administration;
+mod application_calls;
 mod application_reads;
+mod availability;
+mod calls;
 mod capabilities;
 mod codec_reconciliation;
 mod configuration;
@@ -33,19 +36,26 @@ mod connection_controls;
 pub(crate) mod connection_updates;
 mod connections;
 mod consultations;
+mod contacts;
+mod context;
 mod control;
 mod conversation_commands;
+mod conversation_list;
 mod conversations;
 mod data;
 mod decisions;
+mod directory;
 mod error;
 mod events;
+mod files;
 pub mod helper;
 mod ids;
+mod inbox;
 mod invitations;
 mod journal_recovery;
 mod lifetime;
 mod media;
+mod memberships;
 pub(crate) mod movements;
 pub(crate) mod native_codec_negotiation;
 pub(crate) mod native_negotiation;
@@ -53,15 +63,25 @@ mod operation;
 mod operation_hints;
 mod participants;
 mod raw;
+mod receipt_preferences;
 mod receipts;
 mod reconciliations;
+mod records;
 mod selections;
 mod sessions;
 mod snapshot;
 mod streams;
+mod task_access;
+mod tasks;
 pub(crate) mod video_feedback;
 mod worker;
-pub use administration::{AdministrativeClient, TrustedProvisioningCommand};
+pub use crate::application::FileBytes;
+pub use administration::{
+    AdministrativeClient, ApproveEnrollment, DeleteRecord, GetIncomingContact,
+    IssueScopedCredential, IssueUserDelegation, ListIncomingContacts, RedactRecord,
+    RejectIncomingContact, ResolveIncomingContact, TrustedProvisioningCommand,
+};
+pub use availability::SetAvailability;
 pub use capabilities::{features, Capabilities, CapabilitySnapshot, RuntimeRole, Transport};
 pub use codec_reconciliation::{CodecReconciliationCounts, CodecReconciliationOutcome};
 pub use configuration::ClientConfig;
@@ -78,6 +98,7 @@ pub use connections::{
 pub use consultations::{
     ConsultInput, ConsultationResult, ConsultationReturnReceipt, Hold, TopologyChange,
 };
+pub use context::ContextDeliveries;
 pub use conversation_commands::{
     CanonicalHistoryPage, ConversationCloseOptions, HistoryCursor, HistoryMessage,
     MessageHistoryQuery, ReceiptAcknowledgement,
@@ -87,17 +108,21 @@ pub use conversations::{
 };
 pub use data::{DataAcceptance, DataAcceptanceBoundary, DataPayload, DataStats, ReceivedData};
 pub use decisions::{CallCustody, CustodyRelease, DecisionReceipt, ReconcileOutcome};
+pub use directory::{BrowserBindingScope, ProviderStatus, RouteParticipant, ServerHealth};
 pub use error::{CanonicalProblem, Certainty, Error, ErrorKind, Result};
 pub use events::{
     AudienceMember, Cursor, EventSnapshot, EventSource, EventStream, JournalEvent, SnapshotFact,
 };
+pub use files::BeginFile;
 pub use ids::*;
+pub use inbox::{InboxPage, ReadInbox};
 pub use invitations::{IncomingInvitation, InvitationStream};
 pub use media::MediaStats;
+pub use memberships::{InviteMember, MembershipInvitations, ShareHistory};
 pub use movements::{
-    HandoffCleanup, HandoffInput, HandoffResult, HandoffRole, HandoffRoleChange, HandoffRoleScope,
-    MoveActivationState, MoveBindingObservation, MoveInput, MoveResult, MoveTarget, Outgoing,
-    ReplacementVideo, ReplacementVideoStream,
+    ConversationRolesNotApplied, HandoffCleanup, HandoffInput, HandoffResult, HandoffRole,
+    HandoffRoleChange, HandoffRoleScope, MoveActivationState, MoveBindingObservation, MoveInput,
+    MoveResult, MoveTarget, Outgoing, ReplacementVideo, ReplacementVideoStream,
 };
 pub use operation::{
     Completion, Operation, OperationKey, OperationKind, OperationKinds, OperationReference,
@@ -105,14 +130,19 @@ pub use operation::{
 };
 pub use participants::Participant;
 pub use raw::{RawCanonical, ValidatedEnvelope};
+pub use receipt_preferences::SetReceiptPreferences;
 pub use receipts::{DeliveryObservation, DeliveryState};
 pub use reconciliations::{NativeReconciliation, NativeReconciliationPhase};
+pub use records::{
+    CanonicalRecord, CanonicalRecordSelector, RecordBytes, RecordingDelivery, RecordingReference,
+};
 pub use selections::{StreamSelectionReceipt, StreamSelector};
 use serde_json::Value;
 pub use sessions::{
     Medium, Session, SessionDecision, SessionMedium, SessionSnapshot, SessionUpdate,
 };
 use std::{sync::Arc, time::Duration};
+pub use task_access::{IssueTaskAccess, RevokeTaskAccess};
 pub use streams::{
     LocalMediaSubmission, MediaFormat, MediaOwnership, MediaPacket, RtpHeader, RtpPacket,
     SenderClockReport, SourceClock, Stream, StreamSnapshot,

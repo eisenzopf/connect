@@ -15,6 +15,8 @@
 
 #[path = "telephone/handoff.rs"]
 mod handoff;
+#[path = "telephone/live_listener.rs"]
+mod live_listener;
 #[path = "../support/invite_peer.rs"]
 mod invite_peer;
 #[path = "replace_harness.rs"]
@@ -1629,7 +1631,15 @@ async fn an_operator_cannot_declare_an_unfinished_transfer_completed() {
     host.restart().await;
     let mut operator = Controller::open(&host, OPERATIONS).await;
     let closed = operator.status(&transfer.command).await.unwrap();
-    assert_eq!(state_of(&closed), "unknown");
+    // A stop cancels the ringing phone. With the proof that it is gone the
+    // transfer is failed, without it unknown: the same two ends as in
+    // `restart_while_ringing_does_not_redial_and_the_natives_rejoin`.
+    assert!(
+        matches!(state_of(&closed).as_str(), "failed" | "unknown"),
+        "{} phone saw CANCEL {}",
+        serde_json::to_value(&closed).unwrap(),
+        route.phone.received(Method::Cancel)
+    );
     declare_completed(&mut operator, &transfer.command, "declare-closed").await;
     let after = operator.status(&transfer.command).await.unwrap();
     assert_eq!(state_of(&after), state_of(&closed));

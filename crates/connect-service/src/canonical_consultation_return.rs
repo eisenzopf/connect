@@ -247,10 +247,20 @@ impl Runtime {
                     _ = retired.cancelled() => continue,
                 }
             }
-            let sips = self
-                .media
-                .scene_sip_origins(&command.session_id)
-                .map_err(|_| Error::forbidden())?;
+            let sips = match self.scene_phones(&command.session_id) {
+                Ok(sips) => sips,
+                Err(error) if error.code == "authority-busy" => {
+                    return_planning_pause(
+                        &self.stop,
+                        planning_deadline,
+                        &planning_until,
+                        &mut changes,
+                    )
+                    .await?;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             let store = self.media.store.clone();
             let read_origin = origin.clone();
             let read_sources = sources.clone();

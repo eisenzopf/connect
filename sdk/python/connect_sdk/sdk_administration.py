@@ -1,6 +1,7 @@
 """Explicit trusted backend; Rust owns provisioning, current authority and status."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 import os
 import re
@@ -120,17 +121,106 @@ class AdministrativeOperations:
         return recovered
 
 
+def _administer(client: "AdministrativeClient", route: str, identifier_: Any, body: Any, required: tuple[str, ...],
+                options: Any, mutation: bool, secret: bool = False, optional: tuple[str, ...] = ()):
+    """One request of the administration listener; the input is the HTTP body without its operation id."""
+    from .sdk_application import _fields, _name, _routed
+    if body is not None:
+        body = _fields(body, required, optional, mutation)
+    if identifier_ is not None:
+        identifier_ = _name(identifier_, mutation)
+    return _routed(client, "administration_http", route, identifier_, body, options, mutation, secret)
+
+
+@dataclass(frozen=True, repr=False)
+class _Credentials:
+    _client: "AdministrativeClient"
+
+    async def issue(self, input: Mapping[str, Json], options: MutationOptions) -> Json:
+        """Issue a scoped credential. The answer holds a secret: never log or print it."""
+        return await _administer(self._client, "credential.issue", None, input,
+                                 ("identity_id", "operations", "recipients", "expires_at"), options, True, True)
+
+
+@dataclass(frozen=True, repr=False)
+class _Enrollments:
+    _client: "AdministrativeClient"
+
+    async def approve(self, input: Mapping[str, Json], options: MutationOptions) -> Json:
+        """Approve an enrollment. The answer holds its challenge: never log or print it."""
+        return await _administer(self._client, "enrollment.approve", None, input,
+                                 ("completion_operation_id", "identity_id", "device", "key_id", "algorithm", "public_key",
+                                  "transport", "endpoint_address", "capabilities", "browser_origin", "operations",
+                                  "recipients", "credential_expires_at", "challenge_expires_at"), options, True, True)
+
+    async def revoke(self, enrollment_id: str, options: MutationOptions) -> Json:
+        return await _administer(self._client, "enrollment.revoke", enrollment_id, None, (), options, True)
+
+
+@dataclass(frozen=True, repr=False)
+class _IncomingContacts:
+    _client: "AdministrativeClient"
+
+    async def list(self, input: Mapping[str, Json], options: RequestOptions) -> Json:
+        """One page; the caller follows the cursor."""
+        return await _administer(self._client, "incoming-contact.list", None, input, ("after", "limit"), options, False)
+
+    async def get(self, input: Mapping[str, Json], options: RequestOptions) -> Json:
+        return await _administer(self._client, "incoming-contact.get", None, input, ("contact_id",), options, False)
+
+    async def resolve(self, input: Mapping[str, Json], options: MutationOptions) -> Json:
+        return await _administer(self._client, "incoming-contact.resolve", None, input,
+                                 ("contact_id", "candidate_id", "expected_revision"), options, True)
+
+    async def reject(self, input: Mapping[str, Json], options: MutationOptions) -> Json:
+        return await _administer(self._client, "incoming-contact.reject", None, input,
+                                 ("contact_id", "expected_revision", "reason"), options, True)
+
+
+@dataclass(frozen=True, repr=False)
+class _Delegations:
+    _client: "AdministrativeClient"
+
+    async def issue(self, input: Mapping[str, Json], options: MutationOptions) -> Json:
+        """Issue a user delegation. The answer holds a secret: never log or print it."""
+        return await _administer(self._client, "delegation.issue", None, input,
+                                 ("identity_id", "operations", "recipients", "expires_at"), options, True, True)
+
+
+@dataclass(frozen=True, repr=False)
+class _Records:
+    _client: "AdministrativeClient"
+
+    async def redact(self, record_id: str, input: Mapping[str, Json], options: MutationOptions) -> Json:
+        return await _administer(self._client, "record.redact", record_id, input,
+                                 ("conversation_id", "session_id", "expected_revision", "sources"), options, True)
+
+    async def delete(self, record_id: str, input: Mapping[str, Json], options: MutationOptions) -> Json:
+        return await _administer(self._client, "record.delete", record_id, input,
+                                 ("conversation_id", "session_id", "expected_revision"), options, True)
+
+
 @dataclass(frozen=True, init=False, repr=False)
 class AdministrativeClient:
     """One explicitly configured administrative owner; no participant facade."""
     _helper: _SdkHelper
     operations: AdministrativeOperations
     operation_kinds: _DecisionKinds
+    credentials: _Credentials
+    enrollments: _Enrollments
+    incoming_contacts: _IncomingContacts
+    delegations: _Delegations
+    records: _Records
 
     def __init__(self, config: str | os.PathLike, executable: str | os.PathLike = "connect"):
         object.__setattr__(self, "_helper", _SdkHelper(config, executable, administrative=True))
         object.__setattr__(self, "operations", AdministrativeOperations(self))
         object.__setattr__(self, "operation_kinds", _DecisionKinds())
+        object.__setattr__(self, "credentials", _Credentials(self))
+        object.__setattr__(self, "enrollments", _Enrollments(self))
+        object.__setattr__(self, "incoming_contacts", _IncomingContacts(self))
+        object.__setattr__(self, "delegations", _Delegations(self))
+        object.__setattr__(self, "records", _Records(self))
 
     def _validate(self, value: Json, *, reference: bool = False) -> _Descriptor:
         maximum = 4096 if reference else 65536

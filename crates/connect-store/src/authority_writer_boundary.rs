@@ -118,6 +118,8 @@ struct Slot {
     owner_suspended: Vec<Arc<crate::NativeSessionOwner>>,
     owner_tokens: std::collections::BTreeMap<established::Key, i64>,
     journal_owner_changes: JournalOwnerChanges,
+    /// Where the journal stood when this Unit got its owner.
+    journal_growth: Option<u64>,
 }
 
 /// One SQL unit can own several transactions. Keep a later transaction's
@@ -517,6 +519,7 @@ impl State {
         }
         slot.active = true;
         slot.occupancy = Default::default();
+        slot.journal_growth = owner.and_then(|owner| owner.journal_growth());
         slot.owner = owner.cloned();
         slot.connection = connection as *const Connection as usize;
         Ok(Unit {
@@ -609,6 +612,7 @@ impl Unit {
             if !slot.active || slot.failed {
                 return Err(Error::storage());
             }
+            slot.journal_growth = owner.journal_growth();
             slot.owner = Some(owner);
         }
         if !slot.proofs.iter().any(|old| Arc::ptr_eq(old, proof)) {
@@ -653,6 +657,7 @@ impl Unit {
             mut changes,
             uncertain_operations,
             change,
+            growth,
         ) = if let Ok(mut slot) = self.state.slot.lock() {
             slot.failed |= !clean
                 || slot.birth.is_some()
@@ -689,6 +694,7 @@ impl Unit {
                 std::mem::take(&mut slot.committed_changes),
                 slot.pending_changes.finish(),
                 slot.state_change.take(),
+                slot.journal_growth.take(),
             )
         } else {
             (
@@ -703,6 +709,7 @@ impl Unit {
                 BTreeSet::new(),
                 Vec::new(),
                 Default::default(),
+                None,
                 None,
             )
         };
@@ -753,6 +760,9 @@ impl Unit {
         }
         drop(phase);
         drop(proofs);
+        if let Some(owner) = &owner {
+            owner.announce_journal(growth);
+        }
         drop(owner);
     }
 }

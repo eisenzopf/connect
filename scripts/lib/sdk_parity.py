@@ -10,6 +10,8 @@ import json
 from pathlib import Path
 import re
 
+import sdk_http_functions as http_functions
+
 SURFACES = ('rust', 'node', 'python', 'browser-webtransport', 'browser-wss')
 TS, PY, RUST = 'typescript', 'python', 'rust'
 LANGUAGE = {'rust': RUST, 'node': TS, 'python': PY, 'browser-webtransport': TS, 'browser-wss': TS}
@@ -269,10 +271,105 @@ CALLS = {
 }
 SUFFIX = {'.mjs': TS, '.py': PY, '.rs': RUST}
 
+# The SDK function of every HTTP endpoint (scripts/lib/sdk_http_functions.py,
+# docs/developer/sdk-http-functions.md). One row for each function the packages
+# did not have; each language has its own test program and one test for a group.
+ROOT = Path(__file__).resolve().parents[2]
+# Where the calls of a group are written: the Rust test code, the consumer of an installed
+# package, the page of the browser. A `*` stands for every file of that folder.
+HTTP_DRIVER = {'rust': (SUPPORT + 'sdk_application/{group}.rs', SUPPORT + 'sdk_application/wave3/*.rs'),
+               'node': ('sdk/tests/node_application_server_consumer.mjs',),
+               'python': ('sdk/tests/python_application_server_consumer.py',),
+               'browser': ('crates/connect-server/tests/fixtures/gate6-sdk-http-browser/groups/{group}.mjs',)}
+HTTP_DRIVER_ALSO = {('browser', 'directory'): ('crates/connect-server/tests/fixtures/gate6-sdk-http-browser/groups/discovery.mjs',
+                                              'crates/connect-server/tests/fixtures/gate6-sdk-http-browser/groups/event_pages.mjs')}
+
+
+def http_drives(surface, group):
+    found = []
+    for pattern in HTTP_DRIVER[surface] + HTTP_DRIVER_ALSO.get((surface, group), ()):
+        pattern = pattern.format(group=group)
+        found += sorted(str(path.relative_to(ROOT)) for path in ROOT.glob(pattern)) if '*' in pattern else [pattern]
+    return tuple(found)
+
+
+# Where a package declares its functions: the current clients only, never the older ones.
+HTTP_SOURCES = {'rust': ('crates/connect-client/src', ('sdk.rs', 'sdk/**/*.rs', 'enrollment/*.rs')),
+                'node': ('sdk/typescript/src', ('node_*.ts', 'sdk_*.ts', 'application_*.ts')),
+                'python': ('sdk/python/connect_sdk', ('client.py', 'sdk_*.py')),
+                'browser': ('sdk/typescript/src', ('browser*.ts', 'application_*.ts'))}
+HTTP_ROWS = {'http ' + function['id']: function for function in http_functions.new_functions(ROOT)}
+
+
+def package(surface):
+    return 'browser' if surface.startswith('browser-') else surface
+
+
+def http_lane(function, surface):
+    return f"http-{package(surface)}-{function['group']}"
+
+
+def http_row(function):
+    cells = {}
+    for surface in SURFACES:
+        if package(surface) in function['surfaces'].split():
+            cells[surface] = (http_lane(function, surface),)
+        else:
+            cells[surface] = Excluded(function['note'])
+    return cells
+
+
+# Tests of the four programs outside the one name for a group. Every test of a program has a
+# lane: a `<language>_sdk_…` test under crates/connect-server/tests that no lane names is a finding.
+HTTP_RENAMED = {
+    ('browser', 'records'): 'browser_sdk_recording_fetch_matches_http_and_the_record_address_refuses_a_page',
+}
+HTTP_EXTRA = {
+    ('rust', 'files'): ('rust_sdk_file_chunks_are_bounded_by_the_server',),
+    ('python', 'files'): ('python_sdk_file_chunk_of_one_mib_goes_both_ways',
+                          'python_sdk_file_link_from_the_server_goes_through_the_bytes_verb'),
+    ('python', 'membership'): ('python_sdk_malformed_request_leaves_the_helper_alive',),
+    ('python', 'calls'): ('python_sdk_calls_release_of_a_held_call_matches_http',),
+    ('python', 'tasks'): ('python_sdk_task_access_functions_match_http',),
+    ('python', 'directory'): ('python_sdk_transport_discovery_matches_http',),
+    ('node', 'tasks'): ('node_sdk_task_access_functions_match_http',),
+    ('node', 'directory'): ('node_sdk_discovery_functions_match_http',),
+    ('node', 'administration'): ('node_sdk_incoming_contacts_functions_match_http',),
+    ('node', 'calls'): ('node_sdk_call_and_phone_leg_release_match_http_on_a_restored_copy',),
+    ('node', 'files'): ('node_sdk_file_piece_above_64_kib_reaches_the_server',
+                        'node_sdk_file_bytes_pass_a_real_link_of_the_server',
+                        'node_sdk_helper_lives_on_after_a_malformed_request'),
+    ('browser', 'files'): ('browser_sdk_files_use_nothing_that_only_node_has',),
+    ('browser', 'directory'): ('browser_sdk_checks_event_pages_without_node_buffer',
+                               'browser_sdk_discovery_function_matches_http'),
+}
+HTTP = {name: http_row(function) for name, function in HTTP_ROWS.items()}
+for _function in HTTP_ROWS.values():
+    for _surface in _function['surfaces'].split():
+        _group = _function['group'].replace('-', '_')
+        # The files group also owes the forced refusal of a read while a file check is held.
+        _forced = (http_functions.BUSY_TEST.format(surface=_surface),) if _group == 'files' else ()
+        _first = HTTP_RENAMED.get((_surface, _group), f'{_surface}_sdk_{_group}_functions_match_http')
+        TESTS.setdefault(http_lane(_function, _surface), Test(
+            f'gate6_sdk_http_{_surface}', (_first,) + _forced + HTTP_EXTRA.get((_surface, _group), ()),
+            http_drives(_surface, _group), seconds=300))
+
+
+def package_declares(root, surface, function):
+    """Whether the package of this surface declares the function under its name in the table."""
+    folder, patterns = HTTP_SOURCES[package(surface)]
+    if LANGUAGE[surface] == RUST:
+        wanted = r'\bfn ' + re.escape(function['rust'].rsplit('::', 1)[-1]) + r'\b'
+    else:
+        last = function['name'].split(' ')[0].rsplit('.', 1)[-1]
+        wanted = (r'\bdef ' + re.escape(http_functions.snake(last)) + r'\(' if LANGUAGE[surface] == PY
+                  else r'\b' + re.escape(last) + r'\s*[(:=<]')
+    return any(re.search(wanted, path.read_text()) for pattern in patterns for path in (root / folder).glob(pattern))
+
 
 def cells():
     """Every (row, column, evidence) of the table."""
-    for name, line in {**METHODS, **BEHAVIOUR}.items():
+    for name, line in {**METHODS, **BEHAVIOUR, **HTTP}.items():
         for surface in SURFACES:
             yield name, surface, line.get(surface, ())
     for surface, tests in CONTROL.items():
@@ -313,7 +410,7 @@ def drivers(root, surface, lanes):
 
 def problems(root):
     """Everything that makes the table disagree with the contract or the sources."""
-    root, found = Path(root), []
+    root, found = Path(root), ['http ' + problem for problem in http_functions.table_problems(root)]
     contract = json.loads((root / 'contracts/sdk-gate-6-api.json').read_text())
     promised = {method['id'] for method in contract['methods']}
     if len(contract['methods']) != 28 or len(promised) != 28:
@@ -346,6 +443,16 @@ def problems(root):
             found.append(f'{name}/{surface}: unknown or no evidence {cell}')
             continue
         used |= set(cell)
+        if name in HTTP_ROWS:
+            function = HTTP_ROWS[name]
+            if not package_declares(root, surface, function):
+                found.append(f'{name}/{surface}: the package does not declare it')
+            driven = [(path, text) for key in cell for path in TESTS[key].drives if (root / path).is_file()
+                      for text in [(root / path).read_text()]]
+            pattern = http_functions.call_pattern(function, LANGUAGE[surface])
+            if not any(http_functions.called(function, LANGUAGE[surface], text) for _, text in driven):
+                found.append(f'{name}/{surface}: {list(TESTS[cell[0]].drives)} never calls {pattern}')
+            continue
         if name not in METHODS or name not in CALLS:
             continue
         spelled = CALLS[name]
@@ -366,4 +473,16 @@ def problems(root):
     for _, function in functions():
         if function not in declared:
             found.append(f'no such test: {function}')
+    # Every test of the four programs has a lane, so the names run equal each program's own list.
+    laned = {function for _, function in functions()}
+    for name in sorted({name for path in tests.rglob('*.rs')
+                        for name in re.findall(r'\bfn ((?:rust|node|python|browser)_sdk_[a-z0-9_]+)\b', path.read_text())} - laned):
+        found.append(f'a test without a lane: {name}')
+    # The refusal of a read is forced by holding the file check, never hoped for.
+    for surface in HTTP_DRIVER:
+        forced = http_functions.BUSY_TEST.format(surface=surface)
+        holders = [path for path in tests.rglob('*.rs') for text in [path.read_text()]
+                   if re.search(rf'\b{forced}\b', text) and http_functions.BUSY_HOOK in text]
+        if forced in declared and not holders:
+            found.append(f'{forced}: its file never holds the file check with {http_functions.BUSY_HOOK}')
     return found

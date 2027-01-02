@@ -188,8 +188,23 @@ async fn a_browser_cannot_reuse_an_operation_for_another_intent() {
         assert_eq!(answer.kind(), "error", "{:?}", answer.original());
         answers.push(answer.original()["payload"]["code"].clone());
     }
-    // A name that belongs to another kind of command is not even readable.
-    assert_eq!(answers, [403, 403, 409]);
+    // These are the caller's own names on its own connection, so each is told
+    // that the name is in use. Nothing is changed and nothing else is told.
+    assert_eq!(answers, [409, 409, 409]);
+    // The other person learns nothing of it: a name that exists is refused
+    // to them exactly as one that never did.
+    let mut told = vec![];
+    for name in ["rtc-listen-0", "rtc-offer-0", "rtc-never-used"] {
+        let off = json!({"strm_ids":["rtc-audio-1"]});
+        let request = scoped(cid, 0, "stream.unsubscribe", name, 2, off);
+        let id = talk.sockets[1].send(request, true).await;
+        let answer = talk.sockets[1].read().await;
+        assert_eq!(answer.original()["in_reply_to"], id);
+        assert_eq!(answer.kind(), "error", "{:?}", answer.original());
+        told.push(answer.original()["payload"].clone());
+    }
+    assert_eq!(told[0]["code"], 403, "{told:?}");
+    assert!(told.iter().all(|t| *t == told[0]), "{told:?}");
     peer.close().await.unwrap();
     assert_eq!(record(f, &f.client, "rtc-listen-0"), done);
     both_hear(&mut talk.hears).await;

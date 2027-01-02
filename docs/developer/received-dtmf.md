@@ -35,6 +35,12 @@ received, or with its subscription; the tone then counts as dropped. Tones keep
 their order and are delivered at most once. A captured source is never captured
 again. An unmanaged source still drops a tone that meets a held lock.
 
+A tone that a device sends as a command waits the same way while Connect seals
+its source and audience, for at most 250 milliseconds. Core refuses such a seal
+before it asks the host anything, so the tone was neither recorded nor sent, and
+trying again cannot double it. After that time the sender is told
+`authority-busy` and may send the key again.
+
 Core delivers one tone per recipient at a time and refuses a second one. Connect
 therefore gives every tone a place at each of its recipients when it arrives,
 from whichever phone or device it comes. The tone is delivered there once the

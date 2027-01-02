@@ -96,10 +96,6 @@ Phones
 - A second phone call after a hang-up, and after a hang-up while answering: a test.
 - "Offered exactly once" after a retried answered invite: an assertion.
 - A private consultation call to a phone: a statement and a test of the refusal, or a stated limit.
-- **Before the carrier release:** hold a phone to which a call was moved while the other two talk in
-  private, and give the call back to it. Today such a consultation is admitted and ends
-  `native-consultation-not-applied` when the consulted person connects; the call is not touched.
-  Design: [moved phone controls](../developer/moved-phone-controls.md#private-consultation-with-a-phone-in-the-call).
 - A server restart while a private consultation waits beside a phone to which a call was moved: a test.
 - The media gap of a move to a phone: one measurement with a bound.
 - A moved phone: a test of its route account expiring during the call; a check of the BYE in the
@@ -115,9 +111,13 @@ Phones
   a rule for who may hear a phone they were not there for, then one way for everybody who joins later.
 - A phone's route account cannot be renewed while the server runs: a contract sentence, and how
   long the account lives.
-- The 21 phone-move tests that still read the earlier move path are rewritten for the current one,
-  and the six tests that look for the saved dial are ported: each finds exactly one saved dial with
-  the Call-ID the phone received while it rang.
+- A called phone and a moved phone answer differently when their route account loses one right while
+  the call lives: the called phone stays connected and loses that right, the moved phone is hung up.
+  No public call can narrow a live account today. Settle one rule before one can.
+- The record g6-058-mp04-established-sip-publication.json describes runs in which the test
+  known_sip_cut_revoked_during_projection_outage_retires_without_programme proved that the move ends
+  `unknown`. Today the switch comes before the save, and the test of that name proves that the phone
+  is hung up while saving fails and that the move then reads `completed`. The record stays as it is.
 - Two contract sentences that widen the device-move rule beside a called phone: they need the
   owner's approval before the contract changes.
 - A role lowered and raised again after a move between two phones; the wording of the refusal; a
@@ -182,6 +182,18 @@ Saved notices beside a change of members
 - A device move that is confirmed between a committed change of members and the reload of the
   list checks the list's generation and not that it is current (`topology.rs`, `stage_movement`),
   so its saved row can still name the person who is out among its recipients.
+- The server keeps every saved call in memory, and the member list of every conversation that ever had
+  one, and reads all of them at each start. An ended call needs the list: it says who may still read
+  the call, and a removed person loses that right through it. Load ended calls only when somebody asks
+  for them. Measured with a development build: 10,600 conversations with one call each, 63 seconds.
+- A call that was answered and whose two devices vanish before any sound was heard gets no deadline, as
+  long as both people are still in it. Somebody has to leave or end it. A deadline needs a rule in the
+  contract first.
+- A call that nobody had answered when its caller was removed stays open if an earlier version saved
+  that removal. A manager can cancel it.
+- A new call that was refused before it was saved keeps its name and an empty place in memory until the
+  server stops, so that the same call can be made again. It uses up none of the allowed calls, but the
+  number of such names has no limit of its own. Forget them after a while, or with their conversation.
 
 Checks and records
 - The four contract checkers that are red on the integration branch are brought to green in the one
@@ -226,8 +238,10 @@ Store unit tests ported off the old device-move set-up (28 December)
   that proof is released, and either say why a proof for another conversation holds this
   retirement or narrow the scope it takes.
 - "A fresh media read is refused after the conversation is closed" was asserted by a Store test
-  through a Store close, which the Store no longer performs. Name the current test of the
-  Conversation owner that proves it, or write one.
+  through a Store close, which the Store no longer performs. Today's proof is
+  `production_native_conversation_close_ends_its_live_session_and_sound_and_blocks_new_work`
+  (gate6_canonical_runtime): after the close no sound arrives in either direction, and a member on
+  a fresh connection cannot join the closed call.
 
 ## Before the release
 
@@ -303,6 +317,15 @@ Store unit tests ported off the old device-move set-up (28 December)
 
 ## After the gate
 
+- First key-tone item of the next version (decided for the owner by the coordinator on 2027-01-02): under load the
+  second try of a key-tone reservation whose save failed is refused as `forbidden` from inside the receipt start,
+  though every condition of the rights check holds. Cause not found. It refuses too much and lets nobody in.
+  Test: connect-store library, `connection_control::tests::native_stream_authority::dtmf_gateways::native_gateway_dtmf_reservation_storage_failure_retries_metadata_without_another_attempt`,
+  red now and then under load at `dtmf_gateways.rs:400`; its line in `scripts/fixtures/named-evidence-exceptions.tsv`
+  (accepted-red-at) goes with the repair.
+- Owed for the checker: the program's output log that the final check reads for an accepted-red-at line
+  (`logs/<crate>--<program>.log`) is not bound by a digest, unlike libtest's own file. Bind it in the result file's
+  first line.
 - When a damaged record in the saved history stops a start, the server log names that record. Today
   the start ends with a general error and does not say which call or which record it was.
 - A branch in the cut step that reading cannot reach: a defence with a unit test that forces it; it
@@ -335,14 +358,16 @@ Store unit tests ported off the old device-move set-up (28 December)
   (P3).
 - Device moves that the repair for listeners does not cover: beside somebody who may only listen and
   did not choose to hear the person who moves, and to or from a phone beside somebody who may only
-  listen.
+  listen. With a phone the answer is 501 `unsupported_feature` before any phone rings, and a phone
+  that already holds the call keeps it.
 - A programme with a third person on a phone: a test. Somebody who joins while a call sits on a
   moved-to phone is not heard.
 - A move saved as "unknown" keeps people silent; a refused save of a move waits for the next write
   and not for the database's release.
 - A private talk from a moved device (owner wanted).
 - The wait of a sign-in renewal's install: a tighter limit (P3).
-- A phone that hangs up exactly at the answer ends "unknown".
+- A phone that hangs up at the same moment as Connect, and then no longer answers Connect's own BYE,
+  ends "unknown" after 3 seconds, although its BYE arrived. RFC 3261 section 15.1.2 has it answer.
 - Native calls with data only never become ready.
 - Messages queued for a removed route.
 - The Node client closes on an answer it cannot read.

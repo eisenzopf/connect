@@ -64,6 +64,12 @@ Get a certificate that covers every public host name you use. Put the
 certificate and its private key where only the `connect` account can read them.
 A PEM chain starts with the server's own certificate.
 
+Do not add `[record_https]` to a hosted configuration. In this version the
+record address works only on a local installation with its own self-signed
+certificate, and a server with a PEM chain refuses to start when it is
+configured. Call records up to 128 KiB are delivered in the answer; a larger one
+is answered 503 `record_delivery_unavailable`.
+
 The TLS certificate and the server's **signing key** are different things. TLS
 identifies the host. The signing key signs the server's replies, and clients pin
 its public half. Never copy a new pin from an unverified connection.
@@ -269,6 +275,23 @@ Then set up each provider you need with the [provider guide](providers.md).
 - `limits.sessions` bounds the Sessions that are open at the same time. A
   Session that has ended doesn't count. One read of events can name at most
   that many Sessions, so don't set it below the number of Sessions one reader follows.
+- `limits.journal_events` and `limits.operation_receipts` bound what the server
+  ever saves, not what is open. They count every call, message and task since the
+  installation was made, and ending a call gives no room back. At the default of
+  100,000 each, that is about 4,000 calls between two people with sound on one
+  device each. Calls with more people, moves or key presses use more.
+  - At the limit a new call, message or task is refused with `capacity-exceeded`
+    and nothing of it is saved. Calls that are open can still be answered, left
+    and ended.
+  - To go on, raise both values in `server.toml` and restart the service. Do it
+    before the limit is reached, because sound stops while the server restarts.
+    Everything saved stays.
+  - Each saved call takes about 10 KB of disk and 50 KB of memory. The server
+    reads all of them when it starts, so a start gets slower as calls add up.
+    A development build needed 16 seconds for 3,000 calls in 300 Conversations.
+    With one call in each of 10,600 Conversations it needed 63 seconds.
+    Calls that are all in one Conversation take much longer: 36 seconds for
+    3,000 and almost five minutes for 10,000.
 - When you finish a trial, end every Session. Check in the provider's console
   that no call is still running. Then revoke the credentials with `connect revoke`,
   stop the service, and close the ports. Delete keys at the provider that you no longer need.

@@ -97,6 +97,42 @@ def _encode(value, limit, large=False):
     return value, raw
 
 
+def _application_key(value, action):
+    from .sdk_types import Scope
+    if (not _object(value, ("operationId", "command", "scope"))
+            or not _object(value["scope"], ("conversationId", "sessionId", "connectionId"))
+            or value["scope"]["connectionId"] is not None):
+        raise ValueError()
+    if action["type"] in ("application_route", "administration_http"):
+        # A change on a named route: the id is the caller's, the scope is the
+        # body's. Only a record change names a Session, the one of its body.
+        body = action.get("body") or {}
+        if (value["operationId"] != action["mutation"]["operation_id"]
+                or value["scope"]["conversationId"] not in (None, body.get("conversation_id"))
+                or value["scope"]["sessionId"] not in (None, body.get("session_id"))
+                or value["scope"]["sessionId"] is not None and value["scope"]["conversationId"] is None):
+            raise ValueError()
+        try:
+            return OperationKey(value["operationId"], value["command"],
+                                Scope(value["scope"]["conversationId"], value["scope"]["sessionId"]))
+        except SdkError:
+            raise ValueError() from None
+    if value["scope"]["sessionId"] is not None:
+        raise ValueError()
+    body = action["operation"] if action["type"] == "application" else action
+    inner = body.get("request") if type(body.get("request")) is dict else {}
+    command = inner.get("command") if type(inner.get("command")) is dict else {}
+    definition = command.get("definition") if type(command.get("definition")) is dict else {}
+    sent = body.get("request_id", inner.get("operation_id", command.get("request_id")))
+    room = body.get("conversation_id", inner.get("conversation_id", command.get("conversation_id", definition.get("conversation_id"))))
+    if sent is None or value["operationId"] != sent or value["scope"]["conversationId"] not in (None, room):
+        raise ValueError()
+    try:
+        return OperationKey(value["operationId"], value["command"], Scope(value["scope"]["conversationId"]))
+    except SdkError:
+        raise ValueError() from None
+
+
 def _load(raw, maximum_bytes):
     if len(raw) > maximum_bytes:
         raise ValueError()
@@ -227,7 +263,12 @@ class _SdkHelper:
             if type(options) is not RequestOptions or type(action) is not dict or type(action.get("type")) is not str:
                 raise ValueError()
             raw_action = action["type"] == "raw_request"
-            captured, _ = _encode(action, 128 * 1024 if self._http else 1024 * 1024 + 1024 if raw_action else 65_536 + 1024 if self._administrative else 63 * 1024, raw_action or self._administrative or self._http)
+            # File bytes travel as base64 on this line only: 1 MiB of raw data.
+            file_bytes = (action["type"] == "application_bytes" or action["type"] == "application"
+                          and type(action.get("operation")) is dict
+                          and action["operation"].get("op") in ("artifact_append", "artifact_link_append")
+                          ) and not (self._http or self._administrative)
+            captured, _ = _encode(action, 128 * 1024 if self._http else 1024 * 1024 + 1024 if raw_action else 2 * 1024 * 1024 - 1024 if file_bytes else 65_536 + 1024 if self._administrative else 63 * 1024, raw_action or self._administrative or self._http)
         except (ValueError, TypeError, UnicodeError, RecursionError):
             raise fail("validation") from None
         if cancelled(options.signal):
@@ -316,7 +357,11 @@ class _SdkHelper:
             self._cancel(job, "cancelled" if cancelled(job.options.signal) else "deadline")
             return
         try:
-            raw_action = job.action["type"] == "raw_request"
+            raw_action = job.action["type"] == "raw_request" or (
+                job.action["type"] == "application_bytes" or job.action["type"] == "application"
+                and type(job.action.get("operation")) is dict
+                and job.action["operation"].get("op") in ("artifact_append", "artifact_link_append")
+            ) and not (self._http or self._administrative)
             _, line = _encode({"profile": self._profile, "id": job.id,
                               "request": {"timeout_ms": remaining, "action": job.action}},
                               2 * 1024 * 1024 if raw_action else 128 * 1024 if self._administrative or self._http else 65_536,
@@ -346,7 +391,12 @@ class _SdkHelper:
         error = result["Err"]
         if not _object(error, ("kind","certainty","operation","problem","observation")) or type(error["kind"]) is not str or error["kind"] not in ERROR_KINDS or type(error["certainty"]) is not str or error["certainty"] not in CERTAINTIES:
             raise ValueError()
-        if error["operation"] is not None and error["operation"] != (job.key._wire() if job.key else None):
+        named = None
+        if job.key is None and job.mutation and job.action["type"] in ("application", "application_bytes", "application_route", "administration_http") and error["operation"] is not None:
+            # The Rust owner names a refused change of the application endpoint
+            # from the request itself: its id, the operation's name, its conversation.
+            named = _application_key(error["operation"], job.action)
+        elif error["operation"] is not None and error["operation"] != (job.key._wire() if job.key else None):
             raise ValueError()
         problem = error["problem"]
         if problem is not None and (not _object(problem,("code","category","reason")) or type(problem["code"]) is not int or problem["code"] < 0 or type(problem["category"]) is not str or type(problem["reason"]) is not str):
@@ -375,15 +425,20 @@ class _SdkHelper:
         elif terminal and job.observe_error is not None:
             raise ValueError()
         certainty = ("not-submitted" if job.mutation else "read-only") if startup else error["certainty"]
-        return None, SdkError(error["kind"], certainty, job.key,
+        return None, SdkError(error["kind"], certainty, named or job.key,
                               CanonicalProblem(**problem) if problem is not None else None, error["observation"])
 
     async def _read(self):
-        maximum = 2 * 1024 * 1024 + (1024 if self._http else 0)
+        usual = 2 * 1024 * 1024 + (1024 if self._http else 0)
         try:
             pending = bytearray()
             while chunk := await self._process.stdout.read(65_536):
                 pending.extend(chunk)
+                # A downloaded record may be 16 MiB; the helper bounds the
+                # answer line of that one verb at 24 MiB. Every other line: 2 MiB.
+                waiting = list(self._readers.values()) + ([self._active] if self._active is not None else [])
+                record = any(job.action["type"] == "record_download" for job in waiting)
+                maximum = 24 * 1024 * 1024 if record and not (self._http or self._administrative) else usual
                 if b"\n" not in chunk:
                     if len(pending) > maximum or not self._readers and self._active is None:
                         raise ValueError()

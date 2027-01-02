@@ -782,6 +782,7 @@ fn screen_upgrade_requires_original_offer_and_own_explicit_acceptance() {
 #[test]
 fn mixed_session_can_accept_explicit_screen_without_claiming_audio_or_camera_support() {
     let f = Fixture::new();
+    let _host = f.store.session_host_for_test();
     let mut invite = f.invite();
     let Action::Invite {
         medium,
@@ -1601,6 +1602,7 @@ fn current_session_participant_can_end_with_only_named_permission_and_replay_req
 #[test]
 fn invitation_or_departed_session_presence_does_not_grant_whole_session_end() {
     let f = Fixture::new();
+    let _host = f.store.session_host_for_test();
     let mut invite = f.invite();
     if let Action::Invite { participants, .. } = &mut invite.action {
         *participants = vec![f.pids[1].clone()];

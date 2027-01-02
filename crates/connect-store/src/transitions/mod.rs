@@ -3,8 +3,8 @@ mod actions;
 mod initial_telephone;
 mod telephone_signals;
 pub use telephone_signals::{
-    InstalledTelephone, InstalledTelephoneOrigin, SipNativeSignalRead, SipSignalOrigin,
-    SipSignalRead,
+    InstalledAudienceRead, InstalledTelephone, InstalledTelephoneOrigin, SipNativeSignalRead,
+    SipSignalOrigin, SipSignalRead,
 };
 pub(crate) mod provider_sessions;
 pub use initial_telephone::{

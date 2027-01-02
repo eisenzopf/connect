@@ -4,7 +4,7 @@ use super::Observer;
 use connect_protocol::{Limits, Operation, Outcome};
 use connect_store::{Scope, Store};
 use rvoip_vapi::VapiEvent;
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 use tokio::sync::broadcast;
 
 type Host = (tempfile::TempDir, Arc<connect_service::Service>);
@@ -157,6 +157,14 @@ async fn cancelling_observer_drain_does_not_detach_the_receiver() {
     tokio::task::yield_now().await;
     drain.abort();
     let _ = drain.await;
-    tokio::task::yield_now().await;
+    // The cancelled drain stops the observer's own task, and that task lets
+    // go of the receiver when the runtime next turns to it. The channel
+    // itself tells when that has happened; a receiver that stays attached
+    // never does, and the limit turns that into a failure.
+    let detached = tokio::time::timeout(Duration::from_secs(10), sender.closed()).await;
+    assert!(
+        detached.is_ok(),
+        "the receiver is still attached 10 s after the drain was cancelled"
+    );
     assert_eq!(sender.receiver_count(), 0);
 }

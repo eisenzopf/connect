@@ -75,6 +75,25 @@ pub(crate) async fn read<T>(
     }
 }
 
+/// Wait until the locks that refused a source capture are free. `false` when
+/// none was named, and when the tone may not be tried again.
+pub(crate) async fn freed(
+    stops: [&CancellationToken; 2],
+    deadline: Instant,
+    refused: metadata_release::Refused,
+) -> bool {
+    if refused.is_empty() {
+        return false;
+    }
+    tokio::select! {
+        biased;
+        _ = stops[0].cancelled() => false,
+        _ = stops[1].cancelled() => false,
+        _ = tokio::time::sleep_until(deadline) => false,
+        _ = refused.released() => Instant::now() < deadline,
+    }
+}
+
 /// Record a captured fact even if shutdown races the end of the physical
 /// write. Only wait while the original attempt remains in local custody.
 /// A failed append leaves its durable reservation for uncertainty recovery.
@@ -237,6 +256,41 @@ mod tests {
             assert_eq!((result, calls), (Err(refusal), 1));
             assert_eq!(Instant::now(), started);
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_source_is_captured_again_only_after_the_refusing_lock_is_released() {
+        let [stop, caller] = [CancellationToken::new(), CancellationToken::new()];
+        let lock = metadata_release::ReleaseMutex::new(());
+        let refusal = || metadata_release::recording(|| lock.try_lock().is_ok());
+        let within = |ms| Instant::now() + Duration::from_millis(ms);
+
+        let held = lock.lock().unwrap();
+        let (taken, refused) = refusal();
+        assert!(!taken);
+        let waiting = freed([&stop, &caller], within(250), refused);
+        tokio::pin!(waiting);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut waiting)
+                .await
+                .is_err()
+        );
+        drop(held);
+        assert!(waiting.await);
+
+        // Still held at the limit, given up by the caller, or nobody to wait for.
+        let held = lock.lock().unwrap();
+        let until = within(250);
+        assert!(!freed([&stop, &caller], until, refusal().1).await);
+        assert!(Instant::now() >= until);
+        caller.cancel();
+        let started = Instant::now();
+        assert!(!freed([&stop, &caller], within(250), refusal().1).await);
+        drop(held);
+        let (taken, nobody) = refusal();
+        assert!(taken);
+        assert!(!freed([&stop, &CancellationToken::new()], within(250), nobody).await);
+        assert_eq!(Instant::now(), started);
     }
 
     #[test]

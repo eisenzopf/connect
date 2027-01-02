@@ -59,8 +59,9 @@ They use actual loopback SIP/RTP and signed native public clients. Set
 under this checkout's ignored `.local/gate-6/` directory for each profile.
 Validate the initial capture with
 `python3 scripts/validate-gate6-retained-sip.py <observations.jsonl>`; add
-`--source-kind established-sip` for the committed capture. The environment needs
-`jsonschema`. The SDK verifies signatures, the validator checks schemas and
+`--source-kind installed-sip` for a capture of the phone that the call moved to.
+The saved pair report above is older: it still names that kind `established-sip`.
+The environment needs `jsonschema`. The SDK verifies signatures, the validator checks schemas and
 correlations, and the runtime checks media, exclusion, replay and cleanup.
 External carriers and other hosting profiles require separate proof.
 
