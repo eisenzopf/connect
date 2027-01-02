@@ -13,6 +13,9 @@ pub(super) async fn cycle(
     payload: u8,
     controller: &mut CanonicalHttpClient,
 ) {
+    if peers.len() > 2 {
+        probe(peers, 2, &[0], "telephone-role-sibling-after-move").await;
+    }
     let participant = peers[1].participant.clone();
     for (index, role) in ["observer", "speaker", "observer"].into_iter().enumerate() {
         let before = f
@@ -117,4 +120,5 @@ pub(super) async fn sibling(f: &Fixture, cid: &str, peers: &mut Vec<Peer>) {
         json!({"subscriptions":[{"from_participant":participant,"kinds":["audio"]}]}),
     )
     .await;
+    probe(peers, 2, &[0], "telephone-role-sibling-before-move").await;
 }

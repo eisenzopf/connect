@@ -799,6 +799,25 @@ impl Session {
             && self.floor_admits(new, receiver)
     }
 
+    /// Neither of these two is moving, and `source` only listens. What
+    /// `receiver` chose to hear of them stays chosen while others move, as
+    /// `permits_replacement_silence` says for the mover. This admits no route.
+    pub fn permits_silence(&self, source: &ConnectionId, receiver: &ConnectionId) -> bool {
+        let active = |id| {
+            self.attachments
+                .get(id)
+                .filter(|a| a.state == AttachmentState::Active)
+        };
+        source != receiver
+            && active(source).is_some_and(|a| {
+                self.listens_only(source, &a.participant, a.membership_epoch)
+                    .is_some()
+            })
+            && active(receiver).is_some()
+            && self.may_receive(receiver)
+            && self.floor_admits(source, receiver)
+    }
+
     pub fn permit_of(&self, participant: &ParticipantId) -> Option<Permit> {
         self.permits.get(participant).copied()
     }

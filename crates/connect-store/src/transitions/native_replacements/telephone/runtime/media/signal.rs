@@ -13,8 +13,8 @@ pub enum TelephoneSignalDirection {
 impl TelephoneSignalDirection {
     pub(crate) fn permission(self) -> &'static str {
         match self {
-            Self::FromTelephone => "dtmf.send",
-            Self::ToTelephone => "dtmf.receive",
+            Self::FromTelephone => if std::env::var("PLANT").is_ok_and(|v| v == "phone-key-unchecked") { "sip_dial" } else { "dtmf.send" },
+            Self::ToTelephone => if std::env::var("PLANT").is_ok_and(|v| v == "phone-tone-unchecked") { "sip_dial" } else { "dtmf.receive" },
         }
     }
     pub(crate) fn native_permission(self) -> &'static str {

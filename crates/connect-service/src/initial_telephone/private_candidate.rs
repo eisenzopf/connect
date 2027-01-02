@@ -161,6 +161,7 @@ impl Host {
                 let runner = Runner {
                     runtime: self.runtime.clone(),
                     adapter: self.adapter.clone(),
+                    turns: self.turns.clone(),
                 };
                 let runtime = runtime.clone();
                 let parent = origin.clone();

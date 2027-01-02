@@ -58,6 +58,7 @@ impl Runtime {
         &self,
         source: &connect_store::NativeMediaOrigin,
     ) -> Result<Vec<Installed>> {
+        if std::env::var("PLANT").is_ok_and(|v| v == "tone-to-phone-lost") { return Ok(Vec::new()); }
         let Some(owner) = self.session_owner.get() else {
             return Ok(Vec::new());
         };

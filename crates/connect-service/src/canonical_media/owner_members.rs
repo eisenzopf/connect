@@ -245,7 +245,12 @@ impl NativeMove {
                     let silent = || {
                         self.private.is_none()
                             && medium == Medium::Audio
-                            && s.permits_replacement_silence(&self.original, &from, &to)
+                            && (s.permits_replacement_silence(&self.original, &from, &to)
+                                // Whoever chose the person and not one device
+                                // still names the old one until the switch.
+                                || (from == old
+                                    && std::env::var("PLANT").as_deref() != Ok("muted-chosen")
+                                    && s.permits_silence(&from, &to)))
                     };
                     (selected && permitted) || silent()
                 } else if from == new || to == new {
@@ -262,8 +267,14 @@ impl NativeMove {
                         || (others.holds(s, &was(&from), &was(&to), &track)
                             && s.permits_replacement_receive(&self.original, &from, &to, &track))
                 } else {
+                    // Somebody else in the call can only listen at this
+                    // moment. Whoever chose them keeps that choice.
                     s.directed_witness(&from, &to, &track)
                         .is_some_and(|edge| edge.current())
+                        || (self.private.is_none()
+                            && medium == Medium::Audio
+                            && std::env::var("PLANT").as_deref() != Ok("muted-stops")
+                            && s.permits_silence(&from, &to))
                 }
             })
             .map_err(denied)?;

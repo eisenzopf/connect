@@ -14,6 +14,26 @@ impl crate::Service {
         self.pause_canonical_replacement_projection_for_test(&report_key(original, returning))
     }
 
+    /// Put two connections of a running call into a private talk until this is
+    /// dropped. It registers the real group, which never reached a Core cut.
+    pub fn private_talk_for_test(
+        &self,
+        pair: [&str; 2],
+    ) -> connect_protocol::Result<Box<dyn Any + Send>> {
+        let refused = connect_protocol::Error::forbidden;
+        let policy = &self.canonical_runtime.get().ok_or_else(refused)?.media;
+        let entries = policy.entries.snapshot().map_err(|_| refused())?;
+        let find = |id: &str| {
+            entries
+                .values()
+                .find(|entry| entry.origin.connection_id() == id)
+                .cloned()
+                .ok_or_else(refused)
+        };
+        let [a, b] = [find(pair[0])?, find(pair[1])?];
+        policy.consult_for_test([&a, &b]).map_err(|_| refused())
+    }
+
     /// Check the already issued private packet epoch, without admitting new
     /// media or keeping the replacement or either connection alive.
     pub fn private_preroll_epoch_for_test(

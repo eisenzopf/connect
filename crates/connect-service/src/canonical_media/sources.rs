@@ -14,6 +14,11 @@ pub(super) enum StreamSource {
         Arc<crate::telephone_replacement::media::Policy>,
         Arc<TelephoneNativeMediaRead>,
     ),
+    /// The phone of a completed move, beside the device that stayed.
+    Moved(
+        super::owner_program::listening::Listening,
+        Arc<NativeMediaRead>,
+    ),
 }
 fn receiver(
     target: &Connection,
@@ -25,6 +30,14 @@ fn receiver(
         .activation()?
         .ok_or(StreamControlError::NotReady)?
         .current(owner)
+}
+/// The receiver's own right to choose sound, read by the Store for this
+/// command. The phone lends nothing to it.
+fn chooses(read: &NativeMediaRead) -> bool {
+    read.current()
+        && read.permits_subscriptions()
+        && !read.target().handoff_preparation
+        && !read.target().publication_suspended
 }
 impl StreamSource {
     pub(super) fn descriptor(&self) -> Value {
@@ -39,6 +52,10 @@ impl StreamSource {
             Self::Telephone(_, read) => {
                 let s = read.telephone().snapshot();
                 json!({"connection_id":s.connection_id,"runtime_connection_id":s.runtime_connection_id,"participant_id":s.participant_id,"membership_epoch":s.membership_epoch,"generation":s.generation})
+            }
+            Self::Moved(phone, _) => {
+                let view = phone.view().map(|v| &v.connection);
+                json!({"connection_id":view.map(|v|v.connection_id.as_str()),"runtime_connection_id":phone.connection().as_str(),"participant_id":view.map(|v|v.participant_id.as_str()),"membership_epoch":view.map(|v|v.membership_epoch),"generation":view.map(|v|v.generation)})
             }
         }
     }
@@ -86,6 +103,12 @@ impl StreamSource {
                     read.native().target(),
                     principal,
                 )?))
+            }
+            Self::Moved(phone, read) => {
+                if !chooses(read) || !phone.live() || !phone.streams(source) {
+                    return Err(StreamControlError::Authority);
+                }
+                Ok(Box::new(receiver(target, read.target(), principal)?))
             }
         }
     }
@@ -148,6 +171,29 @@ impl StreamSource {
                                 format,
                             )
                         })
+                }) {
+                    return Err(StreamControlError::Unsupported);
+                }
+                Ok(Box::new(owner))
+            }
+            Self::Moved(phone, read) => {
+                if !chooses(read) || !phone.live() || !phone.person(source) {
+                    return Err(StreamControlError::Authority);
+                }
+                // The choice is the person. A medium that this phone lacks can
+                // follow from a later device, within what the Session accepts.
+                let owner = receiver(target, read.target(), principal)?;
+                if !owner.send_media.contains(&source.medium) {
+                    return Err(StreamControlError::Authority);
+                }
+                let view = phone.view().ok_or(StreamControlError::NotReady)?;
+                let supported = crate::canonical_native::base_profile().map_err(denied)?;
+                if !supported.engine_capabilities().receive.iter().any(|cap| {
+                    cap.medium == source.medium
+                        && cap
+                            .formats
+                            .iter()
+                            .any(|format| session_allows(view, source.medium, format))
                 }) {
                     return Err(StreamControlError::Unsupported);
                 }

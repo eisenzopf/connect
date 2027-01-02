@@ -13,33 +13,45 @@ struct Phase {
     readiness: bool,
 }
 
-fn read_control_timeline(database: &std::path::Path, operation: &str) -> Vec<(Instant, Phase)> {
-    let db =
-        rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .unwrap();
-    let mut query = db.prepare(
-        "WITH phase(name,confirmed) AS (
-            SELECT p.phase, p.observation_json IS NOT NULL AND e.state='confirmed'
-            FROM operations o JOIN telephone_replacement_phases p ON p.operation_record_id=o.record_id
-            JOIN operation_effects e ON e.id=p.effect_id AND e.operation_record_id=o.record_id
-            WHERE o.command_type='connection.replace' AND o.operation_id=?1)
-         SELECT EXISTS(SELECT 1 FROM phase WHERE name='attach' AND confirmed),
-                EXISTS(SELECT 1 FROM phase WHERE name='activate' AND confirmed),
-                EXISTS(SELECT 1 FROM phase WHERE name='readiness')",
-    ).unwrap();
+/// Attached: the phone's answer is confirmed. Activated: the private, muted
+/// audio reaches the phone. Readiness: the switch is a saved step.
+async fn read_control_timeline(
+    f: &Fixture,
+    peer: &PeerSip,
+    payload: u8,
+    operation: &str,
+) -> Vec<(Instant, Phase)> {
     let deadline = Instant::now() + Duration::from_secs(12);
+    let silence = if payload == 0 { 0xff } else { 0xd5 };
     let mut states = Vec::new();
-    let mut activated = None;
+    let mut activated: Option<Instant> = None;
+    let mut packet = [0; 4096];
     loop {
-        let phase = query
-            .query_row([operation], |row| {
-                Ok(Phase {
-                    attached: row.get(0)?,
-                    activated: row.get(1)?,
-                    readiness: row.get(2)?,
-                })
-            })
-            .unwrap();
+        let read = Duration::from_millis(10);
+        if let Ok(Ok((n, _))) = tokio::time::timeout(read, peer.media.recv_from(&mut packet)).await
+        {
+            if let Some(audio) = sip_rtp_payload(&packet[..n], payload) {
+                assert!(
+                    audio.iter().all(|b| *b == silence),
+                    "private preparation was not encoded silence"
+                );
+                activated.get_or_insert(Instant::now());
+            }
+        }
+        // Off this task: the speakers of the same test share it.
+        let (database, name) = (f.config.database.clone(), operation.to_owned());
+        let steps = tokio::task::spawn_blocking(move || {
+            let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+            let saved = rusqlite::Connection::open_with_flags(database, flags).unwrap();
+            movement(&saved, &name)
+        })
+        .await
+        .unwrap();
+        let phase = Phase {
+            attached: peer.methods.lock().unwrap().contains(&Method::Ack),
+            activated: activated.is_some(),
+            readiness: steps.iter().any(|step| step.get("Issue").is_some()),
+        };
         let now = Instant::now();
         if states.last().is_none_or(|(_, last)| *last != phase) {
             states.push((now, phase));
@@ -48,14 +60,13 @@ fn read_control_timeline(database: &std::path::Path, operation: &str) -> Vec<(In
             !phase.readiness,
             "private activation consumed an unconfirmed programme"
         );
-        if phase.activated {
+        if let Some(first) = activated {
             assert!(phase.attached);
-            if now.duration_since(*activated.get_or_insert(now)) >= Duration::from_millis(400) {
+            if now.duration_since(first) >= Duration::from_millis(400) {
                 return states;
             }
         }
         assert!(now < deadline, "private SIP activation missing: {states:?}");
-        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -64,6 +75,8 @@ pub(in super::super) async fn through_private_activation(
     controller: &mut CanonicalHttpClient,
     command: &TransitionCommand,
     peers: &mut [Peer],
+    phone: &PeerSip,
+    payload: u8,
 ) {
     let anchor = Instant::now();
     let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
@@ -73,13 +86,9 @@ pub(in super::super) async fn through_private_activation(
             .await
             .unwrap()
             .unwrap();
-        let database = f.config.database.clone();
-        let operation = command.operation_id.clone();
         let before_submit = Instant::now();
-        let observed =
-            tokio::task::spawn_blocking(move || read_control_timeline(&database, &operation));
         controller.transition(command.clone()).await.unwrap();
-        let timeline = observed.await.unwrap();
+        let timeline = read_control_timeline(f, phone, payload, &command.operation_id).await;
         done_tx
             .send((before_submit, timeline, Instant::now()))
             .unwrap();
