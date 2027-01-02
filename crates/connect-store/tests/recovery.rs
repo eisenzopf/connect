@@ -105,20 +105,18 @@ fn receipt_capacity_bounds_rejected_operations_without_losing_existing_receipts(
             .code,
         "invalid-request"
     );
+    // A refused command is not saved, so it takes no room.
+    let send = |request: &str| Operation::Send {
+        request_id: request.into(),
+        conversation_id: id.clone(),
+        message: connect_protocol::messages::MessageDraft::text_all("valid"),
+    };
+    let second = store.execute(&key.id, &send("second")).unwrap();
     assert_eq!(
-        store
-            .execute(
-                &key.id,
-                &Operation::Send {
-                    request_id: "new".into(),
-                    conversation_id: id,
-                    message: connect_protocol::messages::MessageDraft::text_all("valid")
-                }
-            )
-            .unwrap_err()
-            .code,
+        store.execute(&key.id, &send("new")).unwrap_err().code,
         "capacity-exceeded"
     );
+    assert_eq!(store.execute(&key.id, &send("second")).unwrap(), second);
     assert_eq!(store.execute(&key.id, &create).unwrap(), first);
     assert!(
         matches!(store.execute(&key.id,&Operation::RequestStatus {request_id:"new".into()}).unwrap(),Outcome::RequestStatus {state,..} if state=="not_found")

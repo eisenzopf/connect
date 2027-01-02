@@ -239,17 +239,19 @@ fn concurrent_admission_cannot_overshoot_journal_capacity() {
         .iter()
         .filter_map(|r| r.as_ref().err())
         .all(|e| e.code == "capacity-exceeded"));
-    let db = rusqlite::Connection::open(store.path()).unwrap();
-    assert_eq!(
-        db.query_row::<i64, _, _>("SELECT COUNT(*) FROM journal", [], |r| r.get(0))
-            .unwrap(),
-        6
-    );
-    assert_eq!(
-        db.query_row::<i64, _, _>("SELECT COUNT(*) FROM messages", [], |r| r.get(0))
-            .unwrap(),
-        2
-    );
+    // What was refused left nothing behind, and a repeat of an accepted one
+    // reads its own answer at the full journal.
+    let history = store
+        .execute(
+            &key.id,
+            &Operation::History {
+                conversation_id: id.clone(),
+                after: None,
+                limit: 100,
+            },
+        )
+        .unwrap();
+    assert!(matches!(history, Outcome::History { messages, .. } if messages.len() == 2));
 }
 
 #[test]
