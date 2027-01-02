@@ -623,9 +623,9 @@
     }
   ],
   "inputs": {
-    "contracts/openapi-application-http.json": "e0ae4aa45abf379bbcae43cde83bb44f85a1cf317359f2b91995f33dfd677209",
+    "contracts/openapi-application-http.json": "1fb8a5b3fff4ab73e7d9a5a5dfc6b8b77cc6527e9be153e4c8bb4e1bf9d86dd8",
     "contracts/openapi-attachments.json": "d991d68e0b50456928a110ac6dc7b58e9210e9c9d09b657b3be40b969f35c685",
-    "contracts/openapi-canonical-http.json": "33c88d3a668449a8de0a9d4f4db6d6ae838c49bf730cfc5e1a9190a0d0b958e5",
+    "contracts/openapi-canonical-http.json": "b5a8f71f1839566c695c828ccdf559890aebc3317cc723745578b53346358114",
     "contracts/openapi-context.json": "04edd01183d47c3844a0620937e7bfd809b7e0d092261a17ab157ee767edc9e8",
     "contracts/openapi-conversations.json": "0a4aa641eafa68aa6496b4cae057930ad9b5b216df75eb90395f19a156e5b66e",
     "contracts/openapi-enrollment.json": "ad188b86f94575a6f3d9d5b087e645abe7332717604d63c25ac120d35609b268",
@@ -647,8 +647,8 @@
     "crates/connect-server/src/transports/canonical_http.rs": "c3b4cd59262bfa678feaf9ca24761219eb94815478cee6d84af1af04a6448d30",
     "crates/connect-server/src/transports/credential_issuance.rs": "fb16b6a66e3324e03057f22be479ee4afd720d675c5e86a7b000504321833a96",
     "crates/connect-server/src/transports/enrollment.rs": "daf5be01ccb1d8d6a631d1df3689cece82510c25df04d6136cd14e775df3c63b",
-    "crates/connect-server/src/transports/http.rs": "3ddfcd6c990e3ccbc3d91e6e9a683789edb2526fa7b481a07ec939e95f827cf9",
-    "crates/connect-server/src/transports/record_https.rs": "417da170238429f600593f02fde8736a6b6a3a3e2fcec65ea1a7c5e4173d2ca1",
+    "crates/connect-server/src/transports/http.rs": "d4c225cbff1071397ed4c679b598c85250d308b5742bd5373e794590ff607f74",
+    "crates/connect-server/src/transports/record_https.rs": "608c48d1e726bff3e2817ab26f41ed21a10eb81f6944942c116609d811aca67e",
     "crates/connect-server/src/transports/record_mutations.rs": "49a9ccc35833669aa405ea105d2c0126173c5937055f5bb849f25ee416cc1113",
     "crates/connect-server/src/transports/user_delegation.rs": "de833cdafbb9dbed59c21a5d0f8d482b991eeade37b56b55fe516259be957a66"
   }

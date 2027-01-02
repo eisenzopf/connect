@@ -15326,7 +15326,7 @@
   "x-connect-generation-inputs": {
     "Cargo.lock": "8be672c7bc498bb55deea1ddd7e5a029c3ffce0a37ef9a70cb8acaccaf47cc12",
     "Cargo.toml": "afc5789450de9ba82330b3d29758327ddd2a693e5fbef637798155ed5bfa8460",
-    "contracts/openapi-canonical-http.json": "33c88d3a668449a8de0a9d4f4db6d6ae838c49bf730cfc5e1a9190a0d0b958e5",
+    "contracts/openapi-canonical-http.json": "b5a8f71f1839566c695c828ccdf559890aebc3317cc723745578b53346358114",
     "crates/connect-protocol/Cargo.toml": "e222e677546e09429ca7d50b285cfec158386fb9ef5b7d861e3d00f81225f257",
     "crates/connect-protocol/examples/application_http_schema.rs": "8d75682cc96f62ee45f3caec605cdce7e97db3e1b819102a1bdf974e05d946ab",
     "crates/connect-protocol/examples/check_ice_restart_offer.rs": "25d6d67af68fd2686491810ca6976f6a5cf07f29c00eae0d5903315b4a116382",
@@ -15334,7 +15334,7 @@
     "crates/connect-protocol/src/application_api.rs": "60c760f472c6b5dda59e47c7420a1ed7bc31bed6860f6c97bb2819abe726c346",
     "crates/connect-protocol/src/attachments.rs": "77ab58a48700c9950f936314c097dd2c20a82c32b74e8468e5891b759412b7cb",
     "crates/connect-protocol/src/canonical_discovery.rs": "1fc644fa5e2cf6b0ab6011e60bb65a2e1b2d521c91477927fcaf3665ad824366",
-    "crates/connect-protocol/src/canonical_http.rs": "51992d68c8878e1adb43a7eedd2c8123978a0b9fa9ed99a5d3a4a86292d784b9",
+    "crates/connect-protocol/src/canonical_http.rs": "ece12f3c0c0c3fa60b936eb44bd2775060088922b85d4c8cf8325bd60a7bd760",
     "crates/connect-protocol/src/connection_control.rs": "501a74a8fde86000991a1f71347efd658d1b8cf17aaa854f4258965722cb9012",
     "crates/connect-protocol/src/contacts.rs": "ea94dce3a693b7ee1a7ebb6e1a59004595b7e47bae8cd365f78b2d877699702f",
     "crates/connect-protocol/src/conversations.rs": "adf5371467e0f392a4079ec73a45089793b30801e2734234f172b3bea475c99b",
@@ -15401,8 +15401,8 @@
     "crates/connect-protocol/tests/enrollment.rs": "876ac10ebfb6e068657a7d54bb46b2f52838e12b1907d230dd8b68fe8cd0c716",
     "crates/connect-protocol/tests/public_error_codes.rs": "e1045c67e9a40ee4f04019d4f9e7289db46e9623761b2530fba6f46b5ccf4215",
     "crates/connect-protocol/tests/task_contract.rs": "27d111e9c826d5d13080b9d7a8fd83bdcf200535d09f220aba149b75f6f3f942",
-    "crates/connect-server/src/transports/http.rs": "3ddfcd6c990e3ccbc3d91e6e9a683789edb2526fa7b481a07ec939e95f827cf9",
-    "dependencies/source-lock.json": "17e296db2486d7a9171325a5fed1f501638dbdf41e80a6c40e669c9f7cce4145",
+    "crates/connect-server/src/transports/http.rs": "d4c225cbff1071397ed4c679b598c85250d308b5742bd5373e794590ff607f74",
+    "dependencies/source-lock.json": "711cc3810d78964842546cb392afc0b665f3f5a0ead6fbb1191d52655024664d",
     "scripts/generate-application-http-openapi.py": "446f18f31b5d737b61e5efd84bd0a6cbe7cc7729ac0ec73741efc6725db9c026"
   },
   "x-connect-generation-refinements": [
