@@ -64,9 +64,12 @@ def prepare(output, package_output):
     shutil.copyfile(ROOT / 'scripts/lib/browser_matrix_keys.mjs', browser_keys)
     page = project / 'browser-server-page.mjs'
     shutil.copyfile(ROOT / 'sdk/tests/browser_server_page.mjs', page)
+    application = project / 'application-consume.mjs'
+    shutil.copyfile(ROOT / 'sdk/tests/node_application_server_consumer.mjs', application)
     https = project / 'https-consume.mjs'
     shutil.copyfile(ROOT / 'sdk/tests/node_https_server_consumer.mjs', https)
-    result = {'custody_consumer': str(custody.relative_to(ROOT)), 'custody_consumer_sha256': digest(custody),
+    result = {'application_consumer': str(application.relative_to(ROOT)), 'application_consumer_sha256': digest(application),
+              'custody_consumer': str(custody.relative_to(ROOT)), 'custody_consumer_sha256': digest(custody),
               'view_consumer': str(view.relative_to(ROOT)), 'view_consumer_sha256': digest(view),
               'browser_consumer': str(browser.relative_to(ROOT)), 'browser_consumer_sha256': digest(browser),
               'browser_page_sha256': digest(page), 'browser_keys_sha256': digest(browser_keys),
