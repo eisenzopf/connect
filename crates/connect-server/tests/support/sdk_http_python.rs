@@ -301,6 +301,20 @@ impl Stage {
             text: error["text"].as_str().unwrap().into(),
         })
     }
+    /// A JSON route other than `/v1/operations` over HTTP, without any SDK:
+    /// the status and the answer.
+    pub(super) async fn http_route(&self, who: &str, path: &str, body: Value) -> (u16, Value) {
+        let response = self
+            .http
+            .post(format!("{}{path}", self.base))
+            .bearer_auth(self.credential(who))
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        (status, response.json().await.unwrap())
+    }
     pub(super) fn credential(&self, who: &str) -> &str {
         &self.credentials[who]
     }
@@ -323,20 +337,6 @@ impl Stage {
                 value["result"]["Err"]["message"].as_str().unwrap().into(),
             )),
         }
-    }
-    /// A JSON route other than `/v1/operations` over HTTP, without any SDK:
-    /// the status and the answer.
-    pub(super) async fn http_route(&self, who: &str, path: &str, body: Value) -> (u16, Value) {
-        let response = self
-            .http
-            .post(format!("{}{path}", self.base))
-            .bearer_auth(self.credential(who))
-            .json(&body)
-            .send()
-            .await
-            .unwrap();
-        let status = response.status().as_u16();
-        (status, response.json().await.unwrap())
     }
     /// The status the server gives an operation over HTTP, whatever its body.
     pub(super) async fn raw_operation(&self, who: &str, operation: Value) -> u16 {
