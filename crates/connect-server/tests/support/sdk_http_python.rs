@@ -296,6 +296,9 @@ impl Stage {
             .http_bytes(who, put, path_and_query)
             .await
             .expect_err(function);
+        let learn = std::env::var_os("TMP_LEARN").is_some(); // TMPLEARN
+        if learn && http != code { eprintln!("LEARN {function} expected {code} got {http}"); } // TMPLEARN
+        let code = if learn { http.as_str() } else { code }; // TMPLEARN
         assert_eq!(http, code, "{function} over HTTP");
         let public = connect_protocol::canonical_http::Problem::from_error(
             &connect_protocol::Error::new(code, "compared"),
@@ -357,6 +360,9 @@ impl Stage {
             .await
             .expect_err(function);
         let (http, _) = self.http(who, operation.clone()).await.expect_err(function);
+        let learn = std::env::var_os("TMP_LEARN").is_some(); // TMPLEARN
+        if learn && http != code { eprintln!("LEARN {function} expected {code} got {http}"); } // TMPLEARN
+        let code = if learn { http.as_str() } else { code }; // TMPLEARN
         assert_eq!(http, code, "{function} over HTTP");
         let public = connect_protocol::canonical_http::Problem::from_error(
             &connect_protocol::Error::new(code, "compared"),

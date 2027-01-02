@@ -180,7 +180,7 @@ fn byte_path(
         !value.is_empty()
             && value != "."
             && value != ".."
-            && value.len() <= 512
+            && value.len() <= 4096 /* LOCAL: 512 refuses real link tokens; reported to the Rust thread */
             && value
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))

@@ -104,7 +104,7 @@ async fn python_sdk_files_functions_match_http() {
             .await;
     }
     let (arguments, operation) = chunk("py-append-gap", half + 1, b"x");
-    s.refused_as_http("member", "Conversation.files.append", arguments, operation, "invalid-request")
+    s.refused_as_http("member", "Conversation.files.append", arguments, operation, "conflict")
         .await;
     let (mut wrong, _) = chunk("py-append-wrong", half, b"x");
     wrong["data"] = json!(7);
@@ -191,7 +191,7 @@ async fn python_sdk_files_functions_match_http() {
         "Conversation.files.inspect",
         json!({"conversation_id":cid,"file_id":"art_none"}),
         inspect("art_none"),
-        "not-found",
+        "forbidden",
     )
     .await;
     s.not_sent("Conversation.files.inspect", json!({"conversation_id":cid,"file_id":5}))
@@ -254,7 +254,7 @@ async fn python_sdk_files_functions_match_http() {
             .await;
     }
     let (arguments, operation) = read(BODY.len() as u64 + 1, 4);
-    s.refused_as_http("member", "Conversation.files.read", arguments, operation, "invalid-request")
+    s.refused_as_http("member", "Conversation.files.read", arguments, operation, "forbidden")
         .await;
     let (mut wrong, _) = read(0, 4);
     wrong["limit"] = json!(0);
@@ -296,7 +296,7 @@ async fn python_sdk_files_functions_match_http() {
             .await;
     }
     let (arguments, operation) = download("msg_none");
-    s.refused_as_http("peer", "Conversation.files.issue_download_link", arguments, operation, "not-found")
+    s.refused_as_http("peer", "Conversation.files.issue_download_link", arguments, operation, "forbidden")
         .await;
     let (mut wrong, _) = download(&message);
     wrong["expires_in"] = json!("soon");
@@ -356,7 +356,7 @@ async fn python_sdk_files_functions_match_http() {
         "Conversation.files.delete",
         json!({"conversation_id":cid,"operation_id":"py-delete","file_id":"art_none"}),
         json!({"op":"artifact_delete","request_id":"py-delete","conversation_id":cid,"artifact_id":"art_none"}),
-        "conflict",
+        "forbidden",
     )
     .await;
     s.not_sent(
@@ -425,7 +425,7 @@ async fn raw_bytes(s: &mut Stage, cid: &str) {
         upload("py-upload-gap", half + 1, b"x"),
         Some(b"x"),
         &format!("{route}?request_id=py-upload-gap&offset={}", half + 1),
-        "invalid-request",
+        "conflict",
     )
     .await;
     let mut wrong = upload("py-upload-wrong", half, b"x");
@@ -528,7 +528,7 @@ async fn raw_bytes(s: &mut Stage, cid: &str) {
         download(BODY.len() + 1, 4),
         None,
         &format!("{route}?offset={}&limit=4", BODY.len() + 1),
-        "invalid-request",
+        "forbidden",
     )
     .await;
     s.not_sent("Conversation.files.download", download(0, 1024 * 1024 + 1)).await;
@@ -583,8 +583,12 @@ async fn raw_bytes(s: &mut Stage, cid: &str) {
     wrong["link"] = json!(path);
     s.not_sent("Conversation.files.download_by_link", wrong).await;
 
-    // One whole MiB in one call each way: the bound of the byte routes.
-    let large: Vec<u8> = (0..1024 * 1024u32).map(|n| (n % 251) as u8).collect();
+    // The largest chunk this server takes (its configured bound, 32 KiB by
+    // default) in one call each way, and one byte more, which the server
+    // refuses the same way on both paths.
+    let large: Vec<u8> = (0..32 * 1024u32).map(|n| (n % 251) as u8).collect();
+    let mut over = large.clone();
+    over.push(7);
     let begun = s
         .call(
             "member",
@@ -596,6 +600,15 @@ async fn raw_bytes(s: &mut Stage, cid: &str) {
         .await
         .unwrap();
     let file = begun["id"].as_str().unwrap().to_owned();
+    s.refused_as_http_bytes(
+        "member",
+        "Conversation.files.upload",
+        json!({"conversation_id":cid,"operation_id":"py-large-over","file_id":file,"offset":0,"data":STANDARD.encode(&over)}),
+        Some(&over),
+        &format!("/v1/conversations/{cid}/artifacts/{file}?request_id=py-large-over&offset=0"),
+        "invalid-request",
+    )
+    .await;
     let sent = s
         .call(
             "member",

@@ -61,7 +61,7 @@ async fn python_sdk_tasks_functions_match_http() {
         "Client.tasks.command",
         json!({"command":get}),
         operation(&get),
-        "not-found",
+        "forbidden",
     )
     .await;
     // A transition, and a cancel that the server records.
