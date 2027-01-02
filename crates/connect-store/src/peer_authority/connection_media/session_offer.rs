@@ -221,6 +221,13 @@ impl Active {
                 view.session.session.topology_revision =
                     view.session.session.topology_revision.max(*floor);
             }
+        } else {
+            // It is completed as it was offered. A medium or a codec chosen
+            // for the call since then is for later offers.
+            let offered = &self.view.session.session;
+            let now = &mut view.session.session;
+            now.media.clone_from(&offered.media);
+            now.codec_preferences.clone_from(&offered.codec_preferences);
         }
         Ok(view)
     }

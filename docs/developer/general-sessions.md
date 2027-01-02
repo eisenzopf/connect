@@ -156,7 +156,7 @@ after a stale revision requires a new operation ID and the current revision.
 | `session.cancel` | The creator or a current manager cancels an unaccepted Session invitation. Once any invitee accepts, use `session.end`, including when other invitees are still pending. |
 | `session.update` / `participant-leave` | Leave one Session appearance, fencing only its own Connections. |
 | `session.update` / `role-change` | Change a Session role label without changing Conversation defaults or another Session. Giving somebody the role they already have is answered `conflict`, and nothing changes. |
-| `session.update` / `medium-upgrade` | Add already accepted media to the desired Session profile. Settled current native Connections may remain connected; new media needs separately negotiated Connections. While the Session is active, any present Participant may add media they have accepted. Before media starts this needs the creator or a current manager. |
+| `session.update` / `medium-upgrade` | Add already accepted media to the desired Session profile. Settled current native Connections may remain connected; new media needs separately negotiated Connections. While the Session is active, any present Participant may add media they have accepted. Before media starts this needs the creator or a current manager. A Connection that is still being set up is completed as it was offered. |
 | `session.update` / `codec-renegotiate` | Change declared codec preferences. New native offers use the latest compatible preferences; the installed canonical worker separately reconciles established signed native QUIC Connections and reports aggregate outcomes. |
 | `session.end` | Any current present Session Participant with `session.end`, or the creator/current explicit manager, ends the logical Session. Physical teardown remains separately observable. |
 
@@ -166,7 +166,9 @@ Session profile can be selected. An unavailable preference falls back to the
 peer's remaining usable offered formats. Preferences do not rewrite the signed
 offer, narrow the advertised capability set or grant a codec. Replaying an older
 Session update returns its historical receipt and cannot reset the latest
-preferences or repeat an established media change.
+preferences or repeat an established media change. A connection that is still
+being set up, or that belongs to a browser, keeps its codec and is not counted
+in the result.
 
 The canonical runtime installs a bounded Session codec worker at schema98. A live
 policy receipt includes `codec_reconciliation`
