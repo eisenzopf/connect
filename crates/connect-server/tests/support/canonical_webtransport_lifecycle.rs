@@ -182,6 +182,24 @@ async fn server_signing_expiry_closes_http3_and_native_intake_and_releases_owned
     assert!(f.server.shutdown().await.is_err());
     assert!(RunningCanonicalServer::start(f.config).await.is_err());
 }
+/// A dropped server says goodbye before it has let go of its installation.
+async fn successor(config: &CanonicalServerConfig) -> RunningCanonicalServer {
+    let end = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match RunningCanonicalServer::start(config.clone()).await {
+            Ok(server) => return server,
+            Err(error)
+                if error
+                    .downcast_ref::<connect_protocol::Error>()
+                    .is_some_and(|e| e.code == "installation-busy")
+                    && tokio::time::Instant::now() < end =>
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await
+            }
+            Err(error) => panic!("the next server could not start: {error}"),
+        }
+    }
+}
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn owned_http3_shutdown_and_drop_restart_preserve_original_receipt_and_fence_old_peers() {
     for algorithm in ["EdDSA", "ES256"] {
@@ -198,9 +216,7 @@ async fn owned_http3_shutdown_and_drop_restart_preserve_original_receipt_and_fen
                 .await
                 .unwrap();
             drop(old);
-            f.server = RunningCanonicalServer::start(f.config.clone())
-                .await
-                .unwrap();
+            f.server = successor(&f.config).await;
             f.client.endpoint = f.server.address;
             let mut next = Http3Peer::open(&f).await;
             assert_eq!(next.create(&input(&f)).await, cid);

@@ -20,10 +20,28 @@ use rvoip_webrtc::{
     WebRtcConfig,
 };
 
-/// The Session owner keeps the attempt of a browser command in memory, so the
-/// public record names no stored effect. Tests count attempts at the adapter.
-fn nothing_stored(record: &connect_protocol::transitions::OperationRecord) {
-    assert!(record.effects.is_empty(), "{record:?}");
+/// The record lists the one attempt it made outside the server, as
+/// connect-operations.md "Effects of an operation" says, and nothing of the
+/// provider. Tests count what really happened at the adapter.
+fn one_attempt(record: &connect_protocol::transitions::OperationRecord) {
+    use connect_protocol::transitions::{EffectState, IdempotencyMode};
+    let provider = match &*record.command_type {
+        "connection.offer" => "native-offer",
+        _ => "native-stream",
+    };
+    let state = match record.state {
+        OperationState::Completed => EffectState::Confirmed,
+        OperationState::Failed => EffectState::Failed,
+        _ => EffectState::Unknown,
+    };
+    let [effect] = &*record.effects else {
+        panic!("{record:?}")
+    };
+    assert_eq!(effect.provider, provider, "{record:?}");
+    assert_eq!(effect.state, state, "{record:?}");
+    assert_eq!(effect.correlation_key, record.record_id, "{record:?}");
+    assert_eq!(effect.attempt, 1, "{record:?}");
+    assert_eq!(effect.idempotency, IdempotencyMode::None, "{record:?}");
 }
 
 fn audio_config() -> WebRtcConfig {
@@ -269,7 +287,7 @@ async fn signed_wss_webrtc_answers_original_scope_once_and_joins_rtc_before_reti
         drop(ws);
         retired(&f, &host).await;
         caller.close().await.unwrap();
-        nothing_stored(&status(&f));
+        one_attempt(&status(&f));
         f.server.shutdown().await.unwrap();
     }
 }
@@ -431,7 +449,7 @@ async fn current_endpoint_revocation_after_signed_sdp_retires_rtc_and_preserves_
     .unwrap()
     .unwrap();
     retired(&f, &host).await;
-    nothing_stored(&status(&f));
+    one_attempt(&status(&f));
     assert_eq!(host.adapter().total_allocations(), 1);
     assert!(status(&f).result.is_none());
     ws.create(&f).await;
@@ -660,7 +678,11 @@ async fn signed_wss_quarantined_sdp_answer_progresses_under_real_domain_writer()
                 .staged_controller(&core_id)
                 .ok_or_else(|| "original controller missing".to_owned())?;
             let bindings = controller.active_bindings();
-            if !completed.effects.is_empty()
+            if completed
+                .effects
+                .iter()
+                .map(|e| &*e.provider)
+                .ne(["native-offer"])
                 || completed.connection_id.as_deref() != Some("wss-webrtc-connection")
                 || completed.result.as_ref().map(|v| &v["streams"])
                     != Some(&json!(["original-audio"]))

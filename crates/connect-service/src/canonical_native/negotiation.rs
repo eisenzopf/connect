@@ -22,7 +22,7 @@ impl Runtime {
             deadline,
             reason::expired(),
             || {
-                let owner = owner().map_err(|error| lease.tell(reason::of(error.into()), deadline));
+                let owner = owner().map_err(|error| lease.tell(error.into(), reason::of, deadline));
                 std::future::ready((owner, connect_store::NativeRecoveryWait::default()))
             },
         )
@@ -80,7 +80,7 @@ impl Runtime {
         });
         let lease = &custody.lease;
         let deadline = transport::deadline(lease.expires_at(), Instant::now(), chrono::Utc::now())?;
-        let failed = |error: NativeOfferError| lease.tell(reason::of(error), deadline);
+        let failed = |error: NativeOfferError| lease.tell(error, reason::of, deadline);
         *stage = "origin";
         let origin = self
             .native_preflight(&a, deadline, || {
@@ -157,7 +157,7 @@ impl Runtime {
                 physical.binding.clone(),
             )
             .and_then(|engine| engine.retain(a.principal(), &view))
-            .map_err(|error| lease.tell(reason::of_engine(error), deadline))?;
+            .map_err(|error| lease.tell(error, reason::of_engine, deadline))?;
         let invocation = Arc::new(Invocation {
             policy: self.media.clone(),
             connection: entry.clone(),
@@ -263,9 +263,11 @@ impl Runtime {
             biased;
             prepared = &mut exchange => prepared,
             _ = tokio::time::sleep_until(deadline - TO_SAY_WHY) => {
-                // End and join the original exchange; never detach it.
+                // End and join the original exchange; never detach it. What it
+                // still brings was made under a right that has just ended.
                 invocation_stop.cancel();
-                exchange.await.map_err(|_| NativeOfferError::Deadline)
+                let _ = exchange.await;
+                Err(NativeOfferError::Deadline)
             }
         }
         .map_err(failed)?;
@@ -291,7 +293,7 @@ impl Runtime {
             || physical.lifetime.is_cancelled()
             || a.invocation_cancellation().is_cancelled()
         {
-            return Err(lease.tell(reason::closed(), deadline));
+            return Err(lease.tell("stopped before activation", |_| reason::closed(), deadline));
         }
         let current_plan =
             crate::canonical_media::offer_plan(current.target(), &base, a.principal())
@@ -412,7 +414,7 @@ impl Runtime {
                 Err(rvoip_core::orchestrator::participant_control::ParticipantControlError::Transition(rvoip_core::participant_transitions::ParticipantTransitionError::Conflict))=>continue,
                 Err(error)=>{
                     tracing::debug!(?error,isolated,"Native participant admission refused");
-                    return Err(lease.tell(reason::of_admission(error), deadline));
+                    return Err(lease.tell(error, reason::of_admission, deadline));
                 },
             }
         }

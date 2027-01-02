@@ -116,23 +116,35 @@ pub(super) fn of_engine(error: PeerNativeError) -> Error {
 }
 
 impl attempt::Attempt {
-    /// Say `reason` only to somebody who may still make this offer. Time that
-    /// ran out ends the exchange in many places at once, each with a word of
-    /// its own, and it also ends the permission. It says nothing about a
-    /// right, so the clock comes first.
-    pub(super) fn tell(&self, reason: Error, deadline: Instant) -> Error {
-        let Self::Session(offer) = self else {
-            return Error::forbidden();
-        };
+    /// Say why an exchange ended only to somebody who may still make this
+    /// offer. Time that ran out ends the exchange in many places at once, each
+    /// with a word of its own, and it also ends the permission. It says
+    /// nothing about a right, so the clock comes first.
+    ///
+    /// Several causes share one public word. Only the log keeps them apart.
+    pub(super) fn tell<E: std::fmt::Debug>(
+        &self,
+        cause: E,
+        reason: impl FnOnce(E) -> Error,
+        deadline: Instant,
+    ) -> Error {
         let late = Instant::now() >= deadline;
-        let permitted = offer.lease.current();
-        tracing::debug!(code = %reason.code, permitted, late, "Native offer step failed");
-        if late {
-            expired()
-        } else if permitted {
-            reason
-        } else {
-            Error::forbidden()
+        let permitted = match self {
+            Self::Session(offer) => offer.lease.current(),
+            Self::Private(_) => false,
+        };
+        tracing::debug!(
+            ?cause,
+            permitted,
+            late,
+            private = matches!(self, Self::Private(_)),
+            "Native offer step failed"
+        );
+        match self {
+            Self::Private(_) => Error::forbidden(),
+            Self::Session(_) if late => expired(),
+            Self::Session(_) if permitted => reason(cause),
+            Self::Session(_) => Error::forbidden(),
         }
     }
 }
