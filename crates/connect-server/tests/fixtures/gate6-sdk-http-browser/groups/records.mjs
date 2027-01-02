@@ -30,6 +30,10 @@ export async function run(t) {
     same: (result, data, name) => assert.deepEqual(result, named(data), name),
     wrong: async client => {
       await assert.rejects(async () => session(client).recordings.fetch({}, opts), t.notSent);
+      // A selector that names no record is not sent: the server could
+      // only refuse such an envelope without naming the request.
+      await assert.rejects(async () => session(client).recordings.fetch({}, opts), t.notSent);
+      await assert.rejects(async () => session(client).recordings.fetch({contentHash: 'sha512-x'}, opts), t.notSent);
       await assert.rejects(async () => session(client).recordings.fetch({uuid: 'not-a-uuid'}, opts), t.notSent);
       await assert.rejects(async () => session(client).recordings.fetch({uuid, contentHash: ''}, opts), t.notSent);
       await assert.rejects(async () => session(client).recordings.fetch({uuid, extra: 1}, opts), t.notSent);
