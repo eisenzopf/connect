@@ -34,6 +34,7 @@ mod connection_controls;
 pub(crate) mod connection_updates;
 mod connections;
 mod consultations;
+mod contacts;
 mod control;
 mod conversation_commands;
 mod conversations;
