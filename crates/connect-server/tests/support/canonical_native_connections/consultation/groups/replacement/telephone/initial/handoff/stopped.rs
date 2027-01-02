@@ -262,9 +262,8 @@ async fn who_hears_whom(phone: &PeerSip, peers: &mut [Peer], private: bool) -> H
 const LISTENER: usize = 2;
 const LATE: usize = 3;
 
-/// The listener talks for two seconds while somebody is removed or leaves. The
-/// one who hears that talk may miss the frame that was on its way at that
-/// moment, and no other.
+/// The listener talks for two seconds while somebody is removed or leaves, and
+/// the one who hears that talk misses nothing.
 async fn others_talk_across<T>(peers: &mut [Peer], change: impl Future<Output = T>) -> T {
     let change = async {
         tokio::time::sleep(Duration::from_millis(700)).await;
@@ -298,21 +297,7 @@ async fn others_talk_across<T>(peers: &mut [Peer], change: impl Future<Output = 
         since(answered)
     );
     assert!(first < 20 && last > 80, "{first} to {last}");
-    assert!(missed.len() <= 1, "the change cut others off: {missed:?}");
-    if let [number] = missed[..] {
-        // It would have come between its neighbours.
-        let (before, after) = (arrived[&(number - 1)], arrived[&(number + 1)]);
-        let due = before + (after - before) / 2;
-        println!(
-            "the missed frame was due {:.1} ms after the change",
-            since(due)
-        );
-        let margin = Duration::from_millis(40);
-        assert!(
-            due + margin >= asked && due <= answered + margin,
-            "a frame was lost that was not on its way at the change"
-        );
-    }
+    assert!(missed.is_empty(), "the change cut others off: {missed:?}");
     done
 }
 

@@ -4,6 +4,10 @@ use super::*;
 use connect_protocol::transitions::{OutgoingDisposition, RoleScope};
 #[path = "handoff/device.rs"]
 mod device;
+#[path = "handoff/kept.rs"]
+mod kept;
+#[path = "handoff/kept_private.rs"]
+mod kept_private;
 #[path = "handoff/keys.rs"]
 mod keys;
 #[path = "handoff/later.rs"]
@@ -34,6 +38,10 @@ pub(super) enum Way {
     /// Direct, while two others are in the call: one who hears the phone, and
     /// one who came after it was called and may not.
     BesideOthers,
+    /// No handoff: one of those two others is removed from the call.
+    AnotherIsRemoved,
+    /// No handoff by itself: what is said in private stays there.
+    SaidInPrivate(kept_private::Case),
     /// Direct, the agent leaves, and the phone holds a key down meanwhile.
     WhileAKeyIsHeld,
     /// Direct, the agent leaves, and goes on talking with full queues.
@@ -67,6 +75,7 @@ impl Way {
             || matches!(
                 self,
                 Self::BesideOthers
+                    | Self::AnotherIsRemoved
                     | Self::Device(
                         device::Case::BesideOthers
                             | device::Case::RouteAccountAfterwards
@@ -94,8 +103,13 @@ pub(super) fn case(signal: Option<&str>) -> Option<(From, Way)> {
         "handoff-ai-sound-queued" => (From::Ai, Way::WhileSoundIsQueued),
         "handoff-ai-direct" => (From::Ai, Way::Direct),
         "handoff-ai-consulted" => (From::Ai, Way::AfterPrivateTalk),
+        kept::SIGNAL => (From::Agent, Way::AnotherIsRemoved),
         THEN_MISSED_PHONE => (From::Ai, Way::Device(device::Case::MissesTheirPhone)),
         THEN_OWN_PHONE => (From::Ai, Way::Device(device::Case::ToTheirPhone)),
+        other if kept_private::case(other).is_some() => {
+            let case = kept_private::case(other)?;
+            (From::Agent, Way::SaidInPrivate(case))
+        }
         other => (
             From::Agent,
             match (later::case(other), device::case(other)) {
@@ -512,6 +526,12 @@ pub(super) async fn exercise(
     let mut peers = vec![gives, takes];
     peers.extend(beside);
 
+    if way == Way::AnotherIsRemoved {
+        return kept::exercise(f, peer, peers, cid).await;
+    }
+    if let Way::SaidInPrivate(case) = way {
+        return kept_private::on_a_phone(f, peer, peers, phone, cid, case).await;
+    }
     if let Way::Device(case) = way {
         if case.before_any_preparation() {
             return device::exercise(f, peer, peers, &phone, cid, case, own).await;

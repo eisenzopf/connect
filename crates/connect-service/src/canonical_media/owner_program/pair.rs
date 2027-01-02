@@ -660,6 +660,7 @@ impl Pair {
                 session: program.owner.presence.session(),
                 principal: &program.principal,
                 purpose: MediaPurpose::Publish,
+                paused: None,
             };
             let pair = program
                 .outgoing

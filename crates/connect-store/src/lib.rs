@@ -219,8 +219,8 @@ mod runtime_membership;
 pub use endpoint_directory::{EndpointDirectory, VerifiedEndpoint};
 pub use runtime_membership::{
     AssistantGroup, AssistantJoin, CancelledConsultation, ConfirmedControl, ConfirmedHandoff,
-    ConfirmedTopology, MovementPublication, RuntimeCodecPolicy, RuntimeInvitation, RuntimeRoster,
-    RuntimeRosterMember, RuntimeTelephoneRole, SessionSources,
+    ConfirmedTopology, MovementPublication, Reading, RuntimeCodecPolicy, RuntimeInvitation,
+    RuntimeRoster, RuntimeRosterMember, RuntimeTelephoneRole, SessionSources,
 };
 pub use session_control::ending::RuntimeSessionEnd;
 #[cfg(feature = "test-support")]
@@ -320,10 +320,14 @@ pub use session_gateways::InitialTelephoneGateways;
 
 #[cfg(feature = "test-support")]
 mod packet_policy_probe;
+#[cfg(feature = "test-support")]
+mod saved_hold;
 
 pub struct Store {
     #[cfg(feature = "test-support")]
     packet_probe: std::sync::Arc<packet_policy_probe::Probe>,
+    #[cfg(feature = "test-support")]
+    saved_hold: saved_hold::Hold,
     #[cfg(feature = "test-support")]
     peer_read_waits: std::sync::Arc<peer_authority::read_wait::Registry>,
     initial_telephone_gateways: Mutex<std::sync::Weak<InitialTelephoneGateways>>,
@@ -1101,6 +1105,8 @@ impl Store {
             peer_read_waits: Default::default(),
             #[cfg(feature = "test-support")]
             packet_probe: Default::default(),
+            #[cfg(feature = "test-support")]
+            saved_hold: Default::default(),
             authority,
             media_authorization,
             runtime_ownership,

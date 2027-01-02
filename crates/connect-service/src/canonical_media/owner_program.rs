@@ -7,6 +7,7 @@ mod credential;
 use connect_session_runtime::{
     ConnectionId as AttachmentId, CutAttempt, DirectedEdgeWitness, RouteView, Session, TrackId,
 };
+use connect_store::Reading;
 use rvoip_core::{
     orchestrator::participant_control::PeerCutPublication,
     staged_streams::{
@@ -207,7 +208,28 @@ impl PacketEpoch for Sent {
                 .next
                 .load()
                 .as_ref()
-                .is_some_and(|next| self.0.sender_current() && next.current())
+                .is_some_and(|next| self.0.sender(Reading::InForce) && next.current())
+    }
+    fn paused(&self) -> bool {
+        self.0.paused()
+            || self
+                .0
+                .next
+                .load()
+                .as_ref()
+                .is_some_and(|next| self.0.sender(Reading::MayResume) && next.paused())
+    }
+    fn identity(&self) -> usize {
+        self.0.identity()
+    }
+    fn continues_as(&self, other: &dyn PacketEpoch) -> bool {
+        self.identity() == other.identity()
+            || self
+                .0
+                .next
+                .load()
+                .as_ref()
+                .is_some_and(|next| next.identity() == other.identity())
     }
 }
 
@@ -227,6 +249,7 @@ impl Successor {
         from: &AttachmentId,
         to: &AttachmentId,
         role: Option<&connect_store::RuntimeTelephoneRole>,
+        reading: Reading,
     ) -> bool {
         match self {
             Self::Native {
@@ -240,7 +263,7 @@ impl Successor {
             }
             Self::Telephone(line) => line
                 .upgrade()
-                .is_some_and(|a| a.permits_direction(from, to, role)),
+                .is_some_and(|a| a.permits_direction(from, to, role, reading)),
         }
     }
 }
@@ -254,7 +277,7 @@ impl Direction {
     /// What is left of `authorized` when the device at the other end is gone:
     /// the sender's own sign-in, role and presence. The sender is either the
     /// person who stayed at this switch or the one who moved.
-    fn sender_current(&self) -> bool {
+    fn sender(&self, reading: Reading) -> bool {
         let moved = matches!(&self.successor, Successor::Native { origin, .. }
             if origin.runtime_connection_id() == self.from.as_str());
         chrono::Utc::now() < self.expires
@@ -262,18 +285,25 @@ impl Direction {
             && self
                 .source_role
                 .as_ref()
-                .is_none_or(|g| g.publication_direction_current())
+                .is_none_or(|g| g.publication_direction(reading))
             && if moved {
                 self.credential.current()
-                    && self
-                        .successor
-                        .current(&self.from, &self.to, self.telephone_role.as_ref())
+                    && self.successor.current(
+                        &self.from,
+                        &self.to,
+                        self.telephone_role.as_ref(),
+                        reading,
+                    )
             } else {
-                self.retained_current()
+                self.retained(reading)
             }
     }
 
     fn authorized(&self) -> bool {
+        self.authority(Reading::InForce)
+    }
+
+    fn authority(&self, reading: Reading) -> bool {
         chrono::Utc::now() < self.expires
             && self.private.as_ref().is_none_or(|p| {
                 p.permits_program()
@@ -283,14 +313,18 @@ impl Direction {
             && self
                 .source_role
                 .as_ref()
-                .is_none_or(|g| g.publication_direction_current())
+                .is_none_or(|g| g.publication_direction(reading))
             && self
                 .successor
-                .current(&self.from, &self.to, self.telephone_role.as_ref())
-            && self.retained_current()
+                .current(&self.from, &self.to, self.telephone_role.as_ref(), reading)
+            && self.retained(reading)
     }
 
     fn retained_current(&self) -> bool {
+        self.retained(Reading::InForce)
+    }
+
+    fn retained(&self, reading: Reading) -> bool {
         self.retained.upgrade().is_some_and(|remote| {
             if remote.physical_retirement.peer_ended() || !self.credential.current() {
                 return false;
@@ -309,9 +343,10 @@ impl Direction {
                 };
                 return !remote.private_audio_retired.load(Ordering::Acquire)
                     && remote.origin.session_offer_live() != Some(false)
-                    && membership.private_retained_current(
+                    && membership.private_retained(
                         &remote.origin,
                         self.from.as_str() == remote.origin.runtime_connection_id(),
+                        reading,
                     );
             }
             if self.credential.rotated() {
@@ -387,6 +422,11 @@ impl Direction {
 impl PacketEpoch for Direction {
     fn current(&self) -> bool {
         self.publication.is_published() && self.packet_selected() && self.authorized()
+    }
+    fn paused(&self) -> bool {
+        self.publication.is_published()
+            && self.packet_selected()
+            && self.authority(Reading::MayResume)
     }
 }
 
@@ -554,9 +594,10 @@ impl Program {
     }
 
     /// The camera that the switch left out follows the live selection while the
-    /// voice beside it is current, or once a changed role ended that voice.
+    /// voice beside it is current or only paused, or once a changed role ended
+    /// that voice. The live selection asks every right of its own.
     fn still_decides_or_ended(&self, voice: &Direction) -> bool {
-        voice.current() || (voice.ended() && self.saved_public_move())
+        voice.current() || voice.paused() || (voice.ended() && self.saved_public_move())
     }
 
     /// Somebody who only listened at the switch gave it no voice. Once the move
@@ -677,17 +718,27 @@ impl Program {
         if !self.matches_packet(scope, transport, binding) {
             return Err(StreamControlError::Authority);
         }
+        let sends = publishing && binding.negotiated.requested.medium == Medium::Audio;
         if !epoch.current() {
+            // A change of the Session is being saved. The packet may wait for
+            // it, within its own age.
+            let waits = epoch.paused().then(|| {
+                scope.paused_by(if sends {
+                    Arc::new(Sent(epoch.clone()))
+                } else {
+                    epoch.clone()
+                })
+            });
             if publishing {
                 if let Some(sip) = &self.sip {
                     return sip.publish(scope, transport, binding);
                 }
             }
-            return Err(StreamControlError::Authority);
+            return Err(waits.unwrap_or(StreamControlError::Authority));
         }
         Ok(Arc::new(Lease {
             program: self.clone(),
-            sends: publishing && binding.negotiated.requested.medium == Medium::Audio,
+            sends,
             epoch,
         }))
     }
@@ -741,6 +792,7 @@ impl Routes {
                 session: program.owner.presence.session(),
                 principal: &program.principal,
                 purpose: MediaPurpose::Publish,
+                paused: None,
             };
             if let Some(other) = probe {
                 program
@@ -1159,6 +1211,7 @@ impl Routes {
             session: program.owner.presence.session(),
             principal: &program.principal,
             purpose: MediaPurpose::Publish,
+            paused: None,
         };
         program
             .admit(&scope, port.transport, &port.binding)

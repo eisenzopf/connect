@@ -298,6 +298,15 @@ impl NativeMediaOrigin {
 
 impl SessionLifetime {
     pub fn publication_direction_current(&self) -> bool {
-        self.0.is_some() && self.1.is_some() && self.current()
+        self.publication_direction(crate::Reading::InForce)
+    }
+
+    pub fn publication_direction(&self, reading: crate::Reading) -> bool {
+        self.0.is_some()
+            && self.1.is_some()
+            && match reading {
+                crate::Reading::InForce => self.current(),
+                crate::Reading::MayResume => !self.terminal(),
+            }
     }
 }

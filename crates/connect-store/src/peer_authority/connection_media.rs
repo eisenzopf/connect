@@ -415,6 +415,17 @@ impl NativeMediaSnapshotEpoch {
             && self.sessions.iter().all(SessionLifetime::current)
             && self.source.as_ref().is_none_or(|epoch| epoch.current())
     }
+    /// Ended for good. A route that is neither current nor terminal is paused
+    /// while a change of its Session is saved, and may return unchanged.
+    pub fn is_terminal(&self) -> bool {
+        !self.source_may_publish
+            || self.route.is_terminal()
+            || self.sessions.iter().any(SessionLifetime::terminal)
+            || self
+                .source
+                .as_ref()
+                .is_some_and(|epoch| epoch.is_terminal())
+    }
     #[cfg(test)]
     pub(crate) fn sample_at_for_test(
         &self,

@@ -32,7 +32,7 @@ pub use invitation_source::RuntimeInvitation;
 pub(crate) use offer::NativeMember;
 pub(crate) use offer::{Access, ConnectionScope};
 mod presence;
-pub use presence::RuntimeTelephoneRole;
+pub use presence::{Reading, RuntimeTelephoneRole};
 mod writer;
 pub(crate) use presence::{rights::data as data_permitted, Presence, RoleGrant};
 use writer::Refresh;

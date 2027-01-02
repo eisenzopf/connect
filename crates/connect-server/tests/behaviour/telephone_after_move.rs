@@ -8,6 +8,8 @@ use connect_protocol::connection_control::OfferIntent;
 mod beside_a_listener;
 #[path = "telephone_consult_moved_phone.rs"]
 mod consult_moved_phone;
+#[path = "telephone_kept_sound.rs"]
+mod kept_sound;
 #[path = "telephone_left_device.rs"]
 mod left_device;
 #[path = "telephone_moved_hang_up.rs"]

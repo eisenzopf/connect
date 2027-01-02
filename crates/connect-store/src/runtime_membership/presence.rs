@@ -44,6 +44,16 @@ pub(crate) struct RoleGrant {
     formats: Arc<Formats>,
 }
 
+/// How a packet path reads a right while a change of its Session is saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reading {
+    /// The right is in force now. Only this admits a packet.
+    InForce,
+    /// The right has not ended. It may be paused and resume unchanged, so a
+    /// packet can wait for it within its own age.
+    MayResume,
+}
+
 impl RoleGrant {
     pub(crate) fn watch_media(&self, watch: &mut crate::media_authorization::Watch) {
         watch.generation(&self.role);
@@ -197,7 +207,11 @@ impl Presence {
         self.roles.load().grant.clone()
     }
     pub(crate) fn active(&self) -> bool {
-        !self.suspended.load(Ordering::Acquire) && self.life.current()
+        self.holds(Reading::InForce)
+    }
+    pub(super) fn holds(&self, reading: Reading) -> bool {
+        (reading == Reading::MayResume || !self.suspended.load(Ordering::Acquire))
+            && self.life.current()
     }
     // Only a watcher arriving during a write allocates a latch. Packet
     // checks remain atomic. Writer and watcher serialize the second check
@@ -604,16 +618,17 @@ pub struct RuntimeTelephoneRole {
 }
 
 impl RuntimeTelephoneRole {
-    pub(super) fn exact(&self, expected: &Arc<Presence>) -> bool {
+    pub(super) fn exact(&self, expected: &Arc<Presence>, reading: Reading) -> bool {
         Arc::ptr_eq(expected, &self.physical)
-            && self.physical.active()
+            && self.physical.holds(reading)
             && self.roles.grant.current()
     }
 
     /// Recheck the exact Session observation immediately around a role turn.
     /// A later compatible, unrelated change need not interrupt packet flow.
     pub fn observed(&self) -> bool {
-        self.exact(&self.physical) && Arc::ptr_eq(&self.roles, &self.physical.roles.load())
+        self.exact(&self.physical, Reading::InForce)
+            && Arc::ptr_eq(&self.roles, &self.physical.roles.load())
     }
 
     pub fn role(&self) -> &str {

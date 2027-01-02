@@ -4723,6 +4723,12 @@
       "path": "patches/rvoip/connect-sip-signal-waits-for-a-busy-lock.patch",
       "sha256": "409efe8287bc086e30ab26c4c46725f0dc3e4782699e0b771c5345262010a259",
       "source": "While a call moves to a phone, the phone's answer and its keys are shown to Core, which reads its media locks without waiting and answers busy when the sound path holds one for an instant. The SIP adapter took that answer for a refusal and ended the phone's route. The signal now waits, in its order with later signals of that phone, for the release of the lock that refused it. No timer: the end of the route or of the preparation ends the wait. Any other refusal ends the route as before."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-keep-packets-of-a-paused-epoch.patch",
+      "sha256": "4ed0fb33dc05e99cec2df83fe4bbbb426de1f22978478d6139937a7a5f112f78",
+      "source": "A change of a call only pauses its routes while it is saved. A packet then waits, within its own age and only for the exact right it was received under, instead of being lost, and is never delivered during the pause or under another right. A source whose right ended leaves the mix without the others' sound of the same 20 ms."
     }
   ]
 }

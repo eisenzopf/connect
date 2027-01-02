@@ -700,18 +700,31 @@ impl Phone {
     }
     /// Send one 20 ms PCMU frame with these samples.
     pub async fn say(&self, samples: &[u8]) {
+        let now = (self.clock.elapsed().as_micros() * 8 / 1000) as u32;
+        self.speak_frame(samples, now).await;
+    }
+    /// The same, stamped with `time`.
+    pub async fn speak_frame(&self, samples: &[u8], time: u32) {
         let Some(target) = *self.media_target.lock().unwrap() else {
             return;
         };
         let sequence = self.rtp_sequence.fetch_add(1, Ordering::Relaxed);
         let mut packet = vec![0x80, 0];
         packet.extend_from_slice(&sequence.to_be_bytes());
-        packet.extend_from_slice(
-            &((self.clock.elapsed().as_micros() * 8 / 1000) as u32).to_be_bytes(),
-        );
+        packet.extend_from_slice(&time.to_be_bytes());
         packet.extend_from_slice(&0x7068_6f6eu32.to_be_bytes());
         packet.extend_from_slice(samples);
         let _ = self.media.send_to(&packet, target).await;
+    }
+    /// The next audible PCMU frame that the phone receives.
+    pub async fn hear(&self) -> Vec<u8> {
+        let mut bytes = [0; 4096];
+        loop {
+            let (n, _) = self.media.recv_from(&mut bytes).await.unwrap();
+            if let Some(payload) = rtp_payload(&bytes[..n]).filter(|p| audible(p)) {
+                return payload.to_vec();
+            }
+        }
     }
     /// Where the server takes this phone's sound, once a call has an answer.
     pub fn server_audio(&self) -> Option<SocketAddr> {

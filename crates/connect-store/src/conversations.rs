@@ -328,6 +328,7 @@ impl Store {
         if result.new_receipt {
             if let Some(id) = operation.request_id() {
                 crate::fault_point("after-commit", id);
+                self.committed_change_for_test(id);
             }
         }
         result.outcome

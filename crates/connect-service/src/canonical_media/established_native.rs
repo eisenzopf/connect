@@ -557,6 +557,9 @@ impl PacketEpoch for Epoch {
     fn current(&self) -> bool {
         self.live() && self.visible() && self.store.current()
     }
+    fn paused(&self) -> bool {
+        self.live() && self.visible() && !self.store.is_terminal()
+    }
 }
 
 impl Epoch {
@@ -1155,12 +1158,24 @@ impl NativeQuicBindings {
 
     fn admit(
         &self,
+        scope: &MediaScope<'_>,
         source: Option<&MediaSource>,
         source_origin: Option<&Arc<NativeMediaOrigin>>,
         transport: Transport,
         binding: &ReadyMediaBinding,
     ) -> ControlResult<Arc<dyn MediaAuthorityLease + Sync>> {
         let routes = self.routes.snapshot().map_err(denied)?;
+        let names_route = |route: &InstalledRoute, packet: &PacketBinding| {
+            let exact_source = match (&packet.source, source_origin) {
+                (Some(captured), Some(current)) => Arc::ptr_eq(captured, current),
+                (None, None) => true,
+                _ => false,
+            };
+            exact_source
+                && route.selection.matches(transport, binding, source)
+                && packet.matches(transport, binding, source)
+        };
+        let mut paused = None;
         for route in routes.selected(
             source.map(|source| &source.connection),
             &binding.transport_id,
@@ -1169,20 +1184,21 @@ impl NativeQuicBindings {
                 continue;
             }
             if let Ok(packet) = route.authority.admit() {
-                let exact_source = match (&packet.source, source_origin) {
-                    (Some(captured), Some(current)) => Arc::ptr_eq(captured, current),
-                    (None, None) => true,
-                    _ => false,
-                };
-                if exact_source
-                    && route.selection.matches(transport, binding, source)
-                    && packet.matches(transport, binding, source)
-                {
+                if names_route(route, packet) {
                     return Ok(route.lease.clone());
+                }
+            } else if let Some(packet) = route.authority.paused_binding() {
+                if names_route(route, packet) {
+                    paused.get_or_insert_with(|| route.lease.epoch.clone());
                 }
             }
         }
-        Err(StreamControlError::NotReady)
+        // A change of the Session is being saved. The packet may wait for it,
+        // within its own age; a route that ended refuses it for good.
+        Err(match paused {
+            Some(right) => scope.paused_by(right),
+            None => StreamControlError::NotReady,
+        })
     }
 }
 
@@ -1579,7 +1595,9 @@ impl Policy {
         };
         let admitted = self
             .scope(scope, target)
-            .and_then(|()| established.admit(source, source_origin.as_ref(), transport, binding));
+            .and_then(|()| {
+                established.admit(scope, source, source_origin.as_ref(), transport, binding)
+            });
         Some(admitted.and_then(|lease| {
             if self.owner_fences(target, source_origin.as_deref()) {
                 Err(StreamControlError::Authority)

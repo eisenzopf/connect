@@ -1449,3 +1449,6 @@ mod sdk_movements;
 
 #[path = "groups/later_guest.rs"]
 mod later_guest;
+
+#[path = "groups/kept_sound.rs"]
+mod kept_sound;

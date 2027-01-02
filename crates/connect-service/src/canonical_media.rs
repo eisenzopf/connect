@@ -1414,6 +1414,9 @@ impl rvoip_core::staged_streams::PacketEpoch for PacketEpoch {
     fn current(&self) -> bool {
         self.0.current()
     }
+    fn paused(&self) -> bool {
+        !self.0.is_terminal()
+    }
 }
 impl MediaAuthorityLease for Fresh {
     fn authority(&self) -> &MediaOwner {

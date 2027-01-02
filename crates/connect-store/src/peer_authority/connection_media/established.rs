@@ -65,6 +65,11 @@ impl<T> NativeEstablishedMedia<T> {
         }
         self.selected_binding()
     }
+    /// The binding of a route that is paused while a change of its Session is
+    /// saved. It names the route a packet waits for and admits nothing.
+    pub fn paused_binding(&self) -> Option<&T> {
+        (self.source_may_publish && !self.is_terminal()).then_some(&self.payload)
+    }
     /// Distinguish definitive stop from an exact write awaiting reconciliation.
     pub fn is_terminal(&self) -> bool {
         self.seal.session_terminal() || self.route.epoch.is_terminal()

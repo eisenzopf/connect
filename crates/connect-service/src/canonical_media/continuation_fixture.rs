@@ -215,6 +215,7 @@ impl MutedActivation {
             connection: &ConnectionId::from_string(member.origin.runtime_connection_id()),
             principal: &credential.principal,
             purpose: MediaPurpose::Control,
+            paused: None,
         };
         let intent = MediaControlIntent::AudioAudience { plan: &self.plan };
         self.scene.lease(&self.policy, &scope, &intent)

@@ -6,7 +6,9 @@ use crate::back_reference::BackRef;
 use crate::canonical_media::{owner_program::Routes, owner_revocation::withdrawn, Policy};
 use crate::session_runtime::SessionRuntime;
 use connect_session_runtime::{ConnectionId as AttachmentId, SlotRef};
-use connect_store::{RuntimeControllerMembership, RuntimeCredentialWitness, VerifiedEndpoint};
+use connect_store::{
+    Reading, RuntimeControllerMembership, RuntimeCredentialWitness, VerifiedEndpoint,
+};
 use rvoip_core::{adapter::EndReason, ids::ConnectionId};
 use rvoip_sip::SipDeviceReplacementContext;
 use std::sync::{Arc, OnceLock};
@@ -142,15 +144,18 @@ impl Line {
         from: &AttachmentId,
         to: &AttachmentId,
         role: Option<&connect_store::RuntimeTelephoneRole>,
+        reading: Reading,
     ) -> bool {
         let from_target = from == &self.attachment;
         from_target != (to == &self.attachment)
             && self.route_current()
             && match role {
-                None => self.membership.telephone_sender_current(from_target),
+                None => self.membership.telephone_sender(from_target, reading),
                 Some(role) => {
                     connect_protocol::session_control::role_permits_rtp_source(role.role())
-                        && self.membership.telephone_role_current(from_target, role)
+                        && self
+                            .membership
+                            .telephone_role_holds(from_target, role, reading)
                 }
             }
     }
@@ -164,8 +169,8 @@ impl Line {
 
     /// One direction with a person on a phone, who has no Session route. The
     /// membership proves the speaker's role and that both are still present.
-    pub(in crate::canonical_media) fn permits_sound(&self, speaks: bool) -> bool {
-        self.route_current() && self.membership.telephone_sender_current(speaks)
+    pub(in crate::canonical_media) fn permits_sound(&self, speaks: bool, reading: Reading) -> bool {
+        self.route_current() && self.membership.telephone_sender(speaks, reading)
     }
 
     pub(super) fn adopt(
