@@ -4705,6 +4705,12 @@
       "path": "patches/rvoip/connect-ended-session-gives-its-place-back.patch",
       "sha256": "06c29af7f068600c20c6f8d3787e8553943b1d0fd6889f5eda64a5f5eb02988c",
       "source": "Count only live externally owned Sessions against a configured limit. An ended one gives its place back once, stays known for 1,024 later ends, and is then forgotten."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-end-during-invite-calls-the-phone-off.patch",
+      "sha256": "99fbb1dc2605ca559480269b7ce994b78d0bd4b8625b50f3afcbbc9cdbc21de5",
+      "source": "An outbound route that ends while its INVITE dispatch is still under way calls the phone off. Its cleanup waited for nothing and could look before the cancelled activation had named the admitted call; it then sent no CANCEL, the phone rang on and the end was reported as uncertain. It now waits, at most 2 s, until the activation has named the call or given the dispatch up."
     }
   ]
 }
