@@ -83,14 +83,22 @@ async fn python_sdk_calls_release_of_a_held_call_matches_http() {
         // A statement that does not say the call is over settles nothing.
         let open = json!({"attestation":"not sure","original_stopped":true,"call_over":false});
         let unsure = format!("py-held-{release_op}-unsure");
-        s.refused_as_http(
-            "operator",
-            free,
-            json!({"conversation_id":cid,"operation_id":unsure,field:id,"release":open}),
-            json!({"op":release_op,"request_id":unsure,"conversation_id":cid,field:id,"release":open}),
-            "reconciliation-required",
-        )
-        .await;
+        let over_http = s
+            .http("operator", json!({"op":release_op,"request_id":unsure,"conversation_id":cid,field:id,"release":open}))
+            .await
+            .unwrap_err();
+        assert_eq!(over_http.0, "reconciliation-required");
+        let told = s
+            .call("operator", free, json!({"conversation_id":cid,"operation_id":unsure,field:id,"release":open}))
+            .await
+            .expect_err("a statement that settles nothing");
+        // The server's own word for it: what became of the call is not known.
+        assert_eq!(
+            (told.kind.as_str(), told.certainty.as_str(), told.problem.clone()),
+            ("conflict", "uncertain", Some((409, "state".to_owned(), "reconciliation_required".to_owned()))),
+            "{told:?}"
+        );
+        assert_eq!(told.operation["id"], unsure.as_str());
         let still = s
             .reads_as_http(
                 "releaser",

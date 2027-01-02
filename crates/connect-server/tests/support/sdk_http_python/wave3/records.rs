@@ -241,7 +241,7 @@ async fn python_sdk_records_functions_match_http() {
     assert_eq!(referred["delivery"], "url");
     // What the caller holds shows no address and no handle of the helper.
     let shown = referred["reference"]["shown"].as_str().unwrap();
-    assert!(!shown.contains("http") && !shown.contains("ref_") && !shown.contains("record"), "{shown}");
+    assert!(!shown.contains("http") && !shown.contains("ref_") && !shown.contains(made.uuid.as_str()), "{shown}");
     let number = referred["reference"]["reference_number"].clone();
     let bytes = s.call("member", DOWNLOAD, json!({"reference_number":number})).await.unwrap();
     assert_eq!(bytes["media_type"], "application/vcon+json");
