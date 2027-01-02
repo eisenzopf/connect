@@ -366,12 +366,15 @@ async fn only_the_ai_stays(
 ) -> Peer {
     let credential = ai.config.as_ref().unwrap().credential.clone();
     ai.handle = offer_public_audio(f, &mut ai.client, cid, &ai.id, &credential).await;
+    // The join is still being saved, and a read beside that is refused as busy.
+    let hears_from =
+        crate::canonical_native_connections::identities::settled_stream_revision(f, &ai.id).await;
     stream_control(
         &mut ai.client,
         cid,
         &ai.id,
         "ai-hears-the-phone",
-        stream_revision(f, &ai.id),
+        hears_from,
         "stream.subscribe",
         json!({"subscriptions":[{"from_participant":phone,"kinds":["audio"]}]}),
     )
