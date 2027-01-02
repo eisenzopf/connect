@@ -1,4 +1,5 @@
-//! The database is busy while a browser with picture moves to another device.
+//! The database is busy before the switch, while a browser with picture moves to
+//! another device. It is free again when the switch itself is saved.
 use super::*;
 
 /// Longer than any silence or standstill that the test lets pass.
@@ -129,9 +130,10 @@ async fn outcome(
 
 /// The first person moves to a new browser. The database is busy when the new
 /// browser gets its place, when it starts its sound and picture, and when it
-/// says that it is ready. Until the switch all four people go on hearing and
-/// seeing, the move is completed once the database is free, and it happened
-/// once: one new device, one switch and one record, also after a repeat.
+/// says that it is ready, which are the steps before the switch. All four people
+/// go on hearing and seeing until the switch, the move is completed once the
+/// database is free, and it happened once: one new device, one switch and one
+/// record, also after a repeat.
 async fn moves_while_busy(room: &mut Room, busy: Busy) {
     let step = &format!("busy-{busy:?}").to_lowercase();
     let index = PEOPLE + room.retired.len();
@@ -214,7 +216,8 @@ async fn moves_while_busy(room: &mut Room, busy: Busy) {
     );
     offer["connid"] = json!(candidate);
 
-    // Everybody is watched from before the first busy step to after the last.
+    // Everybody is watched from before the first busy step to after the last,
+    // which are all before the switch.
     room.clear();
     tokio::time::sleep(Duration::from_millis(200)).await;
     let free = CancellationToken::new();
@@ -327,7 +330,7 @@ async fn moves_while_busy(room: &mut Room, busy: Busy) {
 /// See [`moves_while_busy`]: once while the server's own connection to the
 /// database is held, and once while another writer stands in the file.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_busy_database_at_any_step_of_a_browser_move_with_picture_interrupts_nobody() {
+async fn a_database_busy_before_the_switch_of_a_browser_move_with_picture_interrupts_nobody() {
     let mut room = Room::open().await;
     for busy in [Busy::Store, Busy::Writer] {
         moves_while_busy(&mut room, busy).await;
