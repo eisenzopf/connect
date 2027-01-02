@@ -591,6 +591,108 @@ async fn a_move_that_is_called_off_interrupts_nobody() {
     room.close().await;
 }
 
+/// A move has thirty seconds from the moment it is asked for. Waiting for
+/// somebody else's change does not give it more. The new device said in time
+/// that it is ready, the switch is refused because another person's own change
+/// is under way, and that change goes on until the time is over. The move
+/// ends without the call. The old device keeps it, nobody hears or sees the
+/// new one, and the same person can move at once afterwards.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_that_waits_for_somebody_elses_change_past_its_time_never_takes_the_call() {
+    let end = waits_for_somebody_elses_change(TIME_OF_A_MOVE + Duration::from_secs(1)).await;
+    assert_ne!(end, "completed");
+}
+
+/// The same wait, ended well within the time: the move takes the call. So it
+/// is the time that ends the one above, and not the wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_that_waits_for_somebody_elses_change_within_its_time_takes_the_call() {
+    let end = waits_for_somebody_elses_change(TIME_OF_A_MOVE * 2 / 5).await;
+    assert_eq!(end, "completed");
+}
+
+const TIME_OF_A_MOVE: Duration = Duration::from_secs(30);
+
+/// The switch of a move is refused because another person's own change is
+/// under way, until `until` after the move was asked. Says how the move ended.
+async fn waits_for_somebody_elses_change(until: Duration) -> String {
+    let mut room = Room::open(3, &EVERYBODY, &PICTURES).await;
+    let service = room.host.server().service.clone();
+    let hold = service
+        .switch_faults_for_test()
+        .unwrap()
+        .hold_next_busy_cut();
+    let (mut next, command) = room.begin("video-next", 1).await;
+    let asked = Instant::now();
+    room.controller
+        .http
+        .transition(command.clone())
+        .await
+        .unwrap();
+    let prepared = wait_preparing(&mut room.controller, &command).await;
+    let (ready, _) = while_talking(room.people.iter_mut(), next.decode(&command, &prepared)).await;
+    let waits = async {
+        confirm(&mut next, &ready).await;
+        tokio::select! {
+            () = hold.at_cut() => {}
+            () = next.keep_talking(Duration::from_secs(10)) => panic!("no first try to switch"),
+        }
+        let stood = asked.elapsed();
+        assert!(
+            stood < TIME_OF_A_MOVE / 3,
+            "at the switch only after {stood:?}"
+        );
+        let held = service
+            .hold_media_transition_for_test(SESSION, NAMES[2])
+            .unwrap();
+        hold.try_the_cut();
+        tokio::select! {
+            () = hold.found_busy() => {}
+            () = next.keep_talking(Duration::from_secs(2)) => {
+                panic!("the held change did not meet the first try to switch")
+            }
+        }
+        while asked.elapsed() < until {
+            next.keep_talking(Duration::from_millis(500)).await;
+        }
+        drop(held);
+        hold.release();
+        Instant::now()
+    };
+    let (released, got) = while_talking(room.people.iter_mut(), waits).await;
+    for (who, got) in got.iter().enumerate() {
+        assert!(got.sound > 0, "{who} heard nothing while the move waited");
+        assert!(got.gap <= MAX_PRE_CUT_GAP, "{who}: {:?}", got.gap);
+    }
+    let ended = async {
+        tokio::select! {
+            done = wait_terminal(&mut room.controller, &command) => done,
+            () = next.keep_talking(Duration::from_secs(20)) => panic!("the move never ended"),
+        }
+    };
+    let (done, _) = while_talking(room.people.iter_mut(), ended).await;
+    eprintln!(
+        "CONTRACT-OBSERVATION waited {until:?}: {} {:?}, {:?} after the change was over, {:?} after it was asked",
+        state_of(&done),
+        done.problem,
+        released.elapsed(),
+        asked.elapsed()
+    );
+    let end = state_of(&done);
+    if end == "completed" {
+        let old = std::mem::replace(&mut room.people[MOVER], next.person(&room.sight));
+        room.people[MOVER].participant = old.participant.clone();
+        room.retired.push(old);
+    } else {
+        room.retired.push(next.person(&room.sight));
+    }
+    room.check(&format!("waited {until:?}, {end}")).await;
+    room.move_to("video-again", 1, Asks::Http).await;
+    room.check(&format!("waited {until:?}, moved again")).await;
+    room.close().await;
+    end
+}
+
 /// The new device lost its own right: nobody is moved.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_new_device_that_may_not_receive_never_takes_a_video_call() {

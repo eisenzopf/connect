@@ -215,6 +215,8 @@ struct Room {
     signed: CanonicalClient,
     /// Devices that held the call before.
     retired: Vec<Person>,
+    /// The device on which the mover began, with its login and its endpoint.
+    first: (CanonicalClientConfig, String),
     /// The next device uses video feedback, as the browser and Node SDKs do.
     feedback: bool,
 }
@@ -252,9 +254,14 @@ impl Room {
         }
         let (cid, participants) = Self::invite(&host, &identities).await;
         let mut people = Vec::new();
+        let mut first = None;
         for (index, identity) in identities.iter().enumerate() {
             let name = NAMES[index];
-            let (config, _) = host.device_that_can(identity, name, MAY, 600, &["audio", "video"]);
+            let (config, endpoint) =
+                host.device_that_can(identity, name, MAY, 600, &["audio", "video"]);
+            if index == MOVER {
+                first = Some((config.clone(), endpoint));
+            }
             let mut client = CanonicalClient::open(config.clone()).await.unwrap();
             let (voice, camera) = (format!("{name}-voice"), format!("{name}-camera"));
             let offer = json!({"substrate":"quic","capabilities":can(),"streams_offered":[
@@ -300,6 +307,7 @@ impl Room {
             mover,
             signed,
             retired: Vec::new(),
+            first: first.unwrap(),
             feedback: false,
         };
         for to in 0..count {
@@ -990,6 +998,57 @@ async fn a_video_call_of_four_moves_twice_and_everybody_keeps_their_own() {
         }
         room.check(step).await;
     }
+    room.close().await;
+}
+
+/// The first person moves to a new device and then takes the call back on
+/// the device they began with, under the same login. That device gets the
+/// call as any new one would: its person's own streams and nothing else. Its
+/// earlier connection, which is still open, stays without the call, and so
+/// does the device in between. The record names the returning device.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_first_device_takes_a_video_call_of_four_back() {
+    let mut room = Room::open(4, &RING, &RING).await;
+    room.move_to("video-next", 3, Asks::Signed).await;
+    room.check("video-next").await;
+    let (device, watched) = (room.first.clone(), room.watched_by_the_mover());
+    let held = room.people[MOVER].party.connection.to_string();
+    let (mut next, command) = room
+        .begin_with("video-back", 3, device.clone(), &watched)
+        .await;
+    let people = room.people.iter_mut().chain(room.retired.iter_mut());
+    let controller = &mut room.controller;
+    let work = async {
+        controller.http.transition(command.clone()).await.unwrap();
+        let prepared = wait_preparing(controller, &command).await;
+        next.prepare(&command, &prepared).await;
+        let done = tokio::select! {
+            done = wait_terminal(controller, &command) => done,
+            () = next.keep_talking(Duration::from_secs(20)) => panic!("the return never ended"),
+        };
+        next.keep_talking(Duration::from_millis(400)).await;
+        done
+    };
+    let (done, got) = while_talking(people, work).await;
+    assert_eq!(state_of(&done), "completed", "{done:?}");
+    for uninvolved in [2, 3] {
+        let gap = got[uninvolved].gap;
+        assert!(
+            gap <= MAX_PRE_CUT_GAP,
+            "{uninvolved} heard nothing for {gap:?}"
+        );
+    }
+    let record = serde_json::to_value(&done).unwrap();
+    let result = &record["result"];
+    assert_eq!(result["device_id"], device.0.device_id, "{result}");
+    assert_eq!(result["endpoint_id"], device.1, "{result}");
+    assert_eq!(result["replaces"], json!(held), "{result}");
+    assert_eq!(result["retired_connection_ids"], json!([held]), "{result}");
+    assert_ne!(result["connection_id"], NAMES[MOVER], "{result}");
+    let old = std::mem::replace(&mut room.people[MOVER], next.person(&room.sight));
+    room.people[MOVER].participant = old.participant.clone();
+    room.retired.push(old);
+    room.check("video-back").await;
     room.close().await;
 }
 
