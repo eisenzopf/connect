@@ -345,11 +345,24 @@ mod b { #[test] fn twice() { assert_eq!(sound(), 1); } }
         self.assertIsNone(cloud_machines.disk_problem("cloud-01", str(self.root), free=need))
         line = cloud_machines.disk_problem("cloud-01", str(self.root / "not" / "yet" / "there"), free=need - 1)
         self.assertRegex(line, r"^REFUSED: place cloud-01 has 40\.0 GiB free in ")
-        self.assertIn(f" in {os.path.abspath(self.root)}; a place needs 40 GiB free before it builds. Nothing was built", line)
+        self.assertIn(f" in {os.path.abspath(self.root)}; a place needs 40 GiB for its build, 0.0 GiB are built, so 40.0 GiB must be free. Nothing was built", line)
         self.assertRegex(cloud_machines.disk_problem("cloud-13", str(self.root), free=33 * 1024 ** 3), r" has 33\.0 GiB free ")
-        # Without a given number the folder's own disk is measured.
+        # A repeat comes after the whole build: what the folder holds is not needed again, 5 GiB always are.
+        gib = 1024 ** 3
+        for free, held, refused in ((34, 13, False), (26, 13, True), (20, 30, False), (5, 60, False), (4.9, 60, True)):
+            line = cloud_machines.disk_problem("cloud-06", str(self.root), free=int(free * gib), held=held * gib)
+            self.assertEqual(bool(line), refused, (free, held))
+        # Without given numbers the folder's own disk and its files are measured, a file with two names once.
+        build = self.root / "build"
+        (build / "deps").mkdir(parents=True)
+        (build / "deps" / "program").write_bytes(b"x" * 300000)
+        os.link(build / "deps" / "program", build / "program")
+        taken = (build / "program").stat().st_blocks * 512
+        self.assertEqual(cloud_machines._held(str(build)), taken)
+        self.assertIsNotNone(cloud_machines.disk_problem("cloud-01", str(build), free=need - taken - 1))
+        self.assertIsNone(cloud_machines.disk_problem("cloud-01", str(build), free=need - taken))
         real = shutil.disk_usage(self.root).free
-        self.assertEqual(cloud_machines.disk_problem("cloud-01", str(self.root)) is None, real >= need)
+        self.assertEqual(cloud_machines.disk_problem("cloud-01", str(build)) is None, real >= need - taken)
 
     def test_the_runner_gives_each_machine_its_programs_and_parts(self):
         env = {k: v for k, v in os.environ.items() if k != "CONNECT_TEST_RECORDS_SILENCE"}

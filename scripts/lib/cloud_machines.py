@@ -154,6 +154,9 @@ BUILD_ENVIRONMENT = {"CARGO_INCREMENTAL": "0"}
 # What a place must have free where it builds, before it builds. A build that fills the disk fails only at
 # its last step, after more than an hour.
 BUILD_NEEDS_BYTES = 40 * 1024 ** 3
+# What is already built there need not be built again: the repeat of a red test comes after the whole place has
+# filled its build folder. This much stays needed in every case.
+REPEAT_NEEDS_BYTES = 5 * 1024 ** 3
 
 
 def is_cloud(place):
@@ -165,9 +168,20 @@ def build_environment(place):
     return dict(BUILD_ENVIRONMENT) if is_cloud(place) else {}
 
 
-def disk_problem(place, folder, free=None):
+def _held(folder):
+    """The bytes that the files below a folder take on the disk, a file with several names once."""
+    sizes = {}
+    for directory, _, names in os.walk(folder):
+        for name in names:
+            found = os.lstat(os.path.join(directory, name))
+            sizes[(found.st_dev, found.st_ino)] = found.st_blocks * 512
+    return sum(sizes.values())
+
+
+def disk_problem(place, folder, free=None, held=None):
     """None, or the line with which a cloud place stops before it builds anything. `folder` is where cargo
-    builds; when it does not exist yet, the nearest folder above it that does is measured."""
+    builds; when it does not exist yet, the nearest folder above it that does is measured. What the folder
+    already holds counts as room, down to the least a repeat needs."""
     if not is_cloud(place):
         return None
     at = os.path.abspath(folder)
@@ -175,11 +189,14 @@ def disk_problem(place, folder, free=None):
         at = os.path.dirname(at)
     if free is None:
         free = shutil.disk_usage(at).free
-    if free >= BUILD_NEEDS_BYTES:
+    if held is None:
+        held = _held(folder)
+    need = max(BUILD_NEEDS_BYTES - held, REPEAT_NEEDS_BYTES)
+    if free >= need:
         return None
     gib = 1024 ** 3
-    return (f"REFUSED: place {place} has {free / gib:.1f} GiB free in {at}; a place needs "
-            f"{BUILD_NEEDS_BYTES // gib} GiB free before it builds. Nothing was built and nothing was run.")
+    return (f"REFUSED: place {place} has {free / gib:.1f} GiB free in {at}; a place needs {BUILD_NEEDS_BYTES // gib} GiB "
+            f"for its build, {held / gib:.1f} GiB are built, so {need / gib:.1f} GiB must be free. Nothing was built and nothing was run.")
 
 
 def begin(out, place, commit, tree, threads):
