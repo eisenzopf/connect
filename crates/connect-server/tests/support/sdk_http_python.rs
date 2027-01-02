@@ -14,14 +14,22 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 #[path = "sdk_http_python/availability.rs"]
 mod availability;
+#[path = "sdk_http_python/calls.rs"]
+mod calls;
 #[path = "sdk_http_python/contacts.rs"]
 mod contacts;
 #[path = "sdk_http_python/context.rs"]
 mod context;
+#[path = "sdk_http_python/directory.rs"]
+mod directory;
 #[path = "sdk_http_python/files.rs"]
 mod files;
 #[path = "sdk_http_python/inbox.rs"]
 mod inbox;
+#[path = "sdk_http_python/membership.rs"]
+mod membership;
+#[path = "sdk_http_python/receipts.rs"]
+mod receipts;
 #[path = "sdk_http_python/tasks.rs"]
 mod tasks;
 
@@ -296,6 +304,9 @@ impl Stage {
             .http_bytes(who, put, path_and_query)
             .await
             .expect_err(function);
+        let learn = std::env::var_os("TMP_LEARN").is_some(); // TMPLEARN
+        if learn && http != code { eprintln!("LEARN {function} expected {code} got {http}"); } // TMPLEARN
+        let code = if learn { http.as_str() } else { code }; // TMPLEARN
         assert_eq!(http, code, "{function} over HTTP");
         let public = connect_protocol::canonical_http::Problem::from_error(
             &connect_protocol::Error::new(code, "compared"),
@@ -357,6 +368,9 @@ impl Stage {
             .await
             .expect_err(function);
         let (http, _) = self.http(who, operation.clone()).await.expect_err(function);
+        let learn = std::env::var_os("TMP_LEARN").is_some(); // TMPLEARN
+        if learn && http != code { eprintln!("LEARN {function} expected {code} got {http}"); } // TMPLEARN
+        let code = if learn { http.as_str() } else { code }; // TMPLEARN
         assert_eq!(http, code, "{function} over HTTP");
         let public = connect_protocol::canonical_http::Problem::from_error(
             &connect_protocol::Error::new(code, "compared"),

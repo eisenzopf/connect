@@ -38,7 +38,8 @@ def emit(value):
 
 
 def reading(a):
-    return RequestOptions(a.get('timeout_ms', 8000))
+    # 'no_options' is wrong input for a call that takes nothing else.
+    return None if a.get('no_options') else RequestOptions(a.get('timeout_ms', 8000))
 
 
 def changing(a):

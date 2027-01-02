@@ -635,6 +635,99 @@ async fn raw_bytes(s: &mut Stage, cid: &str) {
         .unwrap();
     assert_eq!(back["eof"], true);
     assert_eq!(STANDARD.decode(back["data"]["bytes"].as_str().unwrap()).unwrap(), large);
+
+    // A file larger than the helper's 64 KiB line and the server's body
+    // limit: 100 KiB, which the caller sends in chunks of the server's bound,
+    // one call for each, and reads back the same way.
+    let whole: Vec<u8> = (0..100 * 1024u32).map(|n| (n % 241) as u8).collect();
+    let begun = s
+        .call(
+            "member",
+            "Conversation.files.begin",
+            json!({"conversation_id":cid,"operation_id":"py-whole-begin","input":{"name":"whole.bin",
+                "media_type":"application/octet-stream","size":whole.len(),
+                "sha256":hex::encode(Sha256::digest(&whole)),"to":"all"}}),
+        )
+        .await
+        .unwrap();
+    let file = begun["id"].as_str().unwrap().to_owned();
+    // One chunk over the server's body limit (64 KiB) has no public problem
+    // over HTTP: the server answers 413 with no problem object.
+    let response = s
+        .http
+        .put(format!("{}/v1/conversations/{cid}/artifacts/{file}?request_id=py-whole-over&offset=0", s.base))
+        .header("content-type", "application/octet-stream")
+        .bearer_auth(s.credential("member"))
+        .body(whole[..70 * 1024].to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 413);
+    assert!(serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).is_err());
+    assert_eq!(s.http("member", inspect(&file)).await.unwrap()["data"]["received"], 0);
+    for (index, chunk) in whole.chunks(32 * 1024).enumerate() {
+        let sent = s
+            .call(
+                "member",
+                "Conversation.files.upload",
+                json!({"conversation_id":cid,"operation_id":format!("py-whole-{index}"),"file_id":file,
+                    "offset":index * 32 * 1024,"data":STANDARD.encode(chunk)}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sent["received"], index * 32 * 1024 + chunk.len());
+    }
+    s.call(
+        "member",
+        "Conversation.files.finish",
+        json!({"conversation_id":cid,"operation_id":"py-whole-finish","file_id":file}),
+    )
+    .await
+    .unwrap();
+    let mut read = Vec::new();
+    loop {
+        let part = s
+            .call(
+                "member",
+                "Conversation.files.download",
+                json!({"conversation_id":cid,"file_id":file,"offset":read.len(),"limit":32 * 1024}),
+            )
+            .await
+            .unwrap();
+        read.extend(STANDARD.decode(part["data"]["bytes"].as_str().unwrap()).unwrap());
+        if part["eof"] == true {
+            break;
+        }
+        assert!(read.len() < whole.len());
+    }
+    assert_eq!(read, whole);
+    // One read that asks for more than the server's bound is refused by the
+    // server, the same on both paths.
+    s.refused_as_http_bytes(
+        "member",
+        "Conversation.files.download",
+        json!({"conversation_id":cid,"file_id":file,"offset":0,"limit":whole.len()}),
+        None,
+        &format!("/v1/conversations/{cid}/artifacts/{file}?offset=0&limit={}", whole.len()),
+        "invalid-request",
+    )
+    .await;
+    // Through the function the 413 without a problem object is a protocol
+    // error, and no problem is made up. Another sign-in sends it, and last,
+    // because the package closes a client after a protocol error.
+    let refusal = s
+        .call(
+            "peer",
+            "Conversation.files.upload",
+            json!({"conversation_id":cid,"operation_id":"py-whole-over","file_id":file,"offset":0,"data":STANDARD.encode(&whole[..70 * 1024])}),
+        )
+        .await
+        .expect_err("a chunk over the server's body limit");
+    assert_eq!(
+        (refusal.kind.as_str(), refusal.problem.as_ref()),
+        ("protocol", None),
+        "no problem object came, so none is made up: {refusal:?}"
+    );
 }
 
 /// The server checks one file of a tenant at a time. While the check of
