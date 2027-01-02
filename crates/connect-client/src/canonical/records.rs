@@ -206,6 +206,17 @@ pub(crate) struct RecordDownload {
     pub(super) credential: String,
 }
 impl RecordDownload {
+    /// A record origin nothing is read from, for a `Shared` built by hand in
+    /// a unit test: it has no certificate and no credential.
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Self {
+        Self {
+            address: std::net::Ipv4Addr::LOCALHOST.into(),
+            server_name: "localhost".into(),
+            certificates: Vec::new(),
+            credential: String::new(),
+        }
+    }
     pub(super) fn new(
         address: std::net::IpAddr,
         name: &str,

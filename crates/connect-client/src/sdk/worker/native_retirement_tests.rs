@@ -96,6 +96,7 @@ async fn completed_movement_fences_captured_pli_and_keeps_neighbor_on_wire() {
             native: Arc::new(std::sync::Mutex::new(cache)),
             media: inbox.clone(),
             data: Default::default(),
+            records: crate::canonical::records::RecordDownload::for_test(),
             media_requests,
             task: Mutex::new(None),
         }),

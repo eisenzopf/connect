@@ -455,6 +455,7 @@ mod tests {
                 abandoned: Default::default(),
                 native: Arc::new(cache),
                 media: inbox.clone(),
+                records: crate::canonical::records::RecordDownload::for_test(),
                 media_requests,
                 task: tokio::sync::Mutex::new(None),
             }),

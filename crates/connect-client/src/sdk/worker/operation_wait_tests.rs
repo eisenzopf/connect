@@ -18,6 +18,7 @@ fn client() -> (Client, mpsc::Receiver<Command>) {
             abandoned: Default::default(),
             native: Default::default(),
             media: Default::default(),
+            records: crate::canonical::records::RecordDownload::for_test(),
             media_requests,
             task: tokio::sync::Mutex::new(None),
         }),
