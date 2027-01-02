@@ -372,6 +372,7 @@ async fn a_handoff_that_waits_to_be_saved_works_and_then_completes() {
         s.private(&leg, PRIVATE, "in private").await;
         let before = s.roles(&call).await;
         assert_eq!(before[1], "consultant");
+        assert_ne!(before[0], "observer");
         s.faults.hold_outcomes(true);
         s.desk.ask_hand_off(&call, &leg, "handoff").await;
         let on_leg = (&s.candidate, leg.handle, TAKEN);
@@ -379,14 +380,14 @@ async fn a_handoff_that_waits_to_be_saved_works_and_then_completes() {
             heard_at_least(&s.at_caller, TAKEN, 50, SOON, "the new speaker").await;
         })
         .await;
-        assert_eq!(s.state(&call, "handoff").await, "preparing");
-        // A save that did not happen changes nobody's saved role.
+        // A save that did not happen changes nobody's role.
         assert_eq!(s.roles(&call).await, before);
+        assert_eq!(s.state(&call, "handoff").await, "preparing");
         s.faults.hold_outcomes(false);
         s.desk.settled(&call, "handoff").await;
+        // Saved, who handed over only listens and who took over has their role.
         let after = s.roles(&call).await;
-        assert_eq!(after[0], "observer");
-        assert_ne!(after[1], before[1]);
+        assert_eq!(after, ["observer".to_owned(), before[0].clone()]);
         silent(&s.at_caller, &[PRIVATE], "private audio was released");
     })
     .await;
