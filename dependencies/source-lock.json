@@ -4729,6 +4729,12 @@
       "path": "patches/rvoip/connect-keep-packets-of-a-paused-epoch.patch",
       "sha256": "4ed0fb33dc05e99cec2df83fe4bbbb426de1f22978478d6139937a7a5f112f78",
       "source": "A change of a call only pauses its routes while it is saved. A packet then waits, within its own age and only for the exact right it was received under, instead of being lost, and is never delivered during the pause or under another right. A source whose right ended leaves the mix without the others' sound of the same 20 ms."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-keep-unevenly-stamped-phone-sound.patch",
+      "sha256": "25889858b5d9d7b39fcd18324361d1407ea449e0967826f7fff3664cbd10b960",
+      "source": "Sound of a phone has no source clock, only its own time stamps. Two frames whose stamps are not an exact multiple of 20 ms apart are both kept, instead of the earlier one being dropped as replaced."
     }
   ]
 }
