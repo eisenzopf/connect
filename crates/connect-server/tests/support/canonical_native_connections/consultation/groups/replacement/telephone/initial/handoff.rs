@@ -19,6 +19,7 @@ pub(super) mod stopped;
 
 /// The order that gate 6 asks for, one step after the other.
 pub(super) const THEN_OWN_PHONE: &str = "handoff-ai-consulted-then-own-phone";
+pub(super) const OVERTAKEN_BY_THE_PHONE: &str = "device-own-phone-right-behind-the-switch";
 /// The same, and first every way in which the phone does not take over.
 pub(super) const THEN_MISSED_PHONE: &str = "handoff-ai-consulted-then-missed-phone";
 

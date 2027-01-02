@@ -59,7 +59,9 @@ pub(super) async fn provide(
         Some(PCMA) => 8,
         // The full order: an assistant asks a person in private, hands them the
         // phone caller and leaves, and the person goes on with their own phone.
-        Some(handoff::THEN_OWN_PHONE | handoff::THEN_MISSED_PHONE) => 0,
+        Some(
+            handoff::THEN_OWN_PHONE | handoff::THEN_MISSED_PHONE | handoff::OVERTAKEN_BY_THE_PHONE,
+        ) => 0,
         _ => return (configured, None),
     };
     let phone = PeerSip::with_audio_for_user(Some(payload), "+14155550125").await;
@@ -171,7 +173,7 @@ async fn carries(from: (&PeerSip, u8), to: (&PeerSip, u8)) -> usize {
     tokio::join!(from.0.rtp(from.1), hears).1
 }
 
-async fn hear_each_other(other: &PeerSip, own: &OwnPhone, when: &str) {
+pub(super) async fn hear_each_other(other: &PeerSip, own: &OwnPhone, when: &str) {
     let there = carries((other, 0), (&own.phone, own.payload)).await;
     let back = carries((&own.phone, own.payload), (other, 0)).await;
     eprintln!("two phones {when}: there={there} back={back}");
@@ -384,6 +386,19 @@ pub(super) async fn move_to(
     old: &mut Peer,
     cid: &str,
 ) {
+    move_to_and(f, phone, own, old, cid, async {}).await;
+}
+
+/// The same, and something happens between Core's switch and the installation
+/// of the phone.
+pub(super) async fn move_to_and(
+    f: &Fixture,
+    phone: &PeerSip,
+    own: &OwnPhone,
+    old: &mut Peer,
+    cid: &str,
+    switched: impl std::future::Future<Output = ()>,
+) {
     let endpoint = own.belongs_to(f, &old.identity);
     let kept: String = live_row(
         f,
@@ -430,6 +445,7 @@ pub(super) async fn move_to(
     };
     let (_, heard) = tokio::join!(digits, sip_audio(phone, 0, Duration::from_millis(600)));
     assert_eq!(heard, 0, "the other person hears the confirmation");
+    switched.await;
     // The switch is done. The sound waits for no save.
     let writer = rusqlite::Connection::open(&f.config.database).unwrap();
     writer.execute_batch("BEGIN IMMEDIATE").unwrap();
