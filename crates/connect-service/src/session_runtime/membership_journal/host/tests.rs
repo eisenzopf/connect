@@ -299,8 +299,8 @@ async fn a_list_that_could_not_be_read_is_asked_for_again_at_the_next_commit() {
 }
 
 /// A call that was refused before it was saved has no list. It doesn't keep
-/// the other calls from theirs when the next person comes. A saved call whose
-/// list cannot be published stays closed.
+/// the other calls from theirs when the next person comes. A saved call is never
+/// passed over: when its list is lost once, the next try publishes it.
 #[cfg(feature = "test-support")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_call_that_was_never_saved_has_no_list_to_publish() {
@@ -320,19 +320,19 @@ async fn a_call_that_was_never_saved_has_no_list_to_publish() {
     raw.execute_batch("DROP TRIGGER refuse_call").unwrap();
 
     let list = async || call.room().lock().await.as_ref().unwrap().directory.clone();
-    let before = list().await;
-    call.add("first").await;
-    let end = std::time::Instant::now() + Duration::from_secs(10);
-    while Arc::ptr_eq(&before, &list().await) {
-        assert!(std::time::Instant::now() < end, "the new list never came");
-        tokio::time::sleep(Duration::from_millis(5)).await;
+    for (person, lost) in [("first", false), ("second", true)] {
+        let before = list().await;
+        if lost {
+            call.world.store.lose_next_runtime_roster_for_test();
+        }
+        call.add(person).await;
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while Arc::ptr_eq(&before, &list().await) {
+            assert!(std::time::Instant::now() < end, "the new list never came");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        call.reads("ok").await;
     }
-    call.reads("ok").await;
-    assert_eq!(call.attempts(), 0, "nothing is owed");
-
-    call.world.store.lose_next_runtime_roster_for_test();
-    call.add("second").await;
-    call.reads("forbidden").await;
     call.service.drain_canonical_runtime().await.unwrap();
 }
 

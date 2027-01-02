@@ -171,6 +171,31 @@ async fn a_refused_call_does_not_take_the_sound_of_the_running_one() {
     }
 }
 
+/// Only a call without any saved state is passed over. When the new list of
+/// the running call itself is lost once, the next try publishes it, and the
+/// two people in it hear each other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_running_call_whose_list_is_lost_once_gets_it_at_the_next_try() {
+    let mut host = Host::start("EdDSA").await;
+    host.config.limits.sessions = 1;
+    host.restart().await;
+    let mut call = establish_call(&host).await;
+    let cid = call.cid.clone();
+    let mut owner = open(&host, &host.owner.identity_id, &MANAGE).await;
+    let second = ring(&cid, "second", &call.remote_participant);
+    assert!(owner.session_command(second).await.is_err());
+
+    let store = host.server().store.clone();
+    let newcomer = store.create_identity("newcomer").unwrap().id;
+    store.lose_next_runtime_roster_for_test();
+    change(&mut owner, &cid, "added", &newcomer).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(hears(&mut call.old, &mut call.remote).await);
+    assert!(hears(&mut call.remote, &mut call.old).await);
+    drop(call);
+    host.finish().await;
+}
+
 /// A call that is being saved while the members change is there afterwards and
 /// can be answered, or it was refused and the same call can be made again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
