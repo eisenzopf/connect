@@ -116,6 +116,13 @@ pub enum Action {
     Application {
         operation: Value,
     },
+    ApplicationRoute {
+        route: Value,
+        #[serde(default)]
+        body: Option<Value>,
+        #[serde(default)]
+        mutation: Option<Mutation>,
+    },
     ApplicationBytes {
         direction: String,
         conversation_id: Value,
@@ -311,6 +318,24 @@ pub async fn execute(client: &Client, request: Request) -> Result<Value> {
             Ok(
                 json!({"requestId":request_id,"envelopes":frames.into_iter().map(|v|json!({"value":v.to_json(),"request":request_descriptor(&v)})).collect::<Vec<_>>() }),
             )
+        }
+        Action::ApplicationRoute { route, body, mutation } => {
+            let bad = || Error::local(ErrorKind::Validation);
+            let out = |v: serde_json::Result<Value>| v.map_err(|_| Error::local(ErrorKind::Protocol));
+            match (route.as_str(), body, mutation) {
+                (Some("task-access.issue"), Some(body), Some(mutation)) => {
+                    if mutation.extensions.is_some() { return Err(bad()); }
+                    let input = serde_json::from_value(body).map_err(|_| bad())?;
+                    out(serde_json::to_value(client.issue_task_access(input, mutation.options(options)).await?))
+                }
+                (Some("task-access.revoke"), Some(body), Some(mutation)) => {
+                    if mutation.extensions.is_some() { return Err(bad()); }
+                    let input = serde_json::from_value(body).map_err(|_| bad())?;
+                    out(serde_json::to_value(client.revoke_task_access(input, mutation.options(options)).await?))
+                }
+                (Some("discovery"), None, None) => out(serde_json::to_value(client.discover_transports(options).await?)),
+                _ => Err(bad()),
+            }
         }
         Action::Application { operation } => {
             let bad = || {
