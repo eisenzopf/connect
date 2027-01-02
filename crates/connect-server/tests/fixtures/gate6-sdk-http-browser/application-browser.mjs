@@ -95,7 +95,7 @@ globalThis.runBrowserFixture = async cfg => {
     async function caller(who, identity, operations) {
       const device = `device-${who}-${cfg.suffix}`, control = `${cfg.suffix}-${who}-control`;
       await enrol(control, identity, device, cfg.transport, ['control', 'data'],
-        ['conversation.get', 'conversation.subscribe', 'create', 'history', 'operation.get', 'send']);
+        ['conversation.get', 'conversation.subscribe', 'create', 'history', 'operation.get', 'send', ...(who === 'narrow' ? [] : cfg.scene?.control ?? [])]);
       let application;
       if (operations) {
         const {session, issued} = await enrol(`${cfg.suffix}-${who}-application`, identity, device, 'wss-webrtc', ['control'], operations);
@@ -192,7 +192,7 @@ globalThis.runBrowserFixture = async cfg => {
     }
     /** A changing function. call(client, id) is the function; body(id) its HTTP
      * operation; changed(client, id) the same call with another body. */
-    async function change(name, {call, body, changed, as = 'owner', wrong, repeat = true, problem = conflict, direct}) {
+    async function change(name, {call, body, changed, as = 'owner', wrong, repeat = true, refused = true, problem = conflict, direct}) {
       step = name;
       const saved = id(name.split('.').at(-1));
       const result = plain(await call(pick(as), saved));
@@ -202,9 +202,11 @@ globalThis.runBrowserFixture = async cfg => {
       assert.deepEqual(result, answer.Ok.data, name);
       if (repeat) assert.deepEqual(plain(await call(pick(as), saved)), result, name + ' repeated');
       if (changed) await assert.rejects(changed(pick(as), saved), sdkError('conflict', 'refused', problem), name + ' changed under the same id');
-      const other = id('refused');
-      await assert.rejects(call(narrow, other), sdkError('authentication', 'refused', forbidden), name + ' without the right');
-      if (body) assert.equal((await http('narrow', body(other))).Err.code, 'forbidden', name + ' over HTTP without the right');
+      if (refused) {
+        const other = id('refused');
+        await assert.rejects(call(narrow, other), sdkError('authentication', 'refused', forbidden), name + ' without the right');
+        if (body) assert.equal((await http('narrow', body(other))).Err.code, 'forbidden', name + ' over HTTP without the right');
+      }
       await wrong(pick(as));
       prove(name);
       return result;

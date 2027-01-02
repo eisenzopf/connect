@@ -22,6 +22,7 @@ mod context;
 mod conversations;
 mod directory;
 mod enrollment;
+mod event_pages;
 mod files;
 mod inbox;
 mod membership;
