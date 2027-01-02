@@ -778,6 +778,22 @@ def graph():
             refs=re.findall(r'[\w./-]+\.(?:rs|ts|py):\d+',op.get('implementation','')+' '+op.get('sdk',''))
             add('HTTP/'+key,'HTTP variant',h['method']+' '+h['path']+' · '+name,h['openapi'],
                 bound,[flow],'Source',op.get('implementation','')+' '+op.get('sdk',''),refs)
+    # The SDK function of every HTTP endpoint (scripts/lib/sdk_http_functions.py). A row is Open
+    # until the Rust package declares the function; then it cites that declaration.
+    import sys
+    sys.path.insert(0,str(ROOT/'scripts/lib'))
+    import sdk_http_functions
+    require(not sdk_http_functions.table_problems(ROOT),'Stale SDK function table. Run scripts/check-sdk-http-parity.py')
+    sdk_sources=sorted((ROOT/'crates/connect-client/src').glob('sdk/**/*.rs'))+[ROOT/'crates/connect-client/src/sdk.rs']
+    for index,q in enumerate(read(sdk_http_functions.CONTRACT)['rows']):
+        if 'id' not in q or q['have'] or 'SDKHTTP/'+q['id'] in rows:
+            continue
+        wanted=re.compile(r'\bfn '+re.escape(q['rust'].rsplit('::',1)[-1])+r'\b')
+        refs=[str(f.relative_to(ROOT))+':'+str(n) for f in sdk_sources
+              for n,text in enumerate(f.read_text().splitlines(),1) if wanted.search(text)][:1]
+        add('SDKHTTP/'+q['id'],'SDK HTTP function',q['name']+' → '+q['endpoint'],sdk_http_functions.CONTRACT+'#/rows/'+str(index),
+            (),rows['HTTP/'+q['key']]['flows'],'Source' if refs else 'Open',
+            q['params']+' → '+q['result']+' · '+q['surfaces']+(' · '+q['note'] if q['note'] else ''),refs)
     # Index direct SQL text at reviewed locations and in enclosing Rust functions.
     # Dynamic SQL, generated tables and external calls cannot be inferred here.
     footprint=STORE+'authority_writer_boundary/footprints.json'
@@ -977,7 +993,7 @@ def verify(rows):
     counts=Counter(q['kind'] for q in rows.values())
     for kind,n in {'SDK declaration':298,'SDK method':28,'SDK type':287,'Wire':70,'SQL table':168,
                    'Rust SDK':145,'Action':21,'Requirement':63,'YAML v3':263,'Historical rule':35,'Artifact':174,
-                   'UCTP clause':207,'HTTP variant':102,'Transaction':27,'Contract section':182}.items():
+                   'UCTP clause':207,'HTTP variant':102,'SDK HTTP function':64,'Transaction':27,'Contract section':182}.items():
         require(counts[kind]==n,f'Review {kind} count {counts[kind]} vs {n}')
     return counts
 
