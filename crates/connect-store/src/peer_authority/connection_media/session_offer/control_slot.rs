@@ -13,7 +13,7 @@ pub use answered::AnsweredOffer;
 /// without advancing the stream revision if no port needed replacement.
 #[derive(Clone, Default)]
 pub(super) struct ControlState {
-    pub(super) ice: Option<String>,
+    pub(super) ice: Option<IceSlot>,
     pub(super) capture: Option<Arc<Capture>>,
     pub(super) held: Option<Weak<OfferAudience>>,
     /// Set while `held` has done its work and only its result is not saved
@@ -35,6 +35,17 @@ pub(super) struct ControlState {
     /// that was never seen it counts that gap too. A renewal that has begun
     /// compares it, to tell their steps from an own control.
     pub(super) moved: u64,
+}
+
+/// The ICE restart that owns this connection. Its own journal says when it has
+/// ended, also if that is known only later.
+#[derive(Clone)]
+pub(super) struct IceSlot {
+    pub(super) record: String,
+    /// Nobody works on it past this time, whether it was settled or not.
+    pub(super) until: i64,
+    /// It works no more, or was cancelled, and nobody can say what it did.
+    pub(super) lost: bool,
 }
 
 /// Who waits for a result that is not saved yet, and who asks for it.
@@ -233,14 +244,21 @@ impl ControlState {
         self.parked.is_empty() && known.checked_add(1) == Some(revision)
     }
 
-    /// An owed result changes nothing anymore, and a lost one never comes, so
-    /// neither may keep a person from hanging up. Everything else waits.
+    /// Whatever is still open here works no more, as far as anybody can know.
+    fn idle(&self, now: i64) -> bool {
+        let control = self.held.is_none() || self.owed.is_some() || self.lost;
+        let ice = self
+            .ice
+            .as_ref()
+            .is_none_or(|ice| ice.lost || now >= ice.until);
+        control && ice
+    }
+
+    /// An owed result changes nothing anymore, and a lost one may never come,
+    /// so neither may keep a person from hanging up. Everything else waits.
     fn admits(&self, command: Command) -> bool {
         !self.open()
-            || (command == Command::End
-                && (self.owed.is_some() || self.lost)
-                && self.ending.is_none()
-                && self.ice.is_none())
+            || (command == Command::End && self.ending.is_none() && self.idle(crate::now()))
     }
 }
 

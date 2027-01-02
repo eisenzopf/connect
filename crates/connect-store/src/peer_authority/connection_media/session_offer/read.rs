@@ -665,7 +665,7 @@ impl SessionLifetime {
             active.credentials.deadline(),
         )))
     }
-    pub(crate) fn reserve_ice(&self, record: &str, revision: u64) -> Result<()> {
+    pub(crate) fn reserve_ice(&self, record: &str, revision: u64, until: i64) -> Result<()> {
         let Some(weak) = &self.0 else { return Ok(()) };
         let active = weak.upgrade().ok_or_else(Error::forbidden)?;
         let mut control = active.control.lock().map_err(|_| Error::storage())?;
@@ -679,16 +679,31 @@ impl SessionLifetime {
                 "Original connection control is occupied or retired",
             ));
         }
-        control.ice = Some(record.into());
+        control.ice = Some(control_slot::IceSlot {
+            record: record.into(),
+            until,
+            lost: false,
+        });
         Ok(())
     }
     pub(crate) fn ice_current(&self) -> bool {
         self.current()
     }
+    /// Nobody can say what this restart did. It keeps the connection closed to
+    /// everything but its end, until its outcome is known after all.
+    pub(crate) fn lose_ice(&self, record: &str) {
+        if let Some(active) = self.0.as_ref().and_then(Weak::upgrade) {
+            if let Ok(mut control) = active.control.lock() {
+                if let Some(ice) = control.ice.as_mut().filter(|ice| ice.record == record) {
+                    ice.lost = true;
+                }
+            }
+        }
+    }
     pub(crate) fn release_ice(&self, record: &str) {
         if let Some(active) = self.0.as_ref().and_then(Weak::upgrade) {
             if let Ok(mut control) = active.control.lock() {
-                if control.ice.as_deref() == Some(record) {
+                if control.ice.as_ref().is_some_and(|ice| ice.record == record) {
                     control.ice = None;
                     active.settle(&mut control);
                 }

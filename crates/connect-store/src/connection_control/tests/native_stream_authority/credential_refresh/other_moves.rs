@@ -115,7 +115,7 @@ fn a_step_during_an_ice_exchange_applies_when_it_ends_and_holds_back_a_renewal()
     let origin = pair.leases[0].origin();
     let start = revision(origin);
     let ice = origin.session_lifetime_for_test();
-    ice.reserve_ice("ice", start).unwrap();
+    ice.reserve_ice("ice", start, i64::MAX).unwrap();
     origin
         .observe_other_move(start, start + 1, Vec::new())
         .unwrap();
@@ -253,7 +253,7 @@ fn a_step_waiting_for_an_ice_exchange_goes_over_to_the_renewed_signer() {
     let renewal = Renewal::begun();
     let start = renewal.start;
     let ice = renewal.original.session_lifetime_for_test();
-    ice.reserve_ice("ice", start).unwrap();
+    ice.reserve_ice("ice", start, i64::MAX).unwrap();
     renewal.step(start);
     assert_eq!(revision(&renewal.original), start);
     let (_pair, renewed) = renewal.finish();

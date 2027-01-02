@@ -347,7 +347,7 @@ impl Index {
         {
             return Err(conflict());
         }
-        lifetime.reserve_ice(&b.record, b.revision)?;
+        lifetime.reserve_ice(&b.record, b.revision, source.expires)?;
         maps.pending.insert(b.parent.clone(), b.record.clone());
         Ok(())
     }
@@ -442,12 +442,15 @@ impl Receipt {
                 }
                 if next.status.terminal() {
                     vault.ice.0.lock().map_err(io)?.finish(self, next.status)?;
+                } else if next.status == OperationState::Unknown {
+                    self.lifetime.lose_ice(&next.binding.record);
                 }
                 *state = next;
                 Ok(())
             }
             Err(err) => {
                 state.blocked = true;
+                self.lifetime.lose_ice(&next.binding.record);
                 Err(err)
             }
         }
