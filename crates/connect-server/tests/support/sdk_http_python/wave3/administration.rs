@@ -85,6 +85,16 @@ async fn credentials(s: &mut Stage, me: &str, peer: &str) {
         Some(("credential.issue", "py-credential-plain")),
     );
     // Wrong input the server judges, and wrong input that is never sent.
+    // The same refusal on the route itself over plain HTTP.
+    let mut direct = input(expires, me);
+    direct["operation_id"] = json!("py-credential-plain-http");
+    let answer = s.http_route("plain", "/v2/credentials", direct).await;
+    as_plain_http(
+        s.call("plain", CREDENTIAL, json!({"operation_id":"py-credential-plain-2","input":input(expires, me)})).await,
+        answer,
+        403,
+        "forbidden",
+    );
     refused(
         s.call("admin", CREDENTIAL, json!({"operation_id":"py-credential-unknown","input":input(expires, "no-such-identity")})).await,
         403,

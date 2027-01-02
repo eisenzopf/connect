@@ -122,6 +122,7 @@ async fn python_sdk_enrollment_functions_match_http() {
         for name in ["enrollment_id", "endpoint_id", "device_id", "key_id"] {
             wrong[name] = third_body[name].clone();
         }
+        wrong["credential"]["operation_id"] = third_body["operation_id"].clone();
         wrong[field] = issued[field].clone();
         std::fs::write(
             &answer,
@@ -133,6 +134,23 @@ async fn python_sdk_enrollment_functions_match_http() {
         let thrown = s.call("member", CLAIM, through).await.expect_err(field);
         assert_eq!(thrown.kind, "protocol", "{field}: {thrown:?}");
     }
+    // A credential of another claim (its operation id) is not kept either,
+    // with everything else the third enrollment's own.
+    let mut wrong = again.clone();
+    for name in ["enrollment_id", "endpoint_id", "device_id", "key_id"] {
+        wrong[name] = third_body[name].clone();
+    }
+    assert_eq!(wrong["credential"]["operation_id"], body["operation_id"]);
+    assert_ne!(body["operation_id"], third_body["operation_id"]);
+    std::fs::write(
+        &answer,
+        serde_json::to_vec(&json!({"profile":"connect-sdk-enrollment-claim/1","result":wrong})).unwrap(),
+    )
+    .unwrap();
+    let mut through = claim(&third, &third_body);
+    through["executable"] = json!(script);
+    let thrown = s.call("member", CLAIM, through).await.expect_err("a credential of another claim");
+    assert_eq!(thrown.kind, "protocol", "operation id: {thrown:?}");
     // The real command still gives the third enrollment its own credential.
     let own = s.call_secret("member", CLAIM, claim(&third, &third_body), secret).await.unwrap();
     assert_eq!(own["key_id"], "key-py-third");

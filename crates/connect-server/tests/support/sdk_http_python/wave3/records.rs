@@ -200,6 +200,21 @@ async fn python_sdk_records_functions_match_http() {
         "authentication",
         Some(("record.redact", "py-redact-plain")),
     );
+    // The same refusal on the route itself over plain HTTP.
+    let answer = s
+        .http_route(
+            "plain",
+            &format!("/v2/records/{}/mutations", made.uuid),
+            json!({"operation_id":"py-redact-plain-http","conversation_id":made.cid,"session_id":made.sid,"uuid":made.uuid,
+                "expected_revision":made.revision,"action":{"kind":"redact","sources":sources}}),
+        )
+        .await;
+    as_plain_http(
+        s.call("plain", REDACT, redact("py-redact-plain-2", &made.uuid, made.revision)).await,
+        answer,
+        403,
+        "forbidden",
+    );
     refused(
         s.call("curator", REDACT, redact("py-redact-unknown", ABSENT, made.revision)).await,
         404,

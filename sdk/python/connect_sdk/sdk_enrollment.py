@@ -77,11 +77,13 @@ class Enrollment:
             result = answer["result"]
             credential = result.get("credential") if type(result) is dict else None
             # The command does not check whose credential it prints. Keep it
-            # only if it is for this enrollment, this device and this key.
+            # only if it is for this enrollment, this device, this key and
+            # this claim (its operation id).
             if (not _object(result, _ANSWER, ("browser_origin",)) or type(credential) is not dict
                     or type(credential.get("credential")) is not str or not credential["credential"]
                     or any(result[name] != body[name] for name in ("enrollment_id", "endpoint_id", "device_id", "key_id", "transport"))
                     or credential.get("identity_id") != body["identity_id"]
+                    or credential.get("operation_id") != body["operation_id"]
                     or result.get("browser_origin") != body.get("browser_origin")):
                 raise ValueError()
             return _Secret(result)

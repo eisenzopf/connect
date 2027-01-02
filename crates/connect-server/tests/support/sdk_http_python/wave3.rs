@@ -60,6 +60,20 @@ fn refused(
         }
     }
 }
+/// The refusal the function gave is the one plain HTTP gives the same
+/// sign-in on the route itself: the server's code there, as its public problem.
+#[track_caller]
+fn as_plain_http(refusal: Result<Value, Refusal>, answer: (u16, Value), status: u16, code: &str) {
+    let refusal = refusal.expect_err("refused through the function");
+    assert_eq!(answer.0, status, "plain HTTP: {}", answer.1);
+    assert_eq!(answer.1["result"]["Err"]["code"], code, "plain HTTP: {}", answer.1);
+    let public = connect_protocol::canonical_http::Problem::from_error(&connect_protocol::Error::new(code, "compared"));
+    assert_eq!(
+        refusal.problem,
+        Some((u64::from(public.code), public.category, public.reason)),
+        "{refusal:?}"
+    );
+}
 /// Refused before anything was sent: no problem of the server.
 #[track_caller]
 fn not_sent(result: Result<Value, Refusal>) {

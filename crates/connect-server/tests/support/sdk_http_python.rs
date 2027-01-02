@@ -324,6 +324,20 @@ impl Stage {
             )),
         }
     }
+    /// A JSON route other than `/v1/operations` over HTTP, without any SDK:
+    /// the status and the answer.
+    pub(super) async fn http_route(&self, who: &str, path: &str, body: Value) -> (u16, Value) {
+        let response = self
+            .http
+            .post(format!("{}{path}", self.base))
+            .bearer_auth(self.credential(who))
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        (status, response.json().await.unwrap())
+    }
     /// The status the server gives an operation over HTTP, whatever its body.
     pub(super) async fn raw_operation(&self, who: &str, operation: Value) -> u16 {
         self.http

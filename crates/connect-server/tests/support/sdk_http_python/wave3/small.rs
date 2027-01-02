@@ -101,6 +101,21 @@ async fn python_sdk_task_access_functions_match_http() {
         "authentication",
         Some(("task-access.issue", "py-plain-grant")),
     );
+    // The same refusal on the route itself over plain HTTP.
+    let answer = s
+        .http_route(
+            "ordinary",
+            "/v1/task-access",
+            json!({"profile":connect_protocol::tasks::TASK_ACCESS_PROFILE,
+                "command":{"action":"issue","request_id":"py-plain-grant-http","definition":definition("py-plain-binding-http")}}),
+        )
+        .await;
+    as_plain_http(
+        s.call("ordinary", ISSUE, issue("py-plain-grant-2", definition("py-plain-binding-2"))).await,
+        answer,
+        403,
+        "forbidden",
+    );
     let mut unknown = definition("py-unknown-binding");
     unknown["task_id"] = json!("tsk_00000000000000000000000000");
     refused(
