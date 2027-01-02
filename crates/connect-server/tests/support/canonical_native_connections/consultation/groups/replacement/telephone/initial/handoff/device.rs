@@ -774,9 +774,22 @@ pub(super) async fn exercise(
                 )
                 .await
                 .unwrap();
-            hold.send_replace(PhoneHearsHold::Released);
             let mut gone = peers.remove(TAKES);
+            stopped::forget_what_arrived(&phone, &mut peers).await;
             the_phone_does_not_hear(&phone, 0, &mut gone).await;
+            // The call was alive all the while.
+            assert_eq!(*hold.borrow(), PhoneHearsHold::Inside);
+            both_hear(&phone, &mut peers, who, &[]).await;
+            assert_eq!(phone.count(Method::Bye), 0);
+            // The step can no longer be recorded, so this call ends.
+            hold.send_replace(PhoneHearsHold::Released);
+            phone.wait_method(Method::Bye).await;
+            until(|| stopped::connection_ended(&f, phone_connection)).await;
+            assert_eq!(phone.count(Method::Bye), 1);
+            for peer in &mut peers {
+                peer.client.close();
+            }
+            return f.server.shutdown().await.unwrap();
         }
         Case::HandsOver => {
             changes(
