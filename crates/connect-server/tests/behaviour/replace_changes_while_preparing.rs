@@ -679,6 +679,78 @@ async fn a_voice_switched_off_just_after_the_switch_is_confirmed_once_it_is_sile
     close(p.host, clients).await;
 }
 
+/// The new device holds the call and is not installed yet. In that moment the
+/// other person chooses to hear somebody else too. Whatever becomes of that
+/// choice, the person who moved keeps the call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stream_chosen_just_after_the_switch_leaves_the_move_alone() {
+    let (mut p, third) = prepared_with_a_third_person().await;
+    let cid = p.call.cid.clone();
+    let record = p.controller.status(&p.command).await.unwrap();
+    let record = record.record_id.clone().unwrap();
+    let pause = p
+        .host
+        .server()
+        .service
+        .pause_canonical_replacement_projection_for_test(record.as_str())
+        .unwrap();
+    let (_, before) = own_connection(&mut p.call.remote, &cid).await;
+    let (_, moved) = tokio::join!(p.target.as_mut().unwrap().confirm_ready(), async {
+        pause.entered().await;
+        let remote = &mut p.call.remote;
+        let mut moved = Vec::new();
+        for attempt in 0..2 {
+            let (_, now) = own_connection(remote, &cid).await;
+            // The second time as if this device knew of the switch already.
+            let revision = now.unwrap() + attempt;
+            let operation = format!("hears-the-third-{attempt}");
+            let scope = CommandScope {
+                conversation_id: Some(cid.clone()),
+                session_id: Some(SESSION.into()),
+                connection_id: Some(remote.connection.clone()),
+                operation_id: Some(operation),
+                expected_revision: Some(revision),
+            };
+            let third = json!({"subscriptions":[{"strm_id":"third-voice"}]});
+            let answer = (remote.client)
+                .request_value("stream.subscribe", third, scope)
+                .await;
+            let told = answer.map(|answer| {
+                let frames = answer.frames.iter();
+                frames
+                    .filter_map(|frame| match frame.payload() {
+                        rvoip_uctp::v2::payloads::Payload::OperationUpdated(done) => {
+                            Some((state_of(done), done.problem.clone()))
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            });
+            let (_, after) = own_connection(remote, &cid).await;
+            eprintln!(
+                "CONTRACT-OBSERVATION asked at {revision}, told {told:?}, revision {now:?} to {after:?}"
+            );
+            moved.push((now, after));
+        }
+        pause.release();
+        moved
+    });
+    eprintln!("CONTRACT-OBSERVATION before the switch {before:?}, in the pause {moved:?}");
+    let done = wait_terminal(&mut p.controller, &p.command).await;
+    assert_eq!(state_of(&done), "completed", "{:?}", done.problem);
+    let mut new = p.target.take().unwrap().party();
+    let remote = &mut p.call.remote;
+    talking(remote, &mut new, "the new device hears").await;
+    talking(&mut new, remote, "the new device is heard").await;
+    let clients = vec![
+        new.client,
+        third.client,
+        p.call.old.client,
+        p.call.remote.client,
+    ];
+    close(p.host, clients).await;
+}
+
 /// When a mute on the old device goes on that was held before the switch.
 #[derive(Clone, Copy, Debug)]
 enum GoesOn {
