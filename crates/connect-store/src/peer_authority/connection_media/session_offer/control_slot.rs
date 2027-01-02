@@ -1,5 +1,6 @@
 //! One accepted control per physical connection. A worker lost after the
-//! irreversible boundary leaves the slot closed, even on task cancellation.
+//! irreversible boundary leaves the slot closed, even on task cancellation,
+//! for everything but the end of the connection.
 use super::*;
 use crate::session_lifecycle::Capture;
 use connect_durable as durable;
@@ -18,7 +19,11 @@ pub(super) struct ControlState {
     /// Set while `held` has done its work and only its result is not saved
     /// yet.
     owed: Option<Arc<OwedResult>>,
-    /// The one command an owed result lets pass: ending this connection.
+    /// Some command ended and nobody can say what it did. Ending the
+    /// connection does not need to know. Nothing else may follow it.
+    pub(super) lost: bool,
+    /// The one command that an owed or a lost result lets pass: ending this
+    /// connection.
     pub(super) ending: Option<Weak<OfferAudience>>,
     pub(super) selector: Option<Arc<str>>,
     pub(super) hint: Option<Arc<connect_protocol::native_streams::ReconciliationHint>>,
@@ -196,7 +201,7 @@ impl Active {
 impl ControlState {
     /// Some control of this connection has not ended yet.
     pub(super) fn open(&self) -> bool {
-        self.held.is_some() || self.ending.is_some() || self.ice.is_some()
+        self.held.is_some() || self.ending.is_some() || self.ice.is_some() || self.lost
     }
 
     /// The answer to whoever needs this connection without an open control.
@@ -228,12 +233,12 @@ impl ControlState {
         self.parked.is_empty() && known.checked_add(1) == Some(revision)
     }
 
-    /// An owed result changes nothing anymore, so it must not keep a person
-    /// from hanging up. Everything else waits for it.
+    /// An owed result changes nothing anymore, and a lost one never comes, so
+    /// neither may keep a person from hanging up. Everything else waits.
     fn admits(&self, command: Command) -> bool {
         !self.open()
             || (command == Command::End
-                && self.owed.is_some()
+                && (self.owed.is_some() || self.lost)
                 && self.ending.is_none()
                 && self.ice.is_none())
     }
@@ -269,10 +274,17 @@ impl Drop for ControlSlot {
             if free {
                 control.held = None;
                 self.active.settle(&mut control);
+            } else {
+                control.lost = true;
             }
-        } else if own(&control.ending) && free {
+        } else if own(&control.ending) {
             control.ending = None;
-            self.active.settle(&mut control);
+            if free {
+                self.active.settle(&mut control);
+            } else {
+                // This end is lost itself. The person may ask for another.
+                control.lost = true;
+            }
         }
     }
 }
@@ -304,7 +316,7 @@ impl PreparedControl {
             {
                 return Err(Error::forbidden());
             }
-            if control.held.is_some() {
+            if control.open() {
                 control.ending = Some(audience.clone());
             } else {
                 control.held = Some(audience.clone());
