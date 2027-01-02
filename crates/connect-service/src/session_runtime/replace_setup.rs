@@ -38,6 +38,21 @@ impl ServiceReplacer {
         Ok(sink.charge(done))
     }
 
+    /// The preparation ended before it asked Core for anything.
+    pub(crate) fn abandon_native_setup(&self, ticket: Ticket) -> Result<()> {
+        let sink = &self.carriers.sink;
+        let done = self
+            .carriers
+            .runtime
+            .block_on(
+                sink.durable()
+                    .write(move |tx| tx.record_unstarted_setup(ticket)),
+            )
+            .map_err(setup_error)?;
+        sink.charge(done);
+        Ok(())
+    }
+
     /// Only the exact Core preparation can prove the candidate was
     /// discarded before publication. Losing a route alone is insufficient.
     pub(crate) async fn cancel_native_start(

@@ -79,6 +79,8 @@ enum Change {
     },
     Setup(Box<Setup>),
     Prepared,
+    /// The preparation never reached the media core, so it changed nothing.
+    Unstarted,
     CancelledStart,
     Issue {
         effect: i64,

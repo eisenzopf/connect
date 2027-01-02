@@ -438,13 +438,30 @@ impl NativeMove {
         }
     }
 
-    pub(crate) fn reserve(self: &Arc<Self>, record_id: &str, role: &str) -> Result<()> {
+    /// The state of Core's participants that the reservation builds on. Another
+    /// thread may hold it for a moment, which is no reason to refuse the move.
+    /// Nothing is asked of Core here.
+    pub(crate) async fn observe_participants(&self) -> Result<u64> {
         let runtime = self.current()?;
         let session = SessionId::from_string(self.source.origin.session_id());
-        let expected_revision = runtime
-            .core
-            .try_participant_revision(&session)
-            .map_err(crate::canonical_runtime::participant_observation_error)?;
+        #[cfg(feature = "test-support")]
+        runtime
+            .media
+            .await_core_reservation_for_test(&self.operation, self.deadline, &self.cancel)
+            .await?;
+        runtime
+            .participant_revision_until(&session, self.deadline, &self.cancel)
+            .await
+    }
+
+    pub(crate) fn reserve(
+        self: &Arc<Self>,
+        record_id: &str,
+        role: &str,
+        expected_revision: u64,
+    ) -> Result<()> {
+        let runtime = self.current()?;
+        let session = SessionId::from_string(self.source.origin.session_id());
         let intent = ParticipantReplacementMutation {
             operation_id: record_id.to_owned(),
             correlation_id: record_id.to_owned(),

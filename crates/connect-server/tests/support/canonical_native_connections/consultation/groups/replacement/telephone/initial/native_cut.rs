@@ -565,8 +565,8 @@ impl ChangeOfDevice {
         scope.operations.push("connection.replace".into());
         if target.is_none() {
             scope.operations.push("sip_dial".into());
-            scope.operations.push("operation.cancel".into());
         }
+        scope.operations.push("operation.cancel".into());
         let until = chrono::Utc::now().timestamp() + 600;
         let key = f.server.store.issue(&old.identity, scope, until).unwrap();
         let mut config = canonical_http_config(f);
@@ -623,7 +623,7 @@ impl ChangeOfDevice {
         self.reaches(f, operation_watch::Need::State(state)).await
     }
 
-    async fn reaches(&self, f: &Fixture, need: operation_watch::Need) -> OperationRecord {
+    pub(super) async fn reaches(&self, f: &Fixture, need: operation_watch::Need) -> OperationRecord {
         let operation = &self.command.operation_id;
         operation_watch::observe(f, &self.key, operation, need, Duration::from_secs(15)).await
     }

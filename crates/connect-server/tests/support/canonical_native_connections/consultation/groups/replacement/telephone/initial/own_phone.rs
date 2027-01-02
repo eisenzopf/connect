@@ -8,6 +8,8 @@ pub(super) const PCMA: &str = "own-phone-pcma";
 /// What happens after the move.
 const ITS_ACCOUNT: &str = "own-phone-loses-its-account";
 const LISTENERS: &str = "own-phone-then-listeners";
+/// Another thread holds the media core's list of people when the move begins.
+const CORE_IS_BUSY: &str = "own-phone-core-is-busy";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_person_moves_to_their_phone_while_the_other_one_is_on_a_phone() {
@@ -28,6 +30,11 @@ async fn production_person_on_their_phone_is_cut_off_with_that_phones_own_accoun
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_a_listener_is_not_heard_from_one_phone_on_the_other() {
     case(LISTENERS).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_move_to_their_phone_waits_while_the_media_core_is_busy() {
+    case(CORE_IS_BUSY).await;
 }
 
 async fn case(signal: &str) {
@@ -55,7 +62,7 @@ pub(super) async fn provide(
     signal: Option<&str>,
 ) -> (ConfiguredInitial, Option<OwnPhone>) {
     let payload = match signal {
-        Some("own-phone-pcmu" | ITS_ACCOUNT | LISTENERS) => 0,
+        Some("own-phone-pcmu" | ITS_ACCOUNT | LISTENERS | CORE_IS_BUSY) => 0,
         Some(PCMA) => 8,
         // The full order: an assistant asks a person in private, hands them the
         // phone caller and leaves, and the person goes on with their own phone.
@@ -112,7 +119,7 @@ pub(super) async fn provide(
         phone,
         payload,
         account,
-        then: [ITS_ACCOUNT, LISTENERS]
+        then: [ITS_ACCOUNT, LISTENERS, CORE_IS_BUSY]
             .into_iter()
             .find(|then| signal == Some(then)),
     };
@@ -230,6 +237,7 @@ async fn moves(
             assert_eq!(back().await, 0, "a listener is heard again");
             return;
         }
+        Some(CORE_IS_BUSY) => return,
         Some(_) => {
             let store = f.server.store.clone();
             let admin = store.authenticate(&f.admin).unwrap();
@@ -404,7 +412,15 @@ pub(super) async fn move_to(
         .service
         .pause_canonical_telephone_muted_activation_for_test("move-to-my-phone")
         .unwrap();
+    let busy = (own.then == Some(CORE_IS_BUSY)).then(|| {
+        let service = &f.server.service;
+        let stop = service.pause_canonical_core_reservation_for_test("move-to-my-phone");
+        stop.unwrap()
+    });
     change.ask().await.expect("the move is accepted");
+    if let Some(stop) = &busy {
+        handoff::device::finds_the_core_busy(f, stop).await;
+    }
     tokio::time::timeout(Duration::from_secs(8), answered.entered())
         .await
         .expect("their phone is called and answered");
