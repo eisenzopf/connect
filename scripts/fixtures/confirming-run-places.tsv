@@ -101,12 +101,16 @@ connect-server--behaviour_successor_control	guest
 connect-server--behaviour_telephone	guest
 connect-server--calls_in_a_process_life	guest
 connect-server--connector_contribution	guest
+connect-server--connector_host	guest
 connect-server--connector_prism_stock	guest
 connect-server--connector_scope_credentials	guest
 connect-server--connector_stock	guest
+connect-server--connector_template	guest
+connect-server--connector_without_secret	guest
 connect-server--contract_fixtures	guest
 connect-server--durable_installation_recovery	guest
 connect-server--earlier_gates_agent_tools	guest
+connect-server--entry_connector	guest
 connect-server--ephemeral_canonical	guest
 connect-server--first_run	guest
 connect-server--first_run_schema_boundary	guest

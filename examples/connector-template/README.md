@@ -27,6 +27,14 @@ The fixed fixture HMAC key is test data. Replace its verifier and resolve declar
 secret references in a real provider adapter. Preserve uncertainty and use current
 host authorization rather than granting authority to external IDs or context.
 
+To run the template in a server, see
+`examples/connector-host`. It is a server program that
+names this connector and calls the function `connect serve` calls, on an
+installation made by `connect init`. `crates/connect-server/tests/connector_host.rs`
+starts it, stops it and starts it again, and
+`crates/connect-server/tests/connector_template.rs` runs this template's whole
+contract on such an installation.
+
 The current stock application example is
 `crates/connect-server/tests/connector_stock.rs`. It uses public SDK provisioning,
 scoped credentials and canonical messages, plus protected account/Endpoint/route

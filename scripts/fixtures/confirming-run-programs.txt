@@ -48,8 +48,13 @@ connect-server--behaviour_session_presence
 connect-server--behaviour_successor_control
 connect-server--behaviour_telephone
 connect-server--calls_in_a_process_life
+connect-server--connector_contribution
+connect-server--connector_host
 connect-server--connector_stock
+connect-server--connector_template
+connect-server--connector_without_secret
 connect-server--durable_installation_recovery
+connect-server--entry_connector
 connect-server--first_run
 connect-server--first_run_schema_boundary
 connect-server--gate3_media_authorization

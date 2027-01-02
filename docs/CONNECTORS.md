@@ -183,14 +183,35 @@ of an answered call, decoded media, provider delivery or a human decision.
 
 ## Register through trusted composition
 
-A host installs the adapter through the existing public composition boundary:
+`connect serve` runs only the connectors compiled into it. To run your connector,
+build a small server program that names it and calls the function `connect serve`
+itself calls:
 
 ```rust,ignore
-let driver = std::sync::Arc::new(MyConnector::from_configuration(config)?);
-let worker = connect_server::providers::Worker::with_drivers(
-    server.service.clone(), vec![driver],
-)?;
+let driver = std::sync::Arc::new(MyConnector::from_configuration(settings)?);
+connect_server::cli::serve::serve_canonical(
+    &server_toml,
+    None,
+    connect_server::canonical::CanonicalConnectors {
+        messages: Some(vec![driver]),
+        ..Default::default()
+    },
+)
+.await?;
 ```
+
+[`examples/connector-host`](../examples/connector-host/src/main.rs) is such a
+program for the template, as a package of its own; copy it and change the
+connector it opens. Its `Cargo.toml` shows the dependencies and the four
+prepared sources a program outside the server's workspace names.
+The installation is the one `connect init` makes. The operator names the
+connector's account, its verified Endpoint and its routes under
+`[provider_messages]` in `server.toml`, as described under
+[current canonical message hosting](#current-canonical-message-hosting). The
+program prints the same lines as `connect serve`, stops on the same signals, and
+`connect health`, `connect backup` and the other operator commands work against
+its installation unchanged. Plain `connect serve` refuses an installation whose
+`server.toml` names a contributed account, because it holds no driver for it.
 
 The host validates the entire composition's manifest/configuration/readiness and
 rejects duplicate registration before recovering/claiming jobs. It persists the
@@ -210,7 +231,8 @@ Once a provider reference is recorded, a status answer or callback must name it.
 One without it is refused and the recorded state stays.
 `Worker::request_reconciliation` asks the running worker for one pass of the same
 check over at most 64 uncertain sends whose connector declares `MessageStatus`.
-The server calls it on `SIGUSR1`; no timer does. See
+The server calls it on `SIGUSR1`; no timer does. A program that starts the server
+itself reaches that worker with `RunningCanonicalServer::provider_message_worker`. See
 [the operator steps](operations/README.md#request-a-message-status-check-on-unix).
 The ordinary task reply boundary decides current task assignment; an answer after
 task cancellation or expiry stays unassigned communication with its source IDs. It never
@@ -440,6 +462,31 @@ the entire locator. `incoming_to` is an explicit public Participant audience.
 The stock host validates the driver's full manifest and its one required secret
 field against the selected reference. It rejects absent/ambiguous secret slots,
 wrong references, name/transport/address mismatches and unsupported profiles.
+
+A connector whose manifest declares no secret field at all is accepted only when
+the host calls it and nothing reaches the host from it: its operations are
+`MessageSend` and `ContextExport` alone, and none of its configuration values
+begins with `secret:`. The account and the Endpoint still name a
+`secret_reference`. For such a connector that name is only the account's custody
+slot, which the Endpoint and the settings must agree on. It is never looked up
+and is never a secret. A connector without a secret field that declares
+`MessageReceive` or `MessageStatus` is refused at start, because nothing would
+authenticate what it reports.
+
+An account line `receive_only = true` is for a connector that takes messages in
+and cannot send:
+
+```toml
+[[provider_messages.accounts]]
+connector = "my-inbox"
+secret_reference = "my-inbox-key"
+receive_only = true
+```
+
+Its connector must declare `MessageReceive` and must not declare `MessageSend`.
+The host never asks it to send. Without that line every account's connector must
+be able to send, and a connector that can send is refused on a receive-only
+account.
 Account custody is separate from the route delegate's message authority. New or
 replayed startup route plans remain dormant until current endpoint/account
 binding succeeds; the owned worker excludes another dispatcher during setup.
@@ -451,7 +498,14 @@ Every dispatch, reconciliation, incoming message and callback rechecks current
 Endpoint/Device/member/account facts and configuration. Registration and URI
 metadata grant neither Conversation authority nor provider reachability.
 
-The current example journey is `crates/connect-server/tests/connector_stock.rs`.
+The template runs as its own server program in
+`crates/connect-server/tests/connector_host.rs`: an installation made by the built
+`connect init`, the built example program stopped and started again, and one
+provider effect after the restart. `connector_template.rs`,
+`connector_contribution.rs` and `entry_connector.rs` beside it run the template,
+Prism and the entry connector on the same kind of installation.
+
+The stock example journey is `crates/connect-server/tests/connector_stock.rs`.
 It bootstraps with the public CLI, uses only public HTTP SDK provisioning and
 canonical communication, and supplies the protected startup composition. Remote
 fixture ledger instrumentation is separate from the application journal. The
