@@ -361,6 +361,7 @@ impl Writer {
                                             .map_err(|_| Refusal::InvalidRequest)?,
                                         admin: body.admin,
                                         manage_sessions: body.manage_sessions,
+                                        place: None,
                                     },
                                     directory: history.clone(),
                                     session_k,

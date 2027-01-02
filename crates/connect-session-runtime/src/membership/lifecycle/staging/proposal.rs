@@ -166,7 +166,14 @@ impl MembershipRequest {
                 if let Some(revision) = roster.begin(command, expected, false)? {
                     return Ok(Answer::Replay { revision });
                 }
-                let by = roster.actor(actor).cloned().ok_or(Refusal::Forbidden)?;
+                // A codec change needs no place in the Session. An added
+                // medium still does.
+                let by = if *codec {
+                    roster.deciding_member(actor).map(|by| by.participant)
+                } else {
+                    roster.actor(actor).cloned()
+                }
+                .ok_or(Refusal::Forbidden)?;
                 use connect_orchestration::typed::connection_selection::{
                     step, Event, GuardValues, SessionEngagement, State,
                 };

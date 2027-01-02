@@ -1,0 +1,9 @@
+# Programs that run-named-evidence.py runs first, in this order; the others follow by name. The order changes
+# no result: it only shows the reds of the newest work early. One crate--program a line.
+connect-server--behaviour_telephone
+connect-server--behaviour_replace_revocation
+connect-server--behaviour_consult_after_handoff
+connect-server--behaviour_consultation_answer
+connect-server--behaviour_consultation_leaving
+connect-server--behaviour_consultation_reservation
+connect-server--behaviour_private_consultation

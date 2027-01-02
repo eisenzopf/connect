@@ -184,6 +184,36 @@ impl SessionMembership {
         })
     }
 
+    /// Who decides in the Session's name: a Participant of it, or a manager
+    /// of the Conversation who never had a place in it. Only End, Cancel and
+    /// a codec change ask here. A stranger, a mere member and a removed
+    /// person have no such place.
+    pub(super) fn deciding_member(&self, actor: &Actor) -> Option<SessionMember> {
+        if self.by_identity.contains_key(&actor.identity) {
+            return self.actor(actor).and_then(|id| self.end_member(id));
+        }
+        let (participant, epoch) = actor.place.as_ref()?;
+        if !self.is_manager(actor)
+            || self.presence.contains_key(participant)
+            || *epoch <= self.closed_epoch(participant)
+        {
+            return None;
+        }
+        Some(SessionMember {
+            participant: participant.clone(),
+            identity: actor.identity.clone(),
+            epoch: *epoch,
+        })
+    }
+
+    /// May this caller end the Session: present in it, or a manager.
+    pub(super) fn may_end(&self, actor: &Actor) -> bool {
+        self.deciding_member(actor).is_some_and(|by| {
+            self.state_of(&by.participant) == Some(PresenceState::Accepted)
+                || self.is_manager(actor)
+        })
+    }
+
     pub(super) fn end_recipients(&self) -> Box<[SessionMember]> {
         let mut recipients = self
             .presence
@@ -267,7 +297,7 @@ impl SessionMembership {
         self.require_routes(session)?;
         if let Some(Joining::Requested(held)) = &self.joining {
             if held.original.id == original.id && held.issuer.identity == actor.identity {
-                let current = self.actor(actor).and_then(|id| self.end_member(id));
+                let current = self.deciding_member(actor);
                 if current != held.by || (held.requires_manager && !self.is_manager(actor)) {
                     return Err(Refusal::Forbidden);
                 }
@@ -286,11 +316,11 @@ impl SessionMembership {
         if !valid_reason(reason) {
             return Err(Refusal::InvalidRequest);
         }
-        let member = self.actor(actor).and_then(|id| self.end_member(id));
+        let member = self.deciding_member(actor);
         let requires_manager = member
             .as_ref()
             .is_some_and(|by| self.state_of(&by.participant) != Some(PresenceState::Accepted));
-        let authorized = member.is_some() && (!requires_manager || self.is_manager(actor));
+        let authorized = self.may_end(actor);
         let from = self.end_from()?;
         let turn = session
             .model()

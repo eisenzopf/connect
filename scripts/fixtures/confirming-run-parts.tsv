@@ -1,0 +1,8 @@
+# Programs that run-named-evidence.py runs in named parts, one part after another, from one program file:
+# crate--program<TAB>part<TAB>libtest's name filters for that part (only filters and --skip). Filters match
+# anywhere in a name, so a part is what the program's own --list prints with exactly these arguments. The
+# final check proves from the kept lists that the parts together are the program's whole list, each test once.
+# Each part has its own line in confirming-run-time-limits.tsv, as crate--program.part.
+connect-server--gate6_canonical_runtime	replacement	canonical_native_connections::consultation::groups::replacement::
+connect-server--gate6_canonical_runtime	native	canonical_native_connections:: --skip canonical_native_connections::consultation::groups::replacement::
+connect-server--gate6_canonical_runtime	rest	--skip canonical_native_connections::

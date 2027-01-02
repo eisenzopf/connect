@@ -195,6 +195,7 @@ impl Room {
             identity: self.dir.owner_identity.clone(),
             admin: caller.permits("admin"),
             manage_sessions: caller.permits("session.manage"),
+            place: None,
         };
         close.epoch = self.dir.member(&self.world.owner).unwrap().epoch;
         close.options.expected_revision = Some(self.revision);

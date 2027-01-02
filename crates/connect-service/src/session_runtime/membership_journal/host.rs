@@ -68,6 +68,10 @@ pub(crate) struct Host {
     pub(super) ahead: switch_turn::Ahead,
 }
 
+/// The named fault point between a command's lookup and its turn.
+#[cfg(test)]
+pub(in crate::session_runtime) const PUT_AWAY_AFTER_LOOKUP: &str = "session.command/put-away";
+
 /// The named fault point after an end's private attempt is committed.
 #[cfg(any(test, feature = "fault-injection"))]
 pub const END_AFTER_ISSUE: &str = "session.end/after-issue";
@@ -321,6 +325,7 @@ impl Host {
                 return Err(Refusal::WrongScope);
             }
         }
+        let caller = admission.caller()?;
         let turn = owner
             .turn(slot, |s| {
                 // This physical use can outlive the admission guards. Check the
@@ -337,12 +342,12 @@ impl Host {
                 let reserved = if routed_shutdown {
                     s.reserve_staged_shutdown(
                         stamp,
-                        &admission.actor,
+                        &caller,
                         request.expected_revision,
                         &request.operation_id,
                     )
                 } else {
-                    s.reserve_staged_end(stamp, &admission.actor, request.expected_revision)
+                    s.reserve_staged_end(stamp, &caller, request.expected_revision)
                 };
                 (reserved.map(|turn| (turn, s.attachment_ids())), Vec::new())
             })
@@ -513,6 +518,15 @@ impl Host {
             if owner.read(slot, |s| s.can_release()).unwrap_or(false) {
                 let _ = owner.turn(slot, |_| ((), Vec::new()));
             }
+        }
+    }
+
+    /// A test lets the last holder go right after a command looked this slot up.
+    #[cfg(test)]
+    pub(super) fn put_away_for_test(&self, slot: SlotRef, operation: &str) {
+        if connect_durable::fault::hit(PUT_AWAY_AFTER_LOOKUP, operation) {
+            let owner = self.owner.upgrade().unwrap();
+            owner.close(slot).unwrap();
         }
     }
 
@@ -1027,6 +1041,7 @@ pub(crate) fn actor(proof: &RuntimeSessionAdmission) -> ApiResult<Actor> {
         identity: IdentityId::new(&proof.actor.identity_id).map_err(|_| Error::forbidden())?,
         admin: proof.actor.permits("admin"),
         manage_sessions: proof.actor.permits("session.manage"),
+        place: None,
     })
 }
 

@@ -61,6 +61,8 @@ mod media_upgrade;
 #[cfg(feature = "test-support")]
 #[path = "behaviour/session_muted_ingress.rs"]
 mod muted_ingress;
+#[path = "behaviour/session_outside_manager.rs"]
+mod outside_manager;
 #[path = "behaviour/session_control_probes.rs"]
 mod probes;
 use probes::{Audio, Probes};

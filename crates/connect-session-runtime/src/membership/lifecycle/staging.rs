@@ -290,10 +290,7 @@ impl Owner {
                 return Err(Refusal::Unavailable);
             }
             old.check_base(session)?;
-            if !self.live.actor(&request.actor).is_some_and(|id| {
-                self.live.state_of(id) == Some(PresenceState::Accepted)
-                    || self.live.is_manager(&request.actor)
-            }) {
+            if !self.live.may_end(&request.actor) {
                 return Err(Refusal::Forbidden);
             }
             let intent = old

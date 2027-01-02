@@ -546,6 +546,43 @@ async fn serve(temp: &std::path::Path, config: &CanonicalServerConfig) -> tokio:
     child
 }
 
+/// Killed the moment the offer is answered, perhaps before it is saved as
+/// completed. The record survives with an honest state, and the connection is
+/// listed exactly when it was saved.
+#[tokio::test]
+async fn a_server_killed_at_the_answer_keeps_the_offers_record() {
+    let mut r = room(guest_scope(), vec![]).await;
+    let config = process_config(&r.f);
+    r.host.close();
+    r.guest.close();
+    r.f.server.shutdown().await.unwrap();
+
+    let mut child = serve(r.f.temp.path(), &config).await;
+    let mut host = CanonicalClient::open(r.f.client.clone()).await.unwrap();
+    offer_connection(&mut host, &r.cid, "host-conn", "host-offer", "host-voice").await;
+    child.kill().await.unwrap();
+    host.close();
+
+    r.f.server = RunningCanonicalServer::start(config)
+        .await
+        .expect("the successor must open the killed server's state");
+    let record = operation_record(&r.f, &r.f.client.credential, &r.cid, "host-offer")
+        .await
+        .expect("an answered offer keeps its record");
+    let state = record["state"].as_str().unwrap();
+    assert!(
+        ["completed", "failed", "unknown"].contains(&state),
+        "{record}"
+    );
+    let all = connections(&r.f, &r.f.client.credential, &r.cid).await;
+    assert_eq!(
+        all.get("host-conn").map(String::as_str),
+        (state == "completed").then_some("retired"),
+        "{all:?} {record}"
+    );
+    r.f.server.shutdown().await.unwrap();
+}
+
 /// The server process is killed, so no shutdown or drop can settle anything.
 /// Its successor must open the same state and settle one established and one
 /// unconfirmed offer from the journal, and the room must stay usable.
@@ -559,6 +596,7 @@ async fn a_killed_server_restarts_and_settles_its_offers() {
 
     let mut child = serve(r.f.temp.path(), &config).await;
     let mut host = CanonicalClient::open(r.f.client.clone()).await.unwrap();
+    let mut reader = CanonicalClient::open(r.f.client.clone()).await.unwrap();
     let mut guest = CanonicalClient::open(r.guest_config.clone()).await.unwrap();
     offer_connection(&mut host, &r.cid, "host-conn", "host-offer", "host-voice").await;
     begin_offer(
@@ -569,6 +607,24 @@ async fn a_killed_server_restarts_and_settles_its_offers() {
         "guest-extra",
     )
     .await;
+    // Killed earlier, the offer would still be undecided and its connection
+    // would rightly be missing below.
+    let saved = async {
+        loop {
+            let scope = CommandScope {
+                conversation_id: Some(r.cid.clone()),
+                ..Default::default()
+            };
+            let record = reader.operation_get("host-offer", scope).await.unwrap();
+            if record.state == OperationState::Completed {
+                break;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), saved)
+        .await
+        .expect("the offer is saved as completed");
+    reader.close();
     child.kill().await.unwrap();
     host.close();
     guest.close();
