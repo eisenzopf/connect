@@ -3,6 +3,7 @@
 //! webrtc/replacement_av/others.rs, and `operation_reaches` of support/canonical_webtransport_media/identities.rs.
 //! They are private there, and those files must not change for this release. Nothing was changed in them except
 //! that they stand in one module (so the call to `config` names its module in another way, and the picture has another relative path),
+//! that `Room::open` is in two steps, so that a test can begin before anybody chose whom to receive,
 //! and that the tests and the functions nobody uses here were left out. Every check is the original one.
 //!
 //! A call of four people: each hears and sees the one before them. The first one moves to another device.
@@ -50,6 +51,8 @@ use release_retries::Releases;
 mod busy;
 #[path = "target_lost.rs"]
 mod target_lost;
+#[path = "together.rs"]
+mod together;
 
 type Socket = WebSocketStream<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>;
 async fn configured_end_scope(
@@ -973,6 +976,7 @@ struct Room {
     host: Arc<SignalingHost>,
     cid: String,
     mover: String,
+    participants: Vec<String>,
     people: Vec<Device>,
     retired: Vec<Device>,
     /// Which tone and picture the first person sends at present.
@@ -982,7 +986,8 @@ struct Room {
     late: Late,
 }
 impl Room {
-    async fn open() -> Self {
+    /// Everybody is in the call and nobody has chosen whom to receive.
+    async fn joined() -> Self {
         let _ = tracing_subscriber::fmt()
             .with_env_filter(
                 tracing_subscriber::EnvFilter::try_from_default_env()
@@ -1013,21 +1018,27 @@ impl Room {
         for (index, config) in configs.into_iter().enumerate() {
             people.push(Self::join(&f, &cid, index, config).await);
         }
-        let mut room = Self {
+        let room = Self {
             f,
             host,
             cid,
             mover: participants[0].clone(),
+            participants,
             people,
             retired: Vec::new(),
             moved: 0,
             gone: None,
             late: Late::start(),
         };
+        room
+    }
+
+    async fn open() -> Self {
+        let mut room = Self::joined().await;
         for to in 0..PEOPLE {
             let from = Self::before(to);
             let choice = json!({"subscriptions":[
-                {"from_participant":participants[from],"kinds":["audio"]},
+                {"from_participant":room.participants[from],"kinds":["audio"]},
                 {"strm_id":room.people[from].sends}
             ]});
             let person = &mut room.people[to];
