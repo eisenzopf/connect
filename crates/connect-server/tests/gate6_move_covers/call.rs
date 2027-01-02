@@ -4,6 +4,7 @@
 //! They are private there, and those files must not change for this release. Nothing was changed in them except
 //! that they stand in one module (so the call to `config` names its module in another way, and the picture has another relative path),
 //! that `Room::open` is in two steps, so that a test can begin before anybody chose whom to receive,
+//! that a test can give everybody but the first person more rights (`device_with`, `joined_with`, `choose`),
 //! and that the tests and the functions nobody uses here were left out. Every check is the original one.
 //!
 //! A call of four people: each hears and sees the one before them. The first one moves to another device.
@@ -49,6 +50,8 @@ mod release_retries;
 use release_retries::Releases;
 #[path = "busy.rs"]
 mod busy;
+#[path = "chosen_person_leaves.rs"]
+mod chosen_person_leaves;
 #[path = "target_lost.rs"]
 mod target_lost;
 #[path = "together.rs"]
@@ -921,11 +924,21 @@ async fn device(
     name: &str,
     index: usize,
 ) -> (CanonicalClientConfig, String) {
+    device_with(f, identity, name, index, &[]).await
+}
+async fn device_with(
+    f: &Fixture,
+    identity: &str,
+    name: &str,
+    index: usize,
+    also: &[&str],
+) -> (CanonicalClientConfig, String) {
     let admin = f.server.store.authenticate(&f.admin).unwrap().credential_id;
     let mut scope = Scope::collaboration(vec!["*".into()]);
     scope
         .operations
         .extend(["connection.replace".into(), "stream.subscribe".into()]);
+    scope.operations.extend(also.iter().map(|o| (*o).into()));
     let until = chrono::Utc::now().timestamp() + 600;
     let issued = f.server.store.issue(identity, scope, until).unwrap();
     let mut config = f.client.clone();
@@ -988,6 +1001,10 @@ struct Room {
 impl Room {
     /// Everybody is in the call and nobody has chosen whom to receive.
     async fn joined() -> Self {
+        Self::joined_with(&[]).await
+    }
+
+    async fn joined_with(also: &[&str]) -> Self {
         let _ = tracing_subscriber::fmt()
             .with_env_filter(
                 tracing_subscriber::EnvFilter::try_from_default_env()
@@ -1008,7 +1025,7 @@ impl Room {
         }
         for (index, identity) in identities.iter().enumerate().skip(1) {
             configs.push(
-                device(&f, identity, &format!("ring-{index}"), index)
+                device_with(&f, identity, &format!("ring-{index}"), index, also)
                     .await
                     .0,
             );
@@ -1035,6 +1052,13 @@ impl Room {
 
     async fn open() -> Self {
         let mut room = Self::joined().await;
+        room.choose().await;
+        room
+    }
+
+    /// Everybody chooses to receive the one before them.
+    async fn choose(&mut self) {
+        let room = self;
         for to in 0..PEOPLE {
             let from = Self::before(to);
             let choice = json!({"subscriptions":[
@@ -1050,7 +1074,6 @@ impl Room {
             person.streams = listen(received, person.got.clone());
         }
         room.check("before the move").await;
-        room
     }
 
     fn before(person: usize) -> usize {
