@@ -688,15 +688,32 @@ pub(super) async fn room_with_audio(guest: Scope, extras: Vec<Scope>, audio: &[&
 /// The same room with the given Session capabilities in the invitation and
 /// in every acceptance.
 pub(super) async fn room_with_offer(guest: Scope, extras: Vec<Scope>, capabilities: Value) -> Room {
+    let answers = vec![Some(capabilities.clone()); extras.len() + 1];
+    room_with_answers(guest, extras, capabilities, answers, &["audio"]).await
+}
+
+/// Everybody's device has the given media. Each invited person accepts with
+/// the capabilities of their own, or leaves the invitation open.
+pub(super) async fn room_with_answers(
+    guest: Scope,
+    extras: Vec<Scope>,
+    capabilities: Value,
+    answers: Vec<Option<Value>>,
+    media: &[&str],
+) -> Room {
+    let media = || {
+        media
+            .iter()
+            .map(|kind| kind.to_string())
+            .collect::<Vec<_>>()
+    };
     let f = Fixture::with_native_end_scope("EdDSA", 16).await;
-    identities::ready_endpoint_with_capabilities(&f, vec!["audio".into()]).await;
-    let guest_config =
-        identities::party_with_scope(&f, &f.peer.identity_id, 91, vec!["audio".into()], guest);
+    identities::ready_endpoint_with_capabilities(&f, media()).await;
+    let guest_config = identities::party_with_scope(&f, &f.peer.identity_id, 91, media(), guest);
     let mut configs = vec![(guest_config, f.peer.identity_id.clone())];
     for (index, scope) in extras.into_iter().enumerate() {
         let identity = create_identity(&f, &format!("offer-extra-{index}")).await;
-        let config =
-            identities::party_with_scope(&f, &identity, 92 + index, vec!["audio".into()], scope);
+        let config = identities::party_with_scope(&f, &identity, 92 + index, media(), scope);
         configs.push((config, identity));
     }
     let mut host = CanonicalClient::open(f.client.clone()).await.unwrap();
@@ -777,7 +794,11 @@ pub(super) async fn room_with_offer(guest: Scope, extras: Vec<Scope>, capabiliti
         assert_eq!(wire["payload"]["intent"], "conference");
         assert_eq!(wire["payload"]["capabilities_offer"], capabilities);
     }
+    let mut accepted = 0;
     for (index, (client, _, identity)) in peers.iter_mut().enumerate() {
+        let Some(answer) = &answers[index] else {
+            continue;
+        };
         client
             .session_command(Request {
                 operation_id: if index == 0 {
@@ -788,13 +809,14 @@ pub(super) async fn room_with_offer(guest: Scope, extras: Vec<Scope>, capabiliti
                 conversation_id: created.id.clone(),
                 session_id: SESSION.into(),
                 by_participant: None,
-                expected_revision: Some(index as u64),
+                expected_revision: Some(accepted),
                 action: Action::Accept {
-                    capabilities: capabilities.clone(),
+                    capabilities: answer.clone(),
                 },
             })
             .await
             .unwrap();
+        accepted += 1;
         let relay = host.receive().await.unwrap();
         let wire = relay.original();
         assert_eq!(relay.kind(), "session.accept");
@@ -804,7 +826,7 @@ pub(super) async fn room_with_offer(guest: Scope, extras: Vec<Scope>, capabiliti
         assert_eq!(wire["sid"], SESSION);
         assert!(wire.get("connid").is_none() && relay.expected_revision().is_none());
         assert_eq!(wire["payload"]["by"], participants[identity.as_str()]);
-        assert_eq!(wire["payload"]["capabilities_answer"], capabilities);
+        assert_eq!(&wire["payload"]["capabilities_answer"], answer);
     }
     let (guest, guest_config, _) = peers.remove(0);
     Room {

@@ -168,7 +168,8 @@ pub(crate) struct Proposal {
     seq_base: Option<i64>,
     reservation: Option<capacity::Reservation>,
     recipients: Vec<String>,
-    manager_end: bool,
+    /// The issuer had no place in the call, so only a manager could do this.
+    not_present: bool,
     session: SessionView,
     changes: Vec<Appearance>,
     source: Option<(String, Option<(String, u64)>)>,
