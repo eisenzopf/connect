@@ -8,6 +8,7 @@ pub(super) const PCMA: &str = "own-phone-pcma";
 /// What happens after the move.
 const ITS_ACCOUNT: &str = "own-phone-loses-its-account";
 const LISTENERS: &str = "own-phone-then-listeners";
+const LOSES_A_PACKET: &str = "own-phone-then-loses-a-packet";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_person_moves_to_their_phone_while_the_other_one_is_on_a_phone() {
@@ -28,6 +29,11 @@ async fn production_person_on_their_phone_is_cut_off_with_that_phones_own_accoun
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_a_listener_is_not_heard_from_one_phone_on_the_other() {
     case(LISTENERS).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_sound_between_two_phones_stays_in_time_after_one_lost_packet() {
+    case(LOSES_A_PACKET).await;
 }
 
 async fn case(signal: &str) {
@@ -55,7 +61,7 @@ pub(super) async fn provide(
     signal: Option<&str>,
 ) -> (ConfiguredInitial, Option<OwnPhone>) {
     let payload = match signal {
-        Some("own-phone-pcmu" | ITS_ACCOUNT | LISTENERS) => 0,
+        Some("own-phone-pcmu" | ITS_ACCOUNT | LISTENERS | LOSES_A_PACKET) => 0,
         Some(PCMA) => 8,
         // The full order: an assistant asks a person in private, hands them the
         // phone caller and leaves, and the person goes on with their own phone.
@@ -114,7 +120,7 @@ pub(super) async fn provide(
         phone,
         payload,
         account,
-        then: [ITS_ACCOUNT, LISTENERS]
+        then: [ITS_ACCOUNT, LISTENERS, LOSES_A_PACKET]
             .into_iter()
             .find(|then| signal == Some(then)),
     };
@@ -223,6 +229,10 @@ async fn moves(
     let there = || carries((phone, 0), (&own.phone, own.payload));
     let back = || carries((&own.phone, own.payload), (phone, 0));
     match own.then {
+        Some(LOSES_A_PACKET) => {
+            lost_packet::between((phone, 0), (&own.phone, own.payload)).await;
+            return;
+        }
         Some(LISTENERS) => {
             listens_only(f, cid, &old.participant).await;
             assert_eq!(back().await, 0, "a listener is heard");

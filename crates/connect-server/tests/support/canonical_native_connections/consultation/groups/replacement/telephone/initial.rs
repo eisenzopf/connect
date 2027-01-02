@@ -14,6 +14,8 @@ mod gateways;
 mod handoff;
 #[path = "initial/journal.rs"]
 pub(super) mod journal;
+#[path = "initial/lost_packet.rs"]
+mod lost_packet;
 #[path = "initial/membership.rs"]
 mod membership;
 #[cfg(feature = "test-support")]
@@ -756,6 +758,10 @@ async fn initial_selected_signal_case(
         None
     };
     sip_native_duplex(&peer, &mut native, 0, "initial-public-native-duplex").await;
+    if lost_packet::exercise(signal, &peer, &mut native).await {
+        f.server.shutdown().await.unwrap();
+        return;
+    }
     #[cfg(feature = "test-support")]
     if own_phone.is_some() && handoff.is_none() {
         let [person] = native;
