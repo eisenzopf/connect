@@ -4735,6 +4735,12 @@
       "path": "patches/rvoip/connect-keep-unevenly-stamped-phone-sound.patch",
       "sha256": "25889858b5d9d7b39fcd18324361d1407ea449e0967826f7fff3664cbd10b960",
       "source": "Sound of a phone has no source clock, only its own time stamps. Two frames whose stamps are not an exact multiple of 20 ms apart are both kept, instead of the earlier one being dropped as replaced."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-plan-phone-playout-from-the-planned-time.patch",
+      "sha256": "c75fe5653634e09cfd28c73ac5fc7461d97219056f2943b66c5402c8592b66d8",
+      "source": "The sound of a phone is handed on from a small queue that is looked at every 5 ms. The next frame was planned 20 ms after the look, not after the planned time, so a queue that held frames once, after one lost packet, gave out fewer than came in, filled up and dropped sound until the call ended, more than a second late. The next frame now follows the planned time. After a loop that was held up, exactly the frames that were due follow."
     }
   ]
 }
