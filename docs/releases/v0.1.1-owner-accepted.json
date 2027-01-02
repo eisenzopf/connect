@@ -1,0 +1,86 @@
+{
+  "owner": "Jonathan",
+  "version": "0.1.1",
+  "rows": [
+    {
+      "row": "TX/control",
+      "item": "TX-006",
+      "status": "Conflict",
+      "row_sha256": "unset: set at freeze step 17 from the regenerated master and read by the reviewer",
+      "date": "2027-01-01",
+      "where": "decision card cmsg_01RHnd6RbRaSeBK2YzAXqPsk7P3YS5FB3zUSDZR3bR6Qa6 \"Accept the seven operations that save more than planned in v0.1.1?\", answered 22:31 UTC",
+      "said": "Accept all seven for v0.1.1",
+      "limit": "TX-006: A setting that reaches no device is saved in three steps instead of one."
+    },
+    {
+      "row": "TX/repair",
+      "item": "TX-007",
+      "status": "Conflict",
+      "row_sha256": "unset: set at freeze step 17 from the regenerated master and read by the reviewer",
+      "date": "2027-01-01",
+      "where": "decision card cmsg_01RHnd6RbRaSeBK2YzAXqPsk7P3YS5FB3zUSDZR3bR6Qa6 \"Accept the seven operations that save more than planned in v0.1.1?\", answered 22:31 UTC",
+      "said": "Accept all seven for v0.1.1",
+      "limit": "TX-007: A network restart is saved in five steps instead of three."
+    },
+    {
+      "row": "TX/select",
+      "item": "TX-008",
+      "status": "Conflict",
+      "row_sha256": "unset: set at freeze step 17 from the regenerated master and read by the reviewer",
+      "date": "2027-01-01",
+      "where": "decision card cmsg_01RHnd6RbRaSeBK2YzAXqPsk7P3YS5FB3zUSDZR3bR6Qa6 \"Accept the seven operations that save more than planned in v0.1.1?\", answered 22:31 UTC",
+      "said": "Accept all seven for v0.1.1",
+      "limit": "TX-008: An earlier choice that the server applies by itself is saved in three steps instead of two."
+    },
+    {
+      "row": "TX/consult",
+      "item": "TX-010",
+      "status": "Conflict",
+      "row_sha256": "unset: set at freeze step 17 from the regenerated master and read by the reviewer",
+      "date": "2027-01-01",
+      "where": "decision card cmsg_01RHnd6RbRaSeBK2YzAXqPsk7P3YS5FB3zUSDZR3bR6Qa6 \"Accept the seven operations that save more than planned in v0.1.1?\", answered 22:31 UTC",
+      "said": "Accept all seven for v0.1.1",
+      "limit": "TX-010: A private consultation and the return from it are saved around each switch of the sound, in 13 and 7 steps instead of 3 and 2."
+    },
+    {
+      "row": "TX/handoff",
+      "item": "TX-011",
+      "status": "Conflict",
+      "row_sha256": "unset: set at freeze step 17 from the regenerated master and read by the reviewer",
+      "date": "2027-01-01",
+      "where": "decision card cmsg_01RHnd6RbRaSeBK2YzAXqPsk7P3YS5FB3zUSDZR3bR6Qa6 \"Accept the seven operations that save more than planned in v0.1.1?\", answered 22:31 UTC",
+      "said": "Accept all seven for v0.1.1",
+      "limit": "TX-011: A handoff saves the switch of the sound in steps of its own, more than the 3 planned."
+    },
+    {
+      "row": "TX/signal",
+      "item": "TX-019",
+      "status": "Conflict",
+      "row_sha256": "unset: set at freeze step 17 from the regenerated master and read by the reviewer",
+      "date": "2027-01-01",
+      "where": "decision card cmsg_01RHnd6RbRaSeBK2YzAXqPsk7P3YS5FB3zUSDZR3bR6Qa6 \"Accept the seven operations that save more than planned in v0.1.1?\", answered 22:31 UTC",
+      "said": "Accept all seven for v0.1.1",
+      "limit": "TX-019: A quality report is saved in three steps instead of one."
+    },
+    {
+      "row": "TX/external",
+      "item": "TX-025",
+      "status": "Conflict",
+      "row_sha256": "unset: set at freeze step 17 from the regenerated master and read by the reviewer",
+      "date": "2027-01-01",
+      "where": "decision card cmsg_01RHnd6RbRaSeBK2YzAXqPsk7P3YS5FB3zUSDZR3bR6Qa6 \"Accept the seven operations that save more than planned in v0.1.1?\", answered 22:31 UTC",
+      "said": "Accept all seven for v0.1.1",
+      "limit": "TX-025: An assistant that joins is saved in more steps than the 4 planned."
+    },
+    {
+      "row": "UCTP/session.observation",
+      "item": "WIRE-065",
+      "status": "Open",
+      "row_sha256": "unset: set at freeze step 17 from the regenerated master and read by the reviewer",
+      "date": "2027-01-01",
+      "where": "decision card cmsg_01RHnd6RbRaSeBK2YzAXqPsk6Cy8Ug6qbQEe4hStMKZS44 \"Release v0.1.1 today without live transcript push to signed clients?\", answered 22:44 UTC",
+      "said": "Yes, release today without it",
+      "limit": "It does not push live transcripts, speech notices or action requests to signed clients (WIRE-065). Fetch them page by page."
+    }
+  ]
+}
