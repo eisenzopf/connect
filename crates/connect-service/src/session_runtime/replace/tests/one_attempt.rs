@@ -162,7 +162,11 @@ async fn a_switch_refused_before_it_is_sent_ends_failed_once_and_the_call_stays(
     eventually("finish", || finished(&r, "unsent").is_some()).await;
     let done = finished(&r, "unsent").unwrap();
     assert_eq!(done.state, DurableState::Failed);
-    assert_eq!(done.outcome, Some(Finish::expired()));
+    assert_eq!(done.outcome, Some(Finish::ExpiredAfterTeardown));
+    assert_eq!(
+        done.outcome.as_ref().and_then(Finish::code),
+        Some("expired")
+    );
     assert!(r.media.cuts.lock().unwrap().is_empty(), "a switch was sent");
     assert_eq!(
         (r.sink.writes().externals, r.sink.writes().finishes),
@@ -236,3 +240,6 @@ async fn a_move_cancelled_and_then_revoked_ends_cancelled_once() {
     assert!(late_success::settled(&r, "stopped") == before);
     r.stop.cancel();
 }
+
+#[path = "out_of_time.rs"]
+mod out_of_time;

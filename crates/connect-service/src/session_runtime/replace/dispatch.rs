@@ -184,8 +184,9 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
                         },
                         // The deadline row leaves preparation only, and an
                         // issued cut returns there only once it was answered
-                        // as not made. So nothing was switched. A dialled
-                        // phone still waits for its own teardown.
+                        // as not made, or was never sent. So nothing was
+                        // switched. A dialled phone still waits for its own
+                        // teardown.
                         Effect::Settle {
                             state: connect_session_runtime::ReceiptState::Expired,
                             ..
