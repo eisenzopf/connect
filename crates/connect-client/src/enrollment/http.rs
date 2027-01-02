@@ -82,7 +82,23 @@ impl EnrollmentClient {
             return Err(ClientError::Cancelled);
         }
         let claim = enrollment.claim()?;
-        let body = serde_json::to_vec(&claim).map_err(|_| ClientError::Configuration)?;
+        let value = self.claim_signed_with_cancel(&claim, cancel).await?;
+        enrollment.check_credential(&value)?;
+        Ok(value)
+    }
+    /// The one `POST /v2/enrollments/{id}/claim` for a claim the caller has
+    /// already signed, as its body stands. One attempt only. The caller keeps
+    /// the key and checks that the credential is the one it asked for;
+    /// `claim` does both for a saved `NativeEnrollment`.
+    pub async fn claim_signed_with_cancel(
+        &self,
+        claim: &EnrollmentClaim,
+        cancel: CancellationToken,
+    ) -> Result<EnrollmentCredential> {
+        if cancel.is_cancelled() {
+            return Err(ClientError::Cancelled);
+        }
+        let body = serde_json::to_vec(claim).map_err(|_| ClientError::Configuration)?;
         if body.len() > 65_536 {
             return Err(ClientError::Configuration);
         }
@@ -138,7 +154,6 @@ impl EnrollmentClient {
             if status != reqwest::StatusCode::OK {
                 return Err(ClientError::Protocol);
             }
-            enrollment.check_credential(&value)?;
             Ok(value)
         };
         let result = tokio::select! {biased;_=cancel.cancelled()=>Err(ClientError::Cancelled),r=tokio::time::timeout_at(deadline,work)=>r.map_err(|_|ClientError::Timeout)?};

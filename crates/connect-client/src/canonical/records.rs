@@ -4,12 +4,14 @@ use super::calls::{invalid, typed};
 use super::*;
 use base64::Engine;
 use sha2::Digest;
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CanonicalRecordSelector {
     pub uuid: Option<String>,
     pub url: Option<String>,
     pub content_hash: Option<String>,
 }
+#[derive(serde::Serialize)]
 pub struct CanonicalRecord {
     pub uuid: String,
     pub body: String,
@@ -136,7 +138,10 @@ macro_rules! record_calls {
 record_calls!(CanonicalClient);
 record_calls!(CanonicalHttpClient);
 
-fn decode(payload: &Value, selector: &CanonicalRecordSelector) -> Result<CanonicalRecord> {
+pub(crate) fn decode(
+    payload: &Value,
+    selector: &CanonicalRecordSelector,
+) -> Result<CanonicalRecord> {
     if payload["delivery"] != "inline" {
         return Err(ClientError::Protocol);
     }
@@ -193,7 +198,8 @@ pub struct RecordTlsConfig {
     pub server_name: String,
     pub trust_certificate: PathBuf,
 }
-pub(super) struct RecordDownload {
+#[derive(Clone)]
+pub(crate) struct RecordDownload {
     address: std::net::IpAddr,
     server_name: String,
     certificates: Vec<reqwest::Certificate>,
@@ -265,7 +271,11 @@ impl RecordDownload {
         }
         Ok(url)
     }
-    async fn download(&self, payload: &Value, deadline: tokio::time::Instant) -> Result<Vec<u8>> {
+    pub(crate) async fn download(
+        &self,
+        payload: &Value,
+        deadline: tokio::time::Instant,
+    ) -> Result<Vec<u8>> {
         let url = self.url(payload)?;
         let expires: chrono::DateTime<chrono::Utc> =
             serde_json::from_value(payload["expires_at"].clone())
@@ -344,6 +354,11 @@ fn deadline(
     Ok(tokio::time::Instant::now() + timeout.min(remaining))
 }
 impl CanonicalClient {
+    /// The pinned record origin of this connection, for its SDK owner. The
+    /// SDK never renews a sign-in, so the copy stays the connection's own.
+    pub(crate) fn record_downloader(&self) -> RecordDownload {
+        self.record_download.clone()
+    }
     fn record_deadline(&self) -> Result<tokio::time::Instant> {
         if self.closed.load(Ordering::Acquire) || self.connection.close_reason().is_some() {
             return Err(ClientError::Transport);
