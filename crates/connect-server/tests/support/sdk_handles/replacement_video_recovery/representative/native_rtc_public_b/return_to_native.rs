@@ -172,7 +172,7 @@ pub(super) async fn run(
         overlap["frames"].as_u64().unwrap() >= 3 && overlap["samples"].as_u64().unwrap() >= 2880
     );
     let privately_decoded = progress.lock().unwrap().clone();
-    assert!(fresh(&privately_decoded));
+    still_decoding(&warmed, &privately_decoded);
     let proof = ready
         .with_decoded(
             privately_decoded.audio_samples,
@@ -245,4 +245,59 @@ pub(super) async fn run(
         &json!({"operation_id":operation,
         "native_public_decoded_frames":after.frames-at_video,"native_public_decoded_audio_samples":after.audio_samples-at_audio}),
     );
+}
+
+/// Firefox needs time to show its own pictures after the first `fresh`, and a
+/// key picture comes about once a second. So its age says nothing here: the
+/// key was proven before. Sound and picture must still be running now.
+fn still_decoding(warmed: &Progress, now: &Progress) {
+    let age = |at: Option<Instant>| at.map(|at| at.elapsed());
+    let (sound, picture, key) = (age(now.last_audio), age(now.last_video), age(now.last_key));
+    let running = |age: Option<Duration>| age.is_some_and(|age| age < AGE);
+    let seen = format!(
+        "last sound {sound:?} ago, last picture {picture:?} ago, last key picture {key:?} ago; \
+         sound samples {} then {}, pictures {} then {}; waiting for a key picture: {}",
+        warmed.audio_samples, now.audio_samples, warmed.frames, now.frames, now.video_waiting_key
+    );
+    eprintln!("original native device during the Firefox overlap: {seen}");
+    assert!(
+        running(sound) && now.audio_samples > warmed.audio_samples,
+        "the SOUND stopped on the original native device during the overlap: {seen}"
+    );
+    assert!(
+        running(picture) && now.frames > warmed.frames && !now.video_waiting_key,
+        "the PICTURE stopped on the original native device during the overlap: {seen}"
+    );
+}
+
+#[test]
+fn an_old_key_picture_is_not_a_stopped_picture() {
+    // Taken anew for each case, so that a slow machine does not age the next one.
+    let ago = |ms| Instant::now().checked_sub(Duration::from_millis(ms));
+    let warmed = Progress {
+        frames: 1,
+        audio_samples: 2880,
+        ..Default::default()
+    };
+    let moving = || Progress {
+        frames: 9,
+        audio_samples: 12_480,
+        last_key: ago(700),
+        last_video: ago(20),
+        last_audio: ago(10),
+        ..Default::default()
+    };
+    still_decoding(&warmed, &moving());
+    let red = |change: fn(&mut Progress)| {
+        let mut stopped = moving();
+        change(&mut stopped);
+        let compared = AssertUnwindSafe(|| still_decoding(&warmed, &stopped));
+        let panic = std::panic::catch_unwind(compared).unwrap_err();
+        panic.downcast_ref::<String>().unwrap().clone()
+    };
+    assert!(red(|p| p.last_audio = p.last_key).contains("SOUND stopped"));
+    assert!(red(|p| p.audio_samples = 2880).contains("SOUND stopped"));
+    assert!(red(|p| p.last_video = p.last_key).contains("PICTURE stopped"));
+    assert!(red(|p| p.frames = 1).contains("PICTURE stopped"));
+    assert!(red(|p| p.video_waiting_key = true).contains("PICTURE stopped"));
 }
