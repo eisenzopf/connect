@@ -4,7 +4,6 @@
 //! owner and returns the server's outcome. Nothing is repeated, kept or
 //! awaited beyond that one answer. A client without an `[application]` part
 //! refuses before anything is sent, as `Conversation::receipts` does.
-#![allow(dead_code)] // The entries are called by the function patches that follow; this line leaves with the last of them.
 use super::*;
 use connect_protocol::{Operation as ApplicationCommand, Outcome};
 

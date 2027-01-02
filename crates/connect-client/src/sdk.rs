@@ -40,6 +40,7 @@ mod contacts;
 mod context;
 mod control;
 mod conversation_commands;
+mod conversation_list;
 mod conversations;
 mod data;
 mod decisions;
