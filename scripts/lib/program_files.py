@@ -49,7 +49,7 @@ class Programs:
         self.target, self.say, self.kept = target, say, []
         self.free = free or (lambda: shutil.disk_usage(target).free)
 
-    def _delete(self, label, binary, name, ran, records):
+    def _delete(self, label, binary, name, ran, records, red=""):
         why = refusal(binary, self.target, name, ran)
         if not why and not records_stand(records):
             why = "its records are missing or changed"
@@ -58,7 +58,7 @@ class Programs:
             return False
         size = os.stat(binary).st_size
         os.remove(binary)
-        self.say(f"PROGRAM DELETED\t{label}\tsha256 {ran} bytes {size}")
+        self.say(f"PROGRAM DELETED\t{label}\tsha256 {ran} bytes {size}{red}")
         return True
 
     def done(self, label, binary, name, ran, records, green):
@@ -70,4 +70,4 @@ class Programs:
 
     def make_room(self):
         while self.kept and self.free() < ROOM:
-            self._delete(*self.kept.pop(0))
+            self._delete(*self.kept.pop(0), red=" red, deleted for room")

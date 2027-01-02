@@ -63,10 +63,10 @@ class Parts(unittest.TestCase):
         env = dict(os.environ, PLAN=plan)
         listed = runner.test_names(str(self.binary), [], str(self.root), env)
         command = runner.command(*KEY, 1)
-        real = runner.subprocess.run
+        real = runner.subprocess.Popen
         # The recorded command is cargo's; what starts is the program itself.
         swap = lambda what, **more: real([str(self.binary), *what[what.index("--") + 1:]] if what[0] == "cargo" else what, **more)
-        with patch.object(runner.subprocess, "run", swap), contextlib.redirect_stdout(io.StringIO()):
+        with patch.object(runner.subprocess, "Popen", swap), contextlib.redirect_stdout(io.StringIO()):
             states, record, ran, codes, files = runner.run_parts(
                 str(self.root / "logs" / NAME), rows, command, str(self.binary), listed,
                 lambda limit, digest, part: f"# {NAME}{part} {digest}\n", {f"{NAME}.{part}": 60 for part, _ in rows}, str(self.root), env)
@@ -160,6 +160,46 @@ class Parts(unittest.TestCase):
         self.assertTrue(prefix.endswith(" " + single_guest.stamp(run)))
         self.assertIsInstance(self.final(assigned={KEY: single_guest.PLACE}), dict)
 
+    def test_every_run_log_begins_with_the_program_file_and_the_stack_setting(self):
+        for env, said in (({}, "not set"), ({"RUST_MIN_STACK": ""}, "not set"), ({"RUST_MIN_STACK": "67108864"}, "67108864")):
+            self.assertEqual(runner.log_head("x--y commit c", "a" * 64, 7, env).splitlines(),
+                             ["# x--y commit c", f"# program sha256 {'a' * 64} bytes 7", f"# RUST_MIN_STACK {said}"])
+        source = (SCRIPTS / "run-named-evidence.py").read_text()
+        self.assertEqual(source.count("log_head("), 2)  # its definition, and the one place that writes a log's head
+        self.assertIn("env = dict(os.environ, **ENVIRONMENT.get((crate, program), {}))", source)
+
+    def test_a_program_that_reaches_its_time_limit_is_ended_with_everything_it_started(self):
+        mark = self.root / "still-running"
+        script = self.root / "hangs.py"
+        late = f"import time; time.sleep(3); open({str(mark)!r}, 'w')"
+        script.write_text(f"import subprocess, sys, time\nsubprocess.Popen([sys.executable, '-c', {late!r}])\ntime.sleep(60)\n")
+        code, data = runner.run_once([sys.executable, str(script)], str(self.root / "l.log"), str(self.root / "o.log"), "# x\n", 1,
+                                     str(self.root), dict(os.environ))
+        self.assertEqual((code, data), ("time limit", b""))
+        import time
+        time.sleep(3.5)
+        self.assertFalse(mark.exists())
+
+    def test_the_committed_order_comes_first_and_the_rest_follows_by_name(self):
+        repo = str(SCRIPTS.parent)
+        first = [line for line in (SCRIPTS.parent / runner.ORDER).read_text().splitlines() if line and not line.startswith("#")]
+        known = sorted(named_evidence.places(repo))
+        self.assertLessEqual({tuple(name.split("--", 1)) for name in first}, set(known))
+        ordered = runner.in_run_order(repo, known)
+        self.assertEqual([f"{crate}--{program}" for crate, program in ordered[:len(first)]], first)
+        self.assertEqual(ordered[len(first):], sorted(ordered[len(first):]))
+        self.assertEqual(sorted(ordered), known)
+        self.assertEqual(first[:2], ["connect-server--behaviour_telephone", "connect-server--behaviour_replace_revocation"])
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(runner.in_run_order(folder, [("b", "x"), ("a", "y")]), [("a", "y"), ("b", "x")])
+            path = Path(folder) / runner.ORDER
+            path.parent.mkdir(parents=True)
+            path.write_text("# first\nb--x\nc--not-in-this-part\n")
+            self.assertEqual(runner.in_run_order(folder, [("a", "y"), ("b", "x")]), [("b", "x"), ("a", "y")])
+            path.write_text("b--x\nb--x\n")
+            with self.assertRaises(SystemExit):
+                runner.in_run_order(folder, [("b", "x")])
+
     def test_the_committed_division_is_readable_and_has_its_time_limits(self):
         repo = str(SCRIPTS.parent)
         limits, parts = runner.time_limits(repo), program_parts.read(repo)
@@ -241,6 +281,7 @@ class Deletion(unittest.TestCase):
         self.room = program_files.ROOM - 1
         self.programs.make_room()
         self.assertFalse(self.binary.exists())
+        self.assertTrue(self.said[-1].startswith("PROGRAM DELETED\tx--sample\t") and self.said[-1].endswith(" red, deleted for room"))
         self.assertEqual(self.programs.kept, [])
 
 

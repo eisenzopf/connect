@@ -47,6 +47,9 @@ A program that scripts/fixtures/confirming-run-parts.tsv divides runs part after
 file, each part with its own log, list and time limit (scripts/lib/program_parts.py); it still has one
 result file. Such a program is not run a second time into the same DIR: a red part stays there.
 
+The programs of scripts/fixtures/confirming-run-order.txt run first, in its order; the others follow by name.
+At its time limit a program is ended together with everything it started.
+
 --delete-programs deletes each test program's file after its run, for a guest whose disk does not hold
 all of them: only the exact file that cargo named and that ran, only when the run was green and its
 records were read back (scripts/lib/program_files.py). Each run log names the file's sha256 and size.
@@ -57,6 +60,7 @@ import json
 import os
 import platform
 import shlex
+import signal
 import subprocess
 import sys
 
@@ -122,6 +126,31 @@ def target_folder(repo):
     return json.loads(found)["target_directory"]
 
 
+# Programs that run first, in this order ("crate--program" a line); the others follow by name.
+ORDER = "scripts/fixtures/confirming-run-order.txt"
+
+
+def in_run_order(repo, wanted):
+    path = os.path.join(repo, ORDER)
+    first = []
+    if os.path.isfile(path):
+        with open(path) as handle:
+            first = [line.strip() for line in handle if line.strip() and not line.startswith("#")]
+    names = [f"{crate}--{program}" for crate, program in wanted]
+    if len(set(first)) != len(first):
+        raise SystemExit(f"{path}: a program stands twice")
+    # A part of the programs runs with --only or --place; a name that is not among them is left out here.
+    place = {name: number for number, name in enumerate(first)}
+    return [key for _, key in sorted(zip(names, wanted), key=lambda pair: (place.get(pair[0], len(first)), pair[0]))]
+
+
+def log_head(first, digest, size, env):
+    """The first lines of a run log: what runs, the program file, and the stack setting in force for it
+    (from the table above or from the shell that started the run), also when there is none."""
+    return (f"# {first}\n# program sha256 {digest} bytes {size}\n"
+            f"# RUST_MIN_STACK {env.get('RUST_MIN_STACK') or 'not set'}\n")
+
+
 def test_names(binary, filters, repo, env):
     """The program's own list of its tests, ignored ones included, with these name filters."""
     listing = subprocess.run([binary, "--list", "--format=terse", "--include-ignored", *filters], cwd=repo, env=env,
@@ -136,11 +165,20 @@ def run_once(run, results, output, first_lines, limit, repo, env, last_line=Fals
     with open(output, "w") as log:
         log.write(first_lines)
         log.flush()
+        # Its own process group: at the time limit cargo, the program and what the program started all end,
+        # so that nothing of it runs beside the next program or part.
+        child = subprocess.Popen(run + ["--logfile", results], cwd=repo, env=env, stdout=log,
+                                 stderr=subprocess.STDOUT, start_new_session=True)
         try:
-            code = subprocess.run(run + ["--logfile", results], cwd=repo, env=env, stdout=log,
-                                  stderr=subprocess.STDOUT, timeout=limit).returncode
+            code = child.wait(timeout=limit)
         except subprocess.TimeoutExpired:
             code = "time limit"
+        finally:
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            child.wait()
         if last_line:
             log.write(f"\n# cargo exit {code}\n")
     if not os.path.isfile(results):
@@ -247,6 +285,7 @@ def main():
         wanted = [key for key in wanted if assigned[key] == args.place]
     if args.single_guest and set(wanted) != set(named_evidence.places(args.repo) or {}):
         parser.error("--single-guest requires the complete committed assignment")
+    wanted = in_run_order(args.repo, wanted)
     divisions, limits = program_parts.read(args.repo), time_limits(args.repo)
     for key, rows in divisions.items():
         if key in named_evidence.RELEASE_MEASUREMENTS or key == guest_dedicated.AV_PROGRAM:
@@ -318,8 +357,7 @@ def main():
 
         def head(limit, digest, part=""):
             stamp = f" run {guest_run}" if measurement and guest_run else ""
-            return (f"# {name}{part} commit {commit} tree {tree} time limit {limit} s{stamp}\n"
-                    f"# program sha256 {digest} bytes {size}\n")
+            return log_head(f"{name}{part} commit {commit} tree {tree} time limit {limit} s{stamp}", digest, size, env)
 
         division, report, record = divisions.get((crate, program)), None, None
         if division:
