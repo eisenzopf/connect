@@ -11,6 +11,8 @@ import os
 import re
 import sys
 
+from . import program_parts
+
 NAMING = ["scripts/*.py", "scripts/*.mjs", "scripts/*.sh", "scripts/lib/**/*", "scripts/fixtures/**/*", "scripts/video/*",
           "docs/evidence/gate-6/*.json", "docs/gate-6-acceptance.json", "docs/gate-6-uctp-coverage.json",
           "docs/developer/*.json", "docs/developer/*.csv", "docs/developer/orchestration-readiness/*.json",
@@ -328,7 +330,7 @@ def measurement_problem(path, head, key, tests, commit, tree, libtest):
     return None
 
 
-def read_results(directories, commit=None, tree=None, not_before=None, problems=None, with_logs=False, assigned=None):
+def read_results(directories, commit=None, tree=None, not_before=None, problems=None, with_logs=False, assigned=None, parts=None):
     """(crate, program) -> {test: state}. One file per program, written by the runner from the binary's own
     listing. First line:
 
@@ -342,7 +344,8 @@ def read_results(directories, commit=None, tree=None, not_before=None, problems=
     `with_logs` (the final run) also wants, beside each result file, logs/<crate>--<program>.libtest.log:
     the file libtest itself wrote. The header carries its sha256 ("results <64 hex>"), and every listed
     test must have in it the state the result file gives (a test it does not hold must read fail). So a
-    state changed by hand in a result file is refused."""
+    state changed by hand in a result file is refused. A program that `parts` divides (program_parts.read)
+    has one such file and one list for each part instead, and no other program may."""
     out = {}
     for directory in directories:
         for path in sorted(glob.glob(os.path.join(directory, "**", "*.tsv"), recursive=True)):
@@ -386,7 +389,10 @@ def read_results(directories, commit=None, tree=None, not_before=None, problems=
                         wrong = "RESULT OF A PROGRAM WITHOUT A PLACE"
                     elif not said or said.group(1) != assigned[(crate, program)]:
                         wrong = f"RESULT NOT FROM ITS PLACE ({assigned[(crate, program)]})"
-                if not wrong and with_logs:
+                divided = (parts or {}).get((crate, program))
+                if not wrong and with_logs and divided:
+                    wrong = program_parts.problem(path, head, tests, divided, read_run_log)
+                elif not wrong and with_logs:
                     log = os.path.join(os.path.dirname(path), "logs", os.path.basename(path)[:-4] + ".libtest.log")
                     carried = re.search(r'\bresults ([0-9a-f]{64})\b', head)
                     if not os.path.isfile(log):
