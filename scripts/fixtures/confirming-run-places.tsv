@@ -104,11 +104,9 @@ connect-server--connector_contribution	guest
 connect-server--connector_prism_stock	guest
 connect-server--connector_scope_credentials	guest
 connect-server--connector_stock	guest
-connect-server--connector_template	guest
 connect-server--contract_fixtures	guest
 connect-server--durable_installation_recovery	guest
 connect-server--earlier_gates_agent_tools	guest
-connect-server--entry_connector	guest
 connect-server--ephemeral_canonical	guest
 connect-server--first_run	guest
 connect-server--first_run_schema_boundary	guest
@@ -148,7 +146,6 @@ connect-server--gate4_task_uncertainty	guest
 connect-server--gate4_task_wire	guest
 connect-server--gate4_vapi_host_chat	guest
 connect-server--gate4_vapi_host_voice	guest
-connect-server--gate4_vapi_host_webhook	guest
 connect-server--gate4_vapi_pending_continuation	guest
 connect-server--gate4_vapi_post_call	guest
 connect-server--gate4_vapi_retirement_load	guest
@@ -194,7 +191,6 @@ connect-server--lib	guest
 connect-server--linux_installer_start	guest
 connect-server--local_identity	guest
 connect-server--maintenance	guest
-connect-server--native_messaging	guest
 connect-server--provider_context_manifest	guest
 connect-server--provider_discovery	guest
 connect-server--provider_flow	guest
@@ -203,7 +199,6 @@ connect-server--restart_after_every_command	guest
 connect-server--runtime_offer_cost	guest
 connect-server--runtime_replace_cost	guest
 connect-server--runtime_subscription_cost	guest
-connect-server--sdk_facade	guest
 connect-server--secrets_native	guest
 connect-server--setup_vault_auth	guest
 connect-server--transaction_costs	guest
