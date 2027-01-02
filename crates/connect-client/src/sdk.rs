@@ -66,15 +66,21 @@ mod raw;
 mod receipt_preferences;
 mod receipts;
 mod reconciliations;
+mod records;
 mod selections;
 mod sessions;
 mod snapshot;
 mod streams;
+mod task_access;
 mod tasks;
 pub(crate) mod video_feedback;
 mod worker;
 pub use crate::application::FileBytes;
-pub use administration::{AdministrativeClient, TrustedProvisioningCommand};
+pub use administration::{
+    AdministrativeClient, ApproveEnrollment, DeleteRecord, GetIncomingContact,
+    IssueScopedCredential, IssueUserDelegation, ListIncomingContacts, RedactRecord,
+    RejectIncomingContact, ResolveIncomingContact, TrustedProvisioningCommand,
+};
 pub use availability::SetAvailability;
 pub use capabilities::{features, Capabilities, CapabilitySnapshot, RuntimeRole, Transport};
 pub use codec_reconciliation::{CodecReconciliationCounts, CodecReconciliationOutcome};
@@ -127,12 +133,16 @@ pub use raw::{RawCanonical, ValidatedEnvelope};
 pub use receipt_preferences::SetReceiptPreferences;
 pub use receipts::{DeliveryObservation, DeliveryState};
 pub use reconciliations::{NativeReconciliation, NativeReconciliationPhase};
+pub use records::{
+    CanonicalRecord, CanonicalRecordSelector, RecordBytes, RecordingDelivery, RecordingReference,
+};
 pub use selections::{StreamSelectionReceipt, StreamSelector};
 use serde_json::Value;
 pub use sessions::{
     Medium, Session, SessionDecision, SessionMedium, SessionSnapshot, SessionUpdate,
 };
 use std::{sync::Arc, time::Duration};
+pub use task_access::{IssueTaskAccess, RevokeTaskAccess};
 pub use streams::{
     LocalMediaSubmission, MediaFormat, MediaOwnership, MediaPacket, RtpHeader, RtpPacket,
     SenderClockReport, SourceClock, Stream, StreamSnapshot,

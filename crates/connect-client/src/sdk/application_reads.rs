@@ -5,7 +5,6 @@ use crate::application::{ApplicationClient, ApplicationOperation};
 use connect_protocol::{Operation as ApplicationCommand, Outcome};
 use tokio::sync::{mpsc, oneshot, Mutex, OwnedSemaphorePermit, Semaphore};
 /// What one call asks of the application HTTP listener.
-#[allow(dead_code)] // `Route` is for the administration functions.
 pub(super) enum Work {
     Operation(ApplicationCommand),
     Download {
@@ -25,7 +24,6 @@ pub(super) enum Work {
         data: Vec<u8>,
     },
 }
-#[allow(dead_code)] // `Raw` is for the administration functions.
 pub(super) enum Answer {
     Outcome(Outcome),
     Raw(u16, Vec<u8>),

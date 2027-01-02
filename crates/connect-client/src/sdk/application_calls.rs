@@ -60,7 +60,6 @@ impl Client {
     /// client's own application credential: the HTTP status and the raw
     /// body come back whatever the status, and the caller decodes them.
     /// `key` names a change; without it the request is a read.
-    #[allow(dead_code)] // Called by the administration functions.
     pub(crate) async fn application_route(
         &self,
         method: reqwest::Method,
