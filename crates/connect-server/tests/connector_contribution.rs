@@ -535,8 +535,10 @@ async fn normalized_cancelled_task_reconciliation_retains_unassigned_reply_and_s
             .count(),
         1
     );
-    // Once the route's credential is revoked, neither a status read nor the
-    // saved receipt can be applied again.
+    // Once the route's credential is revoked, a status read is refused. The
+    // saved receipt was recorded before the revocation; hearing it again
+    // (changed on 2027-01-02: it used to be refused) is known as a duplicate
+    // and delivers nothing: no new message and no second call to the provider.
     let authority = server.store.authenticate(&f.operator.credential).unwrap();
     server
         .store
@@ -547,10 +549,15 @@ async fn normalized_cancelled_task_reconciliation_retains_unassigned_reply_and_s
             .await
             .is_err()
     );
-    assert!(server
-        .store
-        .apply_connector_receipt(provider.name(), &receipt)
-        .is_err());
+    let before = f.bodies().await;
+    assert_eq!(
+        server
+            .store
+            .apply_connector_receipt(provider.name(), &receipt)
+            .unwrap(),
+        connect_connector_api::lifecycle::Apply::Duplicate
+    );
+    assert_eq!(f.bodies().await, before);
     assert_eq!(provider.effects(&job), 1);
     server.shutdown().await.unwrap();
 }
