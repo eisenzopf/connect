@@ -623,7 +623,7 @@
     }
   ],
   "inputs": {
-    "contracts/openapi-application-http.json": "1fb8a5b3fff4ab73e7d9a5a5dfc6b8b77cc6527e9be153e4c8bb4e1bf9d86dd8",
+    "contracts/openapi-application-http.json": "672397d3d1e67c72c8a37804b354d689d8f029be43f946059082acb55fdd522c",
     "contracts/openapi-attachments.json": "d991d68e0b50456928a110ac6dc7b58e9210e9c9d09b657b3be40b969f35c685",
     "contracts/openapi-canonical-http.json": "b5a8f71f1839566c695c828ccdf559890aebc3317cc723745578b53346358114",
     "contracts/openapi-context.json": "04edd01183d47c3844a0620937e7bfd809b7e0d092261a17ab157ee767edc9e8",
