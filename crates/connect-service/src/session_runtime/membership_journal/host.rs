@@ -325,6 +325,7 @@ impl Host {
                 return Err(Refusal::WrongScope);
             }
         }
+        let caller = admission.caller()?;
         let turn = owner
             .turn(slot, |s| {
                 // This physical use can outlive the admission guards. Check the
@@ -341,12 +342,12 @@ impl Host {
                 let reserved = if routed_shutdown {
                     s.reserve_staged_shutdown(
                         stamp,
-                        &admission.actor,
+                        &caller,
                         request.expected_revision,
                         &request.operation_id,
                     )
                 } else {
-                    s.reserve_staged_end(stamp, &admission.actor, request.expected_revision)
+                    s.reserve_staged_end(stamp, &caller, request.expected_revision)
                 };
                 (reserved.map(|turn| (turn, s.attachment_ids())), Vec::new())
             })
@@ -1040,6 +1041,7 @@ pub(crate) fn actor(proof: &RuntimeSessionAdmission) -> ApiResult<Actor> {
         identity: IdentityId::new(&proof.actor.identity_id).map_err(|_| Error::forbidden())?,
         admin: proof.actor.permits("admin"),
         manage_sessions: proof.actor.permits("session.manage"),
+        place: None,
     })
 }
 

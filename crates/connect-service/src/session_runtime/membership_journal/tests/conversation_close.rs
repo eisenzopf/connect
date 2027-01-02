@@ -1046,6 +1046,7 @@ async fn validator_a_pin_lost_at_any_check_never_strands_the_close() {
                 identity: dir.owner_identity.clone(),
                 admin: caller.permits("admin"),
                 manage_sessions: caller.permits("session.manage"),
+                place: None,
             };
             close.epoch = dir.member(&world.owner).unwrap().epoch;
             close.options.expected_revision = Some(dir.revision());

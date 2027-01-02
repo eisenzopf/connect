@@ -153,6 +153,10 @@ pub struct Actor {
     pub admin: bool,
     /// May manage any Session of the conversation (`session.manage` scope).
     pub manage_sessions: bool,
+    /// The caller's current Participant and membership epoch in the
+    /// Conversation, as the service's directory states them. Read only for a
+    /// manager who never had a place in the Session.
+    pub place: Option<(ParticipantId, u64)>,
 }
 
 impl Actor {
@@ -161,6 +165,7 @@ impl Actor {
             identity,
             admin: false,
             manage_sessions: false,
+            place: None,
         }
     }
 }

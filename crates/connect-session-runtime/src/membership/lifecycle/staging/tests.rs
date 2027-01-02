@@ -1576,3 +1576,4 @@ fn a_leave_whose_record_fails_stays_silent_and_a_recorded_one_lets_the_person_re
 }
 
 mod fence;
+mod outside;

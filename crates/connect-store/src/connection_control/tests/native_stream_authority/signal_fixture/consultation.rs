@@ -36,6 +36,7 @@ impl Owner {
             identity: IdentityId::new(&p.member.identity_id).unwrap(),
             admin: p.actor.permits("admin"),
             manage_sessions: p.actor.permits("session.manage"),
+            place: None,
         };
         let issued = roster
             .invite(
