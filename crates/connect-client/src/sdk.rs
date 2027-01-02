@@ -42,6 +42,7 @@ mod conversation_commands;
 mod conversations;
 mod data;
 mod decisions;
+mod directory;
 mod error;
 mod events;
 mod files;
@@ -97,6 +98,7 @@ pub use conversations::{
 };
 pub use data::{DataAcceptance, DataAcceptanceBoundary, DataPayload, DataStats, ReceivedData};
 pub use decisions::{CallCustody, CustodyRelease, DecisionReceipt, ReconcileOutcome};
+pub use directory::{BrowserBindingScope, ProviderStatus, RouteParticipant, ServerHealth};
 pub use error::{CanonicalProblem, Certainty, Error, ErrorKind, Result};
 pub use events::{
     AudienceMember, Cursor, EventSnapshot, EventSource, EventStream, JournalEvent, SnapshotFact,
