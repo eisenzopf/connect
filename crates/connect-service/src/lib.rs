@@ -850,6 +850,20 @@ impl Service {
             .pause_replacement_projection_for_test(&format!("sip-cut:{operation}"), false)
     }
 
+    /// Pause one move just before it looks at Core's participants, so that a
+    /// test can hold them there.
+    #[cfg(feature = "test-support")]
+    pub fn pause_canonical_core_reservation_for_test(
+        &self,
+        operation: &str,
+    ) -> Result<canonical_media_projection_fixture::ReplacementProjectionPause> {
+        self.canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .media
+            .pause_replacement_projection_for_test(&format!("core-reservation:{operation}"), false)
+    }
+
     /// Pause one physically selected SIP programme before ordinary packet
     /// enrollment, after the retained controllers' stream revisions settle.
     #[cfg(feature = "test-support")]

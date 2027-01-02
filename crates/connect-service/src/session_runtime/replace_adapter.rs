@@ -264,10 +264,26 @@ impl ServiceMedia {
                 }) == Ok(true)
             };
             let prepared = joined.and_then(|ticket| {
-                if !viable() {
-                    return Err(connect_protocol::Error::forbidden());
-                }
-                plan.reserve(&record.record_id, &role)?;
+                let observed = owner
+                    .carriers
+                    .runtime
+                    .block_on(plan.observe_participants())
+                    .and_then(|revision| {
+                        viable()
+                            .then_some(revision)
+                            .ok_or_else(connect_protocol::Error::forbidden)
+                    });
+                let revision = match (observed, ticket.as_ref()) {
+                    (Ok(revision), _) => revision,
+                    // Core was asked for nothing yet. Say so, or the move
+                    // would end as one whose result nobody knows.
+                    (Err(error), Some(_)) => {
+                        owner.abandon_native_setup(ticket.expect("a begun setup"))?;
+                        return Err(error);
+                    }
+                    (Err(error), None) => return Err(error),
+                };
+                plan.reserve(&record.record_id, &role, revision)?;
                 if let Some(ticket) = ticket {
                     owner.record_native_setup(ticket)?;
                     plan.check_setup_generation(generation)?;

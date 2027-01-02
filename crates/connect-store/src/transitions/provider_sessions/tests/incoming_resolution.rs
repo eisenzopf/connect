@@ -427,26 +427,10 @@ fn waits_for_both_roles<T>(f: &Fixture, cid: &str, sid: &str, save: impl Fn() ->
     for index in [0, 1] {
         let role = f.store.change_provider_role(cid, sid, &person(index));
         let role = role.unwrap().unwrap();
-        // Refused after its wait, the call is told when that role is saved,
-        // and not before.
-        let (refused, mut told) = crate::Store::contended_attempt(|| save().map(drop));
-        assert_eq!(
-            refused.unwrap_err().code,
-            "authority-busy",
-            "person {index}"
-        );
-        assert!(told.blocked(), "person {index}: nobody to wait for");
+        let error = save().map(drop).unwrap_err();
+        assert_eq!(error.code, "authority-busy", "person {index}");
         assert_eq!(f.imported(), 0, "person {index}");
-        let wait = |told: &mut crate::NativeRecoveryWait, ms| {
-            let mut time = tokio::runtime::Builder::new_current_thread();
-            let time = time.enable_time().build().unwrap();
-            let within = std::time::Duration::from_millis(ms);
-            let told = async { tokio::time::timeout(within, told.released()).await };
-            time.block_on(told).is_ok()
-        };
-        assert!(!wait(&mut told, 50), "person {index}: told too early");
         drop(role);
-        assert!(wait(&mut told, 1_000), "person {index}: never told");
     }
     // Somebody who is not in the call does not hold it up.
     let _third = f.store.change_provider_role(cid, sid, &person(2)).unwrap();

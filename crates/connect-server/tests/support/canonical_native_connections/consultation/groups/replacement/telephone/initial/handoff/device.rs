@@ -17,6 +17,11 @@ pub(in super::super) enum Case {
     RouteAccountMeanwhile,
     EndpointAccountMeanwhile,
     HangsUpMeanwhile,
+    /// Another thread holds the media core's list of people at the moment the
+    /// server looks at it.
+    CoreIsBusy,
+    /// The person gives the change up before the core is asked for anything.
+    GivenUpAtOnce,
     /// The phone may no longer be used, and somebody else hears the agent.
     RouteAccountAfterwards,
     /// What the agent does next, on the new device.
@@ -47,6 +52,8 @@ pub(super) fn case(signal: &str) -> Option<Case> {
         "device-route-account-meanwhile" => Case::RouteAccountMeanwhile,
         "device-endpoint-account-meanwhile" => Case::EndpointAccountMeanwhile,
         "device-hangs-up-meanwhile" => Case::HangsUpMeanwhile,
+        "device-core-is-busy" => Case::CoreIsBusy,
+        "device-given-up-at-once" => Case::GivenUpAtOnce,
         "device-route-account-afterwards" => Case::RouteAccountAfterwards,
         "device-changes-again" => Case::ChangesAgain,
         "device-then-private-talk" => Case::TalksInPrivate,
@@ -87,6 +94,14 @@ async fn production_a_lost_endpoint_account_of_the_phone_stops_the_change_of_dev
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_a_phone_that_hangs_up_ends_the_change_of_device_at_once() {
     run("device-hangs-up-meanwhile").await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_change_of_device_waits_while_the_media_core_is_busy() {
+    run("device-core-is-busy").await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_change_of_device_given_up_at_once_has_a_known_end() {
+    run("device-given-up-at-once").await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_a_lost_route_account_leaves_the_others_their_sound_after_a_change_of_device() {
@@ -191,6 +206,32 @@ async fn changes(
     let mut old = std::mem::replace(&mut peers[who], next);
     old.live = false;
     old.client.close();
+}
+
+/// The move `operation` stops just before the server looks at the media core's
+/// list of people. Another thread takes that list, the move goes on, and only
+/// some time later the list is free again.
+pub(in super::super) async fn finds_the_core_busy(
+    f: &Fixture,
+    stop: &connect_service::canonical_media_projection_fixture::ReplacementProjectionPause,
+) {
+    tokio::time::timeout(Duration::from_secs(8), stop.entered())
+        .await
+        .expect("the move reaches the media core");
+    let service = f.server.service.clone();
+    let (taken, held) = tokio::sync::oneshot::channel();
+    let (free, freed) = std::sync::mpsc::channel::<()>();
+    let other = std::thread::spawn(move || {
+        service.with_canonical_control_model_metadata_for_test("native-session", || {
+            let _ = taken.send(());
+            let _ = freed.recv_timeout(Duration::from_secs(5));
+        })
+    });
+    held.await.expect("the list of people is taken");
+    stop.release();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    drop(free);
+    other.join().unwrap().unwrap();
 }
 
 /// The room's owner removes this person and adds them again. They are back in
@@ -614,6 +655,61 @@ pub(super) async fn exercise(
             // Nobody waits for the time that a new device may take.
             assert!(begun.elapsed() < Duration::from_secs(5));
             next.client.close();
+        }
+        Case::CoreIsBusy => {
+            let name = "waits-for-the-core";
+            let stop = f
+                .server
+                .service
+                .pause_canonical_core_reservation_for_test(name);
+            let stop = stop.unwrap();
+            let mut change =
+                ChangeOfDevice::new(&f, &peers[who], phone_connection, cid, name, 471).await;
+            change
+                .ask()
+                .await
+                .expect("the change of device is accepted");
+            finds_the_core_busy(&f, &stop).await;
+            let (mut next, readiness) =
+                change.prepare(&f, &peers[who], audio_probe_ssrc(who)).await;
+            change.confirm(&mut next, readiness).await;
+            change.completed(&f).await;
+            peers[who].client.close();
+            peers[who] = next;
+            both_hear(&phone, &mut peers, who, &[]).await;
+        }
+        Case::GivenUpAtOnce => {
+            let name = "given-up-at-once";
+            let stop = f
+                .server
+                .service
+                .pause_canonical_core_reservation_for_test(name);
+            let stop = stop.unwrap();
+            let mut change =
+                ChangeOfDevice::new(&f, &peers[who], phone_connection, cid, name, 471).await;
+            change
+                .ask()
+                .await
+                .expect("the change of device is accepted");
+            tokio::time::timeout(Duration::from_secs(8), stop.entered())
+                .await
+                .expect("the move reaches the media core");
+            change.cancel().await;
+            let cancelled = operation_watch::Need::State(OperationState::Cancelled);
+            change.reaches(&f, cancelled).await;
+            both_hear(&phone, &mut peers, who, &[]).await;
+            // Nothing of it is in the way of the next change.
+            changes(
+                &f,
+                &phone,
+                &mut peers,
+                (who, &[]),
+                phone_connection,
+                cid,
+                472,
+            )
+            .await;
+            both_hear(&phone, &mut peers, who, &[]).await;
         }
         Case::RouteAccountMeanwhile | Case::EndpointAccountMeanwhile => {
             let mut change =

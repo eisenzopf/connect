@@ -145,13 +145,15 @@ impl Call {
 
     /// The dormant reservation cannot originate traffic. The Call-ID and
     /// candidate must be proven before the client may see Preparing.
-    pub(crate) fn allocate(&mut self) -> Result<()> {
+    pub(crate) async fn allocate(&mut self) -> Result<()> {
+        let revision = self.destination.observe_participants(&self.stop).await?;
         let mut live = self.current()?;
         let control = self.destination.reserve(
             &mut live,
             &self.preparation,
             self.stamp.generation,
             self.stop.clone(),
+            revision,
         )?;
         self.begin(&live, Stage::Allocation)?;
         let dialog = self.dialog.insert(control.allocate()?);

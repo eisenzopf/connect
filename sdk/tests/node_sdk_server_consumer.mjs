@@ -148,7 +148,7 @@ try {
  assert.equal(returned.id,peer.id);const currentMemberEpoch=(await returned.refresh(opts)).membershipEpoch;assert.ok(currentMemberEpoch>epoch);
  await assert.rejects(client.operations.restore(addedSaved,client.operationKinds.conversation_participant_add).status(opts),e=>{assert.ok(e instanceof NodeSdkError);assert.equal(e.kind,'authentication');assert.equal(e.certainty,'read-only');return true;});
  progress('capabilities');
- const runtime=await client.capabilities.refresh(opts);assert.equal(runtime.runtimeRole,'node');assert.equal(runtime.selectedTransport,'quic');assert.deepEqual([...runtime.features].sort(),['application-functions','durable-events','incoming-invitations','message-receipts','native-programmatic-media','original-id-operations','raw-canonical']);
+ const runtime=await client.capabilities.refresh(opts);assert.equal(runtime.runtimeRole,'node');assert.equal(runtime.selectedTransport,'quic');assert.deepEqual([...runtime.features].sort(),['durable-events','incoming-invitations','message-receipts','native-programmatic-media','original-id-operations','raw-canonical']);
  await client.capabilities.require('original-id-operations',opts);
  await client.capabilities.require('native-programmatic-media',opts);
  progress('session');

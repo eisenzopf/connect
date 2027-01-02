@@ -650,6 +650,87 @@ async fn pending_start(d: &Durable, h: &Accepted) -> movement_ledger::Ticket {
         .value
 }
 
+/// A preparation that asked the media core for nothing has a known end: the
+/// move ends as failed, and the ended preparation allows nothing more.
+#[tokio::test]
+async fn an_unstarted_preparation_ends_as_failed_and_an_unconfirmed_one_stays_unknown() {
+    for unstarted in [true, false] {
+        let path = db(&format!("unstarted-{unstarted}"));
+        let d = installed(&path);
+        let fx = fixture(&d).await;
+        let h = Arc::new(accepted(
+            d.write(move |tx| admit(tx, fx)).await.unwrap().value,
+        ));
+        let (op, revision) = (h.op(), h.revision());
+        let id = d.ids().encode(op);
+        let ticket = d
+            .write(move |tx| tx.begin_setup(&id, revision, setup(Step::Prepare)))
+            .await
+            .unwrap()
+            .value;
+        if unstarted {
+            d.write(move |tx| tx.record_unstarted_setup(ticket))
+                .await
+                .unwrap();
+            // Without a new beginning there is nothing to allocate or switch.
+            let id = d.ids().encode(op);
+            assert!(d
+                .write(move |tx| tx.begin_setup(&id, revision, setup(Step::Allocate)))
+                .await
+                .is_err());
+            let stale = h.clone();
+            assert!(d.write(move |tx| issue(tx, &stale)).await.is_err());
+        }
+        let pending = d.read(move |r| Ok(r.movement_setup_pending(op))).await;
+        assert_eq!(pending.unwrap().value, !unstarted);
+        let ended = d
+            .write(move |tx| {
+                let failed = Outcome::Failed {
+                    code: FailureCode::Refused,
+                    payload: None,
+                };
+                let row = tx.finish_kept(&h, failed)?;
+                let state = if unstarted { "failed" } else { "unknown" };
+                tx.append_transition_journal(&[delivery(&row, state)])?;
+                Ok(row)
+            })
+            .await
+            .unwrap()
+            .value;
+        let expected = if unstarted {
+            Status::Failed(FailureCode::Refused)
+        } else {
+            Status::Unknown
+        };
+        assert_eq!(ended.status(), Ok(expected));
+        d.close();
+        // The same after the server starts again.
+        let d = installed(&path);
+        let kept = d.read(move |r| r.operation_by_key(op)).await.unwrap().value;
+        assert_eq!(kept, Some(ended));
+        d.close();
+    }
+}
+
+/// Only the first step can end like this. Later ones have reached the core.
+#[tokio::test]
+async fn a_later_step_cannot_be_called_unstarted() {
+    let d = installed(&db("unstarted-start"));
+    let fx = fixture(&d).await;
+    let h = Arc::new(accepted(
+        d.write(move |tx| admit(tx, fx)).await.unwrap().value,
+    ));
+    let ticket = pending_start(&d, &h).await;
+    assert!(d
+        .write(move |tx| tx.record_unstarted_setup(ticket))
+        .await
+        .is_err());
+    let op = h.op();
+    let pending = d.read(move |r| Ok(r.movement_setup_pending(op))).await;
+    assert!(pending.unwrap().value);
+    d.close();
+}
+
 #[tokio::test]
 async fn cancelled_start_cannot_authorize_a_cut_or_retry_even_if_final_delivery_is_lost() {
     let path = db("cancelled-start");

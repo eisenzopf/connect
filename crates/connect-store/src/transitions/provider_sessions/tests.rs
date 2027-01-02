@@ -4,7 +4,6 @@ use crate::changed_rows::Changed as _;
 use crate::Scope;
 use connect_protocol::{Limits, Operation, Outcome};
 use serde_json::json;
-mod asker_rights;
 mod incoming_custody;
 mod incoming_resolution;
 mod restored_copy;

@@ -3,7 +3,7 @@
 use super::*;
 use connect_protocol::transitions::{OutgoingDisposition, RoleScope};
 #[path = "handoff/device.rs"]
-mod device;
+pub(super) mod device;
 #[path = "handoff/kept.rs"]
 mod kept;
 #[path = "handoff/kept_private.rs"]

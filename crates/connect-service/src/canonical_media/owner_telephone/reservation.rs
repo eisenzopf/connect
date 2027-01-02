@@ -62,6 +62,25 @@ impl TelephoneMove {
         }))
     }
 
+    /// As for a move to a device: wait while another thread holds the state of
+    /// Core's participants. Nothing is asked of Core or of the phone here.
+    pub(crate) async fn observe_participants(
+        &self,
+        stop: &tokio_util::sync::CancellationToken,
+    ) -> Result<u64> {
+        let runtime = self.current()?;
+        let pair = &self.pair;
+        let session = SessionId::from_string(pair.source.origin.session_id());
+        #[cfg(feature = "test-support")]
+        runtime
+            .media
+            .await_core_reservation_for_test(&pair.operation, pair.deadline, stop)
+            .await?;
+        runtime
+            .participant_revision_until(&session, pair.deadline, stop)
+            .await
+    }
+
     /// Bind the route principal to the existing logical participant. The
     /// endpoint address is constructed only from verified provisioned data.
     pub(crate) fn reserve(
@@ -70,6 +89,7 @@ impl TelephoneMove {
         lease: &Lease,
         generation: u64,
         stop: tokio_util::sync::CancellationToken,
+        expected_revision: u64,
     ) -> Result<Invocation> {
         let permit = Arc::new(Permit {
             leg: self.clone(),
@@ -109,10 +129,6 @@ impl TelephoneMove {
             &old.member,
         )?;
         let session = SessionId::from_string(&ctx.session_id);
-        let expected_revision = runtime
-            .core
-            .try_participant_revision(&session)
-            .map_err(crate::canonical_runtime::participant_observation_error)?;
         let intent = ParticipantReplacementMutation {
             operation_id: ctx.operation_record_id.clone(),
             correlation_id: ctx.operation_record_id.clone(),
