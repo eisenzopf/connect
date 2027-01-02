@@ -125,6 +125,11 @@ path = "tests/gate6_canonical_webtransport.rs"
 required-features = ["test-support"]
 
 [[test]]
+name = "gate6_sdk_http_rust"
+path = "tests/gate6_sdk_http_rust.rs"
+required-features = ["test-support"]
+
+[[test]]
 name = "fuzz_commands"
 path = "tests/fuzz_commands.rs"
 required-features = ["test-support"]
