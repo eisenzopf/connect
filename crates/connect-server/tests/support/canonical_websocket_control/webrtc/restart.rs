@@ -147,7 +147,7 @@ async fn a_killed_server_settles_its_webrtc_offers_once_and_a_kill_after_that_ch
         let record = record(&f, format!("killed-offer-{index}"));
         // Nobody can know whether the browser had taken the answer.
         assert_eq!(record.state, OperationState::Unknown, "{record:?}");
-        nothing_stored(&record);
+        one_attempt(&record);
         assert!(record.problem.is_none(), "{record:?}");
     }
     assert_eq!(
