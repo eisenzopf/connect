@@ -13,12 +13,14 @@
 //! contract for the switch.
 #![allow(clippy::unwrap_used)]
 
+#[path = "choice_of_voices.rs"]
+mod choice_of_voices;
 #[path = "telephone/handoff.rs"]
 mod handoff;
-#[path = "telephone/live_listener.rs"]
-mod live_listener;
 #[path = "../support/invite_peer.rs"]
 mod invite_peer;
+#[path = "telephone/live_listener.rs"]
+mod live_listener;
 #[path = "replace_harness.rs"]
 mod replace_harness;
 #[path = "sip_harness.rs"]

@@ -18,6 +18,8 @@ pub(crate) struct State {
     metadata_held: OnceLock<bool>,
     /// Set for a probe of the check before the note, instead of the reply.
     check: Option<Mutex<Option<MetadataHolder>>>,
+    /// Set for a probe of the adapter's route lock after the note.
+    route: Option<Mutex<Option<MetadataHolder>>>,
 }
 
 /// Another thread owns the controller's metadata lock until this drops.
@@ -57,6 +59,59 @@ pub(super) fn watch(
     (plan.owner() == probe.issuer && plan.intent().operation_id == probe.operation).then_some(probe)
 }
 
+/// Somebody else takes the connection's route installation again and again,
+/// as a burst of changes would. It is free only long enough for the adapter
+/// to plan, so the adapter meets it in use when it asks the second time.
+fn hold_route(
+    native: Arc<rvoip_uctp::v2::native::CanonicalNativeAdapter>,
+    id: ConnectionId,
+) -> MetadataHolder {
+    use rvoip_uctp::v2::native_subscriptions::NativeSubscriptionLockForTest as Lock;
+    use std::time::{Duration, Instant};
+    let spin = |time: Duration| {
+        let until = Instant::now() + time;
+        while Instant::now() < until {
+            std::hint::spin_loop();
+        }
+    };
+    let (release, released) = mpsc::channel::<()>();
+    let thread = std::thread::spawn(move || {
+        while matches!(released.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+            native.with_subscription_lock_for_test(&id, Lock::Installation, || {
+                spin(Duration::from_micros(300))
+            });
+            spin(Duration::from_micros(8));
+        }
+    });
+    MetadataHolder {
+        release: Some(release),
+        thread: Some(thread),
+    }
+}
+
+/// The selection is noted as issued and the adapter is asked next.
+pub(super) fn occupy_route(
+    runtime: &Runtime,
+    plan: &connect_store::PreparedControl,
+    native: &Arc<rvoip_uctp::v2::native::CanonicalNativeAdapter>,
+    id: &ConnectionId,
+) {
+    if let Some(probe) = watch(runtime, plan) {
+        if let Some(route) = &probe.route {
+            *route.lock().unwrap() = Some(hold_route(native.clone(), id.clone()));
+        }
+    }
+}
+
+/// The adapter was asked and met the route in use.
+pub(super) fn route_in_use(runtime: &Runtime, plan: &connect_store::PreparedControl) {
+    if let Some(probe) = watch(runtime, plan) {
+        if probe.route.is_some() {
+            probe.entered.cancel();
+        }
+    }
+}
+
 /// The command is accepted and about to be judged: another holder takes
 /// the stream metadata now and keeps it until the test lets go.
 pub(super) fn hold_check(runtime: &Runtime, plan: &connect_store::PreparedControl) {
@@ -88,6 +143,7 @@ impl State {
 
     pub(super) async fn pause(&self, row: &OperationRecord) {
         if self.check.is_none()
+            && self.route.is_none()
             && row.operation_id == self.operation
             && row.command_type == "stream.subscribe"
             && row.state == OperationState::Completed
@@ -115,6 +171,11 @@ impl SelectionReplyProbe {
         self.0.entered.cancelled().await;
     }
 
+    /// The selection is issued and has met its connection's route in use.
+    pub async fn route_met_in_use(&self) {
+        self.0.entered.cancelled().await;
+    }
+
     /// Whether the stream metadata was locked elsewhere while the service
     /// recorded this selection's result.
     pub fn metadata_was_held(&self) -> bool {
@@ -123,8 +184,8 @@ impl SelectionReplyProbe {
 
     pub fn release(&self) {
         self.0.release.cancel();
-        if let Some(check) = &self.0.check {
-            drop(check.lock().unwrap().take());
+        for held in [&self.0.check, &self.0.route].into_iter().flatten() {
+            drop(held.lock().unwrap().take());
         }
     }
 }
@@ -140,7 +201,7 @@ impl crate::Service {
         issuer: &str,
         operation: &str,
     ) -> Result<SelectionReplyProbe> {
-        self.selection_probe_for_test(issuer, operation, None)
+        self.selection_probe_for_test(issuer, operation, None, None)
     }
 
     /// Lock the stream metadata as another holder would, from the moment
@@ -150,7 +211,17 @@ impl crate::Service {
         issuer: &str,
         operation: &str,
     ) -> Result<SelectionReplyProbe> {
-        self.selection_probe_for_test(issuer, operation, Some(Default::default()))
+        self.selection_probe_for_test(issuer, operation, Some(Default::default()), None)
+    }
+
+    /// Keep this connection's route in use from the moment the selection is
+    /// noted as issued until the probe is released.
+    pub fn hold_selection_route_for_test(
+        &self,
+        issuer: &str,
+        operation: &str,
+    ) -> Result<SelectionReplyProbe> {
+        self.selection_probe_for_test(issuer, operation, None, Some(Default::default()))
     }
 
     fn selection_probe_for_test(
@@ -158,12 +229,14 @@ impl crate::Service {
         issuer: &str,
         operation: &str,
         check: Option<Mutex<Option<MetadataHolder>>>,
+        route: Option<Mutex<Option<MetadataHolder>>>,
     ) -> Result<SelectionReplyProbe> {
         let host = self.canonical_runtime.get().ok_or_else(Error::storage)?;
         let state = Arc::new(State {
             issuer: issuer.to_owned(),
             operation: operation.to_owned(),
             check,
+            route,
             ..Default::default()
         });
         host.selection_probe

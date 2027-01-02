@@ -399,6 +399,7 @@ impl Selection<'_> {
         self.armed.check(self.runtime, &a, &self.physical)?;
         invocation.selection_current()?;
         self.committing(&invocation)?;
+        self.issued().await;
         let revision = self
             .runtime
             .rtc_select(&session, &self.id, &plan, &a, &invocation, self.deadline)
@@ -449,6 +450,9 @@ impl Selection<'_> {
         invocation.selection_current()?;
         let a = a.clone();
         self.committing(&invocation)?;
+        self.issued().await;
+        #[cfg(feature = "test-support")]
+        selection_probe::occupy_route(self.runtime, &self.armed.prepared, &native, &self.id);
         let result =
             self.select_native(&native, a, &invocation)
                 .await
@@ -458,6 +462,17 @@ impl Selection<'_> {
                 })?;
         self.formats = invocation.pending_formats();
         Ok(result)
+    }
+
+    /// Noted as issued, and the engine has not been asked yet.
+    async fn issued(&self) {
+        #[cfg(feature = "test-support")]
+        update_probe::pause(
+            self.runtime,
+            &self.armed.prepared,
+            update_probe::UpdateStep::Issued,
+        )
+        .await;
     }
 
     /// The adapter asks for the connection's route once more before it
@@ -494,6 +509,8 @@ impl Selection<'_> {
                 Err(NativeOfferError::Dispatch(DispatchError::StorageUnavailable))
                     if !held.is_empty() =>
                 {
+                    #[cfg(feature = "test-support")]
+                    selection_probe::route_in_use(self.runtime, &self.armed.prepared);
                     lock_release::released(held, &stops, Some(self.deadline))
                         .await
                         .map_err(|_| told(Error::forbidden()))?;
