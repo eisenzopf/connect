@@ -24,6 +24,15 @@ test('handoff captures original intent, role scope and topology without granting
   const sent=(await calls(dir))[0].request.action;assert.equal(sent.input.retain,expected.retain);assert.equal(sent.input.role.scope,expected.role.scope);assert.equal(sent.input.mutation.operation_id,mutation.operationId);
  });
 });
+test('handoff that left the Conversation roles alone names the reason, and only for Conversation scope',async()=>{
+ await fixture({mode:'handoff-roles-kept'},async client=>{
+  const value=(await(await session(client).handoff({...handoff(),role:{scope:'conversation',expectedConversationRevision:7}},mutation)).wait(opts)).value;
+  assert.equal(value.conversationRolesNotApplied,'requester-not-manager');assert.equal(value.conversationRevision,undefined);assert.equal(value.roleChange.roleScope,'conversation');
+ });
+ await fixture({mode:'handoff-roles-kept'},async client=>{
+  const op=await session(client).handoff(handoff(),mutation);await assert.rejects(()=>op.wait(opts),e=>e instanceof NodeSdkError&&e.kind==='protocol');
+ });
+});
 test('handoff carries the branded original consultation record and rejects injected or foreign continuations before I/O',async()=>{
  await fixture({},async(client,dir)=>{
   const saved={schema:'connect-operation-reference/1',operation_id:'consult-original',command:'session.consult',scope:{conversation_id:'room',session_id:'session',connection_id:'controller'},continuation:{kind:'consultation',retained_connection_id:'retained',record_id:'record-original'}};

@@ -195,7 +195,9 @@ impl Runtime {
         retained: Option<&MembershipOriginal>,
     ) -> Result<MembershipStage, Refusal> {
         self.membership_turn(slot, now, |owner, session| {
-            if session.closing_epochs.is_some() {
+            // Core already made a confirmed handoff. Someone who is being
+            // removed meanwhile stays fenced and their removal follows it.
+            if session.closing_epochs.is_some() && !request.confirms_handoff() {
                 return Err(Refusal::Unavailable);
             }
             owner.stage(slot, session, request, retained)
@@ -278,6 +280,21 @@ impl Runtime {
             // This may be somebody a private consultation can't go on without.
             effects.extend(session.consultations_changed());
             Ok(effects)
+        })
+    }
+
+    /// An admitted end or leave must wait for the record of a change that Core
+    /// already made. Its sound stops now: everybody's for an end (`None`), one
+    /// person's for a leave. A record that fails never gives it back.
+    pub fn hush_membership(
+        &self,
+        slot: SlotRef,
+        now: u64,
+        actor: &crate::membership::Actor,
+        target: Option<&crate::ParticipantId>,
+    ) -> Result<Vec<Effect>, Refusal> {
+        self.membership_turn(slot, now, |owner, session| {
+            owner.hush(session, actor, target)
         })
     }
 
