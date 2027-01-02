@@ -13,7 +13,7 @@ import { type TransitionReference, type BrowserTransitionContinuation, type Brow
 export type { BrowserOperationRecordId, BrowserConsultInput, BrowserConsultationResult, BrowserConsultationReturnReceipt, BrowserTopologyChange, } from "./browser_sdk_consultations.js";
 import { type BrowserDecisionReceipt } from "./browser_sdk_decisions.js";
 export type { BrowserDecisionReceipt } from "./browser_sdk_decisions.js";
-import { type BrowserApplicationReadResolver, type BrowserDeliveryObservation } from "./browser_application_reads.js";
+import { type BrowserTransportDiscovery, type BrowserApplicationReadResolver, type BrowserDeliveryObservation } from "./browser_application_reads.js";
 export type { BrowserApplicationReadOptions, BrowserApplicationReadContext, BrowserApplicationReadResolver, BrowserDeliveryObservation, } from "./browser_application_reads.js";
 import { type BrowserIdentityKind } from "./browser_sdk_membership.js";
 export type { BrowserIdentityKind } from "./browser_sdk_membership.js";
@@ -28,6 +28,7 @@ import { type BrowserNonEmpty, type BrowserMedium, type BrowserStreamSelector, t
 export type { BrowserNonEmpty, BrowserStreamSelector, BrowserConnectionUpdate, BrowserConnectionUpdateReceipt, BrowserStreamSelectionReceipt, BrowserCodecObservation, BrowserStreamGateObservation, BrowserMedium, BrowserDirection, } from "./browser_sdk_streams.js";
 import { type BrowserRtcConfiguration } from "./browser_sdk_webrtc.js";
 import { BrowserTransportClient, type BrowserTransportState, type BrowserTransportClientOptions, type BrowserOperationReference } from "./browser_transport_client.js";
+import { type ApplicationCarrier, type ApplicationReadOptions } from "./application_functions.js";
 import { CanonicalError, type CanonicalErrorKind, type Certainty } from "./canonical_error.js";
 import { type BrowserMediaCaptureOptions } from "./browser_media_capture.js";
 import { type Json, type JsonObject } from "./uctp_json.js";
@@ -190,6 +191,7 @@ export declare const browserSdkFeatures: Readonly<{
     durableEvents: "durable-events";
     incomingInvitations: "incoming-invitations";
     messageReceipts: "message-receipts";
+    applicationFunctions: "application-functions";
     rawCanonical: "raw-canonical";
 }>;
 export interface BrowserSdkCapabilitySnapshot {
@@ -204,7 +206,9 @@ export interface BrowserSdkCapabilities {
     require(feature: string, options: BrowserSdkRequestOptions): Promise<void>;
 }
 declare const submit: unique symbol;
+declare const applicationOf: unique symbol;
 export declare class BrowserSdkClient {
+    #private;
     readonly role: "browser";
     readonly operationKinds: Readonly<{
         session_handoff: BrowserOperationKind<BrowserHandoffResult>;
@@ -234,8 +238,53 @@ export declare class BrowserSdkClient {
         session_cancel: BrowserOperationKind<BrowserSessionDecision>;
     }>;
     readonly raw: BrowserRawCanonical;
+    readonly availability: Readonly<{
+        set: (input: {
+            readonly state: "available" | "unavailable";
+            readonly preferredRoute?: string;
+            readonly expiresAt: number;
+        }, options: import("./application_functions.js").ApplicationMutationOptions) => Promise<import("./types.js").Availability>;
+        get: (identityId: string, options: ApplicationReadOptions) => Promise<import("./types.js").Availability>;
+    }>;
+    readonly contacts: Readonly<{
+        startPairing: (peerIdentityId: string, expiresAt: number, options: import("./application_functions.js").ApplicationMutationOptions) => Promise<import("./contacts.js").ContactPairing>;
+        completePairing: (pairingId: string, challenge: string, options: import("./application_functions.js").ApplicationMutationOptions) => Promise<import("./contacts.js").ContactPairing>;
+        revokePairing: (pairingId: string, options: import("./application_functions.js").ApplicationMutationOptions) => Promise<import("./contacts.js").ContactPairing>;
+        state: (peerIdentityId: string, options: ApplicationReadOptions) => Promise<import("./contacts.js").ContactState>;
+    }>;
+    readonly inbox: Readonly<{
+        read: (input: {
+            readonly cursor?: string;
+            readonly limit: number;
+            readonly waitMs: number;
+        }, options: ApplicationReadOptions) => Promise<import("./types.js").Inbox>;
+    }>;
+    readonly tasks: Readonly<{
+        command: (command: import("./tasks.js").TaskCommand, options: ApplicationReadOptions) => Promise<import("./tasks.js").TaskOutcome>;
+    }>;
+    readonly resolve: (address: string, options: ApplicationReadOptions) => Promise<import("./types.js").Identity>;
+    readonly capabilitiesOf: (address: string, conversationId: string | undefined, options: ApplicationReadOptions) => Promise<import("./types.js").Capabilities>;
+    readonly browserBinding: (input: {
+        readonly conversationId?: string;
+        readonly sessionId?: string;
+    }, options: ApplicationReadOptions) => Promise<import("./types.js").BrowserBinding>;
+    readonly health: (options: ApplicationReadOptions) => Promise<import("./types.js").Health>;
+    readonly membershipInvitations: (input: {
+        readonly after?: string;
+        readonly limit: number;
+    }, options: ApplicationReadOptions) => Promise<import("./membership.js").MembershipInvitations>;
+    /** The transports this deployment offers, from `GET /v2/discovery`
+     * under the page's application sign-in. One request. */
+    discoverTransports(options: ApplicationReadOptions): Promise<BrowserTransportDiscovery>;
+    /** Internal to owned handles. */
+    [applicationOf](): ApplicationCarrier;
     readonly capabilities: BrowserSdkCapabilities;
     readonly conversations: {
+        list: (query: {
+            readonly filter: Record<string, unknown>;
+            readonly cursor?: string;
+            readonly limit?: number;
+        }, options: BrowserSdkRequestOptions) => Promise<import("./application_functions.js").ConversationListPage>;
         byId: (id: ConversationId) => BrowserConversation;
         create: (input: {
             policy: "persistent" | "ephemeral";
@@ -266,6 +315,16 @@ export declare class BrowserParticipant {
     readonly id: ParticipantId;
     readonly receiptSnapshot?: BrowserParticipantSnapshot | undefined;
     readonly receiptConversationRevision?: SdkRevision<"conversation"> | undefined;
+    /** Which endpoint the server would choose for this participant now. */
+    readonly route: (input: {
+        readonly purpose: import("./application_functions.js").RoutePurpose;
+        readonly direction: import("./application_functions.js").RouteDirection;
+        readonly media: readonly import("./application_functions.js").RouteMedium[];
+        readonly transports: readonly import("./application_functions.js").EndpointTransport[];
+        readonly preferredDeviceId?: string;
+        readonly failover: "none" | "other_available_device";
+        readonly reachability?: "require_fresh" | "allow_unknown";
+    }, options: ApplicationReadOptions) => Promise<import("./application_functions.js").ParticipantRoute>;
     constructor(client: BrowserSdkClient, conversationId: ConversationId, id: ParticipantId, receiptSnapshot?: BrowserParticipantSnapshot | undefined, receiptConversationRevision?: SdkRevision<"conversation"> | undefined);
     update(input: {
         readonly role: string;
@@ -299,6 +358,75 @@ export declare class BrowserConversation {
             capabilities: Json;
         }, options: BrowserSdkMutationOptions) => Promise<BrowserOperation<BrowserSession>>;
     };
+    readonly files: Readonly<{
+        begin: (input: {
+            readonly name: string;
+            readonly mediaType: string;
+            readonly size: number;
+            readonly sha256: string;
+            readonly to: import("./types.js").MessageAudience;
+            readonly expiresAt?: number;
+        }, options: import("./application_functions.js").ApplicationMutationOptions) => Promise<import("./types.js").Artifact>;
+        append: (fileId: string, offset: number, data: Uint8Array, options: import("./application_functions.js").ApplicationMutationOptions) => Promise<import("./types.js").Artifact>;
+        finish: (fileId: string, options: import("./application_functions.js").ApplicationMutationOptions) => Promise<import("./types.js").Artifact>;
+        delete: (fileId: string, options: import("./application_functions.js").ApplicationMutationOptions) => Promise<import("./types.js").Artifact>;
+        read: (fileId: string, offset: number, limit: number, options: ApplicationReadOptions) => Promise<import("./types.js").ArtifactChunk>;
+        inspect: (fileId: string, options: ApplicationReadOptions) => Promise<import("./types.js").Artifact>;
+        issueUploadLink: (fileId: string, expiresIn: number, options: ApplicationReadOptions) => Promise<import("./types.js").ArtifactLink>;
+        issueDownloadLink: (fileId: string, messageId: string, expiresIn: number, options: ApplicationReadOptions) => Promise<import("./types.js").ArtifactLink>;
+        readByLink: (fileId: string, link: string, offset: number, limit: number, options: ApplicationReadOptions) => Promise<import("./types.js").ArtifactChunk>;
+        appendByLink: (fileId: string, link: string, offset: number, data: Uint8Array, options: import("./application_functions.js").ApplicationMutationOptions) => Promise<import("./types.js").Artifact>;
+        download: (fileId: string, offset: number, limit: number, options: ApplicationReadOptions) => Promise<import("./application_functions.js").ApplicationBytes>;
+        upload: (fileId: string, offset: number, data: Uint8Array, options: import("./application_functions.js").ApplicationMutationOptions) => Promise<import("./types.js").Artifact>;
+        downloadByLink: (value: import("./types.js").ArtifactLink, offset: number, limit: number, options: ApplicationReadOptions) => Promise<import("./application_functions.js").ApplicationBytes>;
+        uploadByLink: (value: import("./types.js").ArtifactLink, offset: number, data: Uint8Array, options: import("./application_functions.js").ApplicationMutationOptions) => Promise<import("./types.js").Artifact>;
+    }>;
+    readonly context: Readonly<{
+        deliveries: (input: {
+            readonly before?: string;
+            readonly limit: number;
+        }, options: ApplicationReadOptions) => Promise<import("./types.js").ContextDeliveryPage>;
+        view: (limit: number, options: ApplicationReadOptions) => Promise<import("./types.js").ContextView>;
+    }>;
+    readonly calls: Readonly<{
+        status: (callId: string, options: ApplicationReadOptions) => Promise<import("./types.js").Call>;
+        release: (callId: string, statement: import("./types.js").CopiedCallRelease, options: import("./application_functions.js").ApplicationMutationOptions) => Promise<import("./types.js").Call>;
+    }>;
+    readonly phoneLegs: Readonly<{
+        status: (sipLegId: string, options: ApplicationReadOptions) => Promise<import("./types.js").SipLeg>;
+        release: (sipLegId: string, statement: import("./types.js").CopiedCallRelease, options: import("./application_functions.js").ApplicationMutationOptions) => Promise<import("./types.js").SipLeg>;
+    }>;
+    readonly providerStatus: (options: ApplicationReadOptions) => Promise<import("./types.js").ProviderStatus>;
+    readonly membership: Readonly<{
+        invite: (input: {
+            readonly identityId: string;
+            readonly kind: "ai" | "external" | "human" | "system";
+            readonly role: string;
+            readonly expiresAt: number;
+        }, expectedRevision: number, options: import("./application_functions.js").ApplicationMutationOptions) => Promise<import("./membership.js").MembershipOutcome>;
+        join: (invitationId: string, expectedRevision: number, options: import("./application_functions.js").ApplicationMutationOptions) => Promise<import("./membership.js").MembershipOutcome>;
+        decline: (invitationId: string, expectedRevision: number, options: import("./application_functions.js").ApplicationMutationOptions) => Promise<import("./membership.js").MembershipOutcome>;
+        cancelInvitation: (invitationId: string, expectedRevision: number, options: import("./application_functions.js").ApplicationMutationOptions) => Promise<import("./membership.js").MembershipOutcome>;
+        leave: (expectedRevision: number, options: import("./application_functions.js").ApplicationMutationOptions) => Promise<import("./membership.js").MembershipOutcome>;
+        shareHistory: (input: {
+            readonly resources: {
+                kind: "message" | "artifact" | "session" | "call" | "sip_leg" | "context_delivery" | "record" | "transcript" | "observation";
+                id: string;
+            }[];
+            readonly participants: readonly string[];
+            readonly provenance: string;
+        }, expectedRevision: number, options: import("./application_functions.js").ApplicationMutationOptions) => Promise<import("./membership.js").MembershipOutcome>;
+        revokeHistoryShare: (sharingId: string, expectedRevision: number, options: import("./application_functions.js").ApplicationMutationOptions) => Promise<import("./membership.js").MembershipOutcome>;
+        snapshot: (options: ApplicationReadOptions) => Promise<import("./membership.js").MembershipSnapshot>;
+    }>;
+    readonly reportDelivered: (messageId: string, options: import("./application_functions.js").ApplicationMutationOptions) => Promise<import("./types.js").ReceiptAcknowledgement>;
+    readonly receiptPreferences: Readonly<{
+        get: (options: ApplicationReadOptions) => Promise<import("./types.js").ReceiptPreferences>;
+        set: (input: {
+            readonly delivery: boolean;
+            readonly read: boolean;
+        }, options: import("./application_functions.js").ApplicationMutationOptions) => Promise<import("./types.js").ReceiptPreferences>;
+    }>;
     constructor(client: BrowserSdkClient, id: ConversationId);
     close(input: ConversationCloseOptions, options: BrowserSdkMutationOptions): Promise<BrowserOperation<BrowserConversation>>;
     history(query: MessageHistoryQuery, options: BrowserSdkRequestOptions): Promise<CanonicalHistoryPage>;
@@ -313,6 +441,13 @@ export declare class BrowserConversation {
         readonly after?: BrowserCursor;
     }, options: BrowserSdkRequestOptions): import("./browser_sdk_events.js").BrowserEventStream;
     refresh(options: BrowserSdkRequestOptions): Promise<BrowserConversationSnapshot>;
+}
+/** A record the server delivered inside its answer. */
+export interface BrowserRecordingDelivery {
+    readonly delivery: "inline";
+    /** The record as the server sent it, for this reader's own projection. */
+    readonly vcon: string;
+    readonly contentHash: string;
 }
 export declare class BrowserSession {
     private readonly client;
@@ -356,7 +491,20 @@ export declare class BrowserSession {
         }, options: BrowserSdkMutationOptions) => Promise<BrowserOperation<BrowserConnection>>;
     };
     private beginOffer;
+    /** One page of the Session's observations over application HTTP. */
+    readonly observations: (query: import("./events.js").ObservationQuery, options: ApplicationReadOptions) => Promise<import("./events.js").ObservationPage>;
     constructor(client: BrowserSdkClient, conversationId: ConversationId, id: SessionId, receiptSnapshot?: BrowserSessionSnapshot | undefined, receiptConsultationReturn?: BrowserConsultationReturnReceipt | undefined, codecWork?: BrowserOperation<SdkCodecReconciliationOutcome> | undefined);
+    readonly recordings: Readonly<{
+        /** One signed `recording.vcon-fetch` for this Session. Answers the
+         * record when the server delivers it in the answer. A delivery by
+         * reference is refused as `unsupported`: the server's record address
+         * admits no sign-in of a page, so nothing is fetched from it here. */
+        fetch: (selector: {
+            readonly uuid?: string;
+            readonly url?: string;
+            readonly contentHash?: string;
+        }, options: BrowserSdkRequestOptions) => Promise<BrowserRecordingDelivery>;
+    }>;
     codecReconciliation(): BrowserOperation<SdkCodecReconciliationOutcome> | undefined;
     refresh(options: BrowserSdkRequestOptions): Promise<BrowserSessionSnapshot>;
     handoff(input: BrowserHandoffInput, options: BrowserSdkMutationOptions): Promise<BrowserOperation<BrowserHandoffResult>>;

@@ -80,6 +80,7 @@ import {
 export type { BrowserDecisionReceipt } from "./browser_sdk_decisions.js";
 import {
     BrowserApplicationReads,
+    type BrowserTransportDiscovery,
     type BrowserApplicationReadResolver,
     type BrowserDeliveryObservation,
 } from "./browser_application_reads.js";
@@ -170,6 +171,16 @@ import {
     type BrowserOperationReference,
 } from "./browser_transport_client.js";
 import { BrowserAuthorityRetired, BrowserClient, takeBusyRead, type RequestOptions } from "./browser_client.js";
+import {
+    applicationClientFunctions,
+    canonicalConversationList,
+    applicationConversationFunctions,
+    applicationParticipantRoute,
+    applicationSessionObservations,
+    type ApplicationCarrier,
+    type ApplicationOperationBody,
+    type ApplicationReadOptions,
+} from "./application_functions.js";
 import {
     CanonicalError,
     type CanonicalErrorKind,
@@ -1023,6 +1034,125 @@ function mutationRemainder(
         );
     }
 }
+/** The key of a changing application call: the caller's own request id,
+ * the operation's name and its Conversation, as the other packages tell it. */
+function applicationKey(
+    body: ApplicationOperationBody,
+): BrowserOperationReference | undefined {
+    const request = object(body.request) ? body.request : {},
+        command = object(request.command) ? request.command : {},
+        id = body.request_id ?? request.operation_id ?? command.request_id,
+        cid =
+            body.conversation_id ??
+            request.conversation_id ??
+            command.conversation_id;
+    if (typeof id !== "string") return undefined;
+    return Object.freeze({
+        operationId: id,
+        command: body.op,
+        scope: Object.freeze(
+            typeof cid === "string" ? { conversationId: cid } : {},
+        ),
+    }) as BrowserOperationReference;
+}
+/** How the browser client carries the application functions: one fetch to
+ * the application address, under the sign-in the page's resolver supplies.
+ * The same for WebTransport and WSS; the signed connection is not used. */
+function applicationCarrier(client: BrowserSdkClient): ApplicationCarrier & {
+    discovery(
+        options: ApplicationReadOptions,
+    ): Promise<BrowserTransportDiscovery>;
+} {
+    const run = async <T>(
+        key: BrowserOperationReference | undefined,
+        changing: boolean,
+        options: ApplicationReadOptions,
+        work: (
+            reads: BrowserApplicationReads,
+            options: { timeoutMs: number; signal?: AbortSignal },
+            epoch: number,
+            check: () => void,
+            sending: () => void,
+        ) => Promise<T>,
+    ): Promise<T> => {
+        const before = changing ? "not-submitted" : "read-only";
+        let budget: Budget, s: State, peer: BrowserClient, epoch: number;
+        try {
+            budget = new Budget({
+                timeoutMs: options?.timeoutMs,
+                signal: options?.signal,
+            });
+            s = current(client);
+            peer = s.peer;
+            epoch = s.owner.status.physicalEpoch;
+        } catch (error) {
+            throw translated(error, before, key);
+        }
+        let sent = false;
+        try {
+            return await work(
+                s.applicationReads,
+                {
+                    timeoutMs: budget.options().timeoutMs!,
+                    signal: budget.signal,
+                },
+                epoch,
+                () => s.observe(peer, epoch),
+                () => {
+                    sent = true;
+                },
+            );
+        } catch (error) {
+            throw translated(error, sent && changing ? "uncertain" : before, key);
+        }
+    };
+    const address = (body: {
+        conversationId: string;
+        fileId: string;
+        link?: unknown;
+        requestId: string;
+    }) =>
+        Object.freeze({
+            operationId: body.requestId,
+            command: body.link ? "artifact_link_append" : "artifact_append",
+            scope: Object.freeze({ conversationId: body.conversationId }),
+        }) as BrowserOperationReference;
+    const carrier: ApplicationCarrier & {
+        discovery(
+            options: ApplicationReadOptions,
+        ): Promise<BrowserTransportDiscovery>;
+    } = {
+        operation: (body, changing, options) =>
+            run(
+                changing ? applicationKey(body) : undefined,
+                changing,
+                options,
+                (reads, left, epoch, check, sending) =>
+                    reads.operation(body, left, epoch, check, sending),
+            ),
+        download: (request, options) =>
+            run(undefined, false, options, (reads, left, epoch, check) =>
+                reads.download(request, left, epoch, check),
+            ),
+        upload: (request, options) =>
+            run(
+                address(request),
+                true,
+                options,
+                (reads, left, epoch, check, sending) =>
+                    reads.upload(request, left, epoch, check, sending),
+            ),
+        invalid: (): never => invalid(),
+        protocol: (): never => {
+            throw new BrowserSdkError("protocol", "read-only");
+        },
+        discovery: (options) =>
+            run(undefined, false, options, (reads, left, epoch, check) =>
+                reads.discovery(left, epoch, check),
+            ),
+    };
+    return Object.freeze(carrier);
+}
 // The notice arrived after this call's command may have been written.
 const retiredAfterSubmission = new WeakSet<BrowserSdkError>();
 function translated(
@@ -1870,6 +2000,7 @@ export const browserSdkFeatures = Object.freeze({
     durableEvents: "durable-events",
     incomingInvitations: "incoming-invitations",
     messageReceipts: "message-receipts",
+    applicationFunctions: "application-functions",
     rawCanonical: "raw-canonical",
 });
 export interface BrowserSdkCapabilitySnapshot {
@@ -1923,6 +2054,7 @@ function ended(snapshot: BrowserOperationSnapshot): BrowserSdkError {
     );
 }
 const submit = Symbol("submit");
+const applicationOf = Symbol("application");
 export class BrowserSdkClient {
     readonly role = "browser" as const;
     readonly operationKinds = browserOperationKinds;
@@ -1991,6 +2123,39 @@ export class BrowserSdkClient {
             }
         },
     });
+    // Named application HTTP functions (docs/SDK.md). They need
+    // `resolveApplicationRead`; without it each call is refused as
+    // `unsupported` before anything is sent.
+    readonly #application = applicationCarrier(this);
+    readonly #named = applicationClientFunctions(this.#application);
+    readonly availability = this.#named.availability;
+    readonly contacts = this.#named.contacts;
+    readonly inbox = this.#named.inbox;
+    readonly tasks = this.#named.tasks;
+    readonly resolve = this.#named.resolve;
+    readonly capabilitiesOf = this.#named.capabilitiesOf;
+    readonly browserBinding = this.#named.browserBinding;
+    readonly health = this.#named.health;
+    readonly membershipInvitations = this.#named.membershipInvitations;
+    /** The transports this deployment offers, from `GET /v2/discovery`
+     * under the page's application sign-in. One request. */
+    discoverTransports(
+        options: ApplicationReadOptions,
+    ): Promise<BrowserTransportDiscovery> {
+        if (
+            !options ||
+            typeof options !== "object" ||
+            Object.keys(options).some(
+                (k) => k !== "timeoutMs" && k !== "signal",
+            )
+        )
+            invalid();
+        return this.#application.discovery(options);
+    }
+    /** Internal to owned handles. */
+    [applicationOf](): ApplicationCarrier {
+        return this.#application;
+    }
     readonly capabilities: BrowserSdkCapabilities = Object.freeze({
         refresh: async (
             options: BrowserSdkRequestOptions,
@@ -2011,7 +2176,10 @@ export class BrowserSdkClient {
                 browserSdkFeatures.rawCanonical,
             ] as string[];
             if (s.applicationReads.resolve)
-                features.push(browserSdkFeatures.messageReceipts);
+                features.push(
+                    browserSdkFeatures.messageReceipts,
+                    browserSdkFeatures.applicationFunctions,
+                );
             budget.options();
             return Object.freeze({
                 profile: "connect/2",
@@ -2047,6 +2215,11 @@ export class BrowserSdkClient {
         },
     });
     readonly conversations = {
+        list: canonicalConversationList<BrowserSdkRequestOptions>(
+            this.#application,
+            (envelope, options) =>
+                this.raw.request(this.raw.validate(envelope as Json), options),
+        ),
         byId: (id: ConversationId) => {
             sdkId(id);
             return new BrowserConversation(this, id);
@@ -2556,6 +2729,8 @@ export class BrowserSdkClient {
     }
 }
 export class BrowserParticipant {
+    /** Which endpoint the server would choose for this participant now. */
+    readonly route;
     constructor(
         private readonly client: BrowserSdkClient,
         readonly conversationId: ConversationId,
@@ -2563,6 +2738,11 @@ export class BrowserParticipant {
         readonly receiptSnapshot?: BrowserParticipantSnapshot,
         readonly receiptConversationRevision?: SdkRevision<"conversation">,
     ) {
+        this.route = applicationParticipantRoute(
+            client[applicationOf](),
+            conversationId,
+            id,
+        );
         Object.freeze(this);
     }
     update(
@@ -2704,10 +2884,30 @@ export class BrowserConversation {
             );
         },
     };
+    readonly files;
+    readonly context;
+    readonly calls;
+    readonly phoneLegs;
+    readonly providerStatus;
+    readonly membership;
+    readonly reportDelivered;
+    readonly receiptPreferences;
     constructor(
         private readonly client: BrowserSdkClient,
         readonly id: ConversationId,
     ) {
+        const named = applicationConversationFunctions(
+            client[applicationOf](),
+            id,
+        );
+        this.files = named.files;
+        this.context = named.context;
+        this.calls = named.calls;
+        this.phoneLegs = named.phoneLegs;
+        this.providerStatus = named.providerStatus;
+        this.membership = named.membership;
+        this.reportDelivered = named.reportDelivered;
+        this.receiptPreferences = named.receiptPreferences;
         Object.freeze(this);
     }
     close(
@@ -2839,6 +3039,13 @@ export class BrowserConversation {
         return (await current(this.client).snapshot(this.id, options))
             .conversation;
     }
+}
+/** A record the server delivered inside its answer. */
+export interface BrowserRecordingDelivery {
+    readonly delivery: "inline";
+    /** The record as the server sent it, for this reader's own projection. */
+    readonly vcon: string;
+    readonly contentHash: string;
 }
 export class BrowserSession {
     readonly connections = {
@@ -3363,6 +3570,8 @@ export class BrowserSession {
         }
     }
 
+    /** One page of the Session's observations over application HTTP. */
+    readonly observations;
     constructor(
         private readonly client: BrowserSdkClient,
         readonly conversationId: ConversationId,
@@ -3371,8 +3580,100 @@ export class BrowserSession {
         readonly receiptConsultationReturn?: BrowserConsultationReturnReceipt,
         private readonly codecWork?: BrowserOperation<SdkCodecReconciliationOutcome>,
     ) {
+        this.observations = applicationSessionObservations(
+            client[applicationOf](),
+            conversationId,
+            id,
+        );
         Object.freeze(this);
     }
+    readonly recordings = Object.freeze({
+        /** One signed `recording.vcon-fetch` for this Session. Answers the
+         * record when the server delivers it in the answer. A delivery by
+         * reference is refused as `unsupported`: the server's record address
+         * admits no sign-in of a page, so nothing is fetched from it here. */
+        fetch: async (
+            selector: {
+                readonly uuid?: string;
+                readonly url?: string;
+                readonly contentHash?: string;
+            },
+            options: BrowserSdkRequestOptions,
+        ): Promise<BrowserRecordingDelivery> => {
+            fields(selector, ["uuid", "url", "contentHash"], invalid);
+            const text = (v: unknown, max: number) =>
+                v === undefined ||
+                (typeof v === "string" &&
+                    v.length > 0 &&
+                    v.length <= max &&
+                    !/[\s\p{Cc}]/u.test(v));
+            if (
+                (selector.uuid === undefined && selector.url === undefined) ||
+                !(
+                    selector.uuid === undefined ||
+                    /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(
+                        String(selector.uuid),
+                    )
+                ) ||
+                !text(selector.url, 2048) ||
+                !text(selector.contentHash, 512)
+            )
+                invalid();
+            const state = current(this.client),
+                bad = () => state.malformed();
+            const frames = await state.request(
+                "recording.vcon-fetch",
+                {
+                    ...(selector.uuid === undefined
+                        ? {}
+                        : { uuid: selector.uuid }),
+                    ...(selector.url === undefined ? {} : { url: selector.url }),
+                    ...(selector.contentHash === undefined
+                        ? {}
+                        : { content_hash: selector.contentHash }),
+                },
+                { cid: this.conversationId, sid: this.id },
+                new Budget(options).options(),
+            );
+            const [reply, ack] = frames;
+            if (
+                frames.length !== 2 ||
+                ack.type !== "ack" ||
+                reply.type !== "recording.vcon-fetched" ||
+                frames.some(
+                    (f) => f.cid !== this.conversationId || f.sid !== this.id,
+                )
+            )
+                return bad();
+            const p = reply.payload;
+            if (
+                typeof p.content_hash !== "string" ||
+                !p.content_hash ||
+                p.content_hash.length > 512 ||
+                (selector.contentHash !== undefined &&
+                    p.content_hash !== selector.contentHash)
+            )
+                return bad();
+            if (p.delivery === "url") {
+                if (typeof p.url !== "string" || !p.url || p.vcon != null)
+                    return bad();
+                throw new BrowserSdkError("unsupported", "read-only");
+            }
+            if (
+                p.delivery !== "inline" ||
+                typeof p.vcon !== "string" ||
+                !p.vcon ||
+                p.url != null ||
+                p.expires_at != null
+            )
+                return bad();
+            return Object.freeze({
+                delivery: "inline",
+                vcon: p.vcon,
+                contentHash: p.content_hash,
+            });
+        },
+    });
     codecReconciliation(): BrowserOperation<SdkCodecReconciliationOutcome> | undefined {
         return this.codecWork;
     }
