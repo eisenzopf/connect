@@ -133,6 +133,11 @@ class Session:
         return await session_observations(self._client, self.conversation_id, self.id, query, options)
 
     @property
+    def recordings(self):
+        from .sdk_application import Recordings
+        return Recordings(self._client, self.conversation_id, self.id)
+
+    @property
     def connections(self) -> Connections:
         from .sdk_connections import Connections
         return Connections(self._client, self.conversation_id, self.id)

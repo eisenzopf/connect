@@ -248,6 +248,18 @@ class Tasks:
                               _read(options), "request_id" in command)
 
 
+    async def issue_access(self, input: Mapping[str, Json], options: MutationOptions) -> Json:
+        """Issue a task access. The answer holds a bearer: never log or print it."""
+        value = _fields(input, ("definition",), (), True)
+        if not isinstance(value["definition"], Mapping):
+            _refuse(True)
+        return await _routed(self._client, "application_route", "task-access.issue", None, {"definition": value["definition"]}, options, True)
+
+    async def revoke_access(self, input: Mapping[str, Json], options: MutationOptions) -> Json:
+        value = _fields(input, ("grant_id",), (), True)
+        return await _routed(self._client, "application_route", "task-access.revoke", None, {"grant_id": _name(value["grant_id"], True)}, options, True)
+
+
 @dataclass(frozen=True, repr=False)
 class Context:
     _client: Client
@@ -486,3 +498,104 @@ class PhoneLegs:
         request_id, request = _write(options)
         return await _operate(self._client, {"op": "sip_release", "request_id": request_id, "conversation_id": self._cid,
                                              "sip_leg_id": _name(sip_leg_id, True), "release": _release(release)}, request, True)
+
+
+class _Secret(dict):
+    """A result that holds a secret: its text form shows no value."""
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "<secret result>"
+    __str__ = __repr__
+
+
+async def _routed(client: Any, verb: str, route: str, identifier_: str | None, body: Mapping[str, Json] | None,
+                  options: Any, mutation: bool, secret: bool = False) -> Json:
+    """One request on a named route outside /v1/operations, through the helper."""
+    action: dict = {"type": verb, "route": route}
+    if identifier_ is not None:
+        action["id"] = identifier_
+    if body is not None:
+        action["body"] = {key: value for key, value in body.items()}
+    if mutation:
+        operation_id, request = _write(options)
+        action["mutation"] = {"operation_id": operation_id}
+    else:
+        request = _read(options)
+
+    def decode(value):
+        if type(value) is not dict:
+            raise ValueError()
+        return _Secret(value) if secret else freeze(value)
+    return await client._helper.request(action, request, decode, None, mutation)
+
+
+async def discover_transports(client: Client, options: Any) -> Json:
+    return await _routed(client, "application_route", "discovery", None, None, options, False)
+
+
+class RecordingReference:
+    """Where a recording can be fetched. It belongs to the client that got it
+    and shows nothing: its address is a secret the helper keeps."""
+    __slots__ = ("_client", "_handle", "__weakref__")
+
+    def __init__(self):
+        raise SdkError("validation", "read-only")
+
+    def __repr__(self) -> str:
+        return "<recording reference>"
+
+
+def _reference(client: Client, handle: str) -> RecordingReference:
+    reference = object.__new__(RecordingReference)
+    object.__setattr__(reference, "_client", client)
+    object.__setattr__(reference, "_handle", handle)
+    return reference
+
+
+@dataclass(frozen=True, repr=False)
+class Recordings:
+    """Recordings of one Session."""
+    _client: Client
+    _cid: str
+    _sid: str
+
+    async def fetch(self, selector: Mapping[str, Json], options: RequestOptions) -> Json:
+        """One request. The record itself ({delivery: "inline", record}) or where
+        it is ({delivery: "url", reference}); fetch that with Client.records.download."""
+        value = _fields(selector, (), ("uuid", "url", "content_hash"), False)
+        sent = {key: _text(value[key], False) for key in ("uuid", "url", "content_hash") if value.get(key) is not None}
+        if "uuid" not in sent and "url" not in sent:
+            _refuse(False)
+        client = self._client
+
+        def decode(answer):
+            if type(answer) is not dict or answer.get("delivery") not in ("inline", "url"):
+                raise ValueError()
+            if answer["delivery"] == "inline":
+                if set(answer) != {"delivery", "record"} or type(answer["record"]) is not dict:
+                    raise ValueError()
+                return freeze(answer)
+            if set(answer) != {"delivery", "reference"} or type(answer["reference"]) is not str or not 0 < len(answer["reference"]) <= 256:
+                raise ValueError()
+            return freeze({"delivery": "url", "reference": _reference(client, answer["reference"])})
+        return await client._helper.request({"type": "recording_fetch", "conversation_id": self._cid, "session_id": self._sid,
+                                             "selector": sent}, _read(options), decode, None, False)
+
+
+@dataclass(frozen=True, repr=False)
+class Records:
+    _client: Client
+
+    async def download(self, reference: RecordingReference, options: RequestOptions) -> Json:
+        """One request: {media_type, data}. The reference comes from Session.recordings.fetch of this client."""
+        if type(reference) is not RecordingReference or reference._client is not self._client:
+            _refuse(False)
+
+        def decode(answer):
+            if (type(answer) is not dict or set(answer) != {"media_type", "data"} or type(answer["media_type"]) is not str
+                    or type(answer["data"]) is not str):
+                raise ValueError()
+            return freeze({"media_type": answer["media_type"], "data": base64.b64decode(answer["data"], validate=True)})
+        return await self._client._helper.request({"type": "record_download", "reference": reference._handle},
+                                                  _read(options), decode, None, False)

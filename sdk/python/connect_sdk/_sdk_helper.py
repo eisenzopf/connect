@@ -103,6 +103,16 @@ def _application_key(value, action):
             or not _object(value["scope"], ("conversationId", "sessionId", "connectionId"))
             or value["scope"]["sessionId"] is not None or value["scope"]["connectionId"] is not None):
         raise ValueError()
+    if action["type"] in ("application_route", "administration_http"):
+        # A change on a named route: the id is the caller's, the scope is the body's.
+        body = action.get("body") or {}
+        if (value["operationId"] != action["mutation"]["operation_id"]
+                or value["scope"]["conversationId"] not in (None, body.get("conversation_id"))):
+            raise ValueError()
+        try:
+            return OperationKey(value["operationId"], value["command"], Scope(value["scope"]["conversationId"]))
+        except SdkError:
+            raise ValueError() from None
     body = action["operation"] if action["type"] == "application" else action
     inner = body.get("request") if type(body.get("request")) is dict else {}
     command = inner.get("command") if type(inner.get("command")) is dict else {}
@@ -369,7 +379,7 @@ class _SdkHelper:
         if not _object(error, ("kind","certainty","operation","problem","observation")) or type(error["kind"]) is not str or error["kind"] not in ERROR_KINDS or type(error["certainty"]) is not str or error["certainty"] not in CERTAINTIES:
             raise ValueError()
         named = None
-        if job.key is None and job.mutation and job.action["type"] in ("application", "application_bytes") and error["operation"] is not None:
+        if job.key is None and job.mutation and job.action["type"] in ("application", "application_bytes", "application_route", "administration_http") and error["operation"] is not None:
             # The Rust owner names a refused change of the application endpoint
             # from the request itself: its id, the operation's name, its conversation.
             named = _application_key(error["operation"], job.action)
