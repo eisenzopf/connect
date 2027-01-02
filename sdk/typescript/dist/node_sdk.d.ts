@@ -4,12 +4,14 @@ import type { SdkDataAcceptance } from "./node_media_types.js";
 import { type SdkEventStream, type SdkCursor } from "./node_events.js";
 import { type SdkIncomingInvitations } from "./node_incoming.js";
 import { type SdkRawCanonical } from "./node_raw.js";
+import { nodeDiscoverTransports, nodeRecordDownload, nodeRecordingFetch, nodeTaskAccess } from "./node_routes.js";
 import { type SdkDeliveryObservation } from "./node_receipts.js";
 import { type SdkHandoffInput, type SdkHandoffResult, type SdkMoveInput, type SdkMoveResult } from "./node_movements.js";
 import { type ConnectionContext, type ConnectionId, type SdkConnection, type SdkConnectionUpdateReceipt, type SdkStreamSelectionReceipt } from "./node_connections.js";
 import { type SdkSession, type SdkSessions, type SessionId, type SdkSessionDecision, type SdkSessionSnapshot } from "./node_sessions.js";
 import { type Json, type JsonObject } from "./uctp_json.js";
 import { SdkHelper } from "./sdk_helper.js";
+import { applicationParticipantRoute, type ApplicationCarrier, type ApplicationClientFunctions, type ApplicationConversationFunctions } from "./application_functions.js";
 import type { OperationKey as CanonicalOperationKey } from "./canonical_error.js";
 import { type CanonicalRequestOptions } from "./canonical_validation.js";
 import type { SdkId, SdkRevision, ConversationId, IdentityId, ParticipantId, MessageId, OperationId } from "./sdk_identity.js";
@@ -157,6 +159,8 @@ declare const operationKinds: Readonly<{
 /** Typed Node participant SDK. Journal facts and incoming hints grant no media
  * custody. One fixed Rust owner; no transparent reconnect or mutation replay. */
 declare const eventStream: unique symbol;
+declare const recordingsOf: unique symbol;
+declare const applicationCarrier: unique symbol;
 export declare class NodeClient {
     readonly role: "node";
     readonly operationKinds: Readonly<{
@@ -191,6 +195,11 @@ export declare class NodeClient {
     readonly raw: SdkRawCanonical;
     readonly media: SdkMedia;
     readonly conversations: Readonly<{
+        list: (query: {
+            readonly filter: Record<string, unknown>;
+            readonly cursor?: string;
+            readonly limit?: number;
+        }, options: CanonicalRequestOptions) => Promise<import("./application_functions.js").ConversationListPage>;
         byId: (id: ConversationId) => SdkConversation;
         create: (input: {
             readonly participants: readonly IdentityId[];
@@ -201,6 +210,21 @@ export declare class NodeClient {
         restore: <T>(saved: Json, expected: SdkOperationKind<T>) => SdkOperation<T>;
         recover: <T>(reference: SdkOperationReference<T>) => SdkOperation<T>;
     }>;
+    readonly availability: ApplicationClientFunctions["availability"];
+    readonly contacts: ApplicationClientFunctions["contacts"];
+    readonly inbox: ApplicationClientFunctions["inbox"];
+    readonly tasks: ApplicationClientFunctions["tasks"] & ReturnType<typeof nodeTaskAccess>;
+    readonly discoverTransports: ReturnType<typeof nodeDiscoverTransports>;
+    readonly [recordingsOf]: (cid: ConversationId, sid: SessionId) => ReturnType<typeof nodeRecordingFetch>;
+    readonly records: {
+        readonly download: ReturnType<typeof nodeRecordDownload>;
+    };
+    readonly resolve: ApplicationClientFunctions["resolve"];
+    readonly capabilitiesOf: ApplicationClientFunctions["capabilitiesOf"];
+    readonly browserBinding: ApplicationClientFunctions["browserBinding"];
+    readonly health: ApplicationClientFunctions["health"];
+    readonly membershipInvitations: ApplicationClientFunctions["membershipInvitations"];
+    readonly [applicationCarrier]: ApplicationCarrier;
     incomingInvitations(options: CanonicalRequestOptions): SdkIncomingInvitations;
     [eventStream](cid: ConversationId, input: {
         readonly after?: SdkCursor;
@@ -249,6 +273,14 @@ export declare class SdkConversation {
             readonly expectedRevision: SdkRevision<"conversation">;
         }, options: SdkMutationOptions) => Promise<SdkOperation<SdkParticipant>>;
     }>;
+    readonly files: ApplicationConversationFunctions["files"];
+    readonly context: ApplicationConversationFunctions["context"];
+    readonly calls: ApplicationConversationFunctions["calls"];
+    readonly phoneLegs: ApplicationConversationFunctions["phoneLegs"];
+    readonly providerStatus: ApplicationConversationFunctions["providerStatus"];
+    readonly membership: ApplicationConversationFunctions["membership"];
+    readonly reportDelivered: ApplicationConversationFunctions["reportDelivered"];
+    readonly receiptPreferences: ApplicationConversationFunctions["receiptPreferences"];
     constructor(client: NodeClient, id: ConversationId);
     events(input: {
         readonly after?: SdkCursor;
@@ -264,6 +296,8 @@ export declare class SdkParticipant {
     private readonly client;
     readonly conversationId: ConversationId;
     readonly id: ParticipantId;
+    /** Which endpoint the server would choose for this participant now. */
+    readonly route: ReturnType<typeof applicationParticipantRoute>;
     constructor(client: NodeClient, conversationId: ConversationId, id: ParticipantId);
     refresh(options: CanonicalRequestOptions): Promise<SdkParticipantSnapshot>;
     update(input: {

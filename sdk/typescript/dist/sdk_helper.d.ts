@@ -38,6 +38,8 @@ export declare class SdkHelper {
     joinedAfterDetachLoss(failure: unknown): boolean;
     private terminate;
     private receive;
+    private replyBound;
     private reply;
     close(options: CanonicalRequestOptions): Promise<void>;
 }
+export declare function applicationKey(value: Json): OperationKey | undefined;

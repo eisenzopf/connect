@@ -17,6 +17,8 @@ import {
     type OperationId,
 } from "./node_sdk.js";
 import type { CanonicalRequestOptions } from "./canonical_validation.js";
+import { nodeAdministrationRoutes } from "./node_routes.js";
+type AdministrationRoutes = ReturnType<typeof nodeAdministrationRoutes>;
 
 declare const identity: unique symbol;
 export interface SdkTrustedProvisioningCommand {
@@ -57,6 +59,11 @@ export class NodeAdministrativeClient {
     private readonly executable: string;
     private readonly operationOwner;
     readonly operations;
+    readonly credentials: AdministrationRoutes["credentials"];
+    readonly enrollments: AdministrationRoutes["enrollments"];
+    readonly incomingContacts: AdministrationRoutes["incomingContacts"];
+    readonly delegations: AdministrationRoutes["delegations"];
+    readonly records: AdministrationRoutes["records"];
     constructor(config: {
         readonly config: string;
         readonly executable?: string;
@@ -75,6 +82,12 @@ export class NodeAdministrativeClient {
             restore: this.operationOwner.restore,
             recover: this.operationOwner.recover,
         });
+        const routes = nodeAdministrationRoutes(this.helper);
+        this.credentials = routes.credentials;
+        this.enrollments = routes.enrollments;
+        this.incomingContacts = routes.incomingContacts;
+        this.delegations = routes.delegations;
+        this.records = routes.records;
     }
     private validate(value: Json, reference: boolean): Descriptor {
         let bytes: Buffer;

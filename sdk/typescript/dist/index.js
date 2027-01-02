@@ -9,5 +9,6 @@ export { NodeClient, sdkId, sdkRevision } from "./node_sdk.js";
 export { NodeSdkError } from "./sdk_helper.js";
 export { TASK_PROFILE } from "./tasks.js";
 export { NodeAdministrativeClient } from "./node_administration.js";
+export { NodeEnrollment } from "./node_routes.js";
 export { sdkCursor } from "./node_events.js";
 export { SdkRtpPacket, SdkTextData, SdkJsonData, SdkBinaryData, } from "./node_media_types.js";

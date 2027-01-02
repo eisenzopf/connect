@@ -23,6 +23,12 @@ import {
 } from "./node_incoming.js";
 import { createRaw, type SdkRawCanonical } from "./node_raw.js";
 import {
+    nodeDiscoverTransports,
+    nodeRecordDownload,
+    nodeRecordingFetch,
+    nodeTaskAccess,
+} from "./node_routes.js";
+import {
     deliveryObservations,
     type SdkDeliveryObservation,
 } from "./node_receipts.js";
@@ -67,6 +73,17 @@ import {
 import { identifier } from "./uctp_wire.js";
 import { codecCommand, codecContext, codecOutcome } from "./sdk_codec_reconciliation.js";
 import { SdkHelper, NodeSdkError, object } from "./sdk_helper.js";
+import {
+    applicationClientFunctions,
+    canonicalConversationList,
+    applicationConversationFunctions,
+    applicationParticipantRoute,
+    applicationSessionObservations,
+    type ApplicationCarrier,
+    type ApplicationClientFunctions,
+    type ApplicationConversationFunctions,
+} from "./application_functions.js";
+import { nodeApplicationCarrier } from "./node_application.js";
 import type { OperationKey as CanonicalOperationKey } from "./canonical_error.js";
 import {
     duration,
@@ -180,6 +197,7 @@ function capabilitySnapshot(value: Json): SdkCapabilitySnapshot {
             (f) =>
                 f === "original-id-operations" ||
                 f === "message-receipts" ||
+                f === "application-functions" ||
                 f === "incoming-invitations" ||
                 f === "durable-events" ||
                 f === "raw-canonical",
@@ -925,6 +943,8 @@ const operationKinds = Object.freeze({
 /** Typed Node participant SDK. Journal facts and incoming hints grant no media
  * custody. One fixed Rust owner; no transparent reconnect or mutation replay. */
 const eventStream = Symbol("eventStream");
+const recordingsOf = Symbol("recordings");
+const applicationCarrier = Symbol("application");
 export class NodeClient {
     readonly role = "node" as const;
     readonly operationKinds = operationKinds;
@@ -933,6 +953,28 @@ export class NodeClient {
     readonly media: SdkMedia;
     readonly conversations;
     readonly operations;
+    // Named application HTTP functions (docs/SDK.md). They need the
+    // `[application]` part of the configuration; without it each call is
+    // refused as `unsupported` before anything is sent.
+    readonly availability: ApplicationClientFunctions["availability"];
+    readonly contacts: ApplicationClientFunctions["contacts"];
+    readonly inbox: ApplicationClientFunctions["inbox"];
+    readonly tasks: ApplicationClientFunctions["tasks"] &
+        ReturnType<typeof nodeTaskAccess>;
+    readonly discoverTransports: ReturnType<typeof nodeDiscoverTransports>;
+    readonly [recordingsOf]: (
+        cid: ConversationId,
+        sid: SessionId,
+    ) => ReturnType<typeof nodeRecordingFetch>;
+    readonly records: {
+        readonly download: ReturnType<typeof nodeRecordDownload>;
+    };
+    readonly resolve: ApplicationClientFunctions["resolve"];
+    readonly capabilitiesOf: ApplicationClientFunctions["capabilitiesOf"];
+    readonly browserBinding: ApplicationClientFunctions["browserBinding"];
+    readonly health: ApplicationClientFunctions["health"];
+    readonly membershipInvitations: ApplicationClientFunctions["membershipInvitations"];
+    readonly [applicationCarrier]: ApplicationCarrier;
     incomingInvitations(
         options: CanonicalRequestOptions,
     ): SdkIncomingInvitations {
@@ -960,6 +1002,26 @@ export class NodeClient {
         };
         this.helper = new SdkHelper(captured);
         this.raw = createRaw(this.helper, captured.executable);
+        this[applicationCarrier] = nodeApplicationCarrier(this.helper);
+        const named = applicationClientFunctions(this[applicationCarrier]);
+        this.availability = named.availability;
+        this.contacts = named.contacts;
+        this.inbox = named.inbox;
+        this.tasks = Object.freeze({
+            ...named.tasks,
+            ...nodeTaskAccess(this.helper),
+        });
+        this.discoverTransports = nodeDiscoverTransports(this.helper);
+        this[recordingsOf] = (cid, sid) =>
+            nodeRecordingFetch(this.helper, cid, sid);
+        this.records = Object.freeze({
+            download: nodeRecordDownload(this.helper),
+        });
+        this.resolve = named.resolve;
+        this.capabilitiesOf = named.capabilitiesOf;
+        this.browserBinding = named.browserBinding;
+        this.health = named.health;
+        this.membershipInvitations = named.membershipInvitations;
         this.media = createMedia(this.helper, {
             restore: (value, key) =>
                 this.fromReply(
@@ -993,6 +1055,10 @@ export class NodeClient {
             },
         });
         this.conversations = Object.freeze({
+            list: canonicalConversationList<CanonicalRequestOptions>(
+                this[applicationCarrier],
+                (envelope, options) => this.raw.read(envelope as Json, options),
+            ),
             byId: (id: ConversationId): SdkConversation => {
                 sdkId(id);
                 return new SdkConversation(this, id);
@@ -1653,10 +1719,30 @@ export class NodeClient {
 export class SdkConversation {
     readonly sessions: SdkSessions;
     readonly participants;
+    readonly files: ApplicationConversationFunctions["files"];
+    readonly context: ApplicationConversationFunctions["context"];
+    readonly calls: ApplicationConversationFunctions["calls"];
+    readonly phoneLegs: ApplicationConversationFunctions["phoneLegs"];
+    readonly providerStatus: ApplicationConversationFunctions["providerStatus"];
+    readonly membership: ApplicationConversationFunctions["membership"];
+    readonly reportDelivered: ApplicationConversationFunctions["reportDelivered"];
+    readonly receiptPreferences: ApplicationConversationFunctions["receiptPreferences"];
     constructor(
         private readonly client: NodeClient,
         readonly id: ConversationId,
     ) {
+        const named = applicationConversationFunctions(
+            client[applicationCarrier],
+            id,
+        );
+        this.files = named.files;
+        this.context = named.context;
+        this.calls = named.calls;
+        this.phoneLegs = named.phoneLegs;
+        this.providerStatus = named.providerStatus;
+        this.membership = named.membership;
+        this.reportDelivered = named.reportDelivered;
+        this.receiptPreferences = named.receiptPreferences;
         this.sessions = createSessions({
             cid: this.id,
             kinds: client.operationKinds,
@@ -1668,6 +1754,16 @@ export class SdkConversation {
                 client[mutateSession](this.id, sid, action, kind, options, via),
             refresh: (sid, options) =>
                 client[readSession](this.id, sid, options),
+            observations: (sid) =>
+                applicationSessionObservations(
+                    client[applicationCarrier],
+                    this.id,
+                    sid,
+                ),
+            recordings: (sid) =>
+                Object.freeze({
+                    fetch: client[recordingsOf](this.id, sid),
+                }),
         });
         this.participants = Object.freeze({
             byId: (id: ParticipantId): SdkParticipant => {
@@ -1777,11 +1873,18 @@ export class SdkConversation {
     }
 }
 export class SdkParticipant {
+    /** Which endpoint the server would choose for this participant now. */
+    readonly route: ReturnType<typeof applicationParticipantRoute>;
     constructor(
         private readonly client: NodeClient,
         readonly conversationId: ConversationId,
         readonly id: ParticipantId,
     ) {
+        this.route = applicationParticipantRoute(
+            client[applicationCarrier],
+            conversationId,
+            id,
+        );
         Object.freeze(this);
     }
     refresh(options: CanonicalRequestOptions): Promise<SdkParticipantSnapshot> {
