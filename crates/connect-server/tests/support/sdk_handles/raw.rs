@@ -123,19 +123,18 @@ async fn public_sdk_raw_original_intent_status_and_finite_journal_survive_restar
             .authenticate(&f.client.credential)
             .unwrap()
             .credential_id;
-        let actual = f
-            .server
-            .store
-            .conversation_events(
+        let actual = crate::canonical_native_connections::unless_busy(|| {
+            f.server.store.conversation_events(
                 &owner,
                 &cid,
                 connect_protocol::events::EventQuery {
-                    after: Some(baseline),
+                    after: Some(baseline.clone()),
                     limit: Some(100),
                     ..Default::default()
                 },
             )
-            .unwrap();
+        })
+        .unwrap();
         let actual = actual
             .events
             .iter()

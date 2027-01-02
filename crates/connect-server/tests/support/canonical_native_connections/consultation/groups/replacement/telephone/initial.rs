@@ -607,11 +607,12 @@ async fn initial_selected_signal_case(
     // The Session host owns appearances. Bind its live Session and the
     // original target epoch to the observed, connected public answer.
     let actor = f.server.store.authenticate(&f.client.credential).unwrap();
-    let session = f
-        .server
-        .store
-        .session_view(&actor.credential_id, &room.id, &request.session_id)
-        .unwrap();
+    let session = unless_busy(|| {
+        f.server
+            .store
+            .session_view(&actor.credential_id, &room.id, &request.session_id)
+    })
+    .unwrap();
     assert!(matches!(
         session.state.as_str(),
         "accepted" | "ready" | "active"
@@ -1067,11 +1068,12 @@ async fn initial_selected_signal_case(
             after_end::key_from_the_phone_arrives(&peer, &mut native[0].client, &db).await;
         }
         let actor = f.server.store.authenticate(&f.client.credential).unwrap();
-        let session = f
-            .server
-            .store
-            .session_view(&actor.credential_id, &room.id, "native-session")
-            .unwrap();
+        let session = unless_busy(|| {
+            f.server
+                .store
+                .session_view(&actor.credential_id, &room.id, "native-session")
+        })
+        .unwrap();
         native[0]
             .client
             .session_command(connect_protocol::session_control::Request {
@@ -1221,11 +1223,12 @@ async fn refusal_case(mode: Refusal) {
     assert!(journal::submitted_once(&db, &ringing.allocated.1));
     if mode == Refusal::RingingEnd {
         let actor = f.server.store.authenticate(&f.client.credential).unwrap();
-        let view = f
-            .server
-            .store
-            .session_view(&actor.credential_id, &room.id, "native-session")
-            .unwrap();
+        let view = unless_busy(|| {
+            f.server
+                .store
+                .session_view(&actor.credential_id, &room.id, "native-session")
+        })
+        .unwrap();
         client
             .session_command(connect_protocol::session_control::Request {
                 operation_id: "end-ringing".into(),

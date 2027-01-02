@@ -170,10 +170,7 @@ pub(super) async fn moves_beside(
         conversation_id: cid.into(),
         session_id: "native-session".into(),
         connection_id: Some(peers[source].id.clone()),
-        expected_revision: f
-            .server
-            .store
-            .session_view(key, cid, "native-session")
+        expected_revision: unless_busy(|| f.server.store.session_view(key, cid, "native-session"))
             .unwrap()
             .topology_revision,
         intent: TransitionIntent::Replace {

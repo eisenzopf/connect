@@ -104,11 +104,12 @@ async fn production_an_answer_that_crosses_the_cancel_is_recorded_before_its_ack
             .store
             .authenticate(&r.f.client.credential)
             .unwrap();
-    let view =
+    let view = unless_busy(|| {
         r.f.server
             .store
             .session_view(&actor.credential_id, &r.room, "native-session")
-            .unwrap();
+    })
+    .unwrap();
     let end = r
         .client
         .session_command(connect_protocol::session_control::Request {

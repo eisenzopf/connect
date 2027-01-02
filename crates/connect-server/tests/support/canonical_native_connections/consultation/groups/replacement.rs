@@ -3104,12 +3104,11 @@ async fn subsequent_move(
         conversation_id: cid.into(),
         session_id: "native-session".into(),
         connection_id: Some(source.into()),
-        expected_revision: f
-            .server
-            .store
-            .session_view(&key.id, cid, "native-session")
-            .unwrap()
-            .topology_revision,
+        expected_revision: unless_busy(|| {
+            f.server.store.session_view(&key.id, cid, "native-session")
+        })
+        .unwrap()
+        .topology_revision,
         intent: TransitionIntent::Replace {
             endpoint_id: Some(endpoint.clone()),
             candidate_connid: None,

@@ -139,10 +139,11 @@ impl Proof {
             .unwrap();
         assert!(directory.current());
         assert!(directory.resolve(&self.retained).is_err());
-        let view = host
-            .store
-            .session_view(&key.id, &command.conversation_id, &command.session_id)
-            .unwrap();
+        let view = unless_busy(|| {
+            host.store
+                .session_view(&key.id, &command.conversation_id, &command.session_id)
+        })
+        .unwrap();
         // With both devices gone, reconnect grace can additionally end the
         // Session. A recovered end consumes exactly one more revision.
         assert_eq!(

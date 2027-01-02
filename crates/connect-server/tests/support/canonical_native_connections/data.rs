@@ -136,9 +136,8 @@ impl Outcomes {
             .issue(&f.peer.identity_id, permission, expires)
             .unwrap()
             .id;
-        let first = store
-            .conversation_events(&reader, cid, Default::default())
-            .unwrap();
+        let first =
+            unless_busy(|| store.conversation_events(&reader, cid, Default::default())).unwrap();
         Self {
             reader,
             cid: cid.into(),
@@ -146,10 +145,8 @@ impl Outcomes {
         }
     }
     fn events(&self, f: &Fixture) -> Vec<connect_protocol::events::JournalEvent> {
-        let page = f
-            .server
-            .store
-            .conversation_events(
+        let page = unless_busy(|| {
+            f.server.store.conversation_events(
                 &self.reader,
                 &self.cid,
                 connect_protocol::events::EventQuery {
@@ -157,7 +154,8 @@ impl Outcomes {
                     ..Default::default()
                 },
             )
-            .unwrap();
+        })
+        .unwrap();
         assert!(!page.has_more);
         page.events
     }

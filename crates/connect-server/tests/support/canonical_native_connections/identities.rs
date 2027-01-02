@@ -157,7 +157,9 @@ pub(crate) fn endpoint_of(f: &Fixture, device: &str) -> String {
 
 /// A read taken while someone saves is refused as busy, and a client asks
 /// again. Every other refusal is an answer.
-fn read<T>(mut ask: impl FnMut() -> connect_protocol::Result<T>) -> connect_protocol::Result<T> {
+pub(crate) fn unless_busy<T>(
+    mut ask: impl FnMut() -> connect_protocol::Result<T>,
+) -> connect_protocol::Result<T> {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
         match ask() {
@@ -174,15 +176,16 @@ fn reader(f: &Fixture) -> (String, String) {
 }
 
 fn reader_of(store: &connect_store::Store, credential: &str) -> (String, String) {
-    let credential = read(|| store.authenticate(credential))
+    let credential = unless_busy(|| store.authenticate(credential))
         .unwrap()
         .credential_id;
-    let rooms =
-        read(|| store.list_conversations(&credential, serde_json::from_value(json!({})).unwrap()))
-            .unwrap()
-            .conversations;
+    let rooms = unless_busy(|| {
+        store.list_conversations(&credential, serde_json::from_value(json!({})).unwrap())
+    })
+    .unwrap()
+    .conversations;
     let mut found = rooms.iter().filter(|room| {
-        read(|| store.session_view(&credential, &room.id, "native-session")).is_ok()
+        unless_busy(|| store.session_view(&credential, &room.id, "native-session")).is_ok()
     });
     let room = found.next().expect("one room holds the native session");
     assert!(found.next().is_none());
@@ -193,7 +196,7 @@ fn reader_of(store: &connect_store::Store, credential: &str) -> (String, String)
 pub(crate) fn session_now(f: &Fixture) -> connect_protocol::session_control::SessionView {
     let (credential, room) = reader(f);
     let store = &f.server.store;
-    read(|| store.session_view(&credential, &room, "native-session")).unwrap()
+    unless_busy(|| store.session_view(&credential, &room, "native-session")).unwrap()
 }
 
 /// The same beside the server, for a wait during which the server must write.
@@ -204,7 +207,7 @@ pub(crate) async fn session_beside(f: &Fixture) -> connect_protocol::session_con
     let credential = f.client.credential.clone();
     tokio::task::spawn_blocking(move || {
         let (credential, room) = reader_of(&store, &credential);
-        read(|| store.session_view(&credential, &room, "native-session")).unwrap()
+        unless_busy(|| store.session_view(&credential, &room, "native-session")).unwrap()
     })
     .await
     .unwrap()
@@ -212,7 +215,7 @@ pub(crate) async fn session_beside(f: &Fixture) -> connect_protocol::session_con
 
 /// The receiver revision of a ready connection as its owner reports it now.
 pub(crate) fn connection_stream_revision(f: &Fixture, id: &str) -> u64 {
-    try_connection_stream_revision(f, id).unwrap()
+    unless_busy(|| try_connection_stream_revision(f, id)).unwrap()
 }
 
 /// The same, once no write lands during the read. The server that finishes
@@ -238,10 +241,10 @@ fn try_connection_stream_revision(f: &Fixture, id: &str) -> connect_protocol::Re
 /// The same, as the person whose connection it is reads it.
 pub(crate) fn own_stream_revision(f: &Fixture, token: &str, id: &str) -> u64 {
     let (_, room) = reader(f);
-    let credential = read(|| f.server.store.authenticate(token))
+    let credential = unless_busy(|| f.server.store.authenticate(token))
         .unwrap()
         .credential_id;
-    read(|| stream_revision_for(f, &credential, &room, id)).unwrap()
+    unless_busy(|| stream_revision_for(f, &credential, &room, id)).unwrap()
 }
 
 fn stream_revision_for(
@@ -272,7 +275,7 @@ fn stream_revision_for(
 pub(crate) fn session_role(f: &Fixture, participant: &str) -> String {
     let (credential, room) = reader(f);
     let store = &f.server.store;
-    let page = read(|| {
+    let page = unless_busy(|| {
         let page = serde_json::from_value(json!({})).unwrap();
         store.conversation_snapshot(&credential, &room, page)
     })
@@ -297,16 +300,18 @@ pub(crate) fn connection_now(
 ) -> Option<connect_protocol::events::ConnectionState> {
     use connect_protocol::events::SnapshotItem;
     let (credential, room) = reader(f);
-    f.server
-        .store
-        .conversation_snapshot(&credential, &room, Default::default())
-        .unwrap()
-        .items
-        .into_iter()
-        .find_map(|item| match item {
-            SnapshotItem::Connection(c) if c.connection_id == id => Some(c),
-            _ => None,
-        })
+    unless_busy(|| {
+        f.server
+            .store
+            .conversation_snapshot(&credential, &room, Default::default())
+    })
+    .unwrap()
+    .items
+    .into_iter()
+    .find_map(|item| match item {
+        SnapshotItem::Connection(c) if c.connection_id == id => Some(c),
+        _ => None,
+    })
 }
 
 /// One more change saved by the journal's own writer, which touches nobody's
