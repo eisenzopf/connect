@@ -3,6 +3,7 @@
 # out as "replaced by a named test of today". A name that is missing, fits several tests, is red, is ignored
 # or has an exception line fails the run. A test may be given with the last parts of its module path.
 # crate<TAB>program<TAB>test<TAB>reason
+connect-server	gate6_canonical_runtime	canonical_https_hosting::production_https_surfaces_enforce_current_auth_origins_and_tls_only_credentials	stands for the retired old-SDK test gate4_vapi_host_webhook installed_task_host_keeps_sms_callbacks_separate_from_control_and_requires_signature
 connect-service	gate6_canonical_dispatch	canonical_signed_send_shares_receipt_with_control_and_history_is_ordered_and_scoped	stands for the retired old-SDK test native_messaging two_native_clients_recover_messages_and_receive_wait_boundary_insert
 connect-client	lib	dropping_initial_event_wait_preserves_the_one_owned_subscription_and_ack_boundary	stands for the retired old-SDK test native_messaging two_native_clients_recover_messages_and_receive_wait_boundary_insert
 connect-client	lib	incomplete_exchange_deadline_retires_all_active_exchanges	stands for the retired old-SDK test sdk_facade deadline_closes_peer_without_hidden_retries_or_new_logical_ids
