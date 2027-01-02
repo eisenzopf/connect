@@ -1300,3 +1300,8 @@ the silence are proved today by the covering tests named on each line of
 - `sip_primary_read_requires_current_named_receive_and_reciprocal_participant_ceilings` in `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::private_primary`
 - `sip_primary_received_private_dtmf_freezes_only_its_physical_partner_and_rechecks_on_write` in `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::private_primary`
 - `sip_primary_return_grants_restore_only_the_original_call_and_exclude_the_consultant` in `connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::private_primary`
+
+One test of the server (program `gate6_canonical_runtime` of `connect-server`) is retired for the same reason: it asks for a
+private talk whose pair holds the moved phone and expects it to open, which v0.1.1 refuses.
+
+- `production_moved_sip_primary_private_consultation_routes_only_its_registered_pair` in `canonical_native_connections::consultation::groups::replacement::telephone::received::private_primary` (`connect-server` `gate6_canonical_runtime`)
