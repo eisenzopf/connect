@@ -253,3 +253,165 @@ pub async fn run(f: &Fixture) {
         client.close(wait()).await.unwrap();
     }
 }
+
+/// On a restored copy the same four functions show the held call and leg, and
+/// somebody with the right to decide releases them.
+pub async fn run_on_copy(f: &Fixture, held: &crate::copied_calls::Held) {
+    use connect_protocol::transitions::CallCustody;
+    let reviews = f.trusted().await;
+    // The other member may name the release operations, but may not decide
+    // (neither `operation.reconcile` nor `operation.observe`).
+    let undecided = f.scoped_config(
+        "agent",
+        Scope {
+            operations: ["call_status", "call_release", "sip_status", "sip_release"]
+                .map(str::to_owned)
+                .to_vec(),
+            recipients: Vec::new(),
+        },
+    );
+    let token = undecided.control.credential.clone();
+    let agent = sdk::Client::connect_configured(undecided).await.unwrap();
+    let room = reviews.conversation_by_id(held.conversation_id.parse().unwrap());
+    let plain = agent.conversation_by_id(room.id().clone());
+
+    // call.status, sip.status: what the copy cannot know
+    let call = room.call_status(&held.call_id, wait()).await.unwrap();
+    assert_eq!(
+        (call.id.as_str(), call.state.as_str(), call.custody),
+        (held.call_id.as_str(), "uncertain", Some(CallCustody::Held))
+    );
+    let leg = room
+        .phone_leg_status(&held.sip_leg_id, wait())
+        .await
+        .unwrap();
+    assert_eq!(
+        (leg.id.as_str(), leg.state.as_str(), leg.custody),
+        (
+            held.sip_leg_id.as_str(),
+            "uncertain",
+            Some(CallCustody::Held)
+        )
+    );
+
+    // A member without the right to decide may not release.
+    refused(
+        plain
+            .release_call(&held.call_id, statement(), change("copy-call-member"))
+            .await,
+        FORBIDDEN,
+    );
+    refused(
+        plain
+            .release_phone_leg(&held.sip_leg_id, statement(), change("copy-leg-member"))
+            .await,
+        FORBIDDEN,
+    );
+    // Plain HTTP says the same to that sign-in.
+    for operation in [
+        Operation::CallRelease {
+            request_id: "copy-call-member-http".into(),
+            conversation_id: held.conversation_id.clone(),
+            call_id: held.call_id.clone(),
+            release: statement(),
+        },
+        Operation::SipRelease {
+            request_id: "copy-leg-member-http".into(),
+            conversation_id: held.conversation_id.clone(),
+            sip_leg_id: held.sip_leg_id.clone(),
+            release: statement(),
+        },
+    ] {
+        let response = reqwest::Client::new()
+            .post(format!(
+                "http://{}/v1/operations",
+                f.server.http_address.unwrap()
+            ))
+            .bearer_auth(&token)
+            .json(&operation)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status().as_u16(), 403);
+        let response: connect_protocol::Response = response.json().await.unwrap();
+        assert_eq!(response.result.unwrap_err().code, "forbidden");
+    }
+    // The original is not said to be stopped: the server does not release.
+    let mut running = statement();
+    running.original_stopped = false;
+    refused(
+        room.release_call(&held.call_id, running.clone(), change("copy-call-running"))
+            .await,
+        NOT_LOST,
+    );
+    refused(
+        room.release_phone_leg(&held.sip_leg_id, running, change("copy-leg-running"))
+            .await,
+        NOT_LOST,
+    );
+
+    // call.release
+    let released = room
+        .release_call(&held.call_id, statement(), change("copy-call"))
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            released.id.as_str(),
+            released.state.as_str(),
+            released.custody
+        ),
+        (held.call_id.as_str(), "uncertain", None)
+    );
+    assert_eq!(
+        room.release_call(&held.call_id, statement(), change("copy-call"))
+            .await
+            .unwrap(),
+        released
+    );
+    let mut other = statement();
+    other.attestation = "Another statement".into();
+    refused(
+        room.release_call(&held.call_id, other.clone(), change("copy-call"))
+            .await,
+        CONFLICT,
+    );
+
+    // sip.release
+    let released = room
+        .release_phone_leg(&held.sip_leg_id, statement(), change("copy-leg"))
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            released.id.as_str(),
+            released.state.as_str(),
+            released.custody
+        ),
+        (held.sip_leg_id.as_str(), "uncertain", None)
+    );
+    assert_eq!(
+        room.release_phone_leg(&held.sip_leg_id, statement(), change("copy-leg"))
+            .await
+            .unwrap(),
+        released
+    );
+    refused(
+        room.release_phone_leg(&held.sip_leg_id, other, change("copy-leg"))
+            .await,
+        CONFLICT,
+    );
+    // The status now shows the release.
+    let call = room.call_status(&held.call_id, wait()).await.unwrap();
+    let leg = room
+        .phone_leg_status(&held.sip_leg_id, wait())
+        .await
+        .unwrap();
+    assert_eq!(
+        (call.custody, leg.custody),
+        (Some(CallCustody::Released), Some(CallCustody::Released))
+    );
+    for client in [agent, reviews] {
+        client.close(wait()).await.unwrap();
+    }
+}

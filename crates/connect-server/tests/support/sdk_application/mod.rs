@@ -40,6 +40,29 @@ impl Fixture {
         let (temp, state) = Self::installation();
         Self::start(temp, state).await
     }
+    /// The same three people on a restored copy of their installation, which
+    /// holds a phone leg and a provider call that were sent out at the backup.
+    pub async fn on_copy() -> (Self, crate::copied_calls::Held) {
+        let (temp, state) = Self::installation();
+        let token = |name: &str| {
+            CanonicalClientConfig::load(&state.join(format!("{name}.toml")))
+                .unwrap()
+                .credential
+        };
+        let peer = CanonicalClientConfig::load(&state.join("agent.toml"))
+            .unwrap()
+            .identity_id;
+        let held = crate::copied_calls::hold_a_leg_and_a_call_on_a_copy(
+            CanonicalServerConfig::load(&state.join("server.toml")).unwrap(),
+            crate::copied_calls::People {
+                member: &token("reviews"),
+                peer: &peer,
+                operator: &token("operator"),
+            },
+        )
+        .await;
+        (Self::start(temp, state).await, held)
+    }
     fn installation() -> (tempfile::TempDir, PathBuf) {
         let temp = tempfile::tempdir().unwrap();
         let state = temp.path().join("state");

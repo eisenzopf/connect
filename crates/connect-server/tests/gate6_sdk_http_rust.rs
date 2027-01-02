@@ -4,6 +4,8 @@
 #![recursion_limit = "256"]
 #![cfg(unix)]
 #![allow(clippy::unwrap_used)]
+#[path = "support/copied_calls.rs"]
+mod copied_calls;
 #[path = "support/sdk_application/mod.rs"]
 mod sdk_application;
 use sdk_application::Fixture;
@@ -83,6 +85,10 @@ async fn rust_sdk_conversations_functions_match_http() {
 async fn rust_sdk_calls_functions_match_http() {
     let f = Fixture::new().await;
     sdk_application::calls::run(&f).await;
+    f.server.shutdown().await.unwrap();
+    // A release succeeds only on a restored copy of an installation.
+    let (f, held) = Fixture::on_copy().await;
+    sdk_application::calls::run_on_copy(&f, &held).await;
     f.server.shutdown().await.unwrap();
 }
 
