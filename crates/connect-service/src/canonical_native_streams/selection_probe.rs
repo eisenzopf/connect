@@ -58,31 +58,44 @@ pub(super) fn watch(
     plan: &connect_store::PreparedControl,
 ) -> Option<Arc<State>> {
     let probe = runtime.selection_probe.get()?.upgrade()?;
-    (plan.owner() == probe.issuer && plan.intent().operation_id == probe.operation).then_some(probe)
+    let operation = &plan.intent().operation_id;
+    // A probe of the route covers each choice whose name begins like this.
+    let named = *operation == probe.operation
+        || (probe.route.is_some() && operation.starts_with(&probe.operation));
+    (plan.owner() == probe.issuer && named).then_some(probe)
 }
 
 /// Somebody else takes the connection's route installation again and again,
 /// as a burst of changes would. It is free only long enough for the adapter
 /// to plan, so the adapter meets it in use when it asks the second time.
+/// Once `met`, it stays in use until the test lets go.
 fn hold_route(
     native: Arc<rvoip_uctp::v2::native::CanonicalNativeAdapter>,
     id: ConnectionId,
+    met: CancellationToken,
 ) -> MetadataHolder {
     use rvoip_uctp::v2::native_subscriptions::NativeSubscriptionLockForTest as Lock;
     use std::time::{Duration, Instant};
-    let spin = |time: Duration| {
+    let spin = |time: Duration, met: &CancellationToken| {
         let until = Instant::now() + time;
-        while Instant::now() < until {
+        while Instant::now() < until && !met.is_cancelled() {
             std::hint::spin_loop();
         }
     };
     let (release, released) = mpsc::channel::<()>();
     let thread = std::thread::spawn(move || {
-        while matches!(released.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+        // The connection may end before anybody meets the route in use.
+        while !met.is_cancelled()
+            && matches!(released.try_recv(), Err(mpsc::TryRecvError::Empty))
+            && native.media_controller(&id).is_ok()
+        {
             native.with_subscription_lock_for_test(&id, Lock::Installation, || {
-                spin(Duration::from_micros(300))
+                spin(Duration::from_micros(300), &met);
+                if met.is_cancelled() {
+                    let _ = released.recv();
+                }
             });
-            spin(Duration::from_micros(8));
+            spin(Duration::from_micros(8), &met);
         }
     });
     MetadataHolder {
@@ -100,7 +113,11 @@ pub(super) fn occupy_route(
 ) {
     if let Some(probe) = watch(runtime, plan) {
         if let Some(route) = &probe.route {
-            *route.lock().unwrap() = Some(hold_route(native.clone(), id.clone()));
+            *route.lock().unwrap() = Some(hold_route(
+                native.clone(),
+                id.clone(),
+                probe.entered.clone(),
+            ));
         }
     }
 }
@@ -173,6 +190,13 @@ impl SelectionReplyProbe {
         self.0.entered.cancelled().await;
     }
 
+    /// Nobody met the route in use. Let it go until the next choice.
+    pub fn free_route(&self) {
+        if let Some(route) = &self.0.route {
+            drop(route.lock().unwrap().take());
+        }
+    }
+
     /// The selection is issued and has met its connection's route in use.
     pub async fn route_met_in_use(&self) {
         self.0.entered.cancelled().await;
@@ -234,8 +258,9 @@ impl crate::Service {
         self.selection_probe_for_test(issuer, operation, check)
     }
 
-    /// Keep this connection's route in use from the moment the selection is
-    /// noted as issued until the probe is released.
+    /// Keep this connection's route in use from the moment a selection whose
+    /// operation begins with `operation` is noted as issued, until the probe
+    /// is released.
     pub fn hold_selection_route_for_test(
         &self,
         issuer: &str,
