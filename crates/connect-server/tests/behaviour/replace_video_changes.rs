@@ -467,6 +467,31 @@ async fn moves(sound: &[Edge], sight: &[Edge], moment: Moment, change: Change) -
     end
 }
 
+/// The person who moves is a guest here and is sent away while the new device
+/// already holds the call. Neither device of theirs serves anybody then,
+/// however the move is recorded. Everybody else goes on hearing and seeing
+/// each other, the person whom the move named as well.
+async fn the_others_go_on(sound: &[Edge], sight: &[Edge], moment: Moment, change: Change) {
+    let mut room = Room::open_as(false, 3, sound, sight).await;
+    let end = room.move_through(1, moment, change).await;
+    room.check(&format!("{change:?} {moment:?}, {end}")).await;
+    // The stop of such a move cannot be recorded yet, and a server that
+    // stops says so. It may report that one result, and nothing else.
+    let Room {
+        people,
+        retired,
+        signed,
+        mut host,
+        ..
+    } = room;
+    for person in people.into_iter().chain(retired) {
+        let _ = person.party.client.shutdown().await;
+    }
+    let _ = signed.shutdown().await;
+    host.restart_unsettled().await;
+    host.finish().await;
+}
+
 macro_rules! changes {
     ($($name:ident: $run:ident $sound:ident $sight:ident $moment:ident $change:expr),+ $(,)?) => {$(
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -484,6 +509,10 @@ const DARK: [Edge; 4] = [(0, 1), (0, 2), (1, 0), (1, 2)];
 /// The third person hears and sees the mover, who does not hear them.
 const UNHEARD: [Edge; 5] = [(0, 1), (0, 2), (1, 0), (1, 2), (2, 1)];
 changes! {
+    the_others_go_on_together_when_the_mover_is_sent_away_right_after_the_switch:
+        the_others_go_on EVERYBODY PICTURES Switched Change::IsSentAway(MOVER),
+    the_others_go_on_together_when_the_mover_is_sent_away_after_the_result_is_saved:
+        the_others_go_on EVERYBODY PICTURES Saved Change::IsSentAway(MOVER),
     a_viewer_who_is_revoked_sees_nothing_of_the_new_camera:
         completes UNHEARD PICTURES Decoded Change::Revoked(2),
     a_viewer_whom_the_mover_hears_is_revoked_while_the_new_device_prepares:

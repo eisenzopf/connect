@@ -219,6 +219,23 @@ impl Completion {
         // Capture the physical result before any delayed projection. No
         // later absence can reconstruct this witness or justify a retry.
         let observed = root.observation(&published, &successor.entry.origin);
+        // Asked for now: the end of the move takes its entry away.
+        let over = runtime
+            .replacer
+            .get()
+            .and_then(|replacer| replacer.saved_move(&root.original));
+        // The new device is confirmed gone after the switch, and the old one
+        // went with the switch. The move serves nobody any more, whether or
+        // not its stop could be recorded. The programme of the person beside
+        // it ends, as after a saved move whose other device ended, and the
+        // people who stay are heard on their ordinary routes again. Those
+        // routes make every check of their own.
+        let gone = move |device: &super::Connection| {
+            device.physical_retirement.detach();
+            if let Some(over) = &over {
+                over.store(true, Ordering::Release);
+            }
+        };
         #[cfg(feature = "test-support")]
         runtime
             .media
@@ -343,6 +360,10 @@ impl Completion {
                         ) {
                             runtime.retirement_failed.store(true, Ordering::Release);
                         }
+                        if stopped {
+                            gone(&successor.entry);
+                            root.hand_over_others(&runtime).await;
+                        }
                     });
                     self.answered = true;
                     return moved(Some(settlement));
@@ -392,6 +413,8 @@ impl Completion {
         if !recorded {
             unobserved("retirement");
         }
+        gone(&successor.entry);
+        root.hand_over_others(&runtime).await;
         self.answered = true;
         moved(None)
     }
