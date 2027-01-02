@@ -328,18 +328,43 @@ async fn application_preflight_cancellation_expiry_and_task_discovery_have_no_ne
     assert!(
         matches!(client.execute(task).await,Err(ClientError::Application(e)) if e.code=="unsupported-profile")
     );
-    let large = Operation::ArtifactAppend {
-        request_id: "saved_large".into(),
+    // Only the two append operations may be larger than 64 KiB, up to a
+    // 1 MiB chunk in base64; every other operation keeps the 64 KiB limit.
+    let append = |data: String| {
+        Operation::ArtifactAppend {
+            request_id: "saved_large".into(),
+            conversation_id: "conv_one".into(),
+            artifact_id: "art_one".into(),
+            offset: 0,
+            data,
+        }
+        .try_into()
+        .unwrap()
+    };
+    let by_link = Operation::ArtifactLinkAppend {
+        request_id: "saved_large_link".into(),
         conversation_id: "conv_one".into(),
         artifact_id: "art_one".into(),
+        link: "/v1/conversations/conv_one/artifacts/art_one/links/t".into(),
         offset: 0,
-        data: "x".repeat(MAX_INPUT),
+        data: "x".repeat(file_bytes::MAX_APPEND_INPUT),
     }
     .try_into()
     .unwrap();
-    assert!(
-        matches!(client.execute(large).await, Err(ClientError::Application(e)) if e.code=="invalid-request")
-    );
+    let other = Operation::Resolve {
+        address: "x".repeat(70 * 1024),
+    }
+    .try_into()
+    .unwrap();
+    for large in [
+        append("x".repeat(file_bytes::MAX_APPEND_INPUT)),
+        by_link,
+        other,
+    ] {
+        assert!(
+            matches!(client.execute(large).await, Err(ClientError::Application(e)) if e.code=="invalid-request")
+        );
+    }
     client.config.expires_at = chrono::Utc::now() - chrono::Duration::seconds(1);
     assert!(matches!(
         client.execute(health()).await,

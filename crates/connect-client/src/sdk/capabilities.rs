@@ -23,6 +23,8 @@ pub mod features {
     pub const DURABLE_EVENTS: &str = "durable-events";
     pub const INCOMING_INVITATIONS: &str = "incoming-invitations";
     pub const MESSAGE_RECEIPTS: &str = "message-receipts";
+    /// Named functions for the application HTTP operations.
+    pub const APPLICATION_FUNCTIONS: &str = "application-functions";
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -85,6 +87,7 @@ impl Capabilities {
             features::INCOMING_INVITATIONS,
         ];
         if self.client.application.is_some() {
+            supported.push(features::APPLICATION_FUNCTIONS);
             supported.push(features::MESSAGE_RECEIPTS);
         }
         supported.sort_unstable();
