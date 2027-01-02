@@ -108,6 +108,12 @@ name = "connect"
 path = "src/main.rs"
 required-features = ["cli"]
 
+# The host program of examples/connector-host, built here as an example too,
+# so that the process tests find it beside them without a second full build.
+[[example]]
+name = "connector_host"
+path = "../../examples/connector-host/src/main.rs"
+
 [[test]]
 name = "gate6_canonical_webtransport"
 path = "tests/gate6_canonical_webtransport.rs"
