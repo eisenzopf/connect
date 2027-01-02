@@ -113,11 +113,15 @@ cases! {
     production_others_keep_their_sound_while_the_next_agent_is_removed_after_the_switch: "stopped-beside-switched-agentremoved",
     production_call_ends_just_after_the_switch_of_a_phone_handoff: "stopped-direct-switched-ends",
     production_former_agent_leaves_just_after_the_switch_of_a_phone_handoff: "stopped-direct-switched-leaves",
-    production_call_stays_silent_when_saving_its_end_after_the_switch_fails: "stopped-direct-switched-endsunsaved",
-    production_former_agent_stays_silent_when_saving_the_leave_after_the_switch_fails: "stopped-direct-switched-leavesunsaved",
     production_others_keep_their_sound_while_the_former_agent_leaves_after_the_switch: "stopped-beside-switched-leaves",
     production_second_phone_answers_just_after_the_switch_of_a_handoff_and_stays: "stopped-direct-switched-answers",
     production_second_phone_answers_after_the_record_of_a_handoff: "stopped-direct-switched-answerslater",
+}
+// Only this feature can make a save fail.
+#[cfg(feature = "fault-injection")]
+cases! {
+    production_call_stays_silent_when_saving_its_end_after_the_switch_fails: "stopped-direct-switched-endsunsaved",
+    production_former_agent_stays_silent_when_saving_the_leave_after_the_switch_fails: "stopped-direct-switched-leavesunsaved",
 }
 
 /// The phone ends its call. Returns when the server has answered.
@@ -424,6 +428,7 @@ async fn the_former_agent_goes(
         expected_revision: Some(expected),
         action,
     };
+    #[cfg(feature = "fault-injection")]
     if unsaved {
         let service = &f.server.service;
         let armed = service.fail_session_change_for_test(&request.operation_id);
